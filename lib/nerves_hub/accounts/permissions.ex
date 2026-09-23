@@ -154,7 +154,10 @@ defmodule NervesHub.Accounts.Permissions do
        {:"support_script:run", :view, :optional, "Run support scripts on devices"},
        {:"support_script:create", :manage, :optional, "Create support scripts"},
        {:"support_script:update", :manage, :optional, "Edit support scripts"},
-       {:"support_script:delete", :manage, :optional, "Delete support scripts"}
+       {:"support_script:delete", :manage, :optional, "Delete support scripts"},
+       # Running a script across a whole fleet at once, rather than on the one
+       # device in front of you, is a heavier thing than `support_script:run`.
+       {:"script_runner:create", :manage, :optional, "Run support scripts across many devices"}
      ]}
   ]
 

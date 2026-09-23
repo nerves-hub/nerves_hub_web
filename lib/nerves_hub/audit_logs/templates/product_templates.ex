@@ -6,6 +6,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Products.ApiKey
   alias NervesHub.Products.Product
+  alias NervesHub.ScriptRunners.ScriptRunner
   alias NervesHub.Scripts.Script
 
   @spec audit_script_created(AuditLogs.actor(), Product.t(), Script.t()) :: :ok
@@ -60,6 +61,15 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
       %OrgRole{name: name} -> "#{name} custom"
       role -> to_string(role)
     end
+  end
+
+  @spec audit_script_runner_created(AuditLogs.actor(), Product.t(), ScriptRunner.t()) :: :ok
+  def audit_script_runner_created(actor, product, script_runner) do
+    description =
+      "#{AuditLogs.actor_name(actor)} ran a script with id #{script_runner.id} on #{script_runner.device_count} devices " <>
+        "in product #{product.name}, targeted by #{ScriptRunner.filter_type_label(script_runner.filter_type)}"
+
+    AuditLogs.audit!(actor, product, description)
   end
 
   @spec audit_error_group_resolved(AuditLogs.actor(), Product.t(), ErrorGroup.t()) :: :ok
