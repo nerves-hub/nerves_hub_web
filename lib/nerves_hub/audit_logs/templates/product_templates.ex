@@ -66,8 +66,9 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   @spec audit_script_runner_created(AuditLogs.actor(), Product.t(), ScriptRunner.t()) :: :ok
   def audit_script_runner_created(actor, product, script_runner) do
     description =
-      "#{AuditLogs.actor_name(actor)} ran a script with id #{script_runner.id} on #{script_runner.device_count} devices " <>
-        "in product #{product.name}, targeted by #{ScriptRunner.filter_type_label(script_runner.filter_type)}"
+      "#{AuditLogs.actor_name(actor)} ran a script named #{script_runner.name} with id #{script_runner.id} on " <>
+        "#{script_runner.device_count} devices in product #{product.name}, targeted by " <>
+        ScriptRunner.filter_type_label(script_runner.filter_type)
 
     AuditLogs.audit!(actor, product, description)
   end
