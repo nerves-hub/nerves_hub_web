@@ -123,6 +123,7 @@ config :nerves_hub, Oban,
       {"* * * * *", FirmwareDeltaTimeout},
       {"*/5 * * * *", ExpireInflightUpdates},
       {"45 * * * *", DeleteEndedUpdateAttempts},
+      {"*/5 * * * *", RequeueStrandedScriptRunners},
       {"*/15 * * * *", CleanUpSoftDeletedDevices},
       {"* * * * *", QueueStrandedChatEvents}
     ]
