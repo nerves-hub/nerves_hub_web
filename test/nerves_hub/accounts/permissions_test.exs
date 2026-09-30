@@ -61,6 +61,8 @@ defmodule NervesHub.Accounts.PermissionsTest do
     "product:notifications:dismiss": :manage,
     "product:update": :manage,
     "script_runner:create": :manage,
+    "script_runner:delete": :manage,
+    "script_runner:update": :manage,
     "signing_key:create": :manage,
     "signing_key:delete": :manage,
     "slack_connection:create": :admin,

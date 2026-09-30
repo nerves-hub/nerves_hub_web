@@ -73,6 +73,15 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
     AuditLogs.audit!(actor, product, description)
   end
 
+  @spec audit_script_runner_deleted(AuditLogs.actor(), Product.t(), ScriptRunner.t()) :: :ok
+  def audit_script_runner_deleted(actor, product, script_runner) do
+    description =
+      "#{AuditLogs.actor_name(actor)} deleted the script run named #{script_runner.name} with id #{script_runner.id} " <>
+        "from product #{product.name}"
+
+    AuditLogs.audit!(actor, product, description)
+  end
+
   @spec audit_error_group_resolved(AuditLogs.actor(), Product.t(), ErrorGroup.t()) :: :ok
   def audit_error_group_resolved(actor, product, group) do
     description =
