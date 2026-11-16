@@ -191,7 +191,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   # stays editable. Edited in place in the Details card rather than on a page of its
   # own: it is one field, and the rest of what it annotates is right there.
   @decorate requires_permission(:"script_runner:update")
-  def handle_event("edit-description", _params, %{assigns: %{current_scope: scope}} = socket) do
+  def handle_event("edit-description", _params, socket) do
     socket
     |> assign(:editing_description?, true)
     |> noreply()
@@ -205,7 +205,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   end
 
   @decorate requires_permission(:"script_runner:update")
-  def handle_event("save-description", %{"description" => description}, %{assigns: %{current_scope: scope}} = socket) do
+  def handle_event("save-description", %{"description" => description}, socket) do
     case ScriptRunners.update_description(socket.assigns.script_run, description) do
       {:ok, run} ->
         socket
