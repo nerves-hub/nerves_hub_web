@@ -7,6 +7,7 @@ alias NervesHub.Workers.CleanUpSoftDeletedDevices
 alias NervesHub.Workers.DeleteEndedUpdateAttempts
 alias NervesHub.Workers.DeleteExpiredCLISessionRecords
 alias NervesHub.Workers.ExpireInflightUpdates
+alias NervesHub.Workers.ExpireScriptRunnerOutput
 alias NervesHub.Workers.FirmwareDeltaTimeout
 alias NervesHub.Workers.QueueStrandedChatEvents
 alias NervesHub.Workers.RequeueStrandedScriptRunners
@@ -135,6 +136,7 @@ config :nerves_hub, Oban,
       {"*/5 * * * *", ExpireInflightUpdates},
       {"45 * * * *", DeleteEndedUpdateAttempts},
       {"*/5 * * * *", RequeueStrandedScriptRunners},
+      {"*/15 * * * *", ExpireScriptRunnerOutput},
       {"*/15 * * * *", CleanUpSoftDeletedDevices},
       {"* * * * *", QueueStrandedChatEvents}
     ]
