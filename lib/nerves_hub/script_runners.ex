@@ -72,8 +72,14 @@ defmodule NervesHub.ScriptRunners do
   @spec create(Product.t(), User.t(), map()) ::
           {:ok, ScriptRunner.t(), [String.t()]} | {:error, Changeset.t()} | {:error, :no_devices}
   def create(%Product{} = product, user, params) do
-    changeset = ScriptRunner.create_changeset(product, user, params)
+    product
+    |> ScriptRunner.create_changeset(user, params)
+    |> create_from(product, user)
+  end
 
+  # Shared by `create/3` and `rerun/3`, which differ only in the changeset: a
+  # rerun's also records the run it came from.
+  defp create_from(changeset, product, user) do
     with {:ok, runner} <- Changeset.apply_action(changeset, :insert),
          {device_ids, unmatched} = resolve_targets(product, runner.filter_type, runner.filter),
          :ok <- ensure_targets(device_ids) do
@@ -235,13 +241,13 @@ defmodule NervesHub.ScriptRunners do
   end
 
   def rerun(%Product{} = product, user, %ScriptRunner{} = runner) do
-    case create(product, user, rerun_params(product, runner)) do
+    case create_rerun(product, user, runner) do
       # Two reruns of the same run at once both read the same free suffix, and one
       # of them gets there first. Retried once, against the names that exist by
       # then; a second loss is reported rather than looped on.
       {:error, %Changeset{} = changeset} = error ->
         if Keyword.has_key?(changeset.errors, :name) do
-          create(product, user, rerun_params(product, runner))
+          create_rerun(product, user, runner)
         else
           error
         end
@@ -249,6 +255,13 @@ defmodule NervesHub.ScriptRunners do
       result ->
         result
     end
+  end
+
+  defp create_rerun(product, user, runner) do
+    product
+    |> ScriptRunner.create_changeset(user, rerun_params(product, runner))
+    |> ScriptRunner.rerun_of_changeset(runner)
+    |> create_from(product, user)
   end
 
   @doc """
@@ -477,7 +490,11 @@ defmodule NervesHub.ScriptRunners do
   end
 
   @doc """
-  Fetch a run within a product's scope.
+  Fetch a run within a product's scope, with the run it is a rerun of.
+
+  `rerun_of` is `nil` for a run started from the form, and for a rerun whose
+  original has since been deleted. A rerun is always made in its original's
+  product, so the preload stays inside the scope.
   """
   @spec get_by_id!(Scope.t() | Product.t(), integer() | String.t()) :: ScriptRunner.t()
   def get_by_id!(%Scope{product: product}, id), do: get_by_id!(product, id)
@@ -485,6 +502,7 @@ defmodule NervesHub.ScriptRunners do
   def get_by_id!(%Product{} = product, id) do
     ScriptRunner
     |> where([sr], sr.id == ^id and sr.product_id == ^product.id)
+    |> preload(:rerun_of)
     |> Repo.one!()
   end
 

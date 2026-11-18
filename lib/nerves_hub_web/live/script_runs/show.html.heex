@@ -83,6 +83,18 @@
             </div>
           </div>
 
+          <%!-- Only on a rerun whose original still exists: deleting the original
+                clears the link, and its description still says where it came from. --%>
+          <div :if={@script_run.rerun_of} id="rerun-of" class="flex items-center gap-4">
+            <span class="w-40 shrink-0 text-sm text-base-500">Rerun of:</span>
+            <.link
+              navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/#{@script_run.rerun_of.id}"}
+              class="text-sm text-base-300 underline decoration-dashed hover:decoration-solid"
+            >
+              {@script_run.rerun_of.name}
+            </.link>
+          </div>
+
           <div class="border-b border-base-700"></div>
 
           <div class="flex items-center gap-4">

@@ -370,6 +370,26 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       assert submitted =~ "a tag operator must be chosen"
     end
+
+    # Only a rerun may set it: a submitted id could name another product's run.
+    test "a submitted rerun_of_id is ignored", ctx do
+      other = create_run(ctx, name: "Someone else's")
+      Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{tags: ["forged"]})
+
+      {:ok, view, _html} = live(ctx.conn, new_path(ctx))
+
+      render_submit(view, "create-run", %{
+        "script_runner" => %{
+          "name" => "Forged",
+          "text" => "IO.puts(:hi)",
+          "filter_type" => "tags",
+          "filter" => %{"tags" => "forged", "tag_operator" => "or"},
+          "rerun_of_id" => to_string(other.id)
+        }
+      })
+
+      assert %ScriptRunner{rerun_of_id: nil} = Repo.get_by!(ScriptRunner, name: "Forged")
+    end
   end
 
   describe "identifiers from a CSV" do
@@ -1046,6 +1066,39 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       assert newest.filter.tag_operator == run.filter.tag_operator
       assert newest.status == :pending
       assert newest.device_count == run.device_count
+      assert newest.rerun_of_id == run.id
+    end
+
+    test "a rerun's page links back to the run it came from", ctx do
+      original = ctx |> create_run(name: "Reboot", tag: "rerun-link") |> complete()
+      {:ok, rerun, []} = ScriptRunners.rerun(ctx.product, ctx.user, original)
+
+      ctx.conn
+      |> visit(run_path(ctx, rerun))
+      |> assert_has("#rerun-of a[href='#{run_path(ctx, original)}']", text: "Reboot")
+    end
+
+    test "a run started from the form does not say it is a rerun", ctx do
+      run = create_run(ctx, name: "Reboot")
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> refute_has("#rerun-of")
+    end
+
+    test "deleting the original leaves the rerun without the link", ctx do
+      original = ctx |> create_run(name: "Reboot", tag: "rerun-orphan") |> complete()
+      {:ok, rerun, []} = ScriptRunners.rerun(ctx.product, ctx.user, original)
+
+      {:ok, _deleted} = ScriptRunners.delete(original, ctx.user, ctx.product)
+
+      assert Repo.reload!(rerun).rerun_of_id == nil
+
+      ctx.conn
+      |> visit(run_path(ctx, rerun))
+      |> refute_has("#rerun-of")
+      # The description still names where it came from.
+      |> assert_has("span", text: "copied from Reboot")
     end
 
     test "a filter that now matches nothing cannot be rerun", ctx do

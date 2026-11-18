@@ -48,6 +48,11 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
     belongs_to(:product, Product)
     belongs_to(:created_by, User, where: [deleted_at: nil])
 
+    # The run this one is a rerun of, or `nil` for a run started from the form.
+    # Also `nil` once the original is deleted. Only `rerun_of_changeset/2` sets
+    # it, so a form submission cannot point a run at another product's.
+    belongs_to(:rerun_of, __MODULE__)
+
     has_many(:script_runner_devices, ScriptRunnerDevice)
 
     # What the listing shows. `text` is ad-hoc and often long, so it makes a poor
@@ -148,6 +153,19 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
     |> put_assoc(:created_by, created_by)
     |> foreign_key_constraint(:created_by_id)
     |> unique_name_constraint()
+  end
+
+  @doc """
+  Record that the run being built is a rerun of `original`.
+
+  Applied to a `create_changeset/3` by `NervesHub.ScriptRunners.rerun/3`, and
+  kept out of that changeset's `cast` so that no params can set it.
+  """
+  @spec rerun_of_changeset(Ecto.Changeset.t(), t()) :: Ecto.Changeset.t()
+  def rerun_of_changeset(changeset, %__MODULE__{id: original_id}) do
+    changeset
+    |> put_change(:rerun_of_id, original_id)
+    |> foreign_key_constraint(:rerun_of_id)
   end
 
   @doc """
