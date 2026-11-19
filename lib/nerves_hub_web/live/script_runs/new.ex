@@ -16,6 +16,11 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   alias NervesHub.ScriptRunners.ScriptRunner
   alias NervesHub.Scripts
   alias NervesHub.Scripts.Script
+  alias NervesHubWeb.Components.ScriptRuns
+  alias NervesHubWeb.Mounts.RequireEveryDevice
+
+  # A run targets a product's devices by filter, not one device at a time.
+  on_mount(RequireEveryDevice)
 
   # How many unmatched identifiers the flash names before falling back to a count.
   @unmatched_named_limit 10
@@ -29,6 +34,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     |> assign(:scripts, Scripts.all_by_product(scope.product))
     |> assign(:deployment_groups, ManagedDeployments.get_deployment_groups_by_product(scope.product))
     |> assign(:identifier_source, :typed)
+    |> assign(:group_query, "")
     |> assign(:csv_identifiers, [])
     |> assign(:csv_filename, nil)
     |> allow_upload(:identifiers_csv, accept: ~w(.csv), max_entries: 1, auto_upload: true, progress: &handle_progress/3)
@@ -38,8 +44,9 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
 
   @impl Phoenix.LiveView
   @decorate requires_membership()
-  def handle_event("validate", %{"script_runner" => params}, socket) do
+  def handle_event("validate", %{"script_runner" => params} = form_params, socket) do
     socket
+    |> assign(:group_query, Map.get(form_params, "group_query", socket.assigns.group_query))
     |> assign_form(params)
     |> noreply()
   end
@@ -71,8 +78,28 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     socket
     |> assign(:csv_identifiers, [])
     |> assign(:csv_filename, nil)
+    |> assign_form(socket.assigns.params)
     |> noreply()
   end
+
+  # Drops the typed identifiers the summary found no device for, so what is left
+  # is what the run would target.
+  @decorate requires_membership()
+  def handle_event("remove-unmatched", _params, %{assigns: %{target_summary: %{unmatched: unmatched}}} = socket) do
+    remaining =
+      socket.assigns.params
+      |> get_in(["filter", "identifiers"])
+      |> ScriptRunner.parse_identifiers()
+      |> Kernel.--(unmatched)
+      |> Enum.join("\n")
+
+    socket
+    |> assign_form(put_in_filter(socket.assigns.params, "identifiers", remaining))
+    |> noreply()
+  end
+
+  @decorate requires_membership()
+  def handle_event("remove-unmatched", _params, socket), do: noreply(socket)
 
   # Copying a support script fills in the fields it can and leaves them editable;
   # the name is only taken when the operator has not already given the run one of
@@ -108,7 +135,10 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
 
   @decorate requires_permission(:"script_runner:create")
   def handle_event("create-run", %{"script_runner" => params}, %{assigns: %{current_scope: scope}} = socket) do
-    params = merge_csv_identifiers(params, socket.assigns)
+    params =
+      params
+      |> drop_blank_group_ids()
+      |> merge_csv_identifiers(socket.assigns)
 
     case ScriptRunners.create(scope, scope.user, params) do
       {:ok, runner, unmatched} ->
@@ -157,6 +187,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
         socket
         |> assign(:csv_identifiers, identifiers)
         |> assign(:csv_filename, entry.client_name)
+        |> assign_form(socket.assigns.params)
         |> noreply()
     end
   end
@@ -179,16 +210,214 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
 
   defp assign_form(socket, params) do
     scope = socket.assigns.current_scope
+    params = drop_blank_group_ids(params)
 
-    changeset = ScriptRunner.create_changeset(scope.product, scope.user, params)
+    changeset = ScriptRunner.create_changeset(scope.product, scope.user, merge_csv_identifiers(params, socket.assigns))
+    filter = Ecto.Changeset.get_field(changeset, :filter)
 
     socket
     |> assign(:form, to_form(changeset, action: if(params != %{}, do: :validate)))
     |> assign(:filter_type, Ecto.Changeset.get_field(changeset, :filter_type))
+    # Read back from the changeset rather than the form, which holds the string
+    # the browser sent.
+    |> assign(:language, Ecto.Changeset.get_field(changeset, :language))
+    |> assign(:tags, (filter && filter.tags) || [])
+    |> assign(:target_summary, target_summary(scope.product, changeset))
     # Kept because `phx-change` on a single input sends only that input; the
     # script picker needs the rest of the form to merge into.
     |> assign(:params, params)
     |> assign_new(:copied_script_id, fn -> "" end)
+  end
+
+  # What the chosen devices come to, recounted as the form changes. Only once the
+  # filter is complete -- a tags filter with no operator chosen selects nothing
+  # yet, rather than everything.
+  defp target_summary(product, changeset) do
+    filter_type = Ecto.Changeset.get_field(changeset, :filter_type)
+
+    if filter_type && !Keyword.has_key?(changeset.errors, :filter) do
+      ScriptRunners.target_summary(product, filter_type, Ecto.Changeset.get_field(changeset, :filter))
+    end
+  end
+
+  # The group checklist sends an empty value alongside the boxes, so unchecking
+  # the last one still clears the field. It is not an id, so it goes before the
+  # changeset casts the list.
+  defp drop_blank_group_ids(%{"filter" => %{"deployment_group_ids" => ids} = filter} = params) when is_list(ids) do
+    Map.put(params, "filter", Map.put(filter, "deployment_group_ids", Enum.reject(ids, &(&1 == ""))))
+  end
+
+  defp drop_blank_group_ids(params), do: params
+
+  defp selected_group_ids(filter) do
+    (filter[:deployment_group_ids].value || [])
+    |> List.wrap()
+    |> Enum.reject(&(&1 in ["", nil]))
+    |> Enum.map(fn
+      id when is_binary(id) -> String.to_integer(id)
+      id -> id
+    end)
+  end
+
+  # The group filter only hides rows: a ticked group that is filtered out keeps its
+  # checkbox in the form, so narrowing the list never drops it from the run.
+  defp group_shown?(_group, ""), do: true
+
+  defp group_shown?(group, query) do
+    String.contains?(String.downcase(group.name), String.downcase(String.trim(query)))
+  end
+
+  # Under the checklist, once a group is ticked: how many, and the devices they
+  # hold between them.
+  defp groups_chosen(deployment_groups, filter) do
+    case selected_group_ids(filter) do
+      [] ->
+        nil
+
+      ids ->
+        devices =
+          deployment_groups
+          |> Enum.filter(&(&1.id in ids))
+          |> Enum.map(&(&1.device_count || 0))
+          |> Enum.sum()
+
+        "#{length(ids)} #{if length(ids) == 1, do: "group", else: "groups"} chosen · #{ScriptRuns.devices(devices)}"
+    end
+  end
+
+  defp target_count(nil), do: 0
+  defp target_count(%{device_count: count}), do: count
+
+  defp targeting_hint(nil), do: "Choose devices in section 2."
+  defp targeting_hint(:tags), do: "Add tags and choose which devices match."
+  defp targeting_hint(:identifiers), do: "Add device identifiers."
+  defp targeting_hint(:deployment_groups), do: "Choose at least one deployment group."
+
+  defp targeted_by(nil, _form, _summary), do: "Not chosen"
+
+  defp targeted_by(:tags, form, _summary) do
+    case Ecto.Changeset.get_field(form.source, :filter) do
+      %{tag_operator: :and} -> "Tags, every tag"
+      %{tag_operator: :or} -> "Tags, any tag"
+      _unchosen -> "Tags"
+    end
+  end
+
+  defp targeted_by(:identifiers, form, summary) do
+    case Ecto.Changeset.get_field(form.source, :filter) do
+      %{identifiers: [_ | _] = identifiers} ->
+        named = ScriptRuns.number(length(identifiers)) <> " " <> identifiers(length(identifiers))
+
+        case summary do
+          %{unmatched: [_ | _] = unmatched} -> "#{named}, #{ScriptRuns.number(length(unmatched))} unmatched"
+          _all_matched -> named
+        end
+
+      _none ->
+        "Device identifiers"
+    end
+  end
+
+  defp targeted_by(:deployment_groups, form, _summary) do
+    case Ecto.Changeset.get_field(form.source, :filter) do
+      %{deployment_group_ids: [_ | _] = ids} ->
+        "#{length(ids)} deployment #{if length(ids) == 1, do: "group", else: "groups"}"
+
+      _none ->
+        "Deployment groups"
+    end
+  end
+
+  defp copied_script(_scripts, ""), do: nil
+
+  defp copied_script(scripts, id) do
+    case Enum.find(scripts, &(to_string(&1.id) == id)) do
+      nil -> nil
+      script -> script.name
+    end
+  end
+
+  defp identifier_total(params) do
+    params
+    |> get_in(["filter", "identifiers"])
+    |> ScriptRunner.parse_identifiers()
+    |> case do
+      [] -> ""
+      identifiers -> " #{ScriptRuns.number(length(identifiers))} #{identifiers(length(identifiers))}."
+    end
+  end
+
+  # Three devices, two that match and one that does not, built from the tags the
+  # operator typed, so each choice is shown with their own tags rather than
+  # described in the abstract.
+  defp tag_examples(_operator, []), do: []
+
+  defp tag_examples(:and, [only]), do: [{[only], true}, {[only, "other-tag"], true}, {["other-tag"], false}]
+  defp tag_examples(:and, [first | _] = tags), do: [{tags, true}, {tags ++ ["other-tag"], true}, {[first], false}]
+
+  defp tag_examples(:or, [only]), do: [{[only], true}, {[only, "other-tag"], true}, {["other-tag"], false}]
+  defp tag_examples(:or, [first | _] = tags), do: [{tags, true}, {[first], true}, {["other-tag"], false}]
+
+  attr(:operator, :atom, required: true)
+  attr(:tags, :list, required: true)
+
+  # What a tag operator selects, named with the tags typed so far, so the choice
+  # reads as a sentence about this run. Before any tag is typed it falls back to
+  # the general description.
+  defp tag_description(%{tags: []} = assigns) do
+    ~H"{ScriptRunner.tag_operator_description(@operator)}"
+  end
+
+  defp tag_description(%{operator: :and, tags: [_only]} = assigns) do
+    ~H"""
+    A device needs <.tag_name :for={tag <- @tags} tag={tag} />. Other tags on the device don't matter.
+    """
+  end
+
+  defp tag_description(%{operator: :and, tags: [_first, _second]} = assigns) do
+    ~H"""
+    A device needs both <.tag_names tags={@tags} joiner="and" />. Other tags on the device don't matter.
+    """
+  end
+
+  defp tag_description(%{operator: :and} = assigns) do
+    ~H"""
+    A device needs every one of <.tag_names tags={@tags} joiner="and" />. Other tags on the device don't matter.
+    """
+  end
+
+  defp tag_description(%{operator: :or, tags: [_only]} = assigns) do
+    ~H"""
+    A device needs <.tag_name :for={tag <- @tags} tag={tag} />.
+    """
+  end
+
+  defp tag_description(%{operator: :or} = assigns) do
+    ~H"""
+    A device needs <.tag_names tags={@tags} joiner="or" />. One is enough.
+    """
+  end
+
+  attr(:tags, :list, required: true)
+  attr(:joiner, :string, required: true)
+
+  # "a, b and c", with each tag set apart from the sentence around it.
+  defp tag_names(assigns) do
+    {init, [last]} = Enum.split(assigns.tags, -1)
+    assigns = assign(assigns, init: init, last: last)
+
+    ~H"""
+    <%= for {tag, index} <- Enum.with_index(@init) do %>
+      <span :if={index > 0}>, </span><.tag_name tag={tag} />
+    <% end %>
+    {@joiner} <.tag_name tag={@last} />
+    """
+  end
+
+  attr(:tag, :string, required: true)
+
+  defp tag_name(assigns) do
+    ~H|<span class="text-content-body">{@tag}</span>|
   end
 
   # Which filter values are required is decided by `filter_type`, so the

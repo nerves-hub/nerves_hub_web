@@ -11,6 +11,6 @@ defmodule NervesHub.Repo.Migrations.AddRerunOfToScriptRunners do
 
     # Deleting a run nilifies the reruns pointing at it, which without an index
     # is a scan of every run in every product.
-    create(index(:script_runners, [:rerun_of_id], where: "rerun_of_id IS NOT NULL"))
+    create(index(:script_runners, [:rerun_of_id]))
   end
 end

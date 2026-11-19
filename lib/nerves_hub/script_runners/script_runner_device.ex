@@ -45,6 +45,12 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
   """
   @type terminal_status :: :completed | :failed | :timed_out | :offline | :unsupported | :abandoned
 
+  @typedoc """
+  A terminal status other than `:completed`: the device stopped without an answer
+  to show. See `problem_statuses/0`.
+  """
+  @type problem_status :: :failed | :timed_out | :offline | :unsupported | :abandoned
+
   @statuses [
     :pending,
     :running,
@@ -58,12 +64,21 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
 
   @terminal_statuses [:completed, :failed, :timed_out, :offline, :unsupported, :abandoned]
 
+  # Every terminal status but `:completed`: the device finished without an answer
+  # to show for it.
+  @problem_statuses @terminal_statuses -- [:completed]
+
   schema "script_runner_devices" do
     belongs_to(:script_runner, ScriptRunner)
     belongs_to(:device, Device)
 
     field(:status, Ecto.Enum, values: @statuses, default: :pending)
     field(:output, :string)
+
+    # The start of `output`'s first line, read by `ScriptRunners.filter_devices/2`
+    # so a page of results can show each device's answer without loading the
+    # whole of every one.
+    field(:output_preview, :string, virtual: true)
 
     field(:started_at, :utc_datetime_usec)
 
@@ -95,8 +110,28 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
   def terminal_statuses(), do: @terminal_statuses
 
   @doc """
+  The terminal statuses that are not `:completed`, which the run pages count as
+  problems.
+  """
+  @spec problem_statuses() :: [problem_status(), ...]
+  def problem_statuses(), do: @problem_statuses
+
+  @doc """
   Every status a device row can hold.
   """
   @spec statuses() :: [status(), ...]
   def statuses(), do: @statuses
+
+  @doc """
+  A status as a person reads it: `:timed_out` is "Timed out".
+  """
+  @spec status_label(status()) :: String.t()
+  def status_label(:pending), do: "Pending"
+  def status_label(:running), do: "Running"
+  def status_label(:completed), do: "Completed"
+  def status_label(:failed), do: "Failed"
+  def status_label(:timed_out), do: "Timed out"
+  def status_label(:offline), do: "Offline"
+  def status_label(:unsupported), do: "Unsupported"
+  def status_label(:abandoned), do: "Abandoned"
 end

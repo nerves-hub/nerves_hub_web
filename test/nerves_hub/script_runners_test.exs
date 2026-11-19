@@ -27,7 +27,7 @@ defmodule NervesHub.ScriptRunnersTest do
   # A run's name is unique within its product, so the default is unique per call.
   # A test that cares about the name passes its own.
   defp create(ctx, params) do
-    defaults = %{name: "Say hi #{System.unique_integer([:positive])}", text: "IO.puts(:hi)"}
+    defaults = %{name: "Say hi #{System.unique_integer([:positive])}", description: "A test run", text: "IO.puts(:hi)"}
 
     ScriptRunners.create(ctx.product, ctx.user, Map.merge(defaults, params))
   end
@@ -301,12 +301,12 @@ defmodule NervesHub.ScriptRunnersTest do
       # "All of these tags" and "any of these tags" target different fleets, so
       # leaving it out must not quietly pick one.
       assert {:error, changeset} = create(ctx, %{filter_type: :tags, filter: %{tags: ["production"]}})
-      assert Enum.any?(errors_on(changeset).filter, &(&1 =~ "tag operator must be chosen"))
+      assert "choose whether devices need every tag or any tag" in errors_on(changeset).filter
 
       assert {:error, changeset} =
                create(ctx, %{filter_type: :tags, filter: %{tags: ["production"], tag_operator: nil}})
 
-      assert Enum.any?(errors_on(changeset).filter, &(&1 =~ "tag operator must be chosen"))
+      assert "choose whether devices need every tag or any tag" in errors_on(changeset).filter
     end
 
     test "rejects a tag operator that is not one of the two", ctx do
@@ -347,6 +347,7 @@ defmodule NervesHub.ScriptRunnersTest do
 
       assert {:error, changeset} =
                ScriptRunners.create(ctx.product, ctx.user, %{
+                 description: "A test run",
                  name: "Nameless code",
                  filter_type: :tags,
                  filter: %{tags: ["production"], tag_operator: :or}
@@ -372,6 +373,7 @@ defmodule NervesHub.ScriptRunnersTest do
 
       assert {:error, changeset} =
                ScriptRunners.create(ctx.product, ctx.user, %{
+                 description: "A test run",
                  text: "IO.puts(:hi)",
                  filter_type: :tags,
                  filter: %{tags: ["production"], tag_operator: :or}
@@ -477,6 +479,7 @@ defmodule NervesHub.ScriptRunnersTest do
 
       assert {:ok, _second, []} =
                ScriptRunners.create(other_product, ctx.user, %{
+                 description: "A test run",
                  name: "Reboot",
                  text: "IO.puts(:hi)",
                  filter_type: :tags,
@@ -500,12 +503,21 @@ defmodule NervesHub.ScriptRunnersTest do
     test "the copy is named after the original, and says where it came from", ctx do
       _device = device(ctx, %{tags: ["production"]})
 
-      {:ok, original, []} = create(ctx, %{name: "Reboot", filter_type: :tags, filter: tag_filter()})
+      {:ok, original, []} =
+        create(ctx, %{name: "Reboot", description: "Modem check", filter_type: :tags, filter: tag_filter()})
 
       {:ok, copy, []} = ScriptRunners.rerun(ctx.product, ctx.user, finished(original))
 
       assert copy.name == "Reboot copy 1"
-      assert copy.description == "copied from Reboot"
+      assert copy.description =~ "copied from Reboot"
+      assert copy.rerun_of_id == original.id
+    end
+
+    test "a run without a description is refused", ctx do
+      _device = device(ctx, %{tags: ["production"]})
+
+      assert {:error, changeset} = create(ctx, %{description: "", filter_type: :tags, filter: tag_filter()})
+      assert "can't be blank" in errors_on(changeset).description
     end
 
     # The original's description is as relevant to the copy as its code is, so the
@@ -621,7 +633,14 @@ defmodule NervesHub.ScriptRunnersTest do
       if left > 0 do
         Process.put(:races_left, left - 1)
 
-        rival = %{name: params.name, text: "IO.puts(:rival)", filter_type: :tags, filter: tag_filter()}
+        rival = %{
+          name: params.name,
+          description: "Rival",
+          text: "IO.puts(:rival)",
+          filter_type: :tags,
+          filter: tag_filter()
+        }
+
         Repo.insert!(call_original(ScriptRunner, :create_changeset, [product, user, rival]))
       end
 

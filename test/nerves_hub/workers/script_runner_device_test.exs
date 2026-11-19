@@ -33,6 +33,7 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
 
     {:ok, runner, []} =
       ScriptRunners.create(ctx.product, ctx.user, %{
+        description: "A test run",
         name: "Say hi",
         text: "IO.puts(:hi)",
         filter_type: :tags,

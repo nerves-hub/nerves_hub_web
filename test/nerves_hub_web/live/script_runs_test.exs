@@ -4,6 +4,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
   import Ecto.Query, only: [where: 3]
 
   alias NervesHub.Accounts.OrgUser
+  alias NervesHub.Accounts.User
   alias NervesHub.Devices
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
@@ -33,7 +34,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     {:ok, run, []} =
       ScriptRunners.create(ctx.product, ctx.user, %{
         name: name,
-        description: Keyword.get(opts, :description),
+        description: Keyword.get(opts, :description, "A test run"),
         text: text,
         filter_type: Keyword.get(opts, :filter_type, :tags),
         filter: Keyword.get(opts, :filter, %{tags: [tag], tag_operator: :or})
@@ -85,8 +86,9 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       ctx.conn
       |> visit(runs_path(ctx))
       |> assert_has("td", text: "Check uptime")
-      |> assert_has("td", text: "pending")
-      |> assert_has("td", text: "3")
+      |> assert_has("td", text: "Pending")
+      |> assert_has("td", text: "0 / 3")
+      |> assert_has("td", text: "3 devices")
       |> assert_has("td", text: "Tags")
     end
 
@@ -107,6 +109,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, _their_run, []} =
         ScriptRunners.create(other_product, ctx.user, %{
+          description: "A test run",
           name: "THEIR RUN",
           text: "THEIR SCRIPT",
           filter_type: :tags,
@@ -158,7 +161,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       {:ok, view, _html} = live(ctx.conn, runs_path(ctx))
 
       assert render_change(view, "update-filters", %{"search" => "System.cmd"}) =~
-               "No Script Runs match the current filters."
+               "No runs match these filters."
     end
 
     test "clicking a column sorts by it, and clicking it again reverses it", ctx do
@@ -194,7 +197,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       {:ok, view, _html} = live(ctx.conn, runs_path(ctx))
 
       assert render_change(view, "update-filters", %{"search" => "nothing-matches-this"}) =~
-               "No Script Runs match the current filters."
+               "No runs match these filters."
     end
   end
 
@@ -202,7 +205,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     test "leads to the new run page", ctx do
       ctx.conn
       |> visit(runs_path(ctx))
-      |> click_link("Run a Script")
+      |> click_link("a[aria-label='Run a script on many devices']", "Run a script")
       |> assert_path("#{runs_path(ctx)}/new")
       |> assert_has("h1", text: "Run a Script")
     end
@@ -214,16 +217,17 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     test "offers the general and targeting sections", ctx do
       ctx.conn
       |> visit(new_path(ctx))
-      |> assert_has("div", text: "General settings")
-      |> assert_has("div", text: "Target devices")
-      |> assert_has("button", text: "Run script")
+      |> assert_has("#script-section h2", text: "Script")
+      |> assert_has("#devices-section h2", text: "Devices")
+      |> assert_has("#targeting", text: "Targeting")
+      |> assert_has("#run-script[disabled]", text: "Run script")
     end
 
     test "the targeting fields follow the chosen filter type", ctx do
       {:ok, view, html} = live(ctx.conn, new_path(ctx))
 
       # Nothing is chosen on arrival, so no filter values are asked for yet.
-      assert html =~ "Pick a filter to choose which devices this runs on."
+      assert html =~ "Pick one to choose which devices this runs on."
 
       # Each filter type's label is also an option of the filter select, so the
       # inputs are asserted on by their form name rather than by label text.
@@ -240,7 +244,8 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       groups = render_change(view, "validate", %{"script_runner" => %{"filter_type" => "deployment_groups"}})
 
-      assert groups =~ "script_runner[filter][deployment_group_ids]"
+      # This product has no deployment groups, so there is nothing to tick.
+      assert groups =~ ~s(id="no-deployment-groups")
       refute groups =~ "script_runner[filter][tags]"
     end
 
@@ -249,12 +254,12 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       ctx.conn
       |> visit(new_path(ctx))
-      |> fill_in("Name", with: "Reboot the cellular fleet")
-      |> fill_in("Script code", with: "Nerves.Runtime.reboot()")
-      |> select("Choose devices by", option: "Tags")
+      |> fill_in_script("Reboot the cellular fleet", "Nerves.Runtime.reboot()")
+      |> choose_filter_type("tags", "Tags")
       |> fill_in("Device tags", with: "cellular")
-      |> select("Tag matching", option: "Allow any")
-      |> click_button("Run script")
+      |> choose("Devices with any tag", exact: false)
+      |> assert_has("#run-script", text: "Run on 1 device")
+      |> submit()
       |> assert_path(runs_path(ctx))
       |> assert_has("td", text: "Reboot the cellular fleet")
     end
@@ -269,7 +274,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       |> visit(new_path(ctx))
       |> within("#copy-from-script", fn session ->
         session
-        |> assert_has("option", text: "Choose from below")
+        |> assert_has("option", text: "Choose")
         |> assert_has("option", text: "Reboot device")
         |> refute_has("option", text: "Another product's script")
       end)
@@ -318,7 +323,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       ctx.conn
       |> visit(new_path(ctx))
-      |> select("Start from a support script", option: "Reboot device")
+      |> copy_script("Reboot device")
       |> assert_has("textarea#script_runner_text", text: "Nerves.Runtime.reboot()")
       |> assert_has("input#script_runner_name[value='Reboot device']")
     end
@@ -332,7 +337,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       ctx.conn
       |> visit(new_path(ctx))
       |> fill_in("Name", with: "Reboot the cellular fleet")
-      |> select("Start from a support script", option: "Reboot device")
+      |> copy_script("Reboot device")
       |> assert_has("textarea#script_runner_text", text: "Nerves.Runtime.reboot()")
       |> assert_has("input#script_runner_name[value='Reboot the cellular fleet']")
     end
@@ -344,6 +349,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
         render_submit(view, "create-run", %{
           "script_runner" => %{
             "name" => "Nobody home",
+            "description" => "A test run",
             "text" => "IO.puts(:hi)",
             "filter_type" => "tags",
             "filter" => %{"tags" => "nobody-has-this", "tag_operator" => "or"}
@@ -362,13 +368,14 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
         render_submit(view, "create-run", %{
           "script_runner" => %{
             "name" => "No operator",
+            "description" => "A test run",
             "text" => "IO.puts(:hi)",
             "filter_type" => "tags",
             "filter" => %{"tags" => "cellular"}
           }
         })
 
-      assert submitted =~ "a tag operator must be chosen"
+      assert submitted =~ "choose whether devices need every tag or any tag"
     end
 
     # Only a rerun may set it: a submitted id could name another product's run.
@@ -381,6 +388,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       render_submit(view, "create-run", %{
         "script_runner" => %{
           "name" => "Forged",
+          "description" => "A test run",
           "text" => "IO.puts(:hi)",
           "filter_type" => "tags",
           "filter" => %{"tags" => "forged", "tag_operator" => "or"},
@@ -396,11 +404,11 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     @describetag :tmp_dir
 
     defp choose_identifiers(session) do
-      select(session, "Choose devices by", option: "Device identifiers")
+      choose_filter_type(session, "identifiers", "Device identifiers")
     end
 
     defp choose_csv(session) do
-      choose(session, "Upload a CSV")
+      click_button(session, "#identifier-source-csv", "Upload a CSV")
     end
 
     defp csv(tmp_dir, name, contents) do
@@ -430,12 +438,12 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       ctx.conn
       |> visit(new_path(ctx))
-      |> fill_in("Name", with: "Reboot the listed devices")
-      |> fill_in("Script code", with: "Nerves.Runtime.reboot()")
+      |> fill_in_script("Reboot the listed devices", "Nerves.Runtime.reboot()")
       |> choose_identifiers()
       |> choose_csv()
       |> upload("Choose a CSV file", path)
-      |> click_button("Run script")
+      |> assert_has("#csv-summary", text: "devices.csv — 1 identifier")
+      |> submit()
       |> assert_path(runs_path(ctx))
       |> assert_has("td", text: "Reboot the listed devices")
     end
@@ -469,13 +477,12 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       ctx.conn
       |> visit(new_path(ctx))
-      |> fill_in("Name", with: "A couple of ghosts")
-      |> fill_in("Script code", with: "IO.puts(:hi)")
+      |> fill_in_script("A couple of ghosts", "IO.puts(:hi)")
       |> choose_identifiers()
       |> fill_in("textarea#script_runner_filter_0_identifiers", "Device identifiers",
         with: "#{device.identifier}\nghost-one\nghost-two"
       )
-      |> click_button("Run script")
+      |> submit()
       |> assert_has("div", text: "2 identifiers matched no device: ghost-one, ghost-two")
       |> refute_has("div", text: "ghost-two and")
     end
@@ -488,12 +495,11 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       session =
         ctx.conn
         |> visit(new_path(ctx))
-        |> fill_in("Name", with: "Mostly ghosts")
-        |> fill_in("Script code", with: "IO.puts(:hi)")
+        |> fill_in_script("Mostly ghosts", "IO.puts(:hi)")
         |> choose_identifiers()
         |> choose_csv()
         |> upload("Choose a CSV file", path)
-        |> click_button("Run script")
+        |> submit()
         |> assert_has("div", text: "50 identifiers matched no device")
         |> assert_has("div", text: "and 40 more")
 
@@ -522,9 +528,9 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       |> visit(run_path(ctx, run))
       |> assert_has("h1", text: "Reboot the cellular fleet")
       |> assert_has("pre", text: "Nerves.Runtime.reboot()")
-      |> assert_has("span", text: "Tags")
-      |> assert_has("span", text: "cellular")
-      |> assert_has("span", text: "Allow any")
+      |> assert_has("#targeted-tags", text: "cellular")
+      |> assert_has("#run-facts dt", text: "Matches devices with")
+      |> assert_has("#run-facts dd", text: "any tag")
     end
 
     test "shows how the identifier filter chose its devices", ctx do
@@ -532,6 +538,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, run, _unmatched} =
         ScriptRunners.create(ctx.product, ctx.user, %{
+          description: "A test run",
           name: "By identifier",
           text: "IO.puts(:hi)",
           filter_type: :identifiers,
@@ -540,8 +547,8 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       ctx.conn
       |> visit(run_path(ctx, run))
-      |> assert_has("span", text: "Device identifiers")
-      |> assert_has("span", text: "1 named")
+      |> assert_has("#run-facts dd", text: "Device identifiers")
+      |> assert_has("#run-facts dd", text: "1 named")
     end
 
     test "names the deployment groups a run targeted and links to each", ctx do
@@ -551,6 +558,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, run, _unmatched} =
         ScriptRunners.create(ctx.product, ctx.user, %{
+          description: "A test run",
           name: "By deployment group",
           text: "IO.puts(:hi)",
           filter_type: :deployment_groups,
@@ -559,7 +567,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       ctx.conn
       |> visit(run_path(ctx, run))
-      |> assert_has("span", text: "Deployment groups")
+      |> assert_has("#run-facts dd", text: "Deployment groups")
       |> assert_has(
         ~s|a[href="/org/#{ctx.org.name}/#{ctx.product.name}/deployment_groups/Cellular%20fleet"][target="_blank"]|,
         text: "Cellular fleet"
@@ -573,6 +581,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, run, _unmatched} =
         ScriptRunners.create(ctx.product, ctx.user, %{
+          description: "A test run",
           name: "By deployment group",
           text: "IO.puts(:hi)",
           filter_type: :deployment_groups,
@@ -584,7 +593,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       ctx.conn
       |> visit(run_path(ctx, run))
       |> refute_has("a", text: "Gone fleet")
-      |> assert_has("span", text: "1 selected")
+      |> assert_has("#run-facts dd", text: "1 selected")
     end
 
     test "lists the run's devices", ctx do
@@ -631,13 +640,12 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       {:ok, view, html} = live(ctx.conn, run_path(ctx, run))
 
       # All three rows, not the run's 99.
-      assert devices_header(html) =~ "3"
-      refute devices_header(html) =~ "99"
+      assert text_of(html, "#device-results-count") == "3 of 3 devices"
 
       # One of them is completed, so the count follows the filter.
       filtered = render_change(view, "update-filters", %{"status" => "completed"})
 
-      assert devices_header(filtered) =~ "1"
+      assert text_of(filtered, "#device-results-count") == "1 of 1 completed"
     end
 
     test "the progress count shows what has an outcome over the total", ctx do
@@ -647,16 +655,16 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       {:ok, view, html} = live(ctx.conn, run_path(ctx, run))
 
       # Nothing has an outcome yet, but all three are already counted.
-      assert progress(html) =~ "0 / 3"
+      assert finished(html) == "0 / 3"
 
-      # A failure is as finished as a success, so both move the count.
+      # A timeout is as finished as a success, so both move the count.
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
-      1 = ScriptRunners.record_device_result(run.id, second.device_id, :failed, "boom")
+      1 = ScriptRunners.record_device_result(run.id, second.device_id, :timed_out, nil)
 
       :ok =
         ScriptRunners.broadcast_progress(run.id, :device_finished, %{device_id: first.device_id, status: :completed})
 
-      assert progress(render(view)) =~ "2 / 3"
+      assert finished(render(view)) == "2 / 3"
     end
 
     test "the progress count reaches the total when every device is done", ctx do
@@ -668,17 +676,41 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, _view, html} = live(ctx.conn, run_path(ctx, run))
 
-      assert progress(html) =~ "2 / 2"
+      assert finished(html) == "2 / 2"
     end
 
-    test "the status filter offers every status a result can hold", ctx do
-      run = create_run(ctx, [])
+    # A chip for a status no device has would only ever filter to nothing.
+    test "the status chips offer only the statuses the run's devices have", ctx do
+      run = create_run(ctx, tag: "chips", devices: 3)
+      [first, second, _third] = ScriptRunners.device_results(run)
 
-      session = visit(ctx.conn, run_path(ctx, run))
+      1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
+      1 = ScriptRunners.record_device_result(run.id, second.device_id, :timed_out, nil)
 
-      for status <- ScriptRunnerDevice.statuses() do
-        assert_has(session, "#device_result_status option", text: to_string(status))
-      end
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> assert_has("#status-all", text: "All")
+      |> assert_has("#status-all", text: "3")
+      |> assert_has("#status-completed", text: "Completed")
+      |> assert_has("#status-timed_out[data-tone='warning']", text: "Timed out")
+      |> assert_has("#status-pending", text: "Pending")
+      |> refute_has("#status-offline")
+      |> refute_has("#status-abandoned")
+    end
+
+    test "choosing a status chip narrows the devices to it", ctx do
+      run = create_run(ctx, tag: "chip-filter", devices: 2)
+      [first, second] = ScriptRunners.device_results(run)
+
+      1 = ScriptRunners.record_device_result(run.id, first.device_id, :timed_out, nil)
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> choose("Timed out", exact: false)
+      |> assert_has("#status-timed_out[data-selected='true']")
+      |> assert_has("#device-results td", text: first.device.identifier)
+      |> refute_has("#device-results td", text: second.device.identifier)
+      |> assert_has("#device-results-count", text: "1 of 1 timed out")
     end
 
     test "filtering by status narrows the devices to that status", ctx do
@@ -743,7 +775,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       # `local_datetime/1` renders the timestamp as a `<time>` element.
       assert updated =~ "<time "
       # The header's own status comes from the same reload.
-      assert updated =~ "completed"
+      assert text_of(updated, "#run-status") == "Completed"
     end
 
     # A bookmarked URL outlives the statuses it was written against.
@@ -762,32 +794,77 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       # One of each, so the two orderings differ.
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
-      1 = ScriptRunners.record_device_result(run.id, second.device_id, :failed, "boom")
+      1 = ScriptRunners.record_device_result(run.id, second.device_id, :timed_out, nil)
 
       {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
 
       # Scoped to the table: both statuses also appear in the progress counts
       # above it, which are not what is being ordered.
       ascending = table(render_change(view, "sort", %{"sort" => "status"}))
-      assert position(ascending, "completed") < position(ascending, "failed")
+      assert position(ascending, "Completed") < position(ascending, "Timed out")
 
       descending = table(render_change(view, "sort", %{"sort" => "status"}))
-      assert position(descending, "failed") < position(descending, "completed")
+      assert position(descending, "Timed out") < position(descending, "Completed")
     end
 
-    test "a device's output is revealed by clicking its row", ctx do
+    # The row shows the first line, so most runs can be read without opening
+    # anything; the rest waits for a click.
+    test "a device's row previews its output's first line, and opens to the rest", ctx do
       run = create_run(ctx, tag: "with-output")
       [result] = ScriptRunners.device_results(run)
-      1 = ScriptRunners.record_device_result(run.id, result.device_id, :completed, "uptime: 3 days")
+      1 = ScriptRunners.record_device_result(run.id, result.device_id, :completed, "uptime: 3 days\nload: 0.12")
 
       {:ok, view, html} = live(ctx.conn, run_path(ctx, run))
 
-      refute html =~ "uptime: 3 days"
+      assert text_of(html, "#device-result-#{result.id} button") == "uptime: 3 days"
+      refute html =~ "load: 0.12"
 
-      assert render_click(view, "toggle-output", %{"id" => result.id}) =~ "uptime: 3 days"
+      opened = render_click(view, "toggle-output", %{"id" => result.id})
+
+      assert text_of(opened, "#device-output-#{result.id}") =~ "load: 0.12"
+      assert opened =~ ~s(aria-expanded="true")
 
       # Clicking the open row closes it again.
-      refute render_click(view, "toggle-output", %{"id" => result.id}) =~ "uptime: 3 days"
+      refute render_click(view, "toggle-output", %{"id" => result.id}) =~ "load: 0.12"
+    end
+
+    test "a device opens in a new tab", ctx do
+      run = create_run(ctx, tag: "linked")
+      [result] = ScriptRunners.device_results(run)
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> assert_has(
+        ~s|#device-results a[href="/org/#{ctx.org.name}/#{ctx.product.name}/devices/#{result.device.identifier}"][target="_blank"]|,
+        text: result.device.identifier
+      )
+    end
+
+    # Each status says why there is nothing to show, in the row and once opened.
+    test "a device with no output says why", ctx do
+      run = create_run(ctx, tag: "no-output", devices: 5)
+      [completed, timed_out, offline, unsupported, pending] = ScriptRunners.device_results(run)
+
+      1 = ScriptRunners.record_device_result(run.id, completed.device_id, :completed, nil)
+      1 = ScriptRunners.record_device_result(run.id, timed_out.device_id, :timed_out, nil)
+      1 = ScriptRunners.record_device_result(run.id, offline.device_id, :offline, nil)
+      1 = ScriptRunners.record_device_result(run.id, unsupported.device_id, :unsupported, nil)
+
+      {:ok, view, html} = live(ctx.conn, run_path(ctx, run))
+
+      for {result, explanation} <- [
+            {completed, "Nothing was printed"},
+            {timed_out, "No response within 30 seconds"},
+            {offline, "Not connected when its turn came, so nothing was sent"},
+            {unsupported, "Its client is too old to run scripts"},
+            {pending, "Not sent yet"}
+          ] do
+        assert text_of(html, "#device-result-#{result.id} button") == explanation
+      end
+
+      opened = render_click(view, "toggle-output", %{"id" => timed_out.id})
+
+      assert text_of(opened, "#device-output-#{timed_out.id}") == "No response within 30 seconds"
     end
 
     test "a device with no output says so rather than showing an empty block", ctx do
@@ -797,7 +874,8 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
 
-      assert render_click(view, "toggle-output", %{"id" => result.id}) =~ "Nothing was recorded for this device."
+      assert text_of(render_click(view, "toggle-output", %{"id" => result.id}), "#device-output-#{result.id}") ==
+               "No response within 30 seconds"
     end
 
     test "a device whose output expired says it was removed", ctx do
@@ -826,8 +904,8 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, view, html} = live(ctx.conn, run_path(ctx, run))
 
-      # Scoped to the progress panel: the statuses also appear in the table's rows.
-      assert progress(html) =~ "pending"
+      assert finished(html) == "0 / 1"
+      refute html =~ ~s(id="figure-completed")
 
       # What the device worker does when a device answers.
       1 = ScriptRunners.record_device_result(run.id, result.device_id, :completed, ":ok")
@@ -835,10 +913,10 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       :ok =
         ScriptRunners.broadcast_progress(run.id, :device_finished, %{device_id: result.device_id, status: :completed})
 
-      updated = progress(render(view))
+      updated = render(view)
 
-      assert updated =~ "completed"
-      refute updated =~ "pending"
+      assert finished(updated) == "1 / 1"
+      assert text_of(updated, "#figure-completed") == "Completed 1"
     end
 
     # Each recount reads every row in the run, so a burst of devices reporting is
@@ -858,17 +936,17 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       # The first report in a quiet spell is shown straight away.
       report.(first)
-      assert progress(render(view)) =~ "1 / 3"
+      assert finished(render(view)) == "1 / 3"
 
       # The rest of the burst waits for the interval to end.
       report.(second)
       report.(third)
-      assert progress(render(view)) =~ "1 / 3"
+      assert finished(render(view)) == "1 / 3"
 
       # Sent by hand rather than waited for, so the test does not sleep through the
       # interval: this is the message the page schedules for itself.
       send(view.pid, :refresh_status_counts)
-      assert progress(render(view)) =~ "3 / 3"
+      assert finished(render(view)) == "3 / 3"
     end
 
     test "another product's run is not reachable", ctx do
@@ -879,6 +957,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, other_run, []} =
         ScriptRunners.create(other_product, ctx.user, %{
+          description: "A test run",
           name: "Not yours",
           text: "IO.puts(:hi)",
           filter_type: :identifiers,
@@ -959,6 +1038,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, run, []} =
         ScriptRunners.create(ctx.product, ctx.user, %{
+          description: "A test run",
           name: "By identifier",
           text: "IO.puts(:hi)",
           filter_type: :identifiers,
@@ -990,6 +1070,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, run, []} =
         ScriptRunners.create(ctx.product, ctx.user, %{
+          description: "A test run",
           name: "By deployment group",
           text: "IO.puts(:hi)",
           filter_type: :deployment_groups,
@@ -1018,6 +1099,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, run, []} =
         ScriptRunners.create(ctx.product, ctx.user, %{
+          description: "A test run",
           name: "By deployment group",
           text: "IO.puts(:hi)",
           filter_type: :deployment_groups,
@@ -1059,7 +1141,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       # The new run copies the settings under a copy name of its own.
       assert newest.name == "Reboot copy 1"
-      assert newest.description == "copied from Reboot"
+      assert newest.description == "A test run\ncopied from Reboot"
       assert newest.text == run.text
       assert newest.filter_type == run.filter_type
       assert newest.filter.tags == run.filter.tags
@@ -1098,7 +1180,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       |> visit(run_path(ctx, rerun))
       |> refute_has("#rerun-of")
       # The description still names where it came from.
-      |> assert_has("span", text: "copied from Reboot")
+      |> assert_has("#run-description p", text: "copied from Reboot")
     end
 
     test "a filter that now matches nothing cannot be rerun", ctx do
@@ -1106,6 +1188,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, run, []} =
         ScriptRunners.create(ctx.product, ctx.user, %{
+          description: "A test run",
           name: "Gone fleet",
           text: "IO.puts(:hi)",
           filter_type: :identifiers,
@@ -1137,13 +1220,15 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
   end
 
   describe "the description" do
+    # Required since, but a run from before then can still have none.
     test "a run with no description says so", ctx do
       run = create_run(ctx, tag: "undescribed")
+      {1, _} = Repo.update_all(where(ScriptRunner, [sr], sr.id == ^run.id), set: [description: nil])
 
       ctx.conn
       |> visit(run_path(ctx, run))
-      |> assert_has("span", text: "Description")
-      |> assert_has("span", text: "None")
+      |> assert_has("#run-description span", text: "Description")
+      |> assert_has("#run-description p", text: "None")
     end
 
     test "a description is shown when the run has one", ctx do
@@ -1151,7 +1236,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       ctx.conn
       |> visit(run_path(ctx, run))
-      |> assert_has("span", text: "Checking the modem firmware")
+      |> assert_has("#run-description p", text: "Checking the modem firmware")
     end
 
     test "editing saves the description without a reload", ctx do
@@ -1161,7 +1246,8 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       render_click(view, "edit-description", %{})
 
-      saved = render_submit(view, "save-description", %{"description" => "Turned out to be the antenna"})
+      saved =
+        render_submit(view, "save-description", %{"script_runner" => %{"description" => "Turned out to be the antenna"}})
 
       assert saved =~ "Turned out to be the antenna"
       assert Repo.reload(run).description == "Turned out to be the antenna"
@@ -1232,12 +1318,11 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       ctx.conn
       |> visit(new_path(ctx))
-      |> fill_in("Name", with: "Reboot the fleet")
-      |> fill_in("Script code", with: "Nerves.Runtime.reboot()")
-      |> select("Choose devices by", option: "Tags")
+      |> fill_in_script("Reboot the fleet", "Nerves.Runtime.reboot()")
+      |> choose_filter_type("tags", "Tags")
       |> fill_in("Device tags", with: "cellular")
-      |> select("Tag matching", option: "Allow any")
-      |> click_button("Run script")
+      |> choose("Devices with any tag", exact: false)
+      |> submit()
       |> assert_has("p", text: "has already been used by another run in this product")
     end
   end
@@ -1319,6 +1404,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, other_run, []} =
         ScriptRunners.create(other_product, ctx.user, %{
+          description: "A test run",
           name: "Not yours",
           text: "IO.puts(:hi)",
           filter_type: :identifiers,
@@ -1467,7 +1553,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       {:ok, view, _html} = live(ctx.conn, run_path(ctx, ctx.run))
 
       assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
-               catch_exit(render_submit(view, "save-description", %{"description" => "Changed"}))
+               catch_exit(render_submit(view, "save-description", %{"script_runner" => %{"description" => "Changed"}}))
 
       assert Repo.reload!(ctx.run).description == "As it was"
     end
@@ -1481,6 +1567,655 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     end
   end
 
+  describe "a run's outcome in the list" do
+    test "a run still going shows how many devices have finished", ctx do
+      run = create_run(ctx, tag: "going", devices: 3)
+      {:ok, run} = ScriptRunners.mark_running(run)
+      [first | _rest] = ScriptRunners.device_results(run)
+      1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
+
+      ctx.conn
+      |> visit(runs_path(ctx))
+      |> assert_has("#script-run-#{run.id} [data-outcome]", text: "Running")
+      |> assert_has("#script-run-#{run.id} [data-outcome]", text: "1 / 3")
+      |> assert_has("#script-run-#{run.id} [data-status='completed']")
+      |> refute_has("#script-run-#{run.id} [data-outcome]", text: "problem")
+    end
+
+    test "a run still going names its problems so far", ctx do
+      run = create_run(ctx, tag: "going-badly", devices: 2)
+      {:ok, run} = ScriptRunners.mark_running(run)
+      [first | _rest] = ScriptRunners.device_results(run)
+      1 = ScriptRunners.record_device_result(run.id, first.device_id, :timed_out, nil)
+
+      ctx.conn
+      |> visit(runs_path(ctx))
+      |> assert_has("#script-run-#{run.id} [data-outcome]", text: "Running · 1 problem")
+      |> assert_has("#script-run-#{run.id} [data-status='timed_out']")
+    end
+
+    test "a finished run with every device completed says so", ctx do
+      run = ctx |> create_run(tag: "clean", devices: 2) |> complete()
+
+      ctx.conn
+      |> visit(runs_path(ctx))
+      |> assert_has("#script-run-#{run.id} [data-outcome]", text: "All completed")
+      |> assert_has("#script-run-#{run.id} [data-outcome]", text: "2 / 2")
+    end
+
+    test "a finished run with problems counts them against the devices that were ok", ctx do
+      run = create_run(ctx, tag: "rough", devices: 3)
+      [first, second, third] = ScriptRunners.device_results(run)
+      1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
+      1 = ScriptRunners.record_device_result(run.id, second.device_id, :offline, nil)
+      1 = ScriptRunners.record_device_result(run.id, third.device_id, :abandoned, nil)
+      {:ok, run} = ScriptRunners.mark_finished(run)
+
+      ctx.conn
+      |> visit(runs_path(ctx))
+      |> assert_has("#script-run-#{run.id} [data-outcome]", text: "2 problems")
+      |> assert_has("#script-run-#{run.id} [data-outcome]", text: "1 / 3 ok")
+      |> assert_has("#script-run-#{run.id} [data-status='offline']")
+      |> assert_has("#script-run-#{run.id} [data-status='abandoned']")
+    end
+  end
+
+  describe "the outcome chips" do
+    setup ctx do
+      pending = create_run(ctx, name: "Waiting", tag: "chip-pending")
+      clean = ctx |> create_run(name: "Clean", tag: "chip-clean") |> complete()
+
+      rough = create_run(ctx, name: "Rough", tag: "chip-rough")
+      [result] = ScriptRunners.device_results(rough)
+      1 = ScriptRunners.record_device_result(rough.id, result.device_id, :timed_out, nil)
+      {:ok, rough} = ScriptRunners.mark_finished(rough)
+
+      %{pending: pending, clean: clean, rough: rough}
+    end
+
+    test "each chip counts the runs it would show", ctx do
+      ctx.conn
+      |> visit(runs_path(ctx))
+      |> assert_has("#outcome-all[data-selected='true']", text: "All 3")
+      |> assert_has("#outcome-running", text: "Running 1")
+      |> assert_has("#outcome-problems", text: "With problems 1")
+      |> assert_has("#outcome-completed", text: "Completed 1")
+    end
+
+    test "a chip narrows the list to its runs", ctx do
+      session = visit(ctx.conn, runs_path(ctx))
+
+      session
+      |> choose("With problems", exact: false)
+      |> assert_has("#outcome-problems[data-selected='true']")
+      |> assert_has("td", text: "Rough")
+      |> refute_has("td", text: "Clean")
+      |> refute_has("td", text: "Waiting")
+
+      session
+      |> choose("Completed", exact: false)
+      |> assert_has("td", text: "Clean")
+      |> refute_has("td", text: "Rough")
+
+      session
+      |> choose("Running", exact: false)
+      |> assert_has("td", text: "Waiting")
+      |> refute_has("td", text: "Clean")
+    end
+
+    # The counts follow the search, so a chip never promises runs the search hides.
+    test "the chip counts follow the search", ctx do
+      {:ok, view, _html} = live(ctx.conn, runs_path(ctx))
+
+      html = render_change(view, "update-filters", %{"search" => "Rough", "outcome" => ""})
+
+      assert text_of(html, "#outcome-all") == "All 1"
+      assert text_of(html, "#outcome-problems") == "With problems 1"
+      assert text_of(html, "#outcome-completed") == "Completed 0"
+    end
+
+    test "clearing the filters brings every run back", ctx do
+      ctx.conn
+      |> visit("#{runs_path(ctx)}?search=nothing-matches-this")
+      |> assert_has("#no-matching-runs", text: "No runs match these filters.")
+      |> refute_has("#no-runs")
+      |> click_link("Clear filters")
+      |> assert_has("td", text: "Clean")
+      |> assert_has("td", text: "Rough")
+    end
+  end
+
+  describe "the list with no runs" do
+    test "offers to run a script", ctx do
+      ctx.conn
+      |> visit(runs_path(ctx))
+      |> assert_has("#no-runs a", text: "Run a script")
+      |> refute_has("#no-matching-runs")
+    end
+
+    test "a viewer is not offered to run one", ctx do
+      {1, _} =
+        OrgUser
+        |> where([ou], ou.org_id == ^ctx.org.id and ou.user_id == ^ctx.user.id)
+        |> Repo.update_all(set: [role: :view])
+
+      ctx.conn
+      |> visit(runs_path(ctx))
+      |> assert_has("#no-runs", text: "doesn’t have any Script Runs yet")
+      |> refute_has("#no-runs a")
+      |> refute_has("a", text: "Run a script")
+    end
+  end
+
+  describe "the new run's targeting" do
+    test "says what is still needed until the devices are chosen", ctx do
+      {:ok, view, html} = live(ctx.conn, new_path(ctx))
+
+      assert text_of(html, "#target-count") == "0 devices"
+      assert html =~ "Choose devices in section 2."
+      assert html =~ ~s(id="run-script")
+      assert text_of(html, "#run-script") == "Run script"
+
+      tags = render_change(view, "validate", %{"script_runner" => %{"filter_type" => "tags"}})
+
+      assert tags =~ "Add tags and choose which devices match."
+    end
+
+    test "counts the devices the filter matches, and how many are online", ctx do
+      [online, _offline] =
+        for _ <- 1..2, do: Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{tags: ["counted"]})
+
+      _untagged = Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{tags: ["other"]})
+
+      {:ok, connection} = Devices.Connections.device_connecting(online.org_id, online.product_id, online.id)
+      Devices.Connections.device_connected(connection.id)
+
+      {:ok, view, _html} = live(ctx.conn, new_path(ctx))
+
+      html =
+        render_change(view, "validate", %{
+          "script_runner" => %{"filter_type" => "tags", "filter" => %{"tags" => "counted", "tag_operator" => "or"}}
+        })
+
+      assert text_of(html, "#target-count") == "2 devices"
+      assert text_of(html, "#target-connections") =~ "1 online"
+      assert text_of(html, "#target-connections") =~ "1 offline now"
+      assert text_of(html, "#run-script") == "Run on 2 devices"
+      refute html =~ ~s(id="run-script" disabled)
+    end
+
+    test "a filter matching nothing says so and cannot be run", ctx do
+      {:ok, view, _html} = live(ctx.conn, new_path(ctx))
+
+      html =
+        render_change(view, "validate", %{
+          "script_runner" => %{"filter_type" => "tags", "filter" => %{"tags" => "nobody", "tag_operator" => "and"}}
+        })
+
+      assert html =~ "No devices match yet."
+      assert text_of(html, "#run-script") == "Run script"
+    end
+
+    test "the rail says what the run was copied from and how it targets", ctx do
+      Fixtures.support_script_fixture(ctx.product, ctx.user, %{name: "Reboot device", text: "reboot"})
+
+      ctx.conn
+      |> visit(new_path(ctx))
+      |> assert_has("#targeting dd", text: "Not chosen")
+      |> assert_has("#targeting dd", text: "Nothing")
+      |> copy_script("Reboot device")
+      |> choose_filter_type("tags", "Tags")
+      |> choose("Devices with every tag", exact: false)
+      |> assert_has("#targeting dd", text: "Reboot device")
+      |> assert_has("#targeting dd", text: "Tags, every tag")
+    end
+
+    test "choosing Shell is reflected in the code's hints", ctx do
+      ctx.conn
+      |> visit(new_path(ctx))
+      |> assert_has("#targeting dd", text: "Elixir")
+      |> choose("#script-section input[value='shell']", "Shell")
+      |> assert_has("#targeting dd", text: "Shell")
+      |> assert_has("textarea[placeholder='# Shell code to run on each device']")
+      |> assert_has("span", text: "Make sure this is valid shell")
+    end
+  end
+
+  describe "the tag operator cards" do
+    test "each card shows what it matches with the tags typed", ctx do
+      {:ok, view, html} = live(ctx.conn, new_path(ctx))
+
+      refute html =~ ~s(id="tag-operator")
+
+      # Before any tag is typed, each card says what it does in general.
+      untagged = render_change(view, "validate", %{"script_runner" => %{"filter_type" => "tags"}})
+
+      assert text_of(untagged, "#tag-operator-and") =~
+               "A device needs every tag listed. Other tags on the device don't matter."
+
+      assert text_of(untagged, "#tag-operator-or") =~ "A device needs at least one of the tags listed."
+
+      three =
+        render_change(view, "validate", %{
+          "script_runner" => %{"filter_type" => "tags", "filter" => %{"tags" => "cellular, production, eu"}}
+        })
+
+      assert text_of(three, "#tag-operator-and") =~ "A device needs every one of cellular, production and eu."
+      assert text_of(three, "#tag-operator-or") =~ "A device needs cellular, production or eu. One is enough."
+
+      html =
+        render_change(view, "validate", %{
+          "script_runner" => %{"filter_type" => "tags", "filter" => %{"tags" => "cellular, production"}}
+        })
+
+      assert text_of(html, "#tag-operator-and") =~
+               "A device needs both cellular and production. Other tags on the device don't matter."
+
+      assert text_of(html, "#tag-operator-and") =~ "✓ cellular, production ✓ cellular, production, other-tag ✕ cellular"
+
+      assert text_of(html, "#tag-operator-or") =~ "A device needs cellular or production. One is enough."
+      assert text_of(html, "#tag-operator-or") =~ "✓ cellular, production ✓ cellular ✕ other-tag"
+
+      # Nothing is chosen for the operator.
+      refute html =~ ~s(id="tag-operator-and" data-selected="true")
+      refute html =~ ~s(id="tag-operator-or" data-selected="true")
+    end
+
+    test "the chosen card is marked", ctx do
+      ctx.conn
+      |> visit(new_path(ctx))
+      |> choose_filter_type("tags", "Tags")
+      |> choose("Devices with every tag", exact: false)
+      |> assert_has("#tag-operator-and[data-selected='true']")
+      |> assert_has("#tag-operator-or[data-selected='false']")
+    end
+
+    test "every tag means a device needs them all, and any tag means one is enough", ctx do
+      both = Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{tags: ["cellular", "production", "eu"]})
+      _one = Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{tags: ["cellular"]})
+
+      {:ok, view, _html} = live(ctx.conn, new_path(ctx))
+
+      every =
+        render_change(view, "validate", %{
+          "script_runner" => %{
+            "filter_type" => "tags",
+            "filter" => %{"tags" => "cellular, production", "tag_operator" => "and"}
+          }
+        })
+
+      assert text_of(every, "#target-count") == "1 device"
+
+      any =
+        render_change(view, "validate", %{
+          "script_runner" => %{
+            "filter_type" => "tags",
+            "filter" => %{"tags" => "cellular, production", "tag_operator" => "or"}
+          }
+        })
+
+      assert text_of(any, "#target-count") == "2 devices"
+      assert both.tags == ["cellular", "production", "eu"]
+    end
+  end
+
+  describe "typed identifiers" do
+    test "unmatched identifiers are shown as they are typed, and can be removed", ctx do
+      device = Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware)
+
+      {:ok, view, _html} = live(ctx.conn, new_path(ctx))
+
+      html =
+        render_change(view, "validate", %{
+          "script_runner" => %{
+            "filter_type" => "identifiers",
+            "filter" => %{"identifiers" => "#{device.identifier}\nghost-one, ghost-two"}
+          }
+        })
+
+      assert text_of(html, "#unmatched-identifiers") =~ "2 match no device ghost-one, ghost-two"
+      assert text_of(html, "#target-count") == "1 device"
+      assert html =~ "One per line, or separated by commas. 3 identifiers."
+      assert text_of(html, "#targeting") =~ "3 identifiers, 2 unmatched"
+
+      removed = render_click(view, "remove-unmatched", %{})
+
+      refute removed =~ ~s(id="unmatched-identifiers")
+      assert removed =~ "One per line, or separated by commas. 1 identifier."
+      assert text_of(removed, "#script_runner_filter_0_identifiers") == device.identifier
+    end
+
+    test "one unmatched identifier is spoken of in the singular", ctx do
+      {:ok, view, _html} = live(ctx.conn, new_path(ctx))
+
+      html =
+        render_change(view, "validate", %{
+          "script_runner" => %{"filter_type" => "identifiers", "filter" => %{"identifiers" => "ghost"}}
+        })
+
+      assert text_of(html, "#unmatched-identifiers") =~ "1 matches no device ghost"
+    end
+  end
+
+  describe "an uploaded CSV" do
+    @describetag :tmp_dir
+
+    test "can be removed to choose another", %{tmp_dir: tmp_dir} = ctx do
+      device = Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware)
+      path = Path.join(tmp_dir, "fleet.csv")
+      :ok = File.write(path, "identifier\n#{device.identifier}\nghost\n")
+
+      ctx.conn
+      |> visit(new_path(ctx))
+      |> choose_filter_type("identifiers", "Device identifiers")
+      |> click_button("#identifier-source-csv", "Upload a CSV")
+      |> upload("Choose a CSV file", path)
+      |> assert_has("#csv-summary", text: "fleet.csv — 2 identifiers")
+      |> assert_has("#target-count", text: "1 device")
+      # Not offered for a file: what is in it is not editable here.
+      |> assert_has("#unmatched-identifiers", text: "ghost")
+      |> refute_has("#unmatched-identifiers button")
+      |> click_button("Remove")
+      |> refute_has("#csv-summary")
+      |> assert_has("label", text: "Choose a CSV file")
+      |> assert_has("#target-count", text: "0 devices")
+    end
+  end
+
+  describe "the deployment group checklist" do
+    setup ctx do
+      alpha = Fixtures.deployment_group_fixture(ctx.firmware, %{name: "Alpha fleet", user: ctx.user})
+      beta = Fixtures.deployment_group_fixture(ctx.firmware, %{name: "Beta fleet", user: ctx.user})
+
+      for _ <- 1..2, do: Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{deployment_id: alpha.id})
+      Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{deployment_id: beta.id})
+
+      %{alpha: alpha, beta: beta}
+    end
+
+    test "lists each group, and counts the devices of those ticked", ctx do
+      {:ok, view, html} = live(ctx.conn, new_path(ctx))
+
+      refute html =~ ~s(id="deployment-groups")
+
+      html = render_change(view, "validate", %{"script_runner" => %{"filter_type" => "deployment_groups"}})
+
+      assert text_of(html, "#deployment-groups") =~ "Alpha fleet"
+      assert text_of(html, "#deployment-groups") =~ "Beta fleet"
+
+      both =
+        render_change(view, "validate", %{
+          "script_runner" => %{
+            "filter_type" => "deployment_groups",
+            "filter" => %{"deployment_group_ids" => ["", to_string(ctx.alpha.id), to_string(ctx.beta.id)]}
+          }
+        })
+
+      assert text_of(both, "#target-count") == "3 devices"
+      assert text_of(both, "#targeting") =~ "2 deployment groups"
+      assert text_of(both, "#groups-chosen") == "2 groups chosen · 3 devices"
+
+      # Unticking the last box sends only the empty value, which clears the list.
+      none =
+        render_change(view, "validate", %{
+          "script_runner" => %{"filter_type" => "deployment_groups", "filter" => %{"deployment_group_ids" => [""]}}
+        })
+
+      assert text_of(none, "#target-count") == "0 devices"
+      assert none =~ "Choose at least one deployment group."
+    end
+
+    # Filtering only hides rows, so a ticked group stays in the run while hidden.
+    test "the filter narrows the list without dropping a ticked group", ctx do
+      {:ok, view, _html} = live(ctx.conn, new_path(ctx))
+
+      ticked = %{
+        "filter_type" => "deployment_groups",
+        "filter" => %{"deployment_group_ids" => ["", to_string(ctx.alpha.id)]}
+      }
+
+      html = render_change(view, "validate", %{"script_runner" => ticked, "group_query" => "beta"})
+
+      assert html =~ ~s(placeholder="Filter 2 groups...")
+      assert html =~ ~r/id="deployment-group-#{ctx.alpha.id}" [^>]*class="hidden/
+      refute html =~ ~r/id="deployment-group-#{ctx.beta.id}" [^>]*class="hidden/
+      assert text_of(html, "#target-count") == "2 devices"
+      assert text_of(html, "#groups-chosen") == "1 group chosen · 2 devices"
+
+      nothing = render_change(view, "validate", %{"script_runner" => ticked, "group_query" => "gamma"})
+
+      assert text_of(nothing, "#no-matching-groups") == "No group matches “gamma”."
+    end
+
+    test "starts a run against the ticked groups", ctx do
+      ctx.conn
+      |> visit(new_path(ctx))
+      |> fill_in_script("Alpha only", "IO.puts(:hi)")
+      |> choose_filter_type("deployment_groups", "Deployment groups")
+      |> check("Alpha fleet", exact: false)
+      |> assert_has("#run-script", text: "Run on 2 devices")
+      |> submit()
+      |> assert_path(runs_path(ctx))
+      |> assert_has("td", text: "Alpha only")
+
+      assert %ScriptRunner{filter: %{deployment_group_ids: ids}, device_count: 2} =
+               Repo.get_by!(ScriptRunner, name: "Alpha only")
+
+      assert ids == [ctx.alpha.id]
+    end
+  end
+
+  describe "the required description" do
+    test "a run without one is refused with an error on the field", ctx do
+      Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{tags: ["undescribed"]})
+
+      {:ok, view, _html} = live(ctx.conn, new_path(ctx))
+
+      submitted =
+        render_submit(view, "create-run", %{
+          "script_runner" => %{
+            "name" => "No reason",
+            "text" => "IO.puts(:hi)",
+            "description" => "",
+            "filter_type" => "tags",
+            "filter" => %{"tags" => "undescribed", "tag_operator" => "or"}
+          }
+        })
+
+      assert submitted =~ "can&#39;t be blank"
+      refute Repo.get_by(ScriptRunner, name: "No reason")
+    end
+
+    test "cannot be emptied once the run has started", ctx do
+      run = create_run(ctx, tag: "kept-description", description: "Checking the modem")
+
+      {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
+
+      render_click(view, "edit-description", %{})
+      html = render_submit(view, "save-description", %{"script_runner" => %{"description" => ""}})
+
+      # The editor stays open with the error, and nothing is saved.
+      assert html =~ ~s(id="description-form")
+      assert html =~ "can&#39;t be blank"
+      assert Repo.reload!(run).description == "Checking the modem"
+    end
+  end
+
+  describe "the run's details" do
+    test "names who created the run", ctx do
+      run = create_run(ctx, tag: "created")
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> assert_has("#created-by dd", text: ctx.user.name)
+    end
+
+    test "a creator who has since been removed is not named", ctx do
+      run = create_run(ctx, tag: "orphaned")
+      other = Fixtures.user_fixture()
+      {1, _} = Repo.update_all(where(ScriptRunner, [sr], sr.id == ^run.id), set: [created_by_id: other.id])
+
+      {1, _} =
+        Repo.update_all(where(User, [u], u.id == ^other.id),
+          set: [deleted_at: DateTime.truncate(DateTime.utc_now(), :second)]
+        )
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> assert_has("#created-by dd", text: "A removed user")
+    end
+
+    test "a pending run is waiting to start, with no duration", ctx do
+      run = create_run(ctx, tag: "unstarted")
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> assert_has("#run-status", text: "Pending")
+      |> assert_has("#run-progress", text: "Waiting to start")
+      |> refute_has("#run-duration")
+      |> assert_has("#run-facts dd", text: "Not yet")
+    end
+
+    test "a running run says how long it has been going", ctx do
+      run = create_run(ctx, tag: "started")
+      {:ok, run} = ScriptRunners.mark_running(run)
+
+      {1, _} =
+        Repo.update_all(where(ScriptRunner, [sr], sr.id == ^run.id),
+          set: [started_at: DateTime.add(DateTime.utc_now(), -14, :minute)]
+        )
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> assert_has("#run-status", text: "Running")
+      |> assert_has("#run-duration", text: "Running for")
+      |> assert_has("#run-duration", text: "14 min")
+      |> refute_has("#run-progress", text: "Waiting to start")
+    end
+
+    test "a finished run says how long it took", ctx do
+      run = create_run(ctx, tag: "timed")
+      {:ok, run} = ScriptRunners.mark_running(run)
+      run = complete(run)
+      started = DateTime.add(run.finished_at, -45, :second)
+      {1, _} = Repo.update_all(where(ScriptRunner, [sr], sr.id == ^run.id), set: [started_at: started])
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> assert_has("#run-duration", text: "Took")
+      |> assert_has("#run-duration", text: "45 s")
+    end
+
+    test "only the statuses the run has get a figure", ctx do
+      run = create_run(ctx, tag: "figures", devices: 2)
+      [first, second] = ScriptRunners.device_results(run)
+      1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
+      1 = ScriptRunners.record_device_result(run.id, second.device_id, :unsupported, nil)
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> assert_has("#figure-completed", text: "1")
+      |> assert_has("#figure-unsupported", text: "1")
+      |> refute_has("#figure-timed_out")
+      |> refute_has("#figure-offline")
+    end
+
+    test "the script can be copied", ctx do
+      run = create_run(ctx, tag: "copyable", text: "Nerves.Runtime.reboot()")
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> assert_has("#copy-script[phx-hook='CopyToClipboard'][data-copy-value='Nerves.Runtime.reboot()']")
+    end
+  end
+
+  describe "the rerun dialog" do
+    test "names the new run and says nothing changed when the fleet has not", ctx do
+      run = ctx |> create_run(name: "Reboot", tag: "same") |> complete()
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> click_button("Rerun")
+      |> assert_has("#rerun-modal dd", text: "Reboot copy 1")
+      |> assert_has("#rerun-target", text: "(unchanged)")
+      |> assert_has("#start-rerun", text: "Start rerun on 1 device")
+      |> refute_has("#rerun-nothing")
+    end
+
+    test "cancelling closes it without starting anything", ctx do
+      run = ctx |> create_run(tag: "cancelled-rerun") |> complete()
+
+      {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
+
+      assert render_click(view, "preview-rerun", %{}) =~ ~s(id="rerun-modal")
+      refute render_click(view, "cancel-rerun", %{}) =~ ~s(id="rerun-modal")
+      assert [_only_the_original] = ScriptRunners.all_by_product(ctx.product)
+    end
+
+    test "cannot be started when nothing matches", ctx do
+      device = Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware)
+
+      {:ok, run, []} =
+        ScriptRunners.create(ctx.product, ctx.user, %{
+          description: "A test run",
+          name: "Vanished",
+          text: "IO.puts(:hi)",
+          filter_type: :identifiers,
+          filter: %{identifiers: [device.identifier]}
+        })
+
+      run = complete(run)
+      {:ok, _deleted} = Devices.delete_device(device)
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> click_button("Rerun")
+      |> assert_has("#start-rerun[disabled]", text: "Start the new run")
+    end
+  end
+
+  describe "the delete dialog" do
+    test "says what will go before anything does", ctx do
+      run = create_run(ctx, name: "Doomed", tag: "doomed", devices: 2)
+      [first, _second] = ScriptRunners.device_results(run)
+      1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> click_button("#delete-button", "Delete")
+      |> assert_has("#delete-modal-title", text: "Delete “Doomed”?")
+      |> assert_has("#delete-modal-description", text: "the recorded output of all 2 devices")
+      |> assert_has("#delete-modal dd", text: ctx.user.name)
+      |> assert_has("#delete-modal dd", text: "1 completed · 1 pending")
+      |> assert_has("#delete-modal a[href='#{run_path(ctx, run)}/export']", text: "Export CSV first")
+
+      assert Repo.get(ScriptRunner, run.id)
+    end
+
+    test "cancelling keeps the run", ctx do
+      run = create_run(ctx, tag: "spared")
+
+      {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
+
+      assert render_click(view, "confirm-delete", %{}) =~ ~s(id="delete-modal")
+      refute render_click(view, "cancel-delete", %{}) =~ ~s(id="delete-modal")
+      assert Repo.get(ScriptRunner, run.id)
+    end
+
+    test "confirming deletes the run", ctx do
+      run = create_run(ctx, name: "Gone soon", tag: "confirmed")
+
+      ctx.conn
+      |> visit(run_path(ctx, run))
+      |> click_button("#delete-button", "Delete")
+      |> click_button("#confirm-delete", "Delete run")
+      |> assert_path(runs_path(ctx))
+      |> refute_has("td", text: "Gone soon")
+
+      refute Repo.get(ScriptRunner, run.id)
+    end
+  end
+
   # Private helpers, kept at the end rather than in the describe block that uses
   # them: a `defp` inside a `describe` belongs to the module either way.
   defp position(html, text) do
@@ -1490,30 +2225,40 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     end
   end
 
-  # The statuses appear in three places: the progress counts, the status filter's
-  # options and the table's rows. An assertion about one has to say which it
-  # means. The progress panel ends where the filter form begins.
-  defp progress(html) do
+  # The name, code and description every run needs, which is all section 1 asks.
+  defp fill_in_script(session, name, code) do
+    session
+    |> fill_in("Name", with: name)
+    |> fill_in("Code", with: code)
+    |> fill_in("Description", with: "A test run", exact: false)
+  end
+
+  # Each filter type's label is also the label of one of its fields, so the radio
+  # is picked out by its value.
+  defp choose_filter_type(session, value, label) do
+    choose(session, "#filter-type input[value='#{value}']", label)
+  end
+
+  # The picker sits inside its own label alongside the options, so its label text
+  # is only matched in part.
+  defp copy_script(session, name) do
+    select(session, "#copy-from-script", "Start from a support script", option: name, exact: false)
+  end
+
+  # "Finished" over the total, e.g. "2 / 3".
+  defp finished(html), do: text_of(html, "#finished-figure")
+
+  # The text of the element `selector` matches, with its whitespace collapsed.
+  defp text_of(html, selector) do
     html
-    |> region("run-progress")
-    |> String.split(~s(id="device-results-filters-form"), parts: 2)
-    |> hd()
+    |> LazyHTML.from_document()
+    |> LazyHTML.query(selector)
+    |> LazyHTML.text()
+    |> String.split()
+    |> Enum.join(" ")
   end
 
   defp table(html), do: region(html, "device-results")
-
-  # The count beside the "Devices" heading, and nothing else on that bar. Stops at
-  # the export link rather than at the filter form: the export URL carries the run's
-  # id, so a run whose id contains the number being asserted about would otherwise
-  # match here.
-  defp devices_header(html) do
-    html
-    |> region("devices-heading")
-    |> String.split(~s(<a href=), parts: 2)
-    |> hd()
-    |> String.split(~s(id="device-results-filters-form"), parts: 2)
-    |> hd()
-  end
 
   defp region(html, id) do
     [_before, within] = String.split(html, ~s(id="#{id}"), parts: 2)

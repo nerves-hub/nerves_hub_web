@@ -12,7 +12,8 @@ defmodule NervesHubWeb.ScriptRunController do
   alias NervesHub.ScriptRunners
   alias NimbleCSV.RFC4180, as: CSV
 
-  plug(:require_membership when action in [:export])
+  plug(:require_membership)
+  plug(:require_every_device)
 
   @doc """
   A run's device results as a CSV.

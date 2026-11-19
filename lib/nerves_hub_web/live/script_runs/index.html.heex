@@ -5,33 +5,14 @@
       {@pager_meta.total_count}
     </div>
 
-    <form id="script-run-filters-form" class="flex items-center" phx-change="update-filters">
-      <div class="grid grid-cols-1">
-        <input
-          type="text"
-          class="col-start-1 row-start-1 block h-9 w-64 gap-2 rounded border border-base-600 bg-surface-muted px-3 py-1 text-sm font-normal text-base-400"
-          name="search"
-          id="script_run_search_top"
-          placeholder="Search by name..."
-          title="Search"
-          value={@current_filters[:search]}
-          phx-debounce="500"
-        />
-
-        <svg class="pointer-events-none col-start-1 row-start-1 mr-3 self-center justify-self-end" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none">
-          <path
-            d="M16.6668 16.6666L13.2916 13.2914M13.2916 13.2914C14.3472 12.2358 15.0002 10.7775 15.0002 9.16665C15.0002 5.94499 12.3885 3.33331 9.16683 3.33331C5.94517 3.33331 3.3335 5.94499 3.3335 9.16665C3.3335 12.3883 5.94517 15 9.16683 15C10.7777 15 12.236 14.3471 13.2916 13.2914Z"
-            stroke="#A1A1AA"
-            stroke-width="1.2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </div>
-    </form>
-
-    <.button type="link" navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/new"} aria-label="Run a script on many devices">
-      <.icon name="add" />Run a Script
+    <.button
+      :if={authorized?(:"script_runner:create", @current_scope)}
+      type="link"
+      style="primary"
+      navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/new"}
+      aria-label="Run a script on many devices"
+    >
+      <.icon name="add" /> Run a script
     </.button>
   </:header>
 
@@ -40,57 +21,104 @@
   <:tabbed_nav path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs"} selected={@tab == :runs} navigate={true} label="Script Runs" />
 
   <div class="h-0 flex-1 overflow-y-auto">
-    <div :if={Enum.any?(@script_runs)} class="listing">
+    <%!-- The chips and the search are one form, so a chip keeps the search and the
+          search keeps the chip. The chips are radio buttons styled as pills: each
+          change submits the form, the same way the search does. --%>
+    <form id="script-run-filters-form" class="flex flex-wrap items-center gap-2 px-6 py-4" phx-change="update-filters">
+      <label
+        :for={{value, label, count} <- outcome_chips(@outcome_counts)}
+        id={"outcome-#{if value == "", do: "all", else: value}"}
+        data-selected={to_string(@current_filters.outcome == value)}
+        class={[
+          "flex h-[30px] cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[13px]",
+          "border-line-default text-content-muted hover:text-content-body",
+          "data-[selected=true]:border-line-strong data-[selected=true]:bg-base-800 data-[selected=true]:font-medium data-[selected=true]:text-content-strong"
+        ]}
+      >
+        <input type="radio" name="outcome" value={value} checked={@current_filters.outcome == value} class="sr-only" />
+        {label}
+        <span class="font-normal text-content-faint">{ScriptRuns.number(count)}</span>
+      </label>
+
+      <div class="ml-auto grid grid-cols-1">
+        <input
+          type="text"
+          class="col-start-1 row-start-1 block h-8 w-60 rounded border border-line-strong bg-surface-muted py-1 pr-8 pl-3 text-[13px] text-content-body placeholder:text-content-faint"
+          name="search"
+          id="script_run_search_top"
+          placeholder="Search by name..."
+          title="Search"
+          aria-label="Search by name"
+          value={@current_filters[:search]}
+          phx-debounce="500"
+        />
+        <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-search size-4 self-center justify-self-end text-content-faint" aria-hidden="true"></span>
+      </div>
+    </form>
+
+    <div :if={Enum.any?(@script_runs)} id="script-runs" class="listing">
       <table>
         <thead>
           <tr>
             <th phx-click="sort" phx-value-sort="name" class="cursor-pointer">
-              <Sorting.sort_icon text="Name" field="name" selected_field={@current_sort} selected_direction={@sort_direction} />
+              <Sorting.sort_icon text="Run" field="name" selected_field={@current_sort} selected_direction={@sort_direction} />
             </th>
-            <th phx-click="sort" phx-value-sort="inserted_at" class="cursor-pointer">
+            <th class="w-72">Outcome</th>
+            <th class="w-44">Targeted by</th>
+            <th phx-click="sort" phx-value-sort="inserted_at" class="w-36 cursor-pointer">
               <Sorting.sort_icon text={"Started (#{zone_abbr(@time_zone)})"} field="inserted_at" selected_field={@current_sort} selected_direction={@sort_direction} />
-            </th>
-            <th phx-click="sort" phx-value-sort="status" class="cursor-pointer">
-              <Sorting.sort_icon text="Status" field="status" selected_field={@current_sort} selected_direction={@sort_direction} />
-            </th>
-            <th phx-click="sort" phx-value-sort="device_count" class="cursor-pointer">
-              <Sorting.sort_icon text="Devices" field="device_count" selected_field={@current_sort} selected_direction={@sort_direction} />
-            </th>
-            <th>
-              Targeted by
             </th>
           </tr>
         </thead>
         <tbody>
-          <tr :for={run <- @script_runs} class="border-b border-base-800">
-            <td class="h-[52px]">
-              <.link navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/#{run.id}"} class="underline decoration-dashed hover:decoration-solid">
-                {run.name}
-              </.link>
+          <tr :for={run <- @script_runs} id={"script-run-#{run.id}"} class="border-b border-base-800">
+            <td class="h-16">
+              <div class="flex flex-col gap-0.5">
+                <.link
+                  navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/#{run.id}"}
+                  class="text-sm font-medium text-content-strong hover:underline"
+                >
+                  {run.name}
+                </.link>
+                <span class="text-[13px] text-content-muted">
+                  {ScriptRuns.devices(run.device_count)} · {Script.language_label(run.language)}
+                </span>
+              </div>
             </td>
             <td>
+              <.outcome run={run} counts={Map.get(@status_counts, run.id, %{})} />
+            </td>
+            <td class="text-[13px]">{ScriptRunner.filter_type_label(run.filter_type)}</td>
+            <td class="text-[13px] text-content-muted">
               <.local_datetime at={run.inserted_at} time_zone={@time_zone} zone_label={false} />
-            </td>
-            <td>
-              <span class="tag w-fit">{run.status}</span>
-            </td>
-            <td>
-              {run.device_count}
-            </td>
-            <td>
-              {ScriptRunner.filter_type_label(run.filter_type)}
             </td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <div :if={Enum.empty?(@script_runs) && @currently_filtering} class="flex h-full items-center justify-center pb-16">
-      <span class="text-xl font-medium text-base-50">No Script Runs match the current filters.</span>
+    <div :if={Enum.empty?(@script_runs) && @currently_filtering} id="no-matching-runs" class="flex flex-col items-center gap-2 py-24 text-center">
+      <span class="text-base font-medium text-content-strong">No runs match these filters.</span>
+      <.link patch={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs"} class="text-sm text-content-muted underline hover:text-content-body">
+        Clear filters
+      </.link>
     </div>
 
-    <div :if={Enum.empty?(@script_runs) && !@currently_filtering} class="flex h-full items-center justify-center pb-16">
-      <span class="font-mono text-xl font-medium text-content-muted">{@current_scope.product.name} doesn’t have any Script Runs yet.</span>
+    <div :if={Enum.empty?(@script_runs) && !@currently_filtering} id="no-runs" class="flex flex-col items-center gap-3 py-24 text-center">
+      <span class="lucide-terminal--thin size-10 text-content-faint" aria-hidden="true"></span>
+      <span class="text-base font-medium text-content-strong">{@current_scope.product.name} doesn’t have any Script Runs yet.</span>
+      <span class="max-w-sm text-sm text-content-muted">
+        A run sends one script to many devices at once and records what each of them answered.
+      </span>
+      <.button
+        :if={authorized?(:"script_runner:create", @current_scope)}
+        type="link"
+        style="primary"
+        navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/new"}
+        class="mt-2"
+      >
+        <.icon name="add" /> Run a script
+      </.button>
     </div>
   </div>
 

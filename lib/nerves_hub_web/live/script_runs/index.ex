@@ -3,7 +3,13 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
 
   alias NervesHub.ScriptRunners
   alias NervesHub.ScriptRunners.ScriptRunner
+  alias NervesHub.Scripts.Script
+  alias NervesHubWeb.Components.ScriptRuns
   alias NervesHubWeb.Components.Sorting
+  alias NervesHubWeb.Mounts.RequireEveryDevice
+
+  # A run targets a product's devices by filter, not one device at a time.
+  on_mount(RequireEveryDevice)
 
   @default_page 1
   @default_page_size 25
@@ -27,12 +33,16 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
   @default_sorting %{sort_direction: "desc", sort: "inserted_at"}
   @sort_types %{sort_direction: :string, sort: :string}
 
+  # `outcome` is one of the chips: "" for every run, or "running", "problems" or
+  # "completed". See `NervesHub.ScriptRunners.ScriptRunnerFiltering`.
   @default_filters %{
-    search: ""
+    search: "",
+    outcome: ""
   }
 
   @filter_types %{
-    search: :string
+    search: :string,
+    outcome: :string
   }
 
   @impl Phoenix.LiveView
@@ -149,7 +159,64 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
     socket
     |> assign(:script_runs, entries)
     |> assign(:pager_meta, pager_meta)
+    # Every row's outcome bar from one grouped query for the page, rather than a
+    # count per row.
+    |> assign(:status_counts, ScriptRunners.status_counts_by_run(Enum.map(entries, & &1.id)))
+    # Counted under the same search, so a chip says how many runs choosing it
+    # would show.
+    |> assign(:outcome_counts, ScriptRunners.outcome_counts(scope, current_filters.search))
   end
+
+  # The chips: the value each submits, its label, and how many runs it would show.
+  defp outcome_chips(counts) do
+    [
+      {"", "All", counts.all},
+      {"running", "Running", counts.running},
+      {"problems", "With problems", counts.problems},
+      {"completed", "Completed", counts.completed}
+    ]
+  end
+
+  attr(:run, ScriptRunner, required: true)
+  attr(:counts, :map, required: true)
+
+  # How a run went, in a line and a bar: the run's state, or its problems once it
+  # has some, against how many devices finished or completed.
+  defp outcome(assigns) do
+    counts = assigns.counts
+
+    assigns =
+      assign(assigns,
+        total: ScriptRuns.total_count(counts),
+        finished: ScriptRuns.finished_count(counts),
+        completed: Map.get(counts, :completed, 0),
+        problems: ScriptRuns.problem_count(counts)
+      )
+
+    ~H"""
+    <div class="flex flex-col gap-1.5 text-[13px]" data-outcome>
+      <div class="flex items-baseline justify-between gap-3">
+        <span :if={@run.status == :pending} class="font-medium text-content-muted">Pending</span>
+        <span :if={@run.status == :running} class="font-medium text-notice-content">
+          Running<span :if={@problems > 0} class="text-warning-content"> · {problems(@problems)}</span>
+        </span>
+        <span :if={@run.status == :completed && @problems == 0} class="font-medium text-success-content">All completed</span>
+        <span :if={@run.status == :completed && @problems > 0} class="font-medium text-warning-content">{problems(@problems)}</span>
+
+        <span :if={@run.status == :completed} class="text-content-muted">
+          {ScriptRuns.number(@completed)} / {ScriptRuns.number(@total)}{if @problems > 0, do: " ok"}
+        </span>
+        <span :if={@run.status != :completed} class="text-content-muted">
+          {ScriptRuns.number(@finished)} / {ScriptRuns.number(@total)}
+        </span>
+      </div>
+      <ScriptRuns.outcome_bar counts={@counts} />
+    </div>
+    """
+  end
+
+  defp problems(1), do: "1 problem"
+  defp problems(count), do: "#{ScriptRuns.number(count)} problems"
 
   defp self_path(socket, new_params) do
     params = Enum.into(stringify_keys(new_params), socket.assigns.params)

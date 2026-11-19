@@ -19,6 +19,7 @@ defmodule NervesHub.Workers.ExpireScriptRunnerOutputTest do
 
     {:ok, runner, []} =
       ScriptRunners.create(product, user, %{
+        description: "A test run",
         name: "Expire",
         text: "System.get_env()",
         filter_type: :tags,

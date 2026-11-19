@@ -39,6 +39,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
     # These tests run several runs at once, and a name is unique within a product.
     {:ok, runner, []} =
       ScriptRunners.create(ctx.product, ctx.user, %{
+        description: "A test run",
         name: "Say hi #{tag}",
         text: Keyword.get(opts, :text, "IO.puts(:hi)"),
         filter_type: :tags,

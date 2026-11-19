@@ -125,11 +125,21 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   @doc """
   A human readable name for a tag operator.
 
-  The same wording the deployment group form uses for the same two operators.
+  Says which devices match rather than naming the operator: "Require all" read
+  as "these tags and no others" as easily as "at least these tags", and only the
+  second is what `:and` does.
   """
   @spec tag_operator_label(:and | :or) :: String.t()
-  def tag_operator_label(:and), do: "Require all"
-  def tag_operator_label(:or), do: "Allow any"
+  def tag_operator_label(:and), do: "Devices with every tag"
+  def tag_operator_label(:or), do: "Devices with any tag"
+
+  @doc """
+  What a tag operator selects, in a sentence, for the form to explain each choice
+  with.
+  """
+  @spec tag_operator_description(:and | :or) :: String.t()
+  def tag_operator_description(:and), do: "A device needs every tag listed. Other tags on the device don't matter."
+  def tag_operator_description(:or), do: "A device needs at least one of the tags listed."
 
   @doc """
   Build a run for a product.
@@ -141,7 +151,9 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   def create_changeset(product, created_by, params) do
     %__MODULE__{}
     |> cast(params, [:name, :description, :text, :language, :filter_type, :device_count])
-    |> validate_required([:name, :text, :filter_type])
+    # The description is required so a run says why it was started. A run is
+    # history, and "Reboot fleet" alone rarely explains itself a month later.
+    |> validate_required([:name, :description, :text, :filter_type])
     |> validate_length(:name, max: 255)
     # Far more than a diagnostic script needs. The text is pushed to every device
     # the run targets, so an unbounded one is that much traffic per device.
@@ -178,7 +190,9 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   """
   @spec description_changeset(t(), map()) :: Ecto.Changeset.t()
   def description_changeset(%__MODULE__{} = runner, params) do
-    cast(runner, params, [:description])
+    runner
+    |> cast(params, [:description])
+    |> validate_required([:description])
   end
 
   @doc """
@@ -298,7 +312,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
         changeset
 
       _unchosen ->
-        add_error(changeset, :filter, "a tag operator must be chosen: :and to require all tags, :or to allow any")
+        add_error(changeset, :filter, "choose whether devices need every tag or any tag")
     end
   end
 end

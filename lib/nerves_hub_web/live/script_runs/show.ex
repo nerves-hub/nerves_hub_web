@@ -16,7 +16,12 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   alias NervesHub.ScriptRunners.ScriptRunner
   alias NervesHub.ScriptRunners.ScriptRunnerDevice
   alias NervesHub.Scripts.Script
+  alias NervesHubWeb.Components.ScriptRuns
   alias NervesHubWeb.Components.Sorting
+  alias NervesHubWeb.Mounts.RequireEveryDevice
+
+  # A run targets a product's devices by filter, not one device at a time.
+  on_mount(RequireEveryDevice)
 
   # The most often the status counts are recounted while devices report. See the
   # `:device_finished` handlers.
@@ -68,7 +73,10 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> assign(:expanded_device_id, nil)
     |> assign(:expanded_output, nil)
     |> assign(:rerun_preview, nil)
+    |> assign(:rerun_name, nil)
+    |> assign(:confirming_delete?, false)
     |> assign(:editing_description?, false)
+    |> assign(:description_form, description_form(run))
     |> assign(:paginate_opts, @default_pagination)
     |> assign(:sort_direction, @default_sorting.sort_direction)
     |> assign(:current_sort, @default_sorting.sort)
@@ -158,8 +166,11 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   # so what it would target is resolved and shown before anything is created.
   @decorate requires_permission(:"script_runner:create")
   def handle_event("preview-rerun", _params, %{assigns: %{current_scope: scope}} = socket) do
+    run = socket.assigns.script_run
+
     socket
-    |> assign(:rerun_preview, ScriptRunners.rerun_preview(scope, socket.assigns.script_run))
+    |> assign(:rerun_preview, ScriptRunners.rerun_preview(scope, run))
+    |> assign(:rerun_name, ScriptRunners.copy_name(scope.product, run.name))
     |> noreply()
   end
 
@@ -167,6 +178,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   def handle_event("cancel-rerun", _params, socket) do
     socket
     |> assign(:rerun_preview, nil)
+    |> assign(:rerun_name, nil)
     |> noreply()
   end
 
@@ -208,6 +220,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   def handle_event("edit-description", _params, socket) do
     socket
     |> assign(:editing_description?, true)
+    |> assign(:description_form, description_form(socket.assigns.script_run))
     |> noreply()
   end
 
@@ -219,7 +232,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   end
 
   @decorate requires_permission(:"script_runner:update")
-  def handle_event("save-description", %{"description" => description}, socket) do
+  def handle_event("save-description", %{"script_runner" => %{"description" => description}}, socket) do
     case ScriptRunners.update_description(socket.assigns.script_run, description) do
       {:ok, run} ->
         socket
@@ -228,15 +241,31 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
         |> put_flash(:info, "Description saved.")
         |> noreply()
 
-      {:error, _changeset} ->
+      # A run's description is required, so clearing it is refused and the form
+      # stays open to say why.
+      {:error, changeset} ->
         socket
-        |> put_flash(:error, "There was an error saving the description.")
+        |> assign(:description_form, to_form(changeset, action: :update))
         |> noreply()
     end
   end
 
+  @decorate requires_permission(:"script_runner:delete")
+  def handle_event("confirm-delete", _params, socket) do
+    socket
+    |> assign(:confirming_delete?, true)
+    |> noreply()
+  end
+
+  @decorate requires_membership()
+  def handle_event("cancel-delete", _params, socket) do
+    socket
+    |> assign(:confirming_delete?, false)
+    |> noreply()
+  end
+
   # Deleting a run takes its devices' output with it, which is the whole record of
-  # what the fleet said, so it is confirmed in the browser before it gets here.
+  # what the fleet said, so it is confirmed in a dialog before it gets here.
   @decorate requires_permission(:"script_runner:delete")
   def handle_event("delete-run", _params, %{assigns: %{current_scope: scope}} = socket) do
     case ScriptRunners.delete(socket.assigns.script_run, scope.user, scope.product) do
@@ -382,26 +411,96 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     end
   end
 
-  # Every status a device result can hold, for the progress counts and the status
-  # filter to offer. The schema's own order, so the two always agree.
-  defp statuses(), do: ScriptRunnerDevice.statuses()
-
-  defp status_count(counts, status), do: Map.get(counts, status, 0)
-
-  # Devices that reached an outcome, of any kind -- a failure is as finished as a
-  # success. Only `:pending` and `:running` are not counted, being the two statuses
-  # a device can still move off.
-  defp finished_count(counts) do
-    counts
-    |> Map.take(ScriptRunnerDevice.terminal_statuses())
-    |> count_values()
+  defp description_form(run) do
+    run
+    |> ScriptRunner.description_changeset(%{})
+    |> to_form()
   end
 
-  # Every device the run has a row for, counted the same way as the numerator so
-  # the two always agree.
-  defp total_count(counts), do: count_values(counts)
+  # The device filter chips: every device, then each status the run has devices
+  # at, with the count each would show.
+  defp status_chips(counts) do
+    [{"", "All", ScriptRuns.total_count(counts)}] ++
+      for status <- ScriptRuns.present_statuses(counts) ++ unfinished_statuses(counts) do
+        {to_string(status), ScriptRunnerDevice.status_label(status), Map.get(counts, status, 0)}
+      end
+  end
 
-  defp count_values(counts), do: counts |> Map.values() |> Enum.sum()
+  defp unfinished_statuses(counts) do
+    for status <- [:running, :pending], Map.get(counts, status, 0) > 0, do: status
+  end
+
+  # The line a row shows in its Output column: what the device said, or why it
+  # said nothing.
+  defp output_line(%{output_preview: preview}) when preview not in [nil, ""], do: preview
+  defp output_line(%{output_expired_at: %DateTime{}}), do: "Output removed after the retention period"
+  defp output_line(%{status: status}), do: no_output_explanation(status)
+
+  defp no_output_explanation(:pending), do: "Not sent yet"
+  defp no_output_explanation(:running), do: "Waiting for the device to answer"
+  defp no_output_explanation(:completed), do: "Nothing was printed"
+  defp no_output_explanation(:timed_out), do: "No response within 30 seconds"
+  defp no_output_explanation(:offline), do: "Not connected when its turn came, so nothing was sent"
+  defp no_output_explanation(:unsupported), do: "Its client is too old to run scripts"
+  defp no_output_explanation(:abandoned), do: "Sent, but whether it ran is unknown"
+  defp no_output_explanation(:failed), do: "The attempt errored"
+
+  # Under the table: how much of the run the rows on screen are, so a filtered
+  # page says what it was filtered to.
+  defp results_summary(pager, %{status: "", identifier: ""}, counts) do
+    "#{ScriptRuns.number(pager.total_count)} of #{ScriptRuns.devices(ScriptRuns.total_count(counts))}"
+  end
+
+  defp results_summary(pager, %{status: ""}, counts) do
+    "#{ScriptRuns.number(pager.total_count)} of #{ScriptRuns.devices(ScriptRuns.total_count(counts))} match"
+  end
+
+  # The status comes from the URL, so it is matched against the known statuses
+  # rather than turned into an atom: an unknown one is ignored by the filter, and
+  # is summed up the same way as no status at all.
+  defp results_summary(pager, %{status: status} = filters, counts) do
+    case Enum.find(ScriptRunnerDevice.statuses(), &(to_string(&1) == status)) do
+      nil ->
+        results_summary(pager, %{filters | status: ""}, counts)
+
+      status ->
+        label = status |> ScriptRunnerDevice.status_label() |> String.downcase()
+        "#{ScriptRuns.number(pager.total_count)} of #{ScriptRuns.number(Map.get(counts, status, 0))} #{label}"
+    end
+  end
+
+  # The outcome of every device, for the delete dialog to say what is about to go.
+  defp delete_summary(counts) do
+    case ScriptRuns.present_statuses(counts) ++ unfinished_statuses(counts) do
+      [] ->
+        "No device output yet"
+
+      statuses ->
+        Enum.map_join(statuses, " · ", fn status ->
+          "#{ScriptRuns.number(Map.get(counts, status, 0))} #{status |> ScriptRunnerDevice.status_label() |> String.downcase()}"
+        end)
+    end
+  end
+
+  # Finishes "Matches devices with", beside the tags themselves.
+  defp tag_operator_short(:and), do: "every tag"
+  defp tag_operator_short(:or), do: "any tag"
+
+  defp rerun_targeted_by(%{filter_type: :tags, filter: filter}),
+    do: ScriptRunner.tag_operator_label(filter.tag_operator)
+
+  defp rerun_targeted_by(%{filter_type: :identifiers, filter: filter}) do
+    "#{ScriptRuns.number(length(filter.identifiers))} named #{identifiers(length(filter.identifiers))}"
+  end
+
+  defp rerun_targeted_by(%{filter_type: filter_type}), do: ScriptRunner.filter_type_label(filter_type)
+
+  defp difference_class(%{previous_device_count: same, new_device_count: same}), do: "text-content-muted"
+
+  defp difference_class(%{previous_device_count: previous, new_device_count: new}) when new > previous,
+    do: "text-notice-content"
+
+  defp difference_class(_fewer), do: "text-warning-content"
 
   defp devices(1), do: "device"
   defp devices(_many), do: "devices"

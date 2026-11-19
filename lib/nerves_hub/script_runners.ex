@@ -31,6 +31,7 @@ defmodule NervesHub.ScriptRunners do
   alias NervesHub.ScriptRunners.ScriptRunner
   alias NervesHub.ScriptRunners.ScriptRunnerDevice
   alias NervesHub.ScriptRunners.ScriptRunnerDeviceFiltering
+  alias NervesHub.ScriptRunners.ScriptRunnerFiltering
   alias NervesHub.Workers.ScriptRunnerDispatch
 
   # One statement per chunk, so a run targeting a whole fleet does not build a
@@ -151,38 +152,81 @@ defmodule NervesHub.ScriptRunners do
   def resolve_targets(%Product{} = product, :identifiers, filter) do
     # Already split by the changeset, so this is a plain list by the time a run
     # exists.
-    identifiers = filter.identifiers
-
     found =
       product
-      |> targetable_devices()
-      |> where([d], d.identifier in ^identifiers)
+      |> targets_query(:identifiers, filter)
       |> select([d], {d.id, d.identifier})
       |> Repo.all()
 
-    {Enum.map(found, &elem(&1, 0)), identifiers -- Enum.map(found, &elem(&1, 1))}
+    {Enum.map(found, &elem(&1, 0)), filter.identifiers -- Enum.map(found, &elem(&1, 1))}
   end
 
-  def resolve_targets(%Product{} = product, :tags, filter) do
+  def resolve_targets(%Product{} = product, filter_type, filter) do
     device_ids =
       product
-      |> targetable_devices()
-      |> where_matching_tags(filter.tags, filter.tag_operator)
+      |> targets_query(filter_type, filter)
       |> select([d], d.id)
       |> Repo.all()
 
     {device_ids, []}
   end
 
-  def resolve_targets(%Product{} = product, :deployment_groups, filter) do
-    device_ids =
+  @doc """
+  How many devices a filter selects right now, how many of them are connected,
+  and which named identifiers match no device.
+
+  For the form to show before a run is created, so it counts in the database
+  rather than loading the device set: a filter can select a whole fleet, and the
+  form asks again on every change.
+  """
+  @spec target_summary(Product.t(), ScriptRunner.filter_type(), map()) :: %{
+          device_count: non_neg_integer(),
+          online_count: non_neg_integer(),
+          unmatched: [String.t()]
+        }
+  def target_summary(%Product{} = product, filter_type, filter) do
+    {device_count, online_count} =
       product
-      |> targetable_devices()
-      |> where([d], d.deployment_id in ^filter.deployment_group_ids)
-      |> select([d], d.id)
+      |> targets_query(filter_type, filter)
+      |> join(:left, [d], dc in assoc(d, :latest_connection), as: :latest_connection)
+      |> select([latest_connection: dc], {count(), filter(count(), dc.status == :connected)})
+      |> Repo.one()
+
+    %{
+      device_count: device_count,
+      online_count: online_count,
+      unmatched: unmatched_identifiers(product, filter_type, filter)
+    }
+  end
+
+  defp unmatched_identifiers(product, :identifiers, filter) do
+    found =
+      product
+      |> targets_query(:identifiers, filter)
+      |> select([d], d.identifier)
       |> Repo.all()
 
-    {device_ids, []}
+    filter.identifiers -- found
+  end
+
+  defp unmatched_identifiers(_product, _filter_type, _filter), do: []
+
+  defp targets_query(product, :identifiers, filter) do
+    product
+    |> targetable_devices()
+    |> where([d], d.identifier in ^filter.identifiers)
+  end
+
+  defp targets_query(product, :tags, filter) do
+    product
+    |> targetable_devices()
+    |> where_matching_tags(filter.tags, filter.tag_operator)
+  end
+
+  defp targets_query(product, :deployment_groups, filter) do
+    product
+    |> targetable_devices()
+    |> where([d], d.deployment_id in ^filter.deployment_group_ids)
   end
 
   # A soft-deleted device is not a device anyone means to run a script on.
@@ -415,9 +459,56 @@ defmodule NervesHub.ScriptRunners do
   def filter(%Product{} = product, opts) do
     opts = Map.put_new(opts, :sort, {:desc, :inserted_at})
 
-    ScriptRunner
-    |> from()
+    # Named for the outcome filter's subquery, which reaches back to the run.
+    from(sr in ScriptRunner, as: :script_runner)
     |> CommonFiltering.filter(product, opts)
+  end
+
+  @doc """
+  How many of a product's runs each of the listing's outcome chips would show,
+  given the same search: `:all`, `:running`, `:problems` and `:completed`.
+
+  One query, for the chips' counts. `:problems` overlaps the other two, so the
+  three do not add up to `:all`. See `ScriptRunnerFiltering`.
+  """
+  @spec outcome_counts(Scope.t() | Product.t(), String.t()) :: %{
+          all: non_neg_integer(),
+          running: non_neg_integer(),
+          problems: non_neg_integer(),
+          completed: non_neg_integer()
+        }
+  def outcome_counts(scope_or_product, search \\ "")
+
+  def outcome_counts(%Scope{product: product}, search), do: outcome_counts(product, search)
+
+  def outcome_counts(%Product{} = product, search) do
+    from(sr in ScriptRunner, as: :script_runner)
+    |> where([sr], sr.product_id == ^product.id)
+    |> ScriptRunnerFiltering.build_filters(%{search: search})
+    |> select([sr], %{
+      all: count(),
+      running: filter(count(), sr.status in [:pending, :running]),
+      problems: filter(count(), exists(ScriptRunnerFiltering.problem_devices())),
+      completed: filter(count(), sr.status == :completed and not exists(ScriptRunnerFiltering.problem_devices()))
+    })
+    |> Repo.one()
+  end
+
+  @doc """
+  `status_counts/1` for several runs at once, keyed by run id: one grouped query
+  for a page of the listing. A run with no device rows is left out.
+  """
+  @spec status_counts_by_run([integer()]) :: %{integer() => %{ScriptRunnerDevice.status() => non_neg_integer()}}
+  def status_counts_by_run([]), do: %{}
+
+  def status_counts_by_run(run_ids) do
+    ScriptRunnerDevice
+    |> where([srd], srd.script_runner_id in ^run_ids)
+    |> group_by([srd], [srd.script_runner_id, srd.status])
+    |> select([srd], {srd.script_runner_id, srd.status, count(srd.id)})
+    |> Repo.all()
+    |> Enum.group_by(&elem(&1, 0), fn {_id, status, count} -> {status, count} end)
+    |> Map.new(fn {id, counts} -> {id, Map.new(counts)} end)
   end
 
   @doc """
@@ -490,7 +581,8 @@ defmodule NervesHub.ScriptRunners do
   end
 
   @doc """
-  Fetch a run within a product's scope, with the run it is a rerun of.
+  Fetch a run within a product's scope, with who created it and the run it is a
+  rerun of.
 
   `rerun_of` is `nil` for a run started from the form, and for a rerun whose
   original has since been deleted. A rerun is always made in its original's
@@ -502,7 +594,7 @@ defmodule NervesHub.ScriptRunners do
   def get_by_id!(%Product{} = product, id) do
     ScriptRunner
     |> where([sr], sr.id == ^id and sr.product_id == ^product.id)
-    |> preload(:rerun_of)
+    |> preload([:rerun_of, :created_by])
     |> Repo.one!()
   end
 
@@ -640,7 +732,8 @@ defmodule NervesHub.ScriptRunners do
 
   The rows come back without their `output`, which is `nil` on every one: a page
   can be a hundred rows of up to `max_output_bytes/0` each, and only the row
-  someone opens is shown. Read that one with `device_output/2`.
+  someone opens is shown. Read that one with `device_output/2`. Each row has
+  `output_preview` instead: the first line of its output, cut at 200 characters.
 
   Not routed through `NervesHub.Filtering` like the other listings: that helper
   scopes every query with `product_id`, which `script_runner_devices` does not
@@ -660,6 +753,9 @@ defmodule NervesHub.ScriptRunners do
     |> where([srd], srd.script_runner_id == ^id)
     |> join(:inner, [srd], d in assoc(srd, :device), as: :device)
     |> select([srd], struct(srd, ^ScriptRunnerDevice.fields_without_output()))
+    # The first line, capped, rather than the output: enough to tell devices'
+    # answers apart in a table, without reading up to a page of 32 KB values.
+    |> select_merge([srd], %{output_preview: fragment("left(split_part(?, chr(10), 1), 200)", srd.output)})
     |> preload([device: d], device: d)
     |> ScriptRunnerDeviceFiltering.build_filters(Map.get(opts, :filters, %{}))
     |> ScriptRunnerDeviceFiltering.sort(Map.get(opts, :sort, {:asc, :identifier}))
