@@ -18,9 +18,9 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   Asking before Forget goes through `Dialog.confirm/1`, driven by
   `:forgetting_component`.
 
-  A component is Working or Missing. Version 0.2.0 of the extension adds
-  readings and state, which the Reading column, the cards and the panel show
-  (`ComponentReadings`) but which don't change a component's status. Error and
+  A component is Working or Missing. Its readings and state show in the
+  Reading column, the cards and the panel (`ComponentReadings`), but don't
+  change its status. Error and
   Warning wait for thresholds and faults.
 
   A component's panel loads its history, its readings over the last few hours
