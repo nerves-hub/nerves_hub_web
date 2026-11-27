@@ -400,6 +400,12 @@ defmodule NervesHubWeb.Live.Devices.Show do
   # The version an update is taking the device to, for the firmware fact in
   # the header. Looked up once, when the update is found, not on each progress
   # report.
+  #
+  # An attempt the server didn't send has no firmware, so there's no version to
+  # look up. A node on an earlier release makes one for progress on an update
+  # it lost track of, so one can be in progress while a release rolls out.
+  defp inflight_version(_product, %{firmware_uuid: nil}), do: nil
+
   defp inflight_version(product, inflight_update) do
     case Firmwares.get_firmware_by_product_and_uuid(product, inflight_update.firmware_uuid) do
       {:ok, firmware} -> firmware.version
