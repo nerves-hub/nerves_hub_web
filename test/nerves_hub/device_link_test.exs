@@ -348,7 +348,7 @@ defmodule NervesHub.DeviceLinkTest do
       assert_ended(device, :failed)
     end
 
-    test "does not end a devices DeviceUpdateAttempt when status does not contain \"fwup error\"", %{
+    test "does not end a device's DeviceUpdateAttempt when status does not contain \"fwup error\"", %{
       device: device,
       deployment_group: deployment_group
     } do

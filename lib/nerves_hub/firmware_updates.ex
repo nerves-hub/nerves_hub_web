@@ -187,11 +187,14 @@ defmodule NervesHub.FirmwareUpdates do
     record_status(device_id, "started", info, record_missing: false)
   end
 
+  # Nothing else records an outcome reported here, unlike `failed` or `ignored`,
+  # so with no attempt in progress there is nothing to end. A row recorded only
+  # to be ended would be kept.
   def status_update(status, device_id, info, _opts) do
-    record_status(device_id, status, info)
+    record_status(device_id, status, info, record_missing: is_nil(DeviceUpdateAttempt.outcome(status)))
   end
 
-  defp record_status(device_id, status, info, opts \\ []) do
+  defp record_status(device_id, status, info, opts) do
     do_status_update(
       device_id,
       status,
@@ -246,7 +249,6 @@ defmodule NervesHub.FirmwareUpdates do
   def update_inflight_update(device_id, status, progress \\ nil, persist_update? \\ true)
 
   def update_inflight_update(device_id, status, progress, true) do
-    # A stage that is an outcome ends the attempt.
     changes =
       case DeviceUpdateAttempt.outcome(status) do
         nil -> [status: status, updated_at: DateTime.utc_now(:second)]
@@ -330,7 +332,9 @@ defmodule NervesHub.FirmwareUpdates do
 
   @doc """
   Ends, as `:expired`, every update that has heard nothing from its device for
-  30 minutes. Returns how many it ended.
+  30 minutes.
+
+  Returns how many it ended.
   """
   @spec expire_inflight_updates() :: non_neg_integer()
   def expire_inflight_updates() do
@@ -384,6 +388,7 @@ defmodule NervesHub.FirmwareUpdates do
 
   @doc """
   Deletes every update attempt that ended before `before`, a batch at a time.
+
   Returns how many it deleted. Attempts in progress are never touched.
   """
   @spec delete_ended_attempts(DateTime.t()) :: non_neg_integer()

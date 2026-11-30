@@ -90,6 +90,16 @@ defmodule NervesHub.FirmwareUpdatesTest do
       assert log.description =~ "During a manual firmware update request"
       assert log.description =~ "on battery"
     end
+
+    # A device that sends one of these over and over would otherwise leave a
+    # row behind for each.
+    test "an outcome with no callback of its own records nothing", %{device: device} do
+      for status <- ["expired", "succeeded", "abandoned"] do
+        assert :ok = FirmwareUpdates.status_update(status, device.id)
+      end
+
+      refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
+    end
   end
 
   describe "status_update/4 with a deployment group inflight update" do

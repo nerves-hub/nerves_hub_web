@@ -8,9 +8,8 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   them, which is what makes the row a lock on the device. `Device`'s
   `:inflight_update` is that one. Every other status is an outcome, written onto
   the row with `ended_at` when the attempt ends, after which the row is history
-  until `NervesHub.Workers.DeleteEndedUpdateAttempts` deletes it.
-
-  `uuid` names the attempt outside the database.
+  until `NervesHub.Workers.DeleteEndedUpdateAttempts` deletes it. `uuid` names
+  the attempt outside the database.
   """
   use Ecto.Schema
 
@@ -136,9 +135,11 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   end
 
   @doc """
-  Moves the attempt to the status a device reported. A device can report an
-  outcome this way too, such as `expired`, which ends the attempt with
-  `ended_at` as `end_changes/2` would.
+  Moves the attempt to the status a device reported.
+
+  An outcome reported this way, such as `expired`, ends the attempt with
+  `ended_at` but leaves `reason` and `source_firmware_uuid` unset, unlike
+  `end_changes/2`.
   """
   @spec update_status_changeset(t(), String.t() | atom(), integer() | nil) :: Ecto.Changeset.t()
   def update_status_changeset(attempt, status, progress) do
@@ -161,9 +162,10 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   def outcome(_status), do: nil
 
   @doc """
-  Narrows `query` to the attempts in progress. Every query after the device's
-  current update needs it, since the rows for its past ones share its
-  `device_id`.
+  Narrows `query` to the attempts in progress.
+
+  Every query after the device's current update needs it, since the rows for
+  its past ones share its `device_id`.
   """
   @spec active(Ecto.Queryable.t()) :: Ecto.Query.t()
   def active(query \\ DeviceUpdateAttempt) do

@@ -12,6 +12,10 @@ defmodule NervesHub.Repo.Migrations.RenameInflightUpdatesToDeviceUpdateAttempts 
   `inflight_updates` until they are replaced, so it stays, as a view of the
   attempts in progress. That is all those nodes ever saw, and what they delete
   through it can only be an attempt in progress. The next release drops it.
+
+  A row can already hold an outcome, which the previous release wrote without
+  deleting the row and left for its expiry job. That job no longer reaches it,
+  so it ends here, at its last update, for retention to delete in time.
   """
   use Ecto.Migration
 
@@ -41,6 +45,8 @@ defmodule NervesHub.Repo.Migrations.RenameInflightUpdatesToDeviceUpdateAttempts 
       add(:reason, :text)
       add(:source_firmware_uuid, :uuid)
     end
+
+    execute("UPDATE device_update_attempts SET ended_at = updated_at WHERE status NOT IN #{@active}")
 
     drop(index(:device_update_attempts, [:device_id], name: :inflight_updates_device_id_index))
 
