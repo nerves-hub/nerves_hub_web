@@ -1,7 +1,9 @@
 defmodule NervesHub.Workers.ExpireInflightUpdates do
   @moduledoc """
   Every 5 minutes, ends as `:expired` each update that has heard nothing from
-  its device for 30 minutes. See `NervesHub.FirmwareUpdates.expire_inflight_updates/0`.
+  its device for 30 minutes.
+
+  The work is done by `NervesHub.FirmwareUpdates.expire_inflight_updates/0`.
   """
 
   use Oban.Worker,

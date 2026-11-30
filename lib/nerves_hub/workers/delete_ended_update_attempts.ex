@@ -1,8 +1,10 @@
 defmodule NervesHub.Workers.DeleteEndedUpdateAttempts do
   @moduledoc """
-  Once an hour, deletes the firmware update attempts that ended more than
-  `UPDATE_ATTEMPTS_DAYS_TO_KEEP` days ago (365 by default). An attempt still in
-  progress is never deleted, however old. See
+  Deletes the firmware update attempts that ended more than
+  `UPDATE_ATTEMPTS_DAYS_TO_KEEP` days ago.
+
+  Runs hourly and keeps 365 days by default. An attempt still in progress is
+  never deleted, however old. The work is done by
   `NervesHub.FirmwareUpdates.delete_ended_attempts/1`.
   """
 

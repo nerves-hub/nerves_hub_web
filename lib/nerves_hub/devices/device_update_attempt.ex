@@ -39,6 +39,11 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   # `:abandoned` is the device rejoining without it, `:ignored` is the device
   # declining it, and `:rescheduled` is the device asking for it later.
   @outcomes [:succeeded, :failed, :expired, :abandoned, :ignored, :rescheduled]
+  @outcomes_by_name Map.new(@outcomes, &{to_string(&1), &1})
+
+  # As `NervesHub.Devices.UpdateHistory` and the audit log keep it: `reason`
+  # comes from the device, which can send it as long as it likes.
+  @reason_max_length 200
 
   @unique_active_index :device_update_attempts_active_device_id_index
 
@@ -130,9 +135,30 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
     |> unique_constraint(:device_id, name: @unique_active_index)
   end
 
+  @doc """
+  Moves the attempt to the status a device reported. A device can report an
+  outcome this way too, such as `expired`, which ends the attempt with
+  `ended_at` as `end_changes/2` would.
+  """
+  @spec update_status_changeset(t(), String.t() | atom(), integer() | nil) :: Ecto.Changeset.t()
   def update_status_changeset(attempt, status, progress) do
-    cast(attempt, %{status: status, progress: progress}, [:status, :progress])
+    changeset = cast(attempt, %{status: status, progress: progress}, [:status, :progress])
+
+    if outcome(get_change(changeset, :status)) do
+      put_change(changeset, :ended_at, DateTime.utc_now(:second))
+    else
+      changeset
+    end
   end
+
+  @doc """
+  The outcome `status` names, from its atom or as a device sends it, or `nil`
+  for a status that leaves the attempt in progress.
+  """
+  @spec outcome(String.t() | atom() | nil) :: atom() | nil
+  def outcome(status) when status in @outcomes, do: status
+  def outcome(status) when is_binary(status), do: Map.get(@outcomes_by_name, status)
+  def outcome(_status), do: nil
 
   @doc """
   Narrows `query` to the attempts in progress. Every query after the device's
@@ -146,13 +172,14 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
 
   @doc """
   What ending an attempt with `outcome` writes, as the `set:` of an
-  `Ecto.Repo.update_all/3`. Ending one is always a bulk update narrowed by
-  `active/1`, so an attempt that has already ended keeps its first outcome.
+  `Ecto.Repo.update_all/3`. The update is narrowed by `active/1`, so an attempt
+  that has already ended keeps its first outcome.
 
   `source_firmware_uuid` is the firmware the device was running when it ended:
   the firmware it left for a success, the one it is still on otherwise. Both it
   and `reason` come from the device, so a value that would not fit the column is
-  dropped rather than failing the update.
+  dropped rather than failing the update, and a long `reason` is cut to 200
+  characters.
   """
   @spec end_changes(atom(), keyword()) :: keyword()
   def end_changes(outcome, opts \\ []) when outcome in @outcomes do
@@ -160,7 +187,7 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
       status: outcome,
       ended_at: DateTime.utc_now(:second),
       updated_at: NaiveDateTime.utc_now(:second),
-      reason: if(is_binary(opts[:reason]), do: opts[:reason]),
+      reason: if(is_binary(opts[:reason]), do: String.slice(opts[:reason], 0, @reason_max_length)),
       source_firmware_uuid: uuid_or_nil(opts[:source_firmware_uuid])
     ]
   end

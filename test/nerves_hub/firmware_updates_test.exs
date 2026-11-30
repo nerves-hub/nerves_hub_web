@@ -273,6 +273,49 @@ defmodule NervesHub.FirmwareUpdatesTest do
     end
   end
 
+  # An outcome can also arrive as a plain status or a progress stage, and the
+  # attempt it ends still needs its `ended_at` for retention to delete it.
+  describe "an outcome reported outside its own callback" do
+    setup %{deployment_group: deployment_group, device: device} do
+      {:ok, attempt} =
+        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+        |> Repo.insert()
+
+      %{attempt: attempt}
+    end
+
+    test "as a status, ends the attempt", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.status_update("expired", device.id)
+
+      assert %{status: :expired, ended_at: %DateTime{}} = Repo.reload(attempt)
+      assert is_nil(FirmwareUpdates.inflight_update_for(device))
+    end
+
+    test "as a progress stage, ends the attempt", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.update_inflight_update(device.id, "failed", nil, true)
+
+      assert %{status: :failed, ended_at: %DateTime{}} = Repo.reload(attempt)
+      assert is_nil(FirmwareUpdates.inflight_update_for(device))
+    end
+
+    test "a stage that isn't an outcome leaves it in progress", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.update_inflight_update(device.id, "downloading", 40, true)
+
+      assert %{status: :downloading, progress: 40, ended_at: nil} = Repo.reload(attempt)
+    end
+  end
+
+  test "keeps 200 characters of the reason a device gives", %{deployment_group: deployment_group, device: device} do
+    {:ok, attempt} =
+      DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+      |> Repo.insert()
+
+    :ok = FirmwareUpdates.status_update("failed", device.id, %{"reason" => String.duplicate("x", 1_000)})
+
+    assert %{reason: reason} = Repo.reload(attempt)
+    assert String.length(reason) == 200
+  end
+
   describe "abandon_inflight_update/1" do
     test "ends the update as abandoned, and keeps it", %{deployment_group: deployment_group, device: device} do
       {:ok, attempt} =

@@ -5,7 +5,7 @@ defmodule NervesHub.Devices.UpdateHistory do
   Every attempt is a row in `device_update_attempts`
   (`NervesHub.Devices.DeviceUpdateAttempt`), which keeps how it ended, but
   nothing reads ended attempts from there yet. The audit log carries a sentence
-  per event, which is readable one device at a time and useless in aggregate —
+  per event, which is readable one device at a time and useless in aggregate:
   a product with a badly behaved fleet fills pages of it without ever saying how
   many updates failed this week.
 

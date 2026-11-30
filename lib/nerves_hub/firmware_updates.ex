@@ -246,16 +246,17 @@ defmodule NervesHub.FirmwareUpdates do
   def update_inflight_update(device_id, status, progress \\ nil, persist_update? \\ true)
 
   def update_inflight_update(device_id, status, progress, true) do
-    updated_at = DateTime.utc_now() |> DateTime.truncate(:second)
-
-    # A stage that is an outcome ends the attempt, which needs its `ended_at`
-    # for `NervesHub.Workers.DeleteEndedUpdateAttempts` to find it later.
-    ended_at = if status in Enum.map(DeviceUpdateAttempt.outcomes(), &to_string/1), do: updated_at
+    # A stage that is an outcome ends the attempt.
+    changes =
+      case DeviceUpdateAttempt.outcome(status) do
+        nil -> [status: status, updated_at: DateTime.utc_now(:second)]
+        outcome -> DeviceUpdateAttempt.end_changes(outcome)
+      end
 
     DeviceUpdateAttempt
     |> where(device_id: ^device_id)
     |> DeviceUpdateAttempt.active()
-    |> Repo.update_all(set: [status: status, progress: progress, updated_at: updated_at, ended_at: ended_at])
+    |> Repo.update_all(set: [progress: progress] ++ changes)
     |> case do
       {1, _} -> broadcast_firmware_update_status!(device_id, status, %{"progress" => progress})
       _ -> true
@@ -295,7 +296,7 @@ defmodule NervesHub.FirmwareUpdates do
   Ends the device's update because it came back without having taken it.
 
   A device that rejoins while it is not downloading anything, still running the
-  firmware it had, did not do what it was asked — and says nothing about why,
+  firmware it had, did not do what it was asked, and says nothing about why,
   which is why this outcome has to be inferred here rather than reported like a
   `failed` or an `ignored`. On a fleet that is failing to update it is usually
   the common case. The attempt is kept, as `:abandoned`.
@@ -521,7 +522,6 @@ defmodule NervesHub.FirmwareUpdates do
 
   # The device's update in progress ends with `outcome`. The row stays, as the
   # history of that attempt.
-
   defp end_inflight_update(device_id, outcome, opts) do
     {_count, _} =
       DeviceUpdateAttempt

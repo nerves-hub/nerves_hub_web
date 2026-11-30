@@ -45,7 +45,7 @@ defmodule NervesHub.DeviceLinkTest do
   describe "status_update/2" do
     # A device that was already updating when the server lost track of it, such
     # as across a deploy, still has its progress followed.
-    test "creates an DeviceUpdateAttempt for progress when none is recorded", %{device: device} do
+    test "creates a DeviceUpdateAttempt for progress when none is recorded", %{device: device} do
       refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "downloading", "progress" => 10})
@@ -782,8 +782,6 @@ defmodule NervesHub.DeviceLinkTest do
     end
   end
 
-  # `after_join/2` reaches for the org, the allowed extension list and a live
-  # connection, none of which the minimal `to_device_info/1` above populates.
   # The device's one attempt ended with `outcome`, which leaves it with no
   # update in progress.
   defp assert_ended(device, outcome) do
@@ -791,6 +789,8 @@ defmodule NervesHub.DeviceLinkTest do
              Repo.all(where(DeviceUpdateAttempt, device_id: ^device.id))
   end
 
+  # `after_join/2` reaches for the org, the allowed extension list and a live
+  # connection, none of which the minimal `to_device_info/1` above populates.
   defp connected_device_info(device) do
     {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
 
