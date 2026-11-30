@@ -12,7 +12,7 @@ defmodule NervesHub.DeviceLinkTest do
   alias NervesHub.Devices
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceConnection
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
@@ -45,12 +45,12 @@ defmodule NervesHub.DeviceLinkTest do
   describe "status_update/2" do
     # A device that was already updating when the server lost track of it, such
     # as across a deploy, still has its progress followed.
-    test "creates an InflightUpdate for progress when none is recorded", %{device: device} do
-      refute Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+    test "creates an DeviceUpdateAttempt for progress when none is recorded", %{device: device} do
+      refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "downloading", "progress" => 10})
 
-      assert %{status: :downloading, progress: 10} = Repo.get_by(InflightUpdate, device_id: device.id)
+      assert %{status: :downloading, progress: 10} = Repo.get_by(DeviceUpdateAttempt, device_id: device.id)
     end
 
     # nerves_hub_link reports `started` for every download it begins, archives
@@ -58,7 +58,7 @@ defmodule NervesHub.DeviceLinkTest do
     test "'started' with no update recorded records none", %{device: device} do
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "started"})
 
-      refute Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
       assert Repo.reload!(device).update_attempts == []
     end
 
@@ -67,15 +67,15 @@ defmodule NervesHub.DeviceLinkTest do
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "started"})
 
-      assert %{status: :started} = Repo.get_by(InflightUpdate, device_id: device.id)
+      assert %{status: :started} = Repo.get_by(DeviceUpdateAttempt, device_id: device.id)
     end
 
     test "manually requested firmware update is ignored by the device", %{device: device, firmware: firmware} do
       # Create an inflight update
       {:ok, _inflight_update} = Fixtures.inflight_update(device, firmware)
 
-      # Verify a InflightUpdate is created
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify a DeviceUpdateAttempt is created
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "ignored"})
 
@@ -86,8 +86,8 @@ defmodule NervesHub.DeviceLinkTest do
       [_, audit_log] = Repo.all(AuditLog)
       assert audit_log.description =~ "ignored the manual firmware upgrade request"
 
-      # Verify the inflight update is cleared
-      refute Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify the inflight update ended as ignored, and is kept
+      assert_ended(device, :ignored)
     end
 
     test "deployment scheduled firmware update is ignored by the device", %{
@@ -97,8 +97,8 @@ defmodule NervesHub.DeviceLinkTest do
       # Create an inflight update
       {:ok, _inflight_update} = Fixtures.inflight_update(device, deployment_group)
 
-      # Verify a InflightUpdate is created
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify a DeviceUpdateAttempt is created
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "ignored"})
 
@@ -109,8 +109,8 @@ defmodule NervesHub.DeviceLinkTest do
       [_, audit_log] = Repo.all(AuditLog)
       assert audit_log.description =~ "ignored the scheduled firmware upgrade request"
 
-      # Verify the inflight update is cleared
-      refute Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify the inflight update ended as ignored, and is kept
+      assert_ended(device, :ignored)
     end
 
     test "the device requests that the deployment scheduled firmware update is rescheduled", %{
@@ -120,8 +120,8 @@ defmodule NervesHub.DeviceLinkTest do
       # Create an inflight update
       {:ok, _inflight_update} = Fixtures.inflight_update(device, deployment_group)
 
-      # Verify a InflightUpdate is created
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify a DeviceUpdateAttempt is created
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok =
         DeviceLink.status_update(to_device_info(device), %{
@@ -136,8 +136,8 @@ defmodule NervesHub.DeviceLinkTest do
       [_, audit_log] = Repo.all(AuditLog)
       assert audit_log.description =~ "requested firmware upgrades be rescheduled"
 
-      # Verify the inflight update is cleared
-      refute Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify the inflight update ended as rescheduled, and is kept
+      assert_ended(device, :rescheduled)
     end
 
     test "the device requests that the manual requested firmware update is rescheduled", %{
@@ -147,8 +147,8 @@ defmodule NervesHub.DeviceLinkTest do
       # Create an inflight update
       {:ok, _inflight_update} = Fixtures.inflight_update(device, firmware)
 
-      # Verify a InflightUpdate is created
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify a DeviceUpdateAttempt is created
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok =
         DeviceLink.status_update(to_device_info(device), %{
@@ -164,8 +164,8 @@ defmodule NervesHub.DeviceLinkTest do
       assert audit_log.description =~ "requested firmware upgrades be rescheduled"
       assert audit_log.description =~ "The update will not be automatically retried"
 
-      # Verify the inflight update is cleared
-      refute Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify the inflight update ended as rescheduled, and is kept
+      assert_ended(device, :rescheduled)
     end
 
     test "a firmware update scheduled by a deployment fails", %{
@@ -175,8 +175,8 @@ defmodule NervesHub.DeviceLinkTest do
       # Create an inflight update
       {:ok, _inflight_update} = Fixtures.inflight_update(device, deployment_group)
 
-      # Verify a InflightUpdate is created
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify a DeviceUpdateAttempt is created
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "failed"})
 
@@ -187,8 +187,8 @@ defmodule NervesHub.DeviceLinkTest do
       [_, audit_log] = Repo.all(AuditLog)
       assert audit_log.description =~ "reported an error while trying to update its firmware"
 
-      # Verify the inflight update is cleared
-      refute Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify the inflight update ended as failed, and is kept
+      assert_ended(device, :failed)
     end
 
     test "a manually requested firmware update fails", %{
@@ -198,8 +198,8 @@ defmodule NervesHub.DeviceLinkTest do
       # Create an inflight update
       {:ok, _inflight_update} = Fixtures.inflight_update(device, firmware)
 
-      # Verify a InflightUpdate is created
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify a DeviceUpdateAttempt is created
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "failed"})
 
@@ -210,8 +210,8 @@ defmodule NervesHub.DeviceLinkTest do
       [_, audit_log] = Repo.all(AuditLog)
       assert audit_log.description =~ "reported an error while trying to update its firmware"
 
-      # Verify the inflight update is cleared
-      refute Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify the inflight update ended as failed, and is kept
+      assert_ended(device, :failed)
     end
 
     test "downloading progress is only updated at most after 15 seconds", %{
@@ -221,8 +221,8 @@ defmodule NervesHub.DeviceLinkTest do
       # Create an inflight update
       {:ok, inflight_update} = Fixtures.inflight_update(device, firmware)
 
-      # Verify a InflightUpdate is created
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify a DeviceUpdateAttempt is created
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "downloading", "progress" => 15})
 
@@ -235,7 +235,9 @@ defmodule NervesHub.DeviceLinkTest do
 
       # update to some reasonable time before 15s
       {1, _} =
-        Repo.update_all(InflightUpdate, set: [updated_at: NaiveDateTime.utc_now() |> NaiveDateTime.add(-10, :second)])
+        Repo.update_all(DeviceUpdateAttempt,
+          set: [updated_at: NaiveDateTime.utc_now() |> NaiveDateTime.add(-10, :second)]
+        )
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "downloading", "progress" => 30})
       inflight_update = Repo.reload!(inflight_update)
@@ -243,7 +245,9 @@ defmodule NervesHub.DeviceLinkTest do
 
       # update to some reasonable time after 15s
       {1, _} =
-        Repo.update_all(InflightUpdate, set: [updated_at: NaiveDateTime.utc_now() |> NaiveDateTime.add(-20, :second)])
+        Repo.update_all(DeviceUpdateAttempt,
+          set: [updated_at: NaiveDateTime.utc_now() |> NaiveDateTime.add(-20, :second)]
+        )
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "downloading", "progress" => 30})
       inflight_update = Repo.reload!(inflight_update)
@@ -257,8 +261,8 @@ defmodule NervesHub.DeviceLinkTest do
       # Create an inflight update
       {:ok, inflight_update} = Fixtures.inflight_update(device, firmware)
 
-      # Verify a InflightUpdate is created
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify a DeviceUpdateAttempt is created
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "updating", "progress" => 15})
 
@@ -271,7 +275,9 @@ defmodule NervesHub.DeviceLinkTest do
 
       # update to some reasonable time before 15s
       {1, _} =
-        Repo.update_all(InflightUpdate, set: [updated_at: NaiveDateTime.utc_now() |> NaiveDateTime.add(-10, :second)])
+        Repo.update_all(DeviceUpdateAttempt,
+          set: [updated_at: NaiveDateTime.utc_now() |> NaiveDateTime.add(-10, :second)]
+        )
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "updating", "progress" => 30})
       inflight_update = Repo.reload!(inflight_update)
@@ -279,7 +285,9 @@ defmodule NervesHub.DeviceLinkTest do
 
       # update to some reasonable time after 15s
       {1, _} =
-        Repo.update_all(InflightUpdate, set: [updated_at: NaiveDateTime.utc_now() |> NaiveDateTime.add(-20, :second)])
+        Repo.update_all(DeviceUpdateAttempt,
+          set: [updated_at: NaiveDateTime.utc_now() |> NaiveDateTime.add(-20, :second)]
+        )
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "updating", "progress" => 30})
       inflight_update = Repo.reload!(inflight_update)
@@ -293,8 +301,8 @@ defmodule NervesHub.DeviceLinkTest do
       # Create an inflight update
       {:ok, _inflight_update} = Fixtures.inflight_update(device, firmware)
 
-      # Verify a InflightUpdate is created
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify a DeviceUpdateAttempt is created
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "completed"})
 
@@ -303,10 +311,10 @@ defmodule NervesHub.DeviceLinkTest do
       assert is_nil(device.updates_blocked_until)
 
       # Verify the inflight update is not cleared
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
     end
 
-    test "clears a device's InflightUpdate when status contains \"encountered fwup error\"", %{
+    test "ends a device's DeviceUpdateAttempt when status contains \"encountered fwup error\"", %{
       device: device,
       deployment_group: deployment_group
     } do
@@ -314,16 +322,16 @@ defmodule NervesHub.DeviceLinkTest do
       {:ok, _inflight_update} = Fixtures.inflight_update(device, deployment_group)
 
       # Verify the inflight update exists
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       # Call status_update with a status containing "encountered fwup error"
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "Update failed: encountered fwup error"})
 
-      # Verify the inflight update was cleared
-      refute Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify the inflight update ended as failed, and is kept
+      assert_ended(device, :failed)
     end
 
-    test "clears a device's InflightUpdate when status contains \"fwup error\"", %{
+    test "ends a device's DeviceUpdateAttempt when status contains \"fwup error\"", %{
       device: device,
       deployment_group: deployment_group
     } do
@@ -331,16 +339,16 @@ defmodule NervesHub.DeviceLinkTest do
       {:ok, _inflight_update} = Fixtures.inflight_update(device, deployment_group)
 
       # Verify the inflight update exists
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       # Call status_update with a status containing "FWUP error: failure of some sort"
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "FWUP error: failure of some sort"})
 
-      # Verify the inflight update was cleared
-      refute Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      # Verify the inflight update ended as failed, and is kept
+      assert_ended(device, :failed)
     end
 
-    test "does not clear a devices InflightUpdate when status does not contain \"fwup error\"", %{
+    test "does not end a devices DeviceUpdateAttempt when status does not contain \"fwup error\"", %{
       device: device,
       deployment_group: deployment_group
     } do
@@ -348,13 +356,13 @@ defmodule NervesHub.DeviceLinkTest do
       {:ok, _inflight_update} = Fixtures.inflight_update(device, deployment_group)
 
       # Verify the inflight update exists
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 
       # Call status_update with a status that does not contain "fwup error"
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "updating"})
 
       # Verify the inflight update still exists
-      assert Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+      assert Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
     end
 
     test "'started' messages from device execute telemetry when there's a network interface mismatch", %{
@@ -463,7 +471,7 @@ defmodule NervesHub.DeviceLinkTest do
       # Had the new firmware been kept, the next join would see nothing new and
       # end this update as abandoned rather than finish it.
       assert Repo.reload!(device).firmware_metadata.uuid == previous_uuid
-      assert Repo.get_by(InflightUpdate, device_id: device.id)
+      assert Repo.get_by(DeviceUpdateAttempt, device_id: device.id)
     end
   end
 
@@ -776,6 +784,13 @@ defmodule NervesHub.DeviceLinkTest do
 
   # `after_join/2` reaches for the org, the allowed extension list and a live
   # connection, none of which the minimal `to_device_info/1` above populates.
+  # The device's one attempt ended with `outcome`, which leaves it with no
+  # update in progress.
+  defp assert_ended(device, outcome) do
+    assert [%DeviceUpdateAttempt{status: ^outcome, ended_at: %DateTime{}}] =
+             Repo.all(where(DeviceUpdateAttempt, device_id: ^device.id))
+  end
+
   defp connected_device_info(device) do
     {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
 

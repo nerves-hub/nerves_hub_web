@@ -2,14 +2,14 @@ defmodule NervesHub.Devices.UpdateHistory do
   @moduledoc """
   The record of how firmware update attempts ended.
 
-  A device's update lives in `inflight_updates` while it is running and is
-  deleted the moment it reaches an outcome, so nothing in PostgreSQL remembers
-  that an update was ever attempted, let alone that it failed. The audit log
-  carries a sentence per event, which is readable one device at a time and
-  useless in aggregate — a product with a badly behaved fleet fills pages of it
-  without ever saying how many updates failed this week.
+  Every attempt is a row in `device_update_attempts`
+  (`NervesHub.Devices.DeviceUpdateAttempt`), which keeps how it ended, but
+  nothing reads ended attempts from there yet. The audit log carries a sentence
+  per event, which is readable one device at a time and useless in aggregate —
+  a product with a badly behaved fleet fills pages of it without ever saying how
+  many updates failed this week.
 
-  This module closes that gap, writing two things for every attempt that ends:
+  So this module writes two more things for every attempt that ends:
 
     * a row in `device_update_history` (ClickHouse, via
       `NervesHub.Analytics.Buffer`) — the history itself, which the Insights

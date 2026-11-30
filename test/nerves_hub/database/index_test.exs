@@ -32,7 +32,6 @@ defmodule NervesHub.Database.IndexTest do
     "firmwares.org_key_id",
     "inflight_deployment_checks.deployment_id",
     "inflight_deployment_checks.device_id",
-    "inflight_updates.firmware_id",
     "invites.invited_by_id",
     "invites.org_id",
     "jitp.product_id",

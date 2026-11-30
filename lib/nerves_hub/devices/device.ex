@@ -10,7 +10,7 @@ defmodule NervesHub.Devices.Device do
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.DeviceHealth
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.NetworkIdentity
   alias NervesHub.Devices.UpdateStat
   alias NervesHub.Extensions.DeviceExtensionsSetting
@@ -66,7 +66,9 @@ defmodule NervesHub.Devices.Device do
     # newest of many rows; see `NervesHub.Devices.DeviceHealth`.
     has_one(:latest_health, DeviceHealth)
     has_one(:latest_connection, DeviceConnection)
-    has_one(:inflight_update, InflightUpdate)
+    # The update in progress. The device's past attempts are rows of the same
+    # table, so the association has to name the statuses that make it current.
+    has_one(:inflight_update, DeviceUpdateAttempt, where: [status: {:fragment, DeviceUpdateAttempt.active_condition()}])
 
     has_many(:alarms, DeviceAlarm, on_delete: :delete_all)
     has_many(:device_certificates, DeviceCertificate, on_delete: :delete_all)

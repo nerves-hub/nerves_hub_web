@@ -553,8 +553,11 @@ defmodule NervesHub.Devices do
   #   * `device`, which the alarm and metric filters correlate their
   #     subqueries to (`NervesHub.Devices.AdvancedQuery.Compiler`)
   #   * `latest_connection`, `latest_health` and `inflight_update`, left joins
-  #     only filters and sorts read. Each matches at most one row per device,
-  #     so Postgres drops whichever a query doesn't use.
+  #     only filters and sorts read. Each matches at most one row per device.
+  #     Postgres drops the first two when a query doesn't use them, but not
+  #     `inflight_update`: the index that makes it unique is partial, over the
+  #     attempts in progress, and Postgres only drops a join on a full one. It
+  #     reads that small index instead.
   #
   # No list selects a join. Postgres applies OFFSET only after building every
   # row before it, so a selected join would be looked up, and sorted, for

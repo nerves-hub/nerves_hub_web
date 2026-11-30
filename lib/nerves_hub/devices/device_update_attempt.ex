@@ -1,0 +1,174 @@
+defmodule NervesHub.Devices.DeviceUpdateAttempt do
+  @moduledoc """
+  One attempt to move a device to other firmware, from the moment the server
+  asks until well after it ends.
+
+  An attempt is in progress while its status is one of `active_statuses/0`, and
+  a device has at most one of those: the unique index on `device_id` only covers
+  them, which is what makes the row a lock on the device. `Device`'s
+  `:inflight_update` is that one. Every other status is an outcome, written onto
+  the row with `ended_at` when the attempt ends, after which the row is history
+  until `NervesHub.Workers.DeleteEndedUpdateAttempts` deletes it.
+
+  `uuid` names the attempt outside the database.
+  """
+  use Ecto.Schema
+
+  import Ecto.Changeset
+  import Ecto.Query, only: [where: 3]
+
+  alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceUpdateAttempt
+  alias NervesHub.Firmwares.Firmware
+  alias NervesHub.ManagedDeployments.DeploymentGroup
+
+  @type t :: %__MODULE__{}
+
+  # The statuses in which a device is still occupied by an update.
+  #
+  # `:completed` is one of them. It means the device finished writing the
+  # firmware, not that it is running it: the attempt stays in progress until the
+  # device reboots and rejoins, which is where `NervesHub.DeviceLink` ends it.
+  # Until then the device is still taking up one of the deployment's slots, and
+  # offering it another update would be offering one to a device that is on its
+  # way down.
+  @active_statuses [:requested, :received, :started, :downloading, :updating, :completed]
+
+  # How an attempt ended. `:succeeded` is the device rejoining on the new
+  # firmware, `:failed` speaks for itself, `:expired` is the update timing out,
+  # `:abandoned` is the device rejoining without it, `:ignored` is the device
+  # declining it, and `:rescheduled` is the device asking for it later.
+  @outcomes [:succeeded, :failed, :expired, :abandoned, :ignored, :rescheduled]
+
+  @unique_active_index :device_update_attempts_active_device_id_index
+
+  # The active statuses as literals rather than a parameter, so that a cached
+  # generic plan still matches the partial index's predicate and reads it,
+  # rather than every attempt the devices have ever had.
+  @active_condition "? IN (#{Enum.map_join(@active_statuses, ", ", &"'#{&1}'")})"
+
+  schema "device_update_attempts" do
+    belongs_to(:device, Device)
+    belongs_to(:deployment_group, DeploymentGroup, foreign_key: :deployment_id)
+    belongs_to(:firmware, Firmware)
+
+    field(:uuid, Ecto.UUID, autogenerate: {Ecto.UUID, :generate, [[version: 7]]})
+    field(:firmware_uuid, Ecto.UUID)
+    field(:source_firmware_uuid, Ecto.UUID)
+    field(:priority_queue, :boolean, default: false)
+
+    field(:status, Ecto.Enum, values: @active_statuses ++ @outcomes, default: :requested)
+
+    field(:progress, :integer)
+    field(:reason, :string)
+    field(:ended_at, :utc_datetime)
+
+    timestamps()
+  end
+
+  @doc """
+  The statuses in which a device is still occupied by an update.
+  """
+  @spec active_statuses() :: [:requested | :received | :started | :downloading | :updating | :completed, ...]
+  def active_statuses(), do: @active_statuses
+
+  @doc """
+  The statuses an attempt ends with.
+  """
+  @spec outcomes() :: [:succeeded | :failed | :expired | :abandoned | :ignored | :rescheduled, ...]
+  def outcomes(), do: @outcomes
+
+  @doc """
+  The condition `active_statuses/0` puts on a status column, as SQL with a `?`
+  for the column, for an association's `where: [status: {:fragment, ...}]`.
+  """
+  @spec active_condition() :: String.t()
+  def active_condition(), do: @active_condition
+
+  @doc """
+  The `ON CONFLICT` target for inserting an attempt in progress: the partial
+  unique index, which Postgres only infers when the insert repeats its
+  predicate.
+  """
+  @spec active_conflict_target() :: {:unsafe_fragment, String.t()}
+  def active_conflict_target() do
+    {:unsafe_fragment, "(device_id) WHERE " <> String.replace(@active_condition, "?", "status")}
+  end
+
+  def empty_requested_changeset(device_id) do
+    %DeviceUpdateAttempt{}
+    |> change(%{device_id: device_id})
+    |> validate_required([:device_id])
+    |> unique_constraint(:device_id, name: @unique_active_index)
+  end
+
+  def manual_requested_changeset(device_id, firmware) do
+    %DeviceUpdateAttempt{}
+    |> change(%{
+      device_id: device_id,
+      firmware_id: firmware.id,
+      firmware_uuid: firmware.uuid
+    })
+    |> validate_required([:device_id, :firmware_id, :firmware_uuid])
+    |> unique_constraint(:device_id, name: @unique_active_index)
+  end
+
+  # `target_release` is the release the device is being sent, when a required
+  # release puts that ahead of the current one.
+  def deployment_requested_changeset(deployment_group, device_id, priority_queue, target_release \\ nil) do
+    target_release = target_release || deployment_group.current_release
+
+    %DeviceUpdateAttempt{}
+    |> change(%{
+      device_id: device_id,
+      deployment_id: deployment_group.id,
+      firmware_id: target_release.firmware_id,
+      firmware_uuid: target_release.firmware.uuid,
+      priority_queue: priority_queue
+    })
+    |> validate_required([:device_id, :deployment_id, :firmware_id, :firmware_uuid])
+    |> unique_constraint(:device_id, name: @unique_active_index)
+  end
+
+  def update_status_changeset(attempt, status, progress) do
+    cast(attempt, %{status: status, progress: progress}, [:status, :progress])
+  end
+
+  @doc """
+  Narrows `query` to the attempts in progress. Every query after the device's
+  current update needs it, since the rows for its past ones share its
+  `device_id`.
+  """
+  @spec active(Ecto.Queryable.t()) :: Ecto.Query.t()
+  def active(query \\ DeviceUpdateAttempt) do
+    where(query, [attempt], fragment(@active_condition, attempt.status))
+  end
+
+  @doc """
+  What ending an attempt with `outcome` writes, as the `set:` of an
+  `Ecto.Repo.update_all/3`. Ending one is always a bulk update narrowed by
+  `active/1`, so an attempt that has already ended keeps its first outcome.
+
+  `source_firmware_uuid` is the firmware the device was running when it ended:
+  the firmware it left for a success, the one it is still on otherwise. Both it
+  and `reason` come from the device, so a value that would not fit the column is
+  dropped rather than failing the update.
+  """
+  @spec end_changes(atom(), keyword()) :: keyword()
+  def end_changes(outcome, opts \\ []) when outcome in @outcomes do
+    [
+      status: outcome,
+      ended_at: DateTime.utc_now(:second),
+      updated_at: NaiveDateTime.utc_now(:second),
+      reason: if(is_binary(opts[:reason]), do: opts[:reason]),
+      source_firmware_uuid: uuid_or_nil(opts[:source_firmware_uuid])
+    ]
+  end
+
+  defp uuid_or_nil(value) do
+    case Ecto.UUID.cast(value) do
+      {:ok, uuid} -> uuid
+      :error -> nil
+    end
+  end
+end

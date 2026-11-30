@@ -7,7 +7,7 @@ defmodule NervesHub.FirmwareUpdates do
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices
   alias NervesHub.Devices.Device
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.PubSub
   alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Devices.UpdateStats
@@ -23,6 +23,12 @@ defmodule NervesHub.FirmwareUpdates do
   # nerves_hub_link applies before it sends one. Without it a device asking for
   # no delay would be offered the update again on the next pass.
   @min_reschedule_minutes 5
+
+  @uuid_pattern "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+  # Rows deleted per statement by `delete_ended_attempts/1`, so one run never
+  # holds a long lock or a huge transaction.
+  @delete_batch_size 10_000
 
   @spec firmware_update_successful(Device.t(), FirmwareMetadata.t() | nil) ::
           {:ok, Device.t()} | {:error, Changeset.t()}
@@ -54,8 +60,7 @@ defmodule NervesHub.FirmwareUpdates do
             DeploymentOrchestratorEvents.device_updated(device)
           end
 
-          # Clear the inflight update, no longer inflight!
-          Repo.delete(device.inflight_update)
+          end_inflight_update(device.id, :succeeded, source_firmware_uuid: firmware_uuid(previous_metadata))
         end
 
       _ = UpdateStats.log_update(device, previous_metadata)
@@ -100,7 +105,7 @@ defmodule NervesHub.FirmwareUpdates do
 
         _ = record_outcome(device, :ignored, info["reason"])
 
-        clear_inflight_update(device_id)
+        end_reported_update(device, :ignored, info["reason"])
       end,
       preload: :deployment
     )
@@ -118,7 +123,7 @@ defmodule NervesHub.FirmwareUpdates do
 
       :ok = withdraw_update_attempt(device)
 
-      clear_inflight_update(device_id)
+      end_reported_update(device, :rescheduled, info["reason"])
 
       DeviceTemplates.audit_firmware_upgrade_rescheduled(
         device,
@@ -142,7 +147,7 @@ defmodule NervesHub.FirmwareUpdates do
       fn device ->
         _ = record_outcome(device, :failed, info["reason"])
 
-        clear_inflight_update(device_id)
+        end_reported_update(device, :failed, info["reason"])
 
         if deployment_group = deployment_group(device) do
           blocked_for_mins = deployment_group.penalty_timeout_minutes
@@ -167,7 +172,7 @@ defmodule NervesHub.FirmwareUpdates do
       # The event follows the row rather than the device: a stage change or
       # once every 15 seconds, not every percent the device reports.
       if to_string(ifu.status) != status or should_persist?(ifu) do
-        InflightUpdate.update_status_changeset(ifu, status, info["progress"])
+        DeviceUpdateAttempt.update_status_changeset(ifu, status, info["progress"])
         |> Repo.update!()
         |> dispatch_progress(device)
       end
@@ -192,7 +197,7 @@ defmodule NervesHub.FirmwareUpdates do
       status,
       info,
       fn device ->
-        InflightUpdate.update_status_changeset(device.inflight_update, status, nil)
+        DeviceUpdateAttempt.update_status_changeset(device.inflight_update, status, nil)
         |> Repo.update!()
         |> dispatch_progress(device)
       end,
@@ -221,7 +226,7 @@ defmodule NervesHub.FirmwareUpdates do
         device ->
           device = maybe_update_update_attempts(device)
 
-          update_fn.(device)
+          _ = update_fn.(device)
 
           broadcast_firmware_update_status!(device_id, status, payload)
 
@@ -243,9 +248,14 @@ defmodule NervesHub.FirmwareUpdates do
   def update_inflight_update(device_id, status, progress, true) do
     updated_at = DateTime.utc_now() |> DateTime.truncate(:second)
 
-    InflightUpdate
+    # A stage that is an outcome ends the attempt, which needs its `ended_at`
+    # for `NervesHub.Workers.DeleteEndedUpdateAttempts` to find it later.
+    ended_at = if status in Enum.map(DeviceUpdateAttempt.outcomes(), &to_string/1), do: updated_at
+
+    DeviceUpdateAttempt
     |> where(device_id: ^device_id)
-    |> Repo.update_all(set: [status: status, progress: progress, updated_at: updated_at])
+    |> DeviceUpdateAttempt.active()
+    |> Repo.update_all(set: [status: status, progress: progress, updated_at: updated_at, ended_at: ended_at])
     |> case do
       {1, _} -> broadcast_firmware_update_status!(device_id, status, %{"progress" => progress})
       _ -> true
@@ -259,6 +269,13 @@ defmodule NervesHub.FirmwareUpdates do
     :ok
   end
 
+  @doc """
+  Deletes the device's update in progress, leaving no record of it.
+
+  For refusing an update because the device's updates are blocked, which is
+  normally an update the device has not been sent. An update that reaches an
+  outcome ends with it instead, and stays.
+  """
   def clear_inflight_update(%DeviceInfo{device_id: id}) do
     clear_inflight_update(id)
   end
@@ -268,29 +285,33 @@ defmodule NervesHub.FirmwareUpdates do
   end
 
   def clear_inflight_update(device_id) do
-    InflightUpdate
+    DeviceUpdateAttempt
     |> where([iu], iu.device_id == ^device_id)
+    |> DeviceUpdateAttempt.active()
     |> Repo.delete_all()
   end
 
   @doc """
   Ends the device's update because it came back without having taken it.
 
-  `clear_inflight_update/1` with a name for what it means. A device that rejoins
-  while it is not downloading anything, still running the firmware it had, did
-  not do what it was asked — and says nothing about why, which is why this
-  outcome has to be inferred here rather than reported like a `failed` or an
-  `ignored`. On a fleet that is failing to update it is usually the common case.
+  A device that rejoins while it is not downloading anything, still running the
+  firmware it had, did not do what it was asked — and says nothing about why,
+  which is why this outcome has to be inferred here rather than reported like a
+  `failed` or an `ignored`. On a fleet that is failing to update it is usually
+  the common case. The attempt is kept, as `:abandoned`.
 
   Returns `:ok` whether or not there was an update to end, so a device joining
   with nothing inflight is not an error.
   """
   @spec abandon_inflight_update(Device.t()) :: :ok
   def abandon_inflight_update(%Device{} = device) do
-    InflightUpdate
+    DeviceUpdateAttempt
     |> where([iu], iu.device_id == ^device.id)
+    |> DeviceUpdateAttempt.active()
     |> select([iu], %{deployment_id: iu.deployment_id, firmware_uuid: iu.firmware_uuid})
-    |> Repo.delete_all()
+    |> Repo.update_all(
+      set: DeviceUpdateAttempt.end_changes(:abandoned, source_firmware_uuid: firmware_uuid(device.firmware_metadata))
+    )
     |> case do
       {0, _} ->
         :ok
@@ -306,23 +327,43 @@ defmodule NervesHub.FirmwareUpdates do
     end
   end
 
-  @spec delete_expired_inflight_updates() :: integer
-  def delete_expired_inflight_updates() do
+  @doc """
+  Ends, as `:expired`, every update that has heard nothing from its device for
+  30 minutes. Returns how many it ended.
+  """
+  @spec expire_inflight_updates() :: non_neg_integer()
+  def expire_inflight_updates() do
+    changes = Keyword.delete(DeviceUpdateAttempt.end_changes(:expired), :source_firmware_uuid)
+
     {counts, results} =
-      InflightUpdate
+      DeviceUpdateAttempt
+      |> DeviceUpdateAttempt.active()
       |> join(:inner, [iu], d in assoc(iu, :device))
       |> where([iu], iu.updated_at < fragment("NOW() - INTERVAL '30 minutes'"))
+      # The firmware the device reported, when it is a UUID at all: the device
+      # sends it, and a cast that fails would fail every expiry with it.
+      |> update([iu, d],
+        set: [
+          source_firmware_uuid:
+            fragment(
+              "CASE WHEN (? #>> '{uuid}') ~* ? THEN (? #>> '{uuid}')::uuid END",
+              d.firmware_metadata,
+              @uuid_pattern,
+              d.firmware_metadata
+            )
+        ]
+      )
       |> select([iu, d], %{
         device_id: d.id,
         org_id: d.org_id,
         product_id: d.product_id,
-        # Read straight out of the jsonb rather than loading the embed, so a
-        # `DELETE ... RETURNING` hands back a plain string.
+        # Read straight out of the jsonb rather than loading the embed, so an
+        # `UPDATE ... RETURNING` hands back a plain string.
         source_firmware_uuid: fragment("? #>> '{\"uuid\"}'", d.firmware_metadata),
         deployment_id: iu.deployment_id,
         target_firmware_uuid: iu.firmware_uuid
       })
-      |> Repo.delete_all()
+      |> Repo.update_all(set: changes)
 
     Enum.each(results, fn result ->
       _ =
@@ -341,23 +382,46 @@ defmodule NervesHub.FirmwareUpdates do
   end
 
   @doc """
-  The device's update, including one that has just finished.
+  Deletes every update attempt that ended before `before`, a batch at a time.
+  Returns how many it deleted. Attempts in progress are never touched.
+  """
+  @spec delete_ended_attempts(DateTime.t()) :: non_neg_integer()
+  def delete_ended_attempts(%DateTime{} = before) do
+    delete_ended_attempts(before, 0)
+  end
 
-  Deliberately not filtered to the active statuses: the device page shows the
-  outcome of an update from this — "complete, waiting for device to restart" is
-  read off a `:completed` row in the moment before it is cleared. Were updates
-  kept as history rather than deleted, this would need to become the most recent
-  row rather than the only one.
+  defp delete_ended_attempts(before, deleted) do
+    batch =
+      DeviceUpdateAttempt
+      |> where([a], a.ended_at < ^before)
+      |> select([a], a.id)
+      |> limit(@delete_batch_size)
+
+    DeviceUpdateAttempt
+    |> where([a], a.id in subquery(batch))
+    |> Repo.delete_all()
+    |> case do
+      {count, _} when is_integer(count) and count < @delete_batch_size -> deleted + count
+      {count, _} when is_integer(count) -> delete_ended_attempts(before, deleted + count)
+    end
+  end
+
+  @doc """
+  The device's update in progress, if it has one.
+
+  That includes a `:completed` one: the device page reads "complete, waiting for
+  device to restart" off it until the device rejoins on the new firmware.
   """
   def inflight_update_for(%Device{id: device_id}) when not is_nil(device_id) do
-    InflightUpdate
+    DeviceUpdateAttempt
     |> where([iu], iu.device_id == ^device_id)
+    |> DeviceUpdateAttempt.active()
     |> Repo.one()
   end
 
   def inflight_updates_for(%DeploymentGroup{} = deployment_group) do
-    InflightUpdate
-    |> active()
+    DeviceUpdateAttempt
+    |> DeviceUpdateAttempt.active()
     |> where([iu], iu.deployment_id == ^deployment_group.id)
     |> preload([:device])
     |> Repo.all()
@@ -368,8 +432,8 @@ defmodule NervesHub.FirmwareUpdates do
   This ensures normal queue capacity is calculated independently.
   """
   def count_inflight_updates_for(%DeploymentGroup{} = deployment_group) do
-    InflightUpdate
-    |> active()
+    DeviceUpdateAttempt
+    |> DeviceUpdateAttempt.active()
     |> where([iu], iu.deployment_id == ^deployment_group.id)
     |> where([iu], iu.priority_queue == false)
     |> Repo.aggregate(:count)
@@ -383,8 +447,8 @@ defmodule NervesHub.FirmwareUpdates do
   """
   @spec count_inflight_updates_for_workflow_step(DeploymentWorkflowStep.t()) :: non_neg_integer()
   def count_inflight_updates_for_workflow_step(%DeploymentWorkflowStep{id: step_id}) do
-    InflightUpdate
-    |> active()
+    DeviceUpdateAttempt
+    |> DeviceUpdateAttempt.active()
     |> join(:inner, [iu], sd in "deployment_workflow_steps_devices",
       on: sd.device_id == iu.device_id and sd.deployment_workflow_step_id == ^step_id
     )
@@ -396,18 +460,11 @@ defmodule NervesHub.FirmwareUpdates do
   """
   @spec count_inflight_priority_updates_for(DeploymentGroup.t()) :: non_neg_integer()
   def count_inflight_priority_updates_for(%DeploymentGroup{} = deployment_group) do
-    InflightUpdate
-    |> active()
+    DeviceUpdateAttempt
+    |> DeviceUpdateAttempt.active()
     |> where([iu], iu.deployment_id == ^deployment_group.id)
     |> where([iu], iu.priority_queue == true)
     |> Repo.aggregate(:count)
-  end
-
-  # An update is only "inflight" while it is still going. Rows that have reached
-  # an outcome are deleted today, so this matches exactly what it did before —
-  # but the queries no longer rely on that.
-  defp active(query) do
-    where(query, [iu], iu.status in ^InflightUpdate.active_statuses())
   end
 
   defp broadcast_firmware_update_status!(device_id, status, extra_info) do
@@ -444,7 +501,7 @@ defmodule NervesHub.FirmwareUpdates do
 
   # The device's update ended. Reads the deployment group and the firmware it
   # was being moved to off the inflight row, which every caller is about to
-  # delete, and the firmware it is running off the device itself.
+  # end, and the firmware it is running off the device itself.
   defp record_outcome(device, status, reason) do
     UpdateHistory.record(device, status,
       deployment_id: inflight_field(device.inflight_update, :deployment_id),
@@ -452,6 +509,27 @@ defmodule NervesHub.FirmwareUpdates do
       target_firmware_uuid: inflight_field(device.inflight_update, :firmware_uuid),
       reason: reason
     )
+  end
+
+  # The device reported how its update ended, from the firmware it is still on.
+  defp end_reported_update(device, outcome, reason) do
+    end_inflight_update(device.id, outcome,
+      reason: reason,
+      source_firmware_uuid: firmware_uuid(device.firmware_metadata)
+    )
+  end
+
+  # The device's update in progress ends with `outcome`. The row stays, as the
+  # history of that attempt.
+
+  defp end_inflight_update(device_id, outcome, opts) do
+    {_count, _} =
+      DeviceUpdateAttempt
+      |> where([iu], iu.device_id == ^device_id)
+      |> DeviceUpdateAttempt.active()
+      |> Repo.update_all(set: DeviceUpdateAttempt.end_changes(outcome, opts))
+
+    :ok
   end
 
   # Total rather than a field access: a device can join with no firmware
@@ -498,10 +576,10 @@ defmodule NervesHub.FirmwareUpdates do
         # moment, in a transaction the read above could not see. The insert waits
         # for it to commit and then gives way, and the device is read again with
         # its row, rather than the conflict being raised.
-        InflightUpdate.empty_requested_changeset(device.id)
-        |> Repo.insert!(on_conflict: :nothing, conflict_target: :device_id)
+        DeviceUpdateAttempt.empty_requested_changeset(device.id)
+        |> Repo.insert!(on_conflict: :nothing, conflict_target: DeviceUpdateAttempt.active_conflict_target())
         |> case do
-          %InflightUpdate{id: nil} ->
+          %DeviceUpdateAttempt{id: nil} ->
             fetch_device(device_id, opts)
 
           inflight_update ->

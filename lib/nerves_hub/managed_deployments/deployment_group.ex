@@ -8,7 +8,7 @@ defmodule NervesHub.ManagedDeployments.DeploymentGroup do
   alias NervesHub.Accounts.Org
   alias NervesHub.Accounts.User
   alias NervesHub.Devices.Device
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.UpdateStat
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.ManagedDeployments.DeploymentRelease
@@ -35,7 +35,11 @@ defmodule NervesHub.ManagedDeployments.DeploymentGroup do
     belongs_to(:product, Product, where: [deleted_at: nil])
     belongs_to(:org, Org, where: [deleted_at: nil])
 
-    has_many(:inflight_updates, InflightUpdate, foreign_key: :deployment_id)
+    has_many(:inflight_updates, DeviceUpdateAttempt,
+      foreign_key: :deployment_id,
+      where: [status: {:fragment, DeviceUpdateAttempt.active_condition()}]
+    )
+
     has_many(:devices, Device, foreign_key: :deployment_id, on_delete: :nilify_all)
     has_many(:deployment_releases, DeploymentRelease, on_delete: :delete_all)
     has_many(:update_stats, UpdateStat, on_delete: :nilify_all, foreign_key: :deployment_id)

@@ -8,7 +8,7 @@ defmodule NervesHub.DeviceEvents do
   alias NervesHub.Devices
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceMessages
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.UpdatePayload
   alias NervesHub.Devices.Updates
   alias NervesHub.Firmwares
@@ -134,7 +134,7 @@ defmodule NervesHub.DeviceEvents do
   there first.
   """
   @spec schedule_update(integer(), DeploymentGroup.t(), keyword()) ::
-          {:ok, InflightUpdate.t()} | {:error, :already_updating}
+          {:ok, DeviceUpdateAttempt.t()} | {:error, :already_updating}
   def schedule_update(device_id, deployment_group, opts \\ []) do
     Logger.metadata(device_id: device_id)
 
@@ -151,7 +151,7 @@ defmodule NervesHub.DeviceEvents do
       target_release = ManagedDeployments.target_release(deployment_group, device)
 
       inflight_changeset =
-        InflightUpdate.deployment_requested_changeset(deployment_group, device_id, priority_queue, target_release)
+        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device_id, priority_queue, target_release)
 
       with {:ok, inflight_update} <- insert_inflight_update(inflight_changeset) do
         send_scheduled_update(device, deployment_group, target_release, inflight_update, opts)
@@ -275,7 +275,7 @@ defmodule NervesHub.DeviceEvents do
   def manual_update(device, firmware, actor, opts \\ []) do
     Repo.transact(fn ->
       with {:ok, _inflight_update} <-
-             insert_inflight_update(InflightUpdate.manual_requested_changeset(device.id, firmware)) do
+             insert_inflight_update(DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)) do
         send_manual_update(device, firmware, actor, opts)
       end
     end)
@@ -289,9 +289,9 @@ defmodule NervesHub.DeviceEvents do
     end
   end
 
-  # There is one inflight row per device, so the unique index is what says the
-  # device is already updating. Checking for a row first would leave a gap for
-  # two requests to race through.
+  # A device has one update in progress at most, so the unique index over its
+  # attempts in progress is what says the device is already updating. Checking
+  # for a row first would leave a gap for two requests to race through.
   defp insert_inflight_update(changeset) do
     changeset
     |> Repo.insert()

@@ -120,6 +120,12 @@ when adding or removing one.
   (judged off the report path: reports queue an evaluation per device on a
   per-node `HealthEvaluation.Queue` with a fixed number of workers, so a slow
   ClickHouse never holds up a device's message), metrics, firmware update
+  attempts (`device_update_attempt.ex`, one row per attempt in
+  `device_update_attempts`: a device has at most one in progress, which is its
+  `:inflight_update` and the lock a partial unique index keeps, and an attempt
+  that ends keeps its row with its outcome until
+  `Workers.DeleteEndedUpdateAttempts` deletes it, so every query after the one
+  in progress narrows with `DeviceUpdateAttempt.active/1`), firmware update
   history (`update_history.ex` — how each update
   attempt ended, and for a success how long it took from being sent, split
   across both stores: the device's consecutive failure count in Postgres, the
