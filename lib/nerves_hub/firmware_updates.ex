@@ -188,8 +188,7 @@ defmodule NervesHub.FirmwareUpdates do
   end
 
   # Nothing else records an outcome reported here, unlike `failed` or `ignored`,
-  # so with no attempt in progress there is nothing to end. A row recorded only
-  # to be ended would be kept.
+  # so with no attempt in progress there is nothing to end and no row to make.
   def status_update(status, device_id, info, _opts) do
     record_status(device_id, status, info, record_missing: is_nil(DeviceUpdateAttempt.outcome(status)))
   end

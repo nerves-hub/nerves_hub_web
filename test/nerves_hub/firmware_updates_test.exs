@@ -91,8 +91,8 @@ defmodule NervesHub.FirmwareUpdatesTest do
       assert log.description =~ "on battery"
     end
 
-    # A device that sends one of these over and over would otherwise leave a
-    # row behind for each.
+    # With no attempt in progress, an outcome nothing else records has nothing
+    # to end.
     test "an outcome with no callback of its own records nothing", %{device: device} do
       for status <- ["expired", "succeeded", "abandoned"] do
         assert :ok = FirmwareUpdates.status_update(status, device.id)
