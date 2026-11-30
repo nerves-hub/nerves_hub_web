@@ -135,21 +135,13 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   end
 
   @doc """
-  Moves the attempt to the status a device reported.
+  Moves the attempt to a status a device reported that leaves it in progress.
 
-  An outcome reported this way, such as `expired`, ends the attempt with
-  `ended_at` but leaves `reason` and `source_firmware_uuid` unset, unlike
-  `end_changes/2`.
+  An outcome ends it through `end_changes/2` instead.
   """
   @spec update_status_changeset(t(), String.t() | atom(), integer() | nil) :: Ecto.Changeset.t()
   def update_status_changeset(attempt, status, progress) do
-    changeset = cast(attempt, %{status: status, progress: progress}, [:status, :progress])
-
-    if outcome(get_change(changeset, :status)) do
-      put_change(changeset, :ended_at, DateTime.utc_now(:second))
-    else
-      changeset
-    end
+    cast(attempt, %{status: status, progress: progress}, [:status, :progress])
   end
 
   @doc """
@@ -174,14 +166,14 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
 
   @doc """
   What ending an attempt with `outcome` writes, as the `set:` of an
-  `Ecto.Repo.update_all/3`. The update is narrowed by `active/1`, so an attempt
-  that has already ended keeps its first outcome.
+  `Ecto.Repo.update_all/3`.
 
-  `source_firmware_uuid` is the firmware the device was running when it ended:
-  the firmware it left for a success, the one it is still on otherwise. Both it
-  and `reason` come from the device, so a value that would not fit the column is
-  dropped rather than failing the update, and a long `reason` is cut to 200
-  characters.
+  Callers narrow the update with `active/1`, so an attempt that has already
+  ended keeps its first outcome. `source_firmware_uuid` is the firmware the
+  device was running when it ended: the firmware it left for a success, the one
+  it is still on otherwise. Both it and `reason` come from the device, so a
+  value that would not fit the column is dropped rather than failing the
+  update, and a long `reason` is cut to 200 characters.
   """
   @spec end_changes(atom(), keyword()) :: keyword()
   def end_changes(outcome, opts \\ []) when outcome in @outcomes do

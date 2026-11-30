@@ -199,10 +199,17 @@ defmodule NervesHub.FirmwareUpdates do
       device_id,
       status,
       info,
-      fn device ->
-        DeviceUpdateAttempt.update_status_changeset(device.inflight_update, status, nil)
-        |> Repo.update!()
-        |> dispatch_progress(device)
+      fn %{inflight_update: attempt} = device ->
+        case DeviceUpdateAttempt.outcome(status) do
+          nil ->
+            DeviceUpdateAttempt.update_status_changeset(attempt, status, nil)
+            |> Repo.update!()
+            |> dispatch_progress(device)
+
+          outcome ->
+            {_count, _} = end_with_reported_stage(device.id, outcome, nil)
+            dispatch_progress(%{attempt | status: outcome, progress: nil}, device)
+        end
       end,
       opts
     )
@@ -249,16 +256,16 @@ defmodule NervesHub.FirmwareUpdates do
   def update_inflight_update(device_id, status, progress \\ nil, persist_update? \\ true)
 
   def update_inflight_update(device_id, status, progress, true) do
-    changes =
-      case DeviceUpdateAttempt.outcome(status) do
-        nil -> [status: status, updated_at: DateTime.utc_now(:second)]
-        outcome -> DeviceUpdateAttempt.end_changes(outcome)
-      end
+    case DeviceUpdateAttempt.outcome(status) do
+      nil ->
+        DeviceUpdateAttempt
+        |> where(device_id: ^device_id)
+        |> DeviceUpdateAttempt.active()
+        |> Repo.update_all(set: [status: status, progress: progress, updated_at: DateTime.utc_now(:second)])
 
-    DeviceUpdateAttempt
-    |> where(device_id: ^device_id)
-    |> DeviceUpdateAttempt.active()
-    |> Repo.update_all(set: [progress: progress] ++ changes)
+      outcome ->
+        end_with_reported_stage(device_id, outcome, progress)
+    end
     |> case do
       {1, _} -> broadcast_firmware_update_status!(device_id, status, %{"progress" => progress})
       _ -> true
@@ -523,6 +530,31 @@ defmodule NervesHub.FirmwareUpdates do
       reason: reason,
       source_firmware_uuid: firmware_uuid(device.firmware_metadata)
     )
+  end
+
+  # An outcome the device sent as a plain status or a progress stage, which
+  # nothing else records, unlike `failed` or `ignored`. It ends an attempt the
+  # server asked for. One it never asked for, the row `fetch_device/2` made for
+  # a report that had none, is deleted instead: kept, a device repeating a report
+  # and an outcome would leave a row behind for each pair.
+  defp end_with_reported_stage(device_id, outcome, progress) do
+    attempt =
+      DeviceUpdateAttempt
+      |> where(device_id: ^device_id)
+      |> DeviceUpdateAttempt.active()
+
+    attempt
+    |> where([a], is_nil(a.firmware_id))
+    |> Repo.delete_all()
+    |> case do
+      {0, _} ->
+        attempt
+        |> where([a], not is_nil(a.firmware_id))
+        |> Repo.update_all(set: [progress: progress] ++ DeviceUpdateAttempt.end_changes(outcome))
+
+      deleted ->
+        deleted
+    end
   end
 
   # The device's update in progress ends with `outcome`. The row stays, as the

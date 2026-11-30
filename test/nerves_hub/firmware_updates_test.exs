@@ -315,6 +315,31 @@ defmodule NervesHub.FirmwareUpdatesTest do
     end
   end
 
+  # A report with no attempt in progress records one with no firmware. An
+  # outcome that nothing else records deletes it rather than keeping it, or a
+  # device repeating the pair would leave a row behind each time.
+  describe "an outcome reported for an attempt the server never asked for" do
+    setup %{device: device} do
+      :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 10})
+
+      assert %{firmware_id: nil} = FirmwareUpdates.inflight_update_for(device)
+
+      :ok
+    end
+
+    test "as a status, deletes it", %{device: device} do
+      :ok = FirmwareUpdates.status_update("expired", device.id)
+
+      refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
+    end
+
+    test "as a progress stage, deletes it", %{device: device} do
+      :ok = FirmwareUpdates.update_inflight_update(device.id, "failed", nil, true)
+
+      refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
+    end
+  end
+
   test "keeps 200 characters of the reason a device gives", %{deployment_group: deployment_group, device: device} do
     {:ok, attempt} =
       DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
