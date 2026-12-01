@@ -913,16 +913,11 @@ defmodule NervesHub.DeviceLink do
   def status_update(device_info, %{"status" => status} = status_info) do
     opts = [update_id: status_info["update_id"]]
 
-    cond do
-      String.contains?(String.downcase(status), "fwup error") ->
-        # a temporary hook into failed updates
-        :ok = FirmwareUpdates.status_update("failed", device_info.device_id, %{"reason" => "fwup error"}, opts)
-
-      status in ["ignored", "rescheduled", "failed"] ->
-        :ok = FirmwareUpdates.status_update(status, device_info.device_id, status_info, opts)
-
-      true ->
-        :ok = FirmwareUpdates.status_update(status, device_info.device_id, status_info, opts)
+    if String.contains?(String.downcase(status), "fwup error") do
+      # a temporary hook into failed updates
+      :ok = FirmwareUpdates.status_update("failed", device_info.device_id, %{"reason" => "fwup error"}, opts)
+    else
+      :ok = FirmwareUpdates.status_update(status, device_info.device_id, status_info, opts)
     end
 
     :ok
