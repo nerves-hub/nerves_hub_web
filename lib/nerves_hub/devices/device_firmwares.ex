@@ -44,14 +44,4 @@ defmodule NervesHub.Devices.DeviceFirmwares do
       _ -> :error
     end
   end
-
-  @spec paginate(Device.t(), any()) :: {[any()], Flop.Meta.t()}
-  def paginate(device, opts) do
-    flop = %Flop{page: opts.page, page_size: opts.page_size}
-
-    DeviceFirmware
-    |> where(device_id: ^device.id)
-    |> order_by(desc: :inserted_at)
-    |> Flop.run(flop)
-  end
 end
