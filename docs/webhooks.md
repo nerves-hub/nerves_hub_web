@@ -351,6 +351,16 @@ installed.
 `source_firmware`, `target_firmware` and `deployment_group` are `null` when
 not known, and a firmware's `version` is `null` once it has been deleted.
 
+A device can carry on with an update that has expired, or that it reconnected
+without, and report on it later. So `expired` and `abandoned` are sent only
+once a pause after the attempt has passed without the device reporting on it
+again: the deployment group's `unanswered_update_pause_minutes`, 15 by default,
+and up to 5 minutes more. A report within the pause picks the attempt back up,
+and the event is whichever outcome it then reaches. A report after the pause
+picks it up too. If the device then takes the firmware, `succeeded` follows
+the `expired` or `abandoned` already sent for the same attempt. Any other
+outcome sends nothing more.
+
 ### `device.firmware_validated`
 
 The device marked the firmware it is running as good, typically after

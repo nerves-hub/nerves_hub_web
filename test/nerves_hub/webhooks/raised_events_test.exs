@@ -16,6 +16,7 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
   alias NervesHub.Devices
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceMetric
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.HealthEvaluation
   alias NervesHub.Devices.Updates
   alias NervesHub.ErrorReports.ErrorGroup
@@ -336,7 +337,12 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
       assert [] = raised("device.firmware_update.scheduled")
     end
 
-    test "device.firmware_update.progress follows stage changes, not every percent", %{device: device} do
+    test "device.firmware_update.progress follows stage changes, not every percent", %{
+      device: device,
+      firmware: firmware
+    } do
+      {:ok, _inflight_update} = Fixtures.inflight_update(device, firmware)
+
       :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 10})
       :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 11})
       :ok = FirmwareUpdates.status_update("updating", device.id, %{"progress" => 50})
@@ -345,6 +351,27 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
       assert %{"status" => "downloading", "progress" => 10} = first
       assert %{"status" => "updating", "progress" => 50} = second
       assert first["device"] == device_summary(device)
+    end
+
+    test "device.firmware_update.finished, for an expired update, once the pause after it passes", %{
+      device: device,
+      firmware: firmware
+    } do
+      {:ok, attempt} = Fixtures.inflight_update(device, firmware)
+
+      {1, _} =
+        DeviceUpdateAttempt
+        |> where(id: ^attempt.id)
+        |> Repo.update_all(set: [updated_at: NaiveDateTime.add(NaiveDateTime.utc_now(:second), -31, :minute)])
+
+      assert FirmwareUpdates.expire_inflight_updates() == 1
+      assert [] = raised("device.firmware_update.finished")
+
+      assert FirmwareUpdates.record_unanswered_outcomes(due_by: DateTime.add(DateTime.utc_now(), 16, :minute)) == 1
+
+      assert [data] = raised("device.firmware_update.finished")
+      assert data["outcome"] == "expired"
+      assert data["target_firmware"] == %{"uuid" => firmware.uuid, "version" => firmware.version}
     end
 
     test "device.firmware_update.finished, for a failed update", %{device: device, firmware: firmware} do

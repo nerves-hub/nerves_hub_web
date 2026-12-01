@@ -30,6 +30,25 @@ defmodule NervesHub.FirmwareUpdates do
   # holds a long lock or a huge transaction.
   @delete_batch_size 10_000
 
+  # The pause after an unanswered attempt for a device in no deployment group,
+  # the same as the deployment group setting's default.
+  @default_unanswered_update_pause_minutes 15
+
+  # When the pause after an attempt that ended at `ended_at` ends: the pause the
+  # device's deployment group sets, or the default for a device in none.
+  # Worked out in the statement that ends the attempt, so ending one costs no
+  # extra query.
+  defmacrop pause_ends_at(ended_at, device_id) do
+    quote do
+      fragment(
+        "? + make_interval(mins => COALESCE((SELECT pdg.unanswered_update_pause_minutes FROM devices AS pd JOIN deployments AS pdg ON pdg.id = pd.deployment_id WHERE pd.id = ?), ?))",
+        type(unquote(ended_at), :utc_datetime),
+        unquote(device_id),
+        unquote(@default_unanswered_update_pause_minutes)
+      )
+    end
+  end
+
   @spec firmware_update_successful(Device.t(), FirmwareMetadata.t() | nil) ::
           {:ok, Device.t()} | {:error, Changeset.t()}
   def firmware_update_successful(%Device{firmware_metadata: nil} = device, _previous_metadata) do
@@ -47,7 +66,14 @@ defmodule NervesHub.FirmwareUpdates do
     Repo.transact(fn ->
       DeviceTemplates.audit_firmware_updated(device)
 
-      device = Repo.preload(device, :inflight_update)
+      device =
+        device
+        |> Repo.preload(:inflight_update)
+        |> reopen_succeeded_attempt()
+
+      # Anything still waiting out a pause is final now, and recorded ahead of
+      # this success.
+      _ = record_unanswered_outcomes(device_id: device.id)
 
       _ =
         if device.inflight_update do
@@ -60,7 +86,10 @@ defmodule NervesHub.FirmwareUpdates do
             DeploymentOrchestratorEvents.device_updated(device)
           end
 
-          end_inflight_update(device.id, :succeeded, source_firmware_uuid: firmware_uuid(previous_metadata))
+          end_inflight_update(device.id, :succeeded,
+            source_firmware_uuid: firmware_uuid(previous_metadata),
+            recorded: true
+          )
         end
 
       _ = UpdateStats.log_update(device, previous_metadata)
@@ -103,11 +132,10 @@ defmodule NervesHub.FirmwareUpdates do
 
         DeviceTemplates.audit_firmware_upgrade_ignored(device, deployment_group, info["reason"])
 
-        _ = record_outcome(device, :ignored, info["reason"])
-
         end_reported_update(device, :ignored, info["reason"])
       end,
-      preload: :deployment
+      preload: :deployment,
+      on_missing: :reopen_or_insert
     )
   end
 
@@ -119,8 +147,6 @@ defmodule NervesHub.FirmwareUpdates do
     payload = %{blocked_until: blocked_until, reason: info["reason"]}
 
     callback = fn device ->
-      _ = record_outcome(device, :rescheduled, info["reason"])
-
       end_reported_update(device, :rescheduled, info["reason"])
 
       DeviceTemplates.audit_firmware_upgrade_rescheduled(
@@ -134,7 +160,7 @@ defmodule NervesHub.FirmwareUpdates do
       end
     end
 
-    do_status_update(device_id, "rescheduled", payload, callback, preload: :deployment)
+    do_status_update(device_id, "rescheduled", payload, callback, preload: :deployment, on_missing: :reopen_or_insert)
   end
 
   def status_update("failed", device_id, info, _opts) do
@@ -143,8 +169,6 @@ defmodule NervesHub.FirmwareUpdates do
       "failed",
       %{reason: info["reason"]},
       fn device ->
-        _ = record_outcome(device, :failed, info["reason"])
-
         end_reported_update(device, :failed, info["reason"])
 
         if deployment_group = deployment_group(device) do
@@ -161,7 +185,8 @@ defmodule NervesHub.FirmwareUpdates do
           DeviceTemplates.audit_firmware_upgrade_failed(device, info["reason"])
         end
       end,
-      preload: :deployment
+      preload: :deployment,
+      on_missing: :reopen_or_insert
     )
   end
 
@@ -179,16 +204,17 @@ defmodule NervesHub.FirmwareUpdates do
 
   # The inflight row is written before an update is sent, and the device reports
   # `received` before `started`. With no row, `started` is not an update:
-  # nerves_hub_link reports it for every download, archives included. Recording
-  # one would block updates to the device until it reconnects or the row expires.
+  # nerves_hub_link reports it for every download, archives included. Reopening
+  # an attempt for one would block updates to the device until it expired again.
   def status_update("started", device_id, info, _opts) do
-    record_status(device_id, "started", info, record_missing: false)
+    record_status(device_id, "started", info, on_missing: :nothing)
   end
 
   # Nothing else records an outcome reported here, unlike `failed` or `ignored`,
-  # so with no attempt in progress there is nothing to end and no row to make.
+  # so with no attempt in progress there is nothing to end or reopen.
   def status_update(status, device_id, info, _opts) do
-    record_status(device_id, status, info, record_missing: is_nil(DeviceUpdateAttempt.outcome(status)))
+    on_missing = if DeviceUpdateAttempt.outcome(status), do: :nothing, else: :reopen
+    record_status(device_id, status, info, on_missing: on_missing)
   end
 
   defp record_status(device_id, status, info, opts) do
@@ -225,9 +251,14 @@ defmodule NervesHub.FirmwareUpdates do
 
   defp do_status_update(device_id, status, payload, update_fn, opts \\ []) do
     Repo.transaction(fn ->
-      case fetch_device(device_id, opts) do
-        # Only reached with `record_missing: false`
+      case fetch_device(device_id, status, opts) do
+        # No attempt to report on, and none to reopen. Progress is still shown
+        # on the device's page, for an update the server didn't send, though
+        # nothing is written.
         %{inflight_update: nil} = device ->
+          if Keyword.get(opts, :on_missing, :reopen) == :reopen,
+            do: broadcast_firmware_update_status!(device_id, status, payload)
+
           {:ok, device}
 
         device ->
@@ -305,42 +336,43 @@ defmodule NervesHub.FirmwareUpdates do
   `failed` or an `ignored`. On a fleet that is failing to update it is usually
   the common case. The attempt is kept, as `:abandoned`.
 
+  A device can also come back still working on its update without saying so.
+  The outcome is recorded once the pause after it passes
+  (`record_unanswered_outcomes/1`), unless a report from the device reopens the
+  attempt first.
+
   Returns `:ok` whether or not there was an update to end, so a device joining
   with nothing inflight is not an error.
   """
   @spec abandon_inflight_update(Device.t()) :: :ok
   def abandon_inflight_update(%Device{} = device) do
-    DeviceUpdateAttempt
-    |> where([iu], iu.device_id == ^device.id)
-    |> DeviceUpdateAttempt.active()
-    |> select([iu], %{deployment_id: iu.deployment_id, firmware_uuid: iu.firmware_uuid})
-    |> Repo.update_all(
-      set: DeviceUpdateAttempt.end_changes(:abandoned, source_firmware_uuid: firmware_uuid(device.firmware_metadata))
-    )
-    |> case do
-      {0, _} ->
-        :ok
+    changes = DeviceUpdateAttempt.end_changes(:abandoned, source_firmware_uuid: firmware_uuid(device.firmware_metadata))
+    ended_at = Keyword.fetch!(changes, :ended_at)
 
-      {_count, abandoned} ->
-        Enum.each(abandoned, fn inflight_update ->
-          UpdateHistory.record(device, :abandoned,
-            deployment_id: inflight_update.deployment_id,
-            source_firmware_uuid: firmware_uuid(device.firmware_metadata),
-            target_firmware_uuid: inflight_update.firmware_uuid
-          )
-        end)
-    end
+    {_count, _} =
+      DeviceUpdateAttempt
+      |> where([iu], iu.device_id == ^device.id)
+      |> DeviceUpdateAttempt.active()
+      |> update([iu], set: [pause_ends_at: pause_ends_at(^ended_at, iu.device_id)])
+      |> Repo.update_all(set: changes)
+
+    :ok
   end
 
   @doc """
   Ends, as `:expired`, every update that has heard nothing from its device for
   30 minutes.
 
+  The outcome is recorded once the pause after it passes
+  (`record_unanswered_outcomes/1`), unless a report from the device reopens the
+  attempt first.
+
   Returns how many it ended.
   """
   @spec expire_inflight_updates() :: non_neg_integer()
   def expire_inflight_updates() do
     changes = Keyword.delete(DeviceUpdateAttempt.end_changes(:expired), :source_firmware_uuid)
+    ended_at = Keyword.fetch!(changes, :ended_at)
 
     {counts, results} =
       DeviceUpdateAttempt
@@ -357,36 +389,79 @@ defmodule NervesHub.FirmwareUpdates do
               d.firmware_metadata,
               @uuid_pattern,
               d.firmware_metadata
-            )
+            ),
+          pause_ends_at: pause_ends_at(^ended_at, d.id)
         ]
       )
-      |> select([iu, d], %{
-        device_id: d.id,
-        org_id: d.org_id,
-        product_id: d.product_id,
-        # Read straight out of the jsonb rather than loading the embed, so an
-        # `UPDATE ... RETURNING` hands back a plain string.
-        source_firmware_uuid: fragment("? #>> '{\"uuid\"}'", d.firmware_metadata),
-        deployment_id: iu.deployment_id,
-        target_firmware_uuid: iu.firmware_uuid
-      })
+      |> select([iu, d], d.id)
       |> Repo.update_all(set: changes)
 
-    Enum.each(results, fn result ->
-      _ =
-        UpdateHistory.record(
-          %{id: result.device_id, org_id: result.org_id, product_id: result.product_id},
-          :expired,
-          deployment_id: result.deployment_id,
-          source_firmware_uuid: result.source_firmware_uuid,
-          target_firmware_uuid: result.target_firmware_uuid
-        )
-
-      update_inflight_update(result.device_id, "expired", nil, false)
-    end)
+    Enum.each(results, &update_inflight_update(&1, "expired", nil, false))
 
     counts
   end
+
+  @doc """
+  Records the outcome of each attempt that expired or was abandoned, and has
+  waited out its pause without a late report reopening it.
+
+    * `due_by: now` records every attempt whose pause has ended by `now`, which
+      `NervesHub.Workers.ExpireInflightUpdates` does every 5 minutes.
+    * `device_id: id` records the device's attempts still in their pause, for
+      when it's sent a newer one, or takes firmware, and they can't be reopened.
+      Recorded first, their outcomes come ahead of the next one's.
+
+  An attempt reopened after its outcome was recorded has nothing more to record
+  when it goes unanswered again: only its pause ends. Returns how many it
+  recorded.
+  """
+  @spec record_unanswered_outcomes([due_by: DateTime.t()] | [device_id: pos_integer()]) :: non_neg_integer()
+  def record_unanswered_outcomes(filter) do
+    paused =
+      DeviceUpdateAttempt
+      |> where([a], not is_nil(a.pause_ends_at))
+      |> paused_by(filter)
+
+    Repo.transact(fn ->
+      {_count, _} =
+        paused
+        |> where([a], not is_nil(a.recorded_at))
+        |> Repo.update_all(set: [pause_ends_at: nil])
+
+      {count, attempts} =
+        paused
+        |> where([a], is_nil(a.recorded_at))
+        |> join(:inner, [a], d in assoc(a, :device))
+        |> select([a, d], %{
+          device_id: d.id,
+          org_id: d.org_id,
+          product_id: d.product_id,
+          status: a.status,
+          deployment_id: a.deployment_id,
+          source_firmware_uuid: a.source_firmware_uuid,
+          target_firmware_uuid: a.firmware_uuid,
+          ended_at: a.ended_at
+        })
+        |> Repo.update_all(set: [pause_ends_at: nil, recorded_at: DateTime.utc_now(:second)])
+
+      Enum.each(attempts, fn attempt ->
+        UpdateHistory.record(
+          %{id: attempt.device_id, org_id: attempt.org_id, product_id: attempt.product_id},
+          attempt.status,
+          deployment_id: attempt.deployment_id,
+          source_firmware_uuid: attempt.source_firmware_uuid,
+          target_firmware_uuid: attempt.target_firmware_uuid,
+          timestamp: attempt.ended_at
+        )
+      end)
+
+      {:ok, count}
+    end)
+    |> then(fn {:ok, count} -> count end)
+  end
+
+  defp paused_by(query, due_by: %DateTime{} = now), do: where(query, [a], a.pause_ends_at <= ^now)
+  defp paused_by(query, device_id: device_id), do: where(query, [a], a.device_id == ^device_id)
 
   @doc """
   Deletes every update attempt that ended before `before`, a batch at a time.
@@ -493,10 +568,17 @@ defmodule NervesHub.FirmwareUpdates do
   end
 
   # The device reported how its update ended, from the firmware it is still on.
-  defp end_reported_update(device, outcome, reason) do
+  # Recorded, unless the attempt was reopened after its expiry or abandonment
+  # had been: an attempt has one recorded outcome, which only a success adds to.
+  defp end_reported_update(%{inflight_update: attempt} = device, outcome, reason) do
+    record? = is_nil(attempt.recorded_at)
+
+    _ = if record?, do: record_outcome(device, outcome, reason)
+
     end_inflight_update(device.id, outcome,
       reason: reason,
-      source_firmware_uuid: firmware_uuid(device.firmware_metadata)
+      source_firmware_uuid: firmware_uuid(device.firmware_metadata),
+      recorded: record?
     )
   end
 
@@ -547,11 +629,18 @@ defmodule NervesHub.FirmwareUpdates do
   defp inflight_field(nil, _field), do: nil
   defp inflight_field(inflight_update, field), do: Map.get(inflight_update, field)
 
-  # Records an empty update for a device with none, so progress on an update the
-  # server lost track of is still followed. `record_missing: false` leaves it
-  # with none.
-  defp fetch_device(device_id, opts) do
-    record_missing? = Keyword.get(opts, :record_missing, true)
+  # The device, with its update in progress. A device with none was usually
+  # sent one that expired, or that it came back without, while it carried on
+  # working on it. `:on_missing` says what the report `status` does then:
+  #
+  #   * `:reopen`, the default, reopens that attempt (`reopen_latest_attempt/3`),
+  #     or leaves the device with none.
+  #   * `:reopen_or_insert` inserts an attempt with no firmware when there is
+  #     none to reopen, for an outcome the device reported, which the caller
+  #     ends at once. It keeps a record of what the device said.
+  #   * `:nothing` leaves the device with none.
+  defp fetch_device(device_id, status, opts) do
+    on_missing = Keyword.get(opts, :on_missing, :reopen)
 
     Device
     |> join(:left, [d], ifu in assoc(d, :inflight_update))
@@ -575,26 +664,150 @@ defmodule NervesHub.FirmwareUpdates do
     |> where([d], d.id == ^device_id)
     |> Repo.one!()
     |> case do
-      %{inflight_update: nil} = device when record_missing? ->
-        # Another request can be recording an update for this device at the same
-        # moment, in a transaction the read above could not see. The insert waits
-        # for it to commit and then gives way, and the device is read again with
-        # its row, rather than the conflict being raised.
-        DeviceUpdateAttempt.empty_requested_changeset(device.id)
-        |> Repo.insert!(on_conflict: :nothing, conflict_target: DeviceUpdateAttempt.active_conflict_target())
-        |> case do
-          %DeviceUpdateAttempt{id: nil} ->
-            fetch_device(device_id, opts)
+      %{inflight_update: nil} = device when on_missing != :nothing ->
+        case reopen_latest_attempt(device, status) do
+          # Read again, so the attempt comes with what `opts` preloads. An
+          # attempt already in progress is another request starting an update
+          # for the device at the same moment, which the report then goes to.
+          result when result in [:reopened, :in_progress] ->
+            fetch_device(device_id, status, Keyword.put(opts, :on_missing, :nothing))
 
-          inflight_update ->
-            # the record was built here rather than by the query above, so the
-            # association is unloaded. It has no deployment_id, so nil is correct.
-            Map.put(device, :inflight_update, Map.put(inflight_update, :deployment_group, nil))
+          :none when on_missing == :reopen_or_insert ->
+            insert_reported_attempt(device, status, opts)
+
+          :none ->
+            device
         end
 
       device ->
         device
     end
+  end
+
+  defp insert_reported_attempt(device, status, opts) do
+    # Another request can be recording an update for this device at the same
+    # moment, in a transaction the read above could not see. The insert waits
+    # for it to commit and then gives way, and the device is read again with
+    # its row, rather than the conflict being raised.
+    DeviceUpdateAttempt.empty_requested_changeset(device.id)
+    |> Repo.insert!(on_conflict: :nothing, conflict_target: DeviceUpdateAttempt.active_conflict_target())
+    |> case do
+      %DeviceUpdateAttempt{id: nil} ->
+        fetch_device(device.id, status, Keyword.put(opts, :on_missing, :nothing))
+
+      inflight_update ->
+        # the record was built here rather than by the query above, so the
+        # association is unloaded. It has no deployment_id, so nil is correct.
+        Map.put(device, :inflight_update, Map.put(inflight_update, :deployment_group, nil))
+    end
+  end
+
+  # A device joined on the firmware of an attempt that had already expired, or
+  # been abandoned, so it was working on that one all along.
+  defp reopen_succeeded_attempt(%Device{inflight_update: nil} = device) do
+    case reopen_latest_attempt(device, "succeeded", &(&1.firmware_uuid == device.firmware_metadata.uuid)) do
+      :reopened -> Repo.preload(device, :inflight_update, force: true)
+      _ -> device
+    end
+  end
+
+  defp reopen_succeeded_attempt(device), do: device
+
+  # Puts the device's latest attempt back in progress, for a report that came
+  # after it ended without the device saying how (`DeviceUpdateAttempt.unanswered/0`).
+  # Only the latest: the device can't still be working on an older one. Every
+  # other outcome is final, and so is an attempt the server never sent, which
+  # has no firmware.
+  #
+  # An attempt still waiting out its pause has no outcome recorded yet, and
+  # keeps none: the report decides it. One past its pause has, by
+  # `record_unanswered_outcomes/1` or a node on the previous release, and keeps
+  # `recorded_at` so a second failure isn't recorded too.
+  #
+  # Returns `:reopened`, `:none`, or `:in_progress` when another request has
+  # started an update for the device since it was read. The reopen runs in a
+  # savepoint, so colliding with one that hasn't committed yet leaves the
+  # caller's transaction usable.
+  defp reopen_latest_attempt(device, status, accept? \\ fn _attempt -> true end) do
+    latest =
+      DeviceUpdateAttempt
+      |> where([a], a.device_id == ^device.id)
+      |> order_by(desc: :id)
+      |> limit(1)
+      |> Repo.one()
+
+    cond do
+      is_nil(latest) ->
+        :none
+
+      latest.status in DeviceUpdateAttempt.active_statuses() ->
+        :in_progress
+
+      latest.status in DeviceUpdateAttempt.unanswered() and not is_nil(latest.firmware_uuid) and accept?.(latest) ->
+        with :reopened <- reopen(latest), do: emit_reopened(device, latest, status)
+
+      true ->
+        :none
+    end
+  end
+
+  defp reopen(attempt) do
+    DeviceUpdateAttempt
+    |> where([a], a.id == ^attempt.id)
+    # Ended, as it was when it was read, or this leaves it alone.
+    |> where([a], a.status in ^DeviceUpdateAttempt.unanswered())
+    |> update([a],
+      set: [
+        status: ^:requested,
+        ended_at: nil,
+        reason: nil,
+        source_firmware_uuid: nil,
+        pause_ends_at: nil,
+        recorded_at:
+          fragment(
+            "CASE WHEN ? IS NULL THEN COALESCE(?, ?) ELSE ? END",
+            a.pause_ends_at,
+            a.recorded_at,
+            a.ended_at,
+            a.recorded_at
+          ),
+        updated_at: ^NaiveDateTime.utc_now(:second)
+      ]
+    )
+    |> Repo.update_all([], mode: :savepoint)
+    |> case do
+      {1, _} -> :reopened
+      {0, _} -> :none
+    end
+  rescue
+    error in Postgrex.Error ->
+      if match?(%{postgres: %{code: :unique_violation}}, error),
+        do: :in_progress,
+        else: reraise(error, __STACKTRACE__)
+  end
+
+  # How long after an attempt ended the device spoke up, and which client it
+  # was, to show which clients go quiet mid-update, for how long, and whether
+  # the pause is long enough. No report carries an attempt's ID yet.
+  defp emit_reopened(device, attempt, status) do
+    now = DateTime.utc_now(:second)
+    connection = Repo.preload(device, :latest_connection).latest_connection
+
+    :telemetry.execute(
+      [:nerves_hub, :devices, :update, :reopened],
+      %{count: 1, seconds_since_ended: max(DateTime.diff(now, attempt.ended_at), 0)},
+      %{
+        identifier: device.identifier,
+        outcome: attempt.status,
+        report: status,
+        within_pause: not is_nil(attempt.pause_ends_at) and DateTime.after?(attempt.pause_ends_at, now),
+        with_update_id: false,
+        lib: connection && connection.lib,
+        lib_version: connection && connection.lib_version
+      }
+    )
+
+    :reopened
   end
 
   # Guards against an unloaded association being mistaken for a deployment

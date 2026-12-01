@@ -299,6 +299,13 @@ defmodule NervesHub.DeviceEvents do
       {:error, %Ecto.Changeset{errors: [device_id: {_, [constraint: :unique, constraint_name: _]}]}} ->
         {:error, :already_updating}
 
+      {:ok, attempt} = result ->
+        # A late report goes to the device's latest attempt, which this is now,
+        # so an earlier one still waiting out its pause can't be reopened. Its
+        # outcome is recorded here, ahead of anything this one records.
+        _ = FirmwareUpdates.record_unanswered_outcomes(device_id: attempt.device_id)
+        result
+
       result ->
         result
     end

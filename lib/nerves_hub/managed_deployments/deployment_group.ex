@@ -27,7 +27,8 @@ defmodule NervesHub.ManagedDeployments.DeploymentGroup do
     :device_failure_rate_seconds,
     :device_failure_rate_amount,
     :failure_threshold,
-    :penalty_timeout_minutes
+    :penalty_timeout_minutes,
+    :unanswered_update_pause_minutes
   ]
 
   @derive {Phoenix.Param, key: :name}
@@ -69,6 +70,10 @@ defmodule NervesHub.ManagedDeployments.DeploymentGroup do
     field(:name, :string)
     field(:healthy, :boolean, default: true)
     field(:penalty_timeout_minutes, :integer, default: 1440)
+    # How long a device whose update expired, or that came back without it, is
+    # left before it's sent another, in case it's still working on that one.
+    # See `NervesHub.Devices.DeviceUpdateAttempt`.
+    field(:unanswered_update_pause_minutes, :integer, default: 15)
     field(:connecting_code, :string)
     field(:notes, :string)
     field(:concurrent_updates, :integer, default: 10)
@@ -282,6 +287,7 @@ defmodule NervesHub.ManagedDeployments.DeploymentGroup do
     |> validate_number(:device_failure_rate_amount, greater_than: 0)
     |> validate_number(:failure_threshold, greater_than: 0)
     |> validate_number(:penalty_timeout_minutes, greater_than_or_equal_to: 60)
+    |> validate_number(:unanswered_update_pause_minutes, greater_than_or_equal_to: 0, less_than_or_equal_to: 60)
     |> normalize_priority_queue_threshold()
     |> validate_priority_queue_version_threshold()
   end

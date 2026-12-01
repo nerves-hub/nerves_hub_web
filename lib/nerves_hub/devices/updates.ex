@@ -67,6 +67,8 @@ defmodule NervesHub.Devices.Updates do
   - not currently updating
   - not be running the same firmware version associated with the deployment
   - not in the penalty box (based on `updates_blocked_until`)
+  - not in the pause after an update that expired, or that the device came
+    back without (`DeviceUpdateAttempt`'s `pause_ends_at`)
 
   If the deployment group's `queue_management` is `:FIFO` (the default), devices
   are ordered by their `latest_connection`: devices connected the longest will be
@@ -158,6 +160,18 @@ defmodule NervesHub.Devices.Updates do
       fragment("(? #>> '{\"uuid\"}') IS DISTINCT FROM ?", d.firmware_metadata, rf.uuid)
     )
     |> where([inflight_update: ifu], is_nil(ifu))
+    # A device whose last update expired, or that came back without it, may
+    # still be working on it. It's sent nothing new until the pause after that
+    # attempt ends, so a report it sends late reopens the right one.
+    |> where(
+      [device: d],
+      not exists(
+        from(a in DeviceUpdateAttempt,
+          where: a.device_id == parent_as(:device).id and a.pause_ends_at > ^now,
+          select: 1
+        )
+      )
+    )
     # Only include devices where: delta is completed OR no delta row exists
     |> where([firmware_delta: fd], is_nil(fd.id) or fd.status == :completed)
     |> maybe_version_threshold(version_threshold)

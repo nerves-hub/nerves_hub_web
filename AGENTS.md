@@ -128,7 +128,14 @@ when adding or removing one.
   in progress narrows with `DeviceUpdateAttempt.active/1`; the penalty box
   counts the ones that ended without succeeding, other than a reschedule,
   since the device's `update_attempts_reset_at`, with
-  `Updates.failure_counts/3`, which the orchestrator runs once per batch),
+  `Updates.failure_counts/3`, which the orchestrator runs once per batch; an
+  attempt that expires, or that the device rejoins without, may still be
+  running on the device, so a report that finds none in progress reopens the
+  device's latest attempt if it ended that way (`FirmwareUpdates.fetch_device/3`)
+  rather than making a new one, and its outcome is recorded only once the
+  deployment group's `unanswered_update_pause_minutes` pass without one
+  (`pause_ends_at`, `FirmwareUpdates.record_unanswered_outcomes/1`), during
+  which the orchestrator sends the device nothing new),
   firmware update history (`update_history.ex` — how each update
   attempt ended, and for a success how long it took from being sent, split
   across both stores: the device's consecutive failure count in Postgres, the

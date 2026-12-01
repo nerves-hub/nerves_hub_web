@@ -43,14 +43,30 @@ defmodule NervesHub.DeviceLinkTest do
   end
 
   describe "status_update/2" do
-    # A device that was already updating when the server lost track of it, such
-    # as across a deploy, still has its progress followed.
-    test "creates a DeviceUpdateAttempt for progress when none is recorded", %{device: device} do
+    # Progress on an update the server didn't send is shown on the device's
+    # page, but recording one would refuse the device updates until it expired.
+    test "records nothing for progress when there is no update to report on", %{device: device} do
+      :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "downloading", "progress" => 10})
+
       refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
+    end
+
+    test "progress after an update expired puts it back in progress", %{device: device, firmware: firmware} do
+      {:ok, attempt} = Fixtures.inflight_update(device, firmware)
+
+      {1, _} =
+        DeviceUpdateAttempt
+        |> where(id: ^attempt.id)
+        |> Repo.update_all(set: [updated_at: NaiveDateTime.add(NaiveDateTime.utc_now(:second), -31, :minute)])
+
+      assert FirmwareUpdates.expire_inflight_updates() == 1
 
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "downloading", "progress" => 10})
 
-      assert %{status: :downloading, progress: 10} = Repo.get_by(DeviceUpdateAttempt, device_id: device.id)
+      assert [%{id: id, status: :downloading, progress: 10, ended_at: nil}] =
+               Repo.all(where(DeviceUpdateAttempt, device_id: ^device.id))
+
+      assert id == attempt.id
     end
 
     # nerves_hub_link reports `started` for every download it begins, archives

@@ -10,6 +10,14 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   the row with `ended_at` when the attempt ends, after which the row is history
   until `NervesHub.Workers.DeleteEndedUpdateAttempts` deletes it. `uuid` names
   the attempt outside the database.
+
+  An attempt that ends `:expired` or `:abandoned` (`unanswered/0`) is one the
+  device never said the end of, and it may still be working on it. Until
+  `pause_ends_at` the device is sent no new update, and the outcome waits to be
+  recorded, so a late report can reopen the attempt
+  (`NervesHub.FirmwareUpdates`). `recorded_at` is when the outcome was
+  recorded, which an attempt reopened afterwards keeps, so its next failure
+  isn't recorded a second time.
   """
   use Ecto.Schema
 
@@ -39,6 +47,7 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   # declining it, and `:rescheduled` is the device asking for it later.
   @outcomes [:succeeded, :failed, :expired, :abandoned, :ignored, :rescheduled]
   @failures [:failed, :expired, :abandoned, :ignored]
+  @unanswered [:expired, :abandoned]
   @outcomes_by_name Map.new(@outcomes, &{to_string(&1), &1})
 
   # As `NervesHub.Devices.UpdateHistory` and the audit log keep it: `reason`
@@ -67,6 +76,8 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
     field(:progress, :integer)
     field(:reason, :string)
     field(:ended_at, :utc_datetime)
+    field(:pause_ends_at, :utc_datetime)
+    field(:recorded_at, :utc_datetime)
 
     timestamps()
   end
@@ -91,6 +102,16 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   """
   @spec failures() :: [:failed | :expired | :abandoned | :ignored, ...]
   def failures(), do: @failures
+
+  @doc """
+  The outcomes the server decides on when the device says nothing: the update
+  timing out, or the device coming back without it.
+
+  The device may still be working on such an attempt, so a report it sends
+  afterwards reopens it.
+  """
+  @spec unanswered() :: [:expired | :abandoned, ...]
+  def unanswered(), do: @unanswered
 
   @doc """
   The condition `active_statuses/0` puts on a status column, as SQL with a `?`
@@ -184,16 +205,22 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   it is still on otherwise. Both it and `reason` come from the device, so a
   value that would not fit the column is dropped rather than failing the
   update, and a long `reason` is cut to 200 characters.
+
+  `recorded: true` marks the outcome as recorded
+  (`NervesHub.Devices.UpdateHistory.record/3`) as it ends, which the caller
+  does in the same transaction.
   """
   @spec end_changes(atom(), keyword()) :: keyword()
   def end_changes(outcome, opts \\ []) when outcome in @outcomes do
+    now = DateTime.utc_now(:second)
+
     [
       status: outcome,
-      ended_at: DateTime.utc_now(:second),
+      ended_at: now,
       updated_at: NaiveDateTime.utc_now(:second),
       reason: if(is_binary(opts[:reason]), do: String.slice(opts[:reason], 0, @reason_max_length)),
       source_firmware_uuid: uuid_or_nil(opts[:source_firmware_uuid])
-    ]
+    ] ++ if(opts[:recorded], do: [recorded_at: now], else: [])
   end
 
   defp uuid_or_nil(value) do

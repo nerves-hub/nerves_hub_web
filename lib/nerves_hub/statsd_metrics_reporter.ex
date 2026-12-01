@@ -31,6 +31,11 @@ defmodule NervesHub.StatsdMetricsReporter do
       counter("nerves_hub.devices.stale_connections", tags: [:env, :service]),
       counter("nerves_hub.devices.update.manual.count", tags: [:env, :service]),
       counter("nerves_hub.devices.update.automatic.count", tags: [:env, :service]),
+      counter("nerves_hub.devices.update.reopened.count",
+        tags: [:env, :service, :within_pause, :lib],
+        tag_values: &Map.update(&1, :lib, "unknown", fn lib -> lib || "unknown" end)
+      ),
+      distribution("nerves_hub.devices.update.reopened.seconds_since_ended", tags: [:env, :service, :within_pause]),
       counter("nerves_hub.devices.deployment.penalty_box.check.count",
         tags: [:env, :service]
       ),
