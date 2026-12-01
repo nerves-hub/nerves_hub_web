@@ -3,7 +3,7 @@ defmodule NervesHub.FirmwareUpdatesTest do
 
   alias NervesHub.AuditLogs
   alias NervesHub.Devices
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.Updates
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
@@ -29,7 +29,7 @@ defmodule NervesHub.FirmwareUpdatesTest do
     # another update to a device on its way down.
     setup %{deployment_group: deployment_group, device: device} do
       {:ok, inflight} =
-        InflightUpdate.deployment_requested_changeset(deployment_group, device.id, false)
+        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
         |> Repo.insert()
 
       :ok = FirmwareUpdates.update_inflight_update(device.id, "completed", nil, true)
@@ -90,6 +90,16 @@ defmodule NervesHub.FirmwareUpdatesTest do
       assert log.description =~ "During a manual firmware update request"
       assert log.description =~ "on battery"
     end
+
+    # With no attempt in progress, an outcome nothing else records has nothing
+    # to end.
+    test "an outcome with no callback of its own records nothing", %{device: device} do
+      for status <- ["expired", "succeeded", "abandoned"] do
+        assert :ok = FirmwareUpdates.status_update(status, device.id)
+      end
+
+      refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
+    end
   end
 
   describe "status_update/4 with a deployment group inflight update" do
@@ -97,7 +107,7 @@ defmodule NervesHub.FirmwareUpdatesTest do
       deployment_group = ManagedDeployments.load_current_release(deployment_group)
 
       {:ok, _inflight_update} =
-        InflightUpdate.deployment_requested_changeset(deployment_group, device.id, false)
+        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
         |> Repo.insert()
 
       %{deployment_group: deployment_group}
@@ -194,7 +204,7 @@ defmodule NervesHub.FirmwareUpdatesTest do
 
   defp offer_update(deployment_group, device) do
     {:ok, _inflight_update} =
-      InflightUpdate.deployment_requested_changeset(deployment_group, device.id, false)
+      DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
       |> Repo.insert()
   end
 
@@ -218,6 +228,247 @@ defmodule NervesHub.FirmwareUpdatesTest do
     end
   end
 
+  describe "an update attempt that has ended" do
+    setup %{deployment_group: deployment_group, device: device} do
+      {:ok, attempt} =
+        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+        |> Repo.insert()
+
+      :ok = FirmwareUpdates.status_update("failed", device.id, %{"reason" => "disk full"})
+
+      %{attempt: attempt}
+    end
+
+    test "keeps its row, with how it ended", %{attempt: attempt, device: device} do
+      assert %DeviceUpdateAttempt{status: :failed, reason: "disk full", ended_at: %DateTime{}} =
+               ended = Repo.reload(attempt)
+
+      assert ended.source_firmware_uuid == device.firmware_metadata.uuid
+      # A UUIDv7
+      assert String.at(ended.uuid, 14) == "7"
+    end
+
+    test "is no longer the device's update", %{deployment_group: deployment_group, device: device} do
+      assert is_nil(FirmwareUpdates.inflight_update_for(device))
+      assert is_nil(Repo.preload(device, :inflight_update, force: true).inflight_update)
+      assert FirmwareUpdates.count_inflight_updates_for(deployment_group) == 0
+      assert FirmwareUpdates.inflight_updates_for(deployment_group) == []
+    end
+
+    test "leaves the device free for its next attempt, and only one", %{
+      deployment_group: deployment_group,
+      device: device
+    } do
+      changeset = DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+
+      assert {:ok, next} = Repo.insert(changeset)
+
+      assert {:error, %Ecto.Changeset{errors: [device_id: {_, [constraint: :unique, constraint_name: _]}]}} =
+               Repo.insert(changeset)
+
+      assert FirmwareUpdates.inflight_update_for(device).id == next.id
+    end
+
+    test "is not reopened by a report that follows it", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 10})
+
+      assert %{status: :failed} = Repo.reload(attempt)
+      assert %{status: :downloading, progress: 10} = FirmwareUpdates.inflight_update_for(device)
+    end
+
+    test "keeps its first outcome", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.abandon_inflight_update(device)
+
+      assert %{status: :failed} = Repo.reload(attempt)
+    end
+  end
+
+  # An outcome can also arrive as a plain status or a progress stage, and the
+  # attempt it ends still needs its `ended_at` for retention to delete it.
+  describe "an outcome reported outside its own callback" do
+    setup %{deployment_group: deployment_group, device: device} do
+      {:ok, attempt} =
+        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+        |> Repo.insert()
+
+      %{attempt: attempt}
+    end
+
+    test "as a status, ends the attempt", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.status_update("expired", device.id)
+
+      assert %{status: :expired, ended_at: %DateTime{}} = Repo.reload(attempt)
+      assert is_nil(FirmwareUpdates.inflight_update_for(device))
+    end
+
+    test "as a progress stage, ends the attempt", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.update_inflight_update(device.id, "failed", nil, true)
+
+      assert %{status: :failed, ended_at: %DateTime{}} = Repo.reload(attempt)
+      assert is_nil(FirmwareUpdates.inflight_update_for(device))
+    end
+
+    test "a stage that isn't an outcome leaves it in progress", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.update_inflight_update(device.id, "downloading", 40, true)
+
+      assert %{status: :downloading, progress: 40, ended_at: nil} = Repo.reload(attempt)
+    end
+  end
+
+  # A report with no attempt in progress records one with no firmware. An
+  # outcome that nothing else records deletes it rather than keeping it, or a
+  # device repeating the pair would leave a row behind each time.
+  describe "an outcome reported for an attempt the server never asked for" do
+    setup %{device: device} do
+      :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 10})
+
+      assert %{firmware_id: nil} = FirmwareUpdates.inflight_update_for(device)
+
+      :ok
+    end
+
+    test "as a status, deletes it", %{device: device} do
+      :ok = FirmwareUpdates.status_update("expired", device.id)
+
+      refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
+    end
+
+    test "as a progress stage, deletes it", %{device: device} do
+      :ok = FirmwareUpdates.update_inflight_update(device.id, "failed", nil, true)
+
+      refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
+    end
+  end
+
+  test "keeps 200 characters of the reason a device gives", %{deployment_group: deployment_group, device: device} do
+    {:ok, attempt} =
+      DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+      |> Repo.insert()
+
+    :ok = FirmwareUpdates.status_update("failed", device.id, %{"reason" => String.duplicate("x", 1_000)})
+
+    assert %{reason: reason} = Repo.reload(attempt)
+    assert String.length(reason) == 200
+  end
+
+  describe "abandon_inflight_update/1" do
+    test "ends the update as abandoned, and keeps it", %{deployment_group: deployment_group, device: device} do
+      {:ok, attempt} =
+        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+        |> Repo.insert()
+
+      :ok = FirmwareUpdates.abandon_inflight_update(device)
+
+      assert %{status: :abandoned, ended_at: %DateTime{}} = ended = Repo.reload(attempt)
+      assert ended.source_firmware_uuid == device.firmware_metadata.uuid
+    end
+  end
+
+  describe "expire_inflight_updates/0" do
+    test "ends an update the device has gone quiet on as expired", %{deployment_group: deployment_group, device: device} do
+      {:ok, quiet} =
+        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+        |> Repo.insert()
+
+      age(quiet, :updated_at, minute: 31)
+
+      assert FirmwareUpdates.expire_inflight_updates() == 1
+
+      assert %{status: :expired, ended_at: %DateTime{}} = expired = Repo.reload(quiet)
+      assert expired.source_firmware_uuid == device.firmware_metadata.uuid
+
+      # Once ended, it is not expired again.
+      assert FirmwareUpdates.expire_inflight_updates() == 0
+    end
+
+    # The device reports its own firmware metadata, so its uuid can be anything.
+    test "expires an update for a device reporting firmware that isn't a UUID", %{
+      deployment_group: deployment_group,
+      device: device
+    } do
+      {:ok, quiet} =
+        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+        |> Repo.insert()
+
+      age(quiet, :updated_at, minute: 31)
+
+      {1, _} =
+        Devices.Device
+        |> where(id: ^device.id)
+        |> update(set: [firmware_metadata: fragment("jsonb_set(firmware_metadata, '{uuid}', '\"not-a-uuid\"')")])
+        |> Repo.update_all([])
+
+      assert FirmwareUpdates.expire_inflight_updates() == 1
+      assert %{status: :expired, source_firmware_uuid: nil} = Repo.reload(quiet)
+    end
+  end
+
+  describe "delete_ended_attempts/1" do
+    test "deletes only the attempts that ended before the cutoff", %{
+      deployment_group: deployment_group,
+      device: device
+    } do
+      insert_attempt = fn ->
+        {:ok, attempt} =
+          DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+          |> Repo.insert()
+
+        attempt
+      end
+
+      old = insert_attempt.()
+      :ok = FirmwareUpdates.status_update("failed", device.id)
+      age(old, :ended_at, day: 400)
+
+      recent = insert_attempt.()
+      :ok = FirmwareUpdates.status_update("failed", device.id)
+
+      # In progress, however long ago it started.
+      current = insert_attempt.()
+      age(current, :inserted_at, day: 400)
+
+      cutoff = DateTime.add(DateTime.utc_now(), -365, :day)
+
+      assert FirmwareUpdates.delete_ended_attempts(cutoff) == 1
+
+      assert is_nil(Repo.reload(old))
+      assert Repo.reload(recent)
+      assert Repo.reload(current)
+    end
+  end
+
+  # The view nodes on the previous release read and write while a deploy rolls
+  # out. They only ever knew attempts in progress, and must not see any other.
+  describe "the inflight_updates view" do
+    test "shows only attempts in progress", %{deployment_group: deployment_group, device: device} do
+      {:ok, ended} = Fixtures.inflight_update(device, deployment_group)
+      :ok = FirmwareUpdates.status_update("failed", device.id)
+      {:ok, current} = Fixtures.inflight_update(device, deployment_group)
+
+      assert Repo.all(from(i in "inflight_updates", select: i.id)) == [current.id]
+      refute ended.id == current.id
+    end
+
+    test "takes an insert, as the previous release makes one", %{deployment_group: deployment_group, device: device} do
+      now = NaiveDateTime.utc_now(:second)
+
+      {1, _} =
+        Repo.insert_all("inflight_updates", [
+          %{
+            device_id: device.id,
+            deployment_id: deployment_group.id,
+            status: "requested",
+            priority_queue: false,
+            inserted_at: now,
+            updated_at: now
+          }
+        ])
+
+      assert %DeviceUpdateAttempt{status: :requested, uuid: uuid} = FirmwareUpdates.inflight_update_for(device)
+      assert {:ok, _} = Ecto.UUID.cast(uuid)
+    end
+  end
+
   # Inserts the deployment group's inflight row the first time this process
   # reads from `devices`, which is the status update reading the device.
   defp record_update_after_the_read(device, deployment_group) do
@@ -232,7 +483,7 @@ defmodule NervesHub.FirmwareUpdatesTest do
           :telemetry.detach(handler_id)
 
           {:ok, _inflight_update} =
-            InflightUpdate.deployment_requested_changeset(deployment_group, device.id, false)
+            DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
             |> Repo.insert()
         end
       end,
@@ -240,6 +491,17 @@ defmodule NervesHub.FirmwareUpdatesTest do
     )
 
     on_exit(fn -> :telemetry.detach(handler_id) end)
+  end
+
+  # Moves one of the attempt's timestamps back by `ago`.
+  defp age(%DeviceUpdateAttempt{id: id}, field, ago) do
+    {1, _} =
+      DeviceUpdateAttempt
+      |> where(id: ^id)
+      |> update(set: [{^field, fragment("now() - ?::interval", ^Duration.new!(ago))}])
+      |> Repo.update_all([])
+
+    :ok
   end
 
   defp assert_actor(log, %type{id: id}) do

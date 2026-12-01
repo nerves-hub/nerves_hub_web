@@ -6,7 +6,7 @@ defmodule NervesHub.ManagedDeployments.DefaultCoordinatorTest do
   alias NervesHub.Devices
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Deployments
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.Updates
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments.Orchestrator.DefaultCoordinator
@@ -76,5 +76,5 @@ defmodule NervesHub.ManagedDeployments.DefaultCoordinatorTest do
     assert Updates.device_in_penalty_box?(Repo.reload(device))
   end
 
-  defp inflight_update?(device), do: Repo.exists?(where(InflightUpdate, device_id: ^device.id))
+  defp inflight_update?(device), do: Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
 end

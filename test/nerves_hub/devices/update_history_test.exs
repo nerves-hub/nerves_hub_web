@@ -7,8 +7,8 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
   alias NervesHub.Analytics.Buffer
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.DeviceUpdateHistory
-  alias NervesHub.Devices.InflightUpdate
   alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Firmwares
   alias NervesHub.FirmwareUpdates
@@ -203,7 +203,7 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
 
       {:ok, _} =
         deployment_group
-        |> InflightUpdate.deployment_requested_changeset(device.id, false)
+        |> DeviceUpdateAttempt.deployment_requested_changeset(device.id, false)
         |> Ecto.Changeset.put_change(:inserted_at, sent_at)
         |> Repo.insert()
 

@@ -2,11 +2,10 @@ defmodule NervesHub.Devices.DeviceUpdateHistory do
   @moduledoc """
   One finished firmware update attempt on one device.
 
-  Rows are batched into ClickHouse by `NervesHub.Analytics.Buffer`. Where
-  `NervesHub.Devices.InflightUpdate` answers "what is this device doing right
-  now", this answers "what came of it" — an append-only record of attempts that
-  reached an outcome, which the inflight row cannot be, because reaching an
-  outcome is what deletes it.
+  Rows are batched into ClickHouse by `NervesHub.Analytics.Buffer`. The attempt
+  itself, outcome included, is a row of `NervesHub.Devices.DeviceUpdateAttempt`
+  in PostgreSQL; this is the same outcome as an append-only analytics record,
+  which is what the Insights trends and a release's stats read.
 
   Only outcomes are written, never progress. A device reports `downloading` and
   `updating` repeatedly through a single update; one row is written when that

@@ -443,6 +443,7 @@ job can trim it.
 | `HEALTH_CHECK_DAYS_TO_RETAIN` | `7` | Days of device health records kept. Does not cover metrics: those are in ClickHouse and expire on that table's own TTL, fixed at 30 days when the table is created. |
 | `DEVICE_HEALTH_DELETE_LIMIT` | `100000` | Rows deleted per truncation run. |
 | `DEVICE_CONNECTION_UPDATE_LIMIT` | `100000` | Stale connection rows updated per run. |
+| `UPDATE_ATTEMPTS_DAYS_TO_KEEP` | `365` | Days a firmware update attempt is kept after it ends. An update still in progress is never deleted. |
 | `DEVICE_LAST_SEEN_UPDATE_INTERVAL_MINUTES` | `15` | How often a connected device's `last_seen_at` is written. Lower values mean fresher data and more writes. |
 | `DEVICE_LAST_SEEN_UPDATE_INTERVAL_JITTER_SECONDS` | `300` | Random spread added to that interval so a fleet does not write in lockstep. |
 | `TRUNCATE_AUDIT_LOGS_ENABLED` | `false` | Delete old audit log entries. Off means audit logs are kept forever. |

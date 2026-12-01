@@ -15,7 +15,7 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Devices.Certificates
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.NetworkIdentity
   alias NervesHub.Firmwares
   alias NervesHub.Integrations.Slack
@@ -650,12 +650,12 @@ defmodule NervesHub.Fixtures do
   end
 
   def inflight_update(device, %Firmwares.Firmware{} = firmware) do
-    InflightUpdate.manual_requested_changeset(device.id, firmware)
+    DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
     |> Repo.insert()
   end
 
   def inflight_update(device, %ManagedDeployments.DeploymentGroup{} = deployment_group) do
-    InflightUpdate.deployment_requested_changeset(deployment_group, device.id, false)
+    DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
     |> Repo.insert()
   end
 

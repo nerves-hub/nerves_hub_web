@@ -24,8 +24,8 @@ defmodule NervesHub.DevicesTest do
   alias NervesHub.Devices.DeviceFiltering
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.Health
-  alias NervesHub.Devices.InflightUpdate
   alias NervesHub.Devices.NetworkIdentities
   alias NervesHub.Devices.Pinning
   alias NervesHub.Devices.PubSub
@@ -2602,7 +2602,7 @@ defmodule NervesHub.DevicesTest do
       assert Enum.empty?(device.update_attempts)
     end
 
-    test "clears an inflight update if it matches", %{
+    test "ends an inflight update as succeeded, and keeps it", %{
       device: device,
       deployment_group: deployment_group
     } do
@@ -2612,8 +2612,8 @@ defmodule NervesHub.DevicesTest do
 
       {:ok, _device} = FirmwareUpdates.firmware_update_successful(device, device.firmware_metadata)
 
-      inflight_update = Repo.reload(inflight_update)
-      assert is_nil(inflight_update)
+      assert %DeviceUpdateAttempt{status: :succeeded, ended_at: %DateTime{}} = Repo.reload(inflight_update)
+      assert is_nil(FirmwareUpdates.inflight_update_for(device))
     end
 
     test "increments the deployment's updated count", %{
@@ -2839,7 +2839,7 @@ defmodule NervesHub.DevicesTest do
       refute_receive %Broadcast{topic: ^topic, event: "firmware_update_progress", payload: %{"stage" => "expired"}},
                      1_000
 
-      assert 0 = FirmwareUpdates.delete_expired_inflight_updates()
+      assert 0 = FirmwareUpdates.expire_inflight_updates()
 
       FirmwareUpdates.clear_inflight_update(device)
 
@@ -2851,11 +2851,11 @@ defmodule NervesHub.DevicesTest do
         |> DateTime.truncate(:second)
 
       assert {1, _} =
-               InflightUpdate
+               DeviceUpdateAttempt
                |> where([i], i.device_id == ^device.id)
                |> Repo.update_all(set: [updated_at: updated_at])
 
-      task = Task.async(fn -> FirmwareUpdates.delete_expired_inflight_updates() end)
+      task = Task.async(fn -> FirmwareUpdates.expire_inflight_updates() end)
 
       assert 1 = Task.await(task)
 

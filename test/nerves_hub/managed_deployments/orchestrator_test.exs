@@ -13,7 +13,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Deployments
   alias NervesHub.Devices.Device
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.Updates
   alias NervesHub.Firmwares
   alias NervesHub.Firmwares.UpdateTool.Fwup
@@ -1127,7 +1127,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
       Process.sleep(100)
 
       # Verify that we have inflight updates for devices 2, 3, and 4
-      inflight_updates = Repo.all(InflightUpdate)
+      inflight_updates = Repo.all(DeviceUpdateAttempt)
       assert length(inflight_updates) == 3
 
       # Find each device's inflight update
@@ -1170,7 +1170,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
       Orchestrator.trigger_update(%{coordinator: DefaultCoordinator, deployment_group: deployment_group})
 
       # Only the normal queue's single slot is filled
-      assert [%InflightUpdate{priority_queue: false}] = Repo.all(InflightUpdate)
+      assert [%DeviceUpdateAttempt{priority_queue: false}] = Repo.all(DeviceUpdateAttempt)
     end
 
     test "re-triggers when a priority device is skipped while the normal queue is full",
@@ -1222,8 +1222,8 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
           restart: :temporary
         })
 
-      assert_eventually Repo.get_by(InflightUpdate, device_id: waiting.id, priority_queue: true)
-      refute Repo.get_by(InflightUpdate, device_id: failing.id)
+      assert_eventually Repo.get_by(DeviceUpdateAttempt, device_id: waiting.id, priority_queue: true)
+      refute Repo.get_by(DeviceUpdateAttempt, device_id: failing.id)
     end
   end
 
