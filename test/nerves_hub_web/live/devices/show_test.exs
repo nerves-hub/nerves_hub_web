@@ -531,6 +531,26 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> assert_has("#device-header span", text: "Waiting for device")
     end
 
+    # A device can report progress on firmware nobody here sent it, which
+    # leaves an inflight row with no firmware recorded.
+    test "shows an update the device took on its own", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      {:ok, _inflight_update} =
+        InflightUpdate.empty_requested_changeset(device.id)
+        |> Repo.insert()
+
+      FirmwareUpdates.update_inflight_update(device.id, "downloading", 50, true)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("h1", text: device.identifier)
+      |> assert_has("#updating-panel")
+    end
+
     test "shows the update received by the device as starting", %{
       conn: conn,
       org: org,
