@@ -20,20 +20,24 @@ defmodule NervesHub.Insights.Trends do
       bucket's end is taken off, each move out of it put back.
     * `adoption` - how many devices ran each firmware version at the end of
       each bucket, walked back from the live counts the same way through the
-      updates that succeeded.
+      firmware each device reported (`NervesHub.Devices.DeviceFirmware`),
+      whether an update sent it or not.
 
   Shares are of today's fleet. A device added during the period is counted
   on its first version from the start, and one removed isn't counted at all,
   which moves a share by that device's weight and no more.
 
   `online` and `healthy` read ClickHouse, so callers check that analytics is
-  enabled first. `updates` and `adoption` read the update attempts in
-  PostgreSQL (`NervesHub.Devices.UpdateHistory`).
+  enabled first. `updates` reads the update attempts in PostgreSQL
+  (`NervesHub.Devices.UpdateHistory`), and `adoption` the firmware devices
+  reported.
   """
 
   import Ecto.Query
 
   alias NervesHub.AnalyticsRepo
+  alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Firmwares.Firmware
@@ -145,9 +149,9 @@ defmodule NervesHub.Insights.Trends do
   # The same for an attempt's `ended_at` in PostgreSQL, given the buckets'
   # ends in UTC. `width_bucket` counts the ends at or before it, so the bucket
   # is one more.
-  defmacrop attempt_bucket(ended_at, ends) do
+  defmacrop postgres_bucket(at, ends) do
     quote do
-      fragment("width_bucket(?, ?) + 1", unquote(ended_at), type(unquote(ends), {:array, :utc_datetime_usec}))
+      fragment("width_bucket(?, ?) + 1", unquote(at), type(unquote(ends), {:array, :utc_datetime_usec}))
     end
   end
 
@@ -157,7 +161,7 @@ defmodule NervesHub.Insights.Trends do
         where: a.product_id == ^product.id,
         where: a.status in ^@graphed_statuses,
         where: a.ended_at >= ^window_start and a.ended_at < ^now,
-        select: %{bucket: attempt_bucket(a.ended_at, ^utc_ends), status: a.status}
+        select: %{bucket: postgres_bucket(a.ended_at, ^utc_ends), status: a.status}
       )
 
     counts =
@@ -251,36 +255,53 @@ defmodule NervesHub.Insights.Trends do
     |> Enum.map(&share(&1, composition.total))
   end
 
+  # Every firmware change a device reports is recorded, whether an update
+  # sent it or not: a revert, an update from outside NervesHub, or an
+  # attempt that was recorded as failed before the device came back on its
+  # firmware. Each is a move from the version the device reported before,
+  # and versions are the reported ones, as the live counts' are. A device's
+  # first report has nothing before it and isn't a move, so the device is
+  # counted on that version from the start.
   defp adoption(product, window_start, now, utc_ends, composition) do
     bucketed =
-      from(a in DeviceUpdateAttempt,
-        where: a.product_id == ^product.id,
-        where: a.status == :succeeded,
-        where: a.ended_at >= ^window_start and a.ended_at < ^now,
+      from(f in DeviceFirmware,
+        join: d in Device,
+        on: d.id == f.device_id,
+        where: d.product_id == ^product.id and is_nil(d.deleted_at),
+        where: f.inserted_at >= ^window_start and f.inserted_at < ^now,
         select: %{
-          bucket: attempt_bucket(a.ended_at, ^utc_ends),
-          source: a.source_firmware_uuid,
-          target: a.firmware_uuid
+          bucket: postgres_bucket(f.inserted_at, ^utc_ends),
+          source:
+            fragment(
+              """
+              (SELECT p.firmware_metadata->>'version' FROM device_firmwares AS p
+               WHERE p.device_id = ? AND (p.inserted_at, p.id) < (?, ?)
+               ORDER BY p.inserted_at DESC, p.id DESC LIMIT 1)
+              """,
+              f.device_id,
+              f.inserted_at,
+              f.id
+            ),
+          target: fragment("?->>'version'", f.firmware_metadata)
         }
       )
 
     moves =
       from(b in subquery(bucketed),
+        where: not is_nil(b.source),
         group_by: [b.bucket, b.source, b.target],
         select: {b.bucket, b.source, b.target, count()}
       )
       |> Repo.all()
 
-    versions = firmware_versions(product, Enum.flat_map(moves, fn {_, source, target, _} -> [source, target] end))
-
-    # Per bucket, how many devices each version gained from the updates that
-    # finished in it.
+    # Per bucket, how many devices each version gained from the firmware
+    # reported in it.
     gains =
       Enum.reduce(moves, %{}, fn {index, source, target, count}, gains ->
         update_in(gains, [Access.key(index, %{})], fn by_version ->
           by_version
-          |> Map.update(Map.get(versions, target), count, &(&1 + count))
-          |> Map.update(Map.get(versions, source), -count, &(&1 - count))
+          |> Map.update(target, count, &(&1 + count))
+          |> Map.update(source, -count, &(&1 - count))
         end)
       end)
 
@@ -291,14 +312,6 @@ defmodule NervesHub.Insights.Trends do
         Map.update(counts, version, max(-gain, 0), &max(&1 - gain, 0))
       end)
     end)
-  end
-
-  defp firmware_versions(product, uuids) do
-    uuids = uuids |> Enum.reject(&is_nil/1) |> Enum.uniq()
-
-    from(f in Firmware, where: f.product_id == ^product.id and f.uuid in ^uuids, select: {f.uuid, f.version})
-    |> Repo.all()
-    |> Map.new()
   end
 
   # The value at the end of each bucket, from `live` at the end of the last:
