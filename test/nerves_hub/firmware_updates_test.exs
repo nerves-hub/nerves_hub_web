@@ -476,8 +476,6 @@ defmodule NervesHub.FirmwareUpdatesTest do
     end
   end
 
-  # Inserts the deployment group's inflight row the first time this process
-  # reads from `devices`, which is the status update reading the device.
   # An update the device never said the end of, which expired or which it came
   # back without, may still be running on the device. A report that comes
   # afterwards reopens it, and its outcome waits out a pause before it's
@@ -756,6 +754,8 @@ defmodule NervesHub.FirmwareUpdatesTest do
     end
   end
 
+  # Inserts the deployment group's inflight row the first time this process
+  # reads from `devices`, which is the status update reading the device.
   defp record_update_after_the_read(device, deployment_group) do
     test = self()
     handler_id = "record-update-after-the-read-#{System.unique_integer([:positive])}"
