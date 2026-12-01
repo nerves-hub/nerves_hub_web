@@ -455,7 +455,9 @@ defmodule NervesHub.Devices.FirmwareHistory do
 
     %{
       kind: :run,
-      key: "run-#{last.id}",
+      # Keyed by its first attempt, which stays the same as new failures join
+      # it, so a run left open on the page stays open.
+      key: "run-#{first.id}",
       at: last.at,
       first_at: first.at,
       target: firmware(last.firmware_uuid, firmwares),

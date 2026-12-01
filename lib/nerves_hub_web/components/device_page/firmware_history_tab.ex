@@ -78,19 +78,29 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
   end
 
   defp load_run_attempts(run, state) do
-    reason = state.reason && Enum.at(run.reasons, state.reason)
+    reason = find_reason(run.reasons, state.reason)
     {attempts, total} = FirmwareHistory.run_attempts(run.range, reason, state.limit)
 
     %{state | attempts: attempts, total: total, reason: reason && state.reason}
   end
 
+  # A run's reason as the tab holds it while it's chosen: how the attempts
+  # ended and what the device said. Its place in the list won't do, as the
+  # reasons are sorted by count and a new failure can reorder them.
+  defp reason_key(reason), do: {reason.status, reason.reason}
+
+  defp find_reason(_reasons, nil), do: nil
+  defp find_reason(reasons, key), do: Enum.find(reasons, &(reason_key(&1) == key))
+
+  # `fun` is given the run's state and the run, and returns its new state, or
+  # nil to close it.
   defp update_run(socket, key, fun) do
     case Enum.find(socket.assigns.history_entries, &(&1.key == key)) do
       %{kind: :run} = run ->
         state =
           Map.get(socket.assigns.history_runs, key, %{reason: nil, limit: @run_attempts_step, attempts: [], total: 0})
 
-        case fun.(state) do
+        case fun.(state, run) do
           nil ->
             assign(socket, :history_runs, Map.delete(socket.assigns.history_runs, key))
 
@@ -197,8 +207,8 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
               phx-click="filter-run"
               phx-value-run={@entry.key}
               phx-value-reason={index}
-              aria-pressed={to_string(!!(@run && @run.reason == index))}
-              title={if @run && @run.reason == index, do: "Show every attempt", else: "Show only these attempts"}
+              aria-pressed={to_string(!!(@run && @run.reason == reason_key(reason)))}
+              title={if @run && @run.reason == reason_key(reason), do: "Show every attempt", else: "Show only these attempts"}
               class="flex h-6.5 w-full cursor-pointer items-center gap-2 rounded px-1.5 text-left text-xs text-content-body hover:bg-surface-muted aria-pressed:bg-surface-muted max-sm:h-9"
             >
               <span class={["size-1.5 shrink-0 rounded-full", outcome_dot(reason.status)]}></span>
@@ -576,7 +586,7 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
   # long it took; on a phone, a card each. Filtered to one reason, the bar
   # names it, and on a phone the cards leave the reason out.
   defp run_attempts(assigns) do
-    assigns = assign(assigns, :filter, assigns.run.reason && Enum.at(assigns.entry.reasons, assigns.run.reason))
+    assigns = assign(assigns, :filter, find_reason(assigns.entry.reasons, assigns.run.reason))
 
     ~H"""
     <div id={"#{@entry.key}-attempts"} class="mt-1 flex flex-col rounded border border-line-subtle max-sm:mt-0.5 sm:max-w-140">
@@ -764,16 +774,19 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
     open? = Map.has_key?(socket.assigns.history_runs, key)
 
     socket
-    |> update_run(key, fn state -> if not open?, do: state end)
+    |> update_run(key, fn state, _run -> if not open?, do: state end)
     |> halt()
   end
 
+  # The reason clicked comes as its place in the list the page shows.
   @decorate requires_membership()
-  def hooked_event("filter-run", %{"run" => key, "reason" => reason}, socket) do
-    reason = String.to_integer(reason)
+  def hooked_event("filter-run", %{"run" => key, "reason" => index}, socket) do
+    index = String.to_integer(index)
 
     socket
-    |> update_run(key, fn state ->
+    |> update_run(key, fn state, run ->
+      reason = run.reasons |> Enum.at(index) |> then(&(&1 && reason_key(&1)))
+
       %{state | reason: if(state.reason != reason, do: reason), limit: @run_attempts_step}
     end)
     |> halt()
@@ -782,14 +795,14 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
   @decorate requires_membership()
   def hooked_event("clear-run-filter", %{"run" => key}, socket) do
     socket
-    |> update_run(key, &%{&1 | reason: nil, limit: @run_attempts_step})
+    |> update_run(key, fn state, _run -> %{state | reason: nil, limit: @run_attempts_step} end)
     |> halt()
   end
 
   @decorate requires_membership()
   def hooked_event("more-run-attempts", %{"run" => key}, socket) do
     socket
-    |> update_run(key, &%{&1 | limit: &1.limit + @run_attempts_step})
+    |> update_run(key, fn state, _run -> %{state | limit: state.limit + @run_attempts_step} end)
     |> halt()
   end
 

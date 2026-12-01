@@ -60,7 +60,7 @@ defmodule NervesHub.Devices.FirmwareHistoryTest do
   # As if the attempt was made before the device moved here from `product`.
   defp made_in(attempt, product), do: attempt |> Ecto.Changeset.change(product_id: product.id) |> Repo.update!()
 
-  test "a device with no history has none", %{device: device} do
+  test "a device with no history has no entries and no pages", %{device: device} do
     assert {[], %{total_count: 0, total_pages: 0, current_page: 1}} = page(device)
   end
 
@@ -142,21 +142,20 @@ defmodule NervesHub.Devices.FirmwareHistoryTest do
       target = other_firmware()
       source = Ecto.UUID.generate()
 
-      attempt(device, :failed, 0, firmware: target, reason: "disk full")
+      first = attempt(device, :failed, 0, firmware: target, reason: "disk full")
       attempt(device, :rescheduled, 10, firmware: target)
       attempt(device, :expired, 20, firmware: target)
       attempt(device, :failed, 30, firmware: target, reason: "disk full")
 
-      last =
-        attempt(device, :rescheduled, 40,
-          firmware: target,
-          deployment_group: deployment_group,
-          source_firmware_uuid: source
-        )
+      attempt(device, :rescheduled, 40,
+        firmware: target,
+        deployment_group: deployment_group,
+        source_firmware_uuid: source
+      )
 
       assert [run] = entries(device)
       assert run.kind == :run
-      assert run.key == "run-#{last.id}"
+      assert run.key == "run-#{first.id}"
       assert run.at == at(40)
       assert run.first_at == at(0)
       assert run.target == %{uuid: target.uuid, version: nil, available?: false}
@@ -292,6 +291,17 @@ defmodule NervesHub.Devices.FirmwareHistoryTest do
       assert [%{range: range, attempts: 3, reasons: [%{count: 3} = reason]}] = entries(device)
       assert {_listed, 3} = FirmwareHistory.run_attempts(range, nil, 25)
       assert {_listed, 3} = FirmwareHistory.run_attempts(range, reason, 25)
+    end
+
+    test "a run keeps its key as new failures join it", %{device: device} do
+      target = other_firmware()
+
+      [first | _] = for minutes <- [0, 10, 20], do: attempt(device, :failed, minutes, firmware: target)
+      assert [%{key: key}] = entries(device)
+      assert key == "run-#{first.id}"
+
+      attempt(device, :failed, 30, firmware: target)
+      assert [%{key: ^key, attempts: 4}] = entries(device)
     end
 
     test "a run's attempts are only its own", %{device: device, firmware: firmware} do

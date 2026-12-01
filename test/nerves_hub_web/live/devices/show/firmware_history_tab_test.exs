@@ -195,19 +195,19 @@ defmodule NervesHubWeb.Live.Devices.Show.FirmwareHistoryTabTest do
       device: device,
       firmware: firmware
     } do
-      [_, _, last] = failures(device, 3, firmware: firmware, reason: "disk full")
+      [first, _, _] = failures(device, 3, firmware: firmware, reason: "disk full")
       Repo.update!(Ecto.Changeset.change(device, consecutive_failed_updates: 3))
 
       conn
       |> visit(tab(org, product, device))
       |> assert_has("span", text: "3 failures in a row")
-      |> assert_has("#run-#{last.id}", text: "Couldn't update to #{firmware.version}, 3 times")
-      |> assert_has("#run-#{last.id}", text: "Failed 3")
-      |> assert_has("#run-#{last.id} button[phx-click=filter-run]", text: "disk full")
+      |> assert_has("#run-#{first.id}", text: "Couldn't update to #{firmware.version}, 3 times")
+      |> assert_has("#run-#{first.id}", text: "Failed 3")
+      |> assert_has("#run-#{first.id} button[phx-click=filter-run]", text: "disk full")
       |> refute_has("[data-run-attempt]")
       |> click_button("Show all 3 attempts")
-      |> assert_has("#run-#{last.id}-attempts [data-run-attempt]", count: 3)
-      |> assert_has("#run-#{last.id}-attempts", text: "Showing 3 of 3")
+      |> assert_has("#run-#{first.id}-attempts [data-run-attempt]", count: 3)
+      |> assert_has("#run-#{first.id}-attempts", text: "Showing 3 of 3")
       |> click_button("Hide attempts")
       |> refute_has("[data-run-attempt]")
     end
@@ -219,21 +219,59 @@ defmodule NervesHubWeb.Live.Devices.Show.FirmwareHistoryTabTest do
       device: device,
       firmware: firmware
     } do
-      failures(device, 2, firmware: firmware, reason: "disk full")
-      [_, last] = failures(device, 2, firmware: firmware)
+      [first, _] = failures(device, 2, firmware: firmware, reason: "disk full")
+      failures(device, 2, firmware: firmware)
 
       conn
       |> visit(tab(org, product, device))
       |> unwrap(fn view ->
         view
-        |> element(~s(#run-#{last.id} button[phx-click="filter-run"]), "disk full")
+        |> element(~s(#run-#{first.id} button[phx-click="filter-run"]), "disk full")
         |> render_click()
       end)
-      |> assert_has("#run-#{last.id}-attempts [data-run-attempt]", count: 2)
-      |> assert_has("#run-#{last.id}-attempts", text: "Showing 2 of 2")
-      |> assert_has(~s(#run-#{last.id} button[aria-pressed="true"]), text: "disk full")
+      |> assert_has("#run-#{first.id}-attempts [data-run-attempt]", count: 2)
+      |> assert_has("#run-#{first.id}-attempts", text: "Showing 2 of 2")
+      |> assert_has(~s(#run-#{first.id} button[aria-pressed="true"]), text: "disk full")
       |> click_button("Show every attempt")
-      |> assert_has("#run-#{last.id}-attempts [data-run-attempt]", count: 4)
+      |> assert_has("#run-#{first.id}-attempts [data-run-attempt]", count: 4)
+    end
+
+    test "an open run stays open and filtered as new failures join it", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device,
+      firmware: firmware
+    } do
+      failed = fn minutes_ago, opts ->
+        at = DateTime.add(DateTime.utc_now(), -minutes_ago, :minute)
+
+        Fixtures.update_attempt(
+          device,
+          :failed,
+          Keyword.merge([firmware: firmware, started_at: at, ended_at: at], opts)
+        )
+      end
+
+      first = failed.(60, reason: "disk full")
+      failed.(50, reason: "disk full")
+      for minutes_ago <- [40, 30, 20], do: failed.(minutes_ago, [])
+
+      {:ok, view, _html} = live(conn, tab(org, product, device))
+
+      view
+      |> element(~s(#run-#{first.id} button[phx-click="filter-run"]), "disk full")
+      |> render_click()
+
+      assert has_element?(view, "#run-#{first.id}-attempts", "Showing 2 of 2")
+
+      # Two more make "disk full" the run's most common reason, which moves it
+      # to the top of the list.
+      for minutes_ago <- [10, 5], do: failed.(minutes_ago, reason: "disk full")
+      send(view.pid, :refresh_firmware_history)
+
+      assert has_element?(view, "#run-#{first.id}-attempts", "Showing 4 of 4")
+      assert has_element?(view, ~s(#run-#{first.id} button[aria-pressed="true"]), "disk full")
     end
 
     test "lists a long run 25 attempts at a time", %{
@@ -243,16 +281,15 @@ defmodule NervesHubWeb.Live.Devices.Show.FirmwareHistoryTabTest do
       device: device,
       firmware: firmware
     } do
-      attempts = failures(device, 30, firmware: firmware)
-      last = List.last(attempts)
+      [first | _] = failures(device, 30, firmware: firmware)
 
       conn
       |> visit(tab(org, product, device))
       |> click_button("Show all 30 attempts")
-      |> assert_has("#run-#{last.id}-attempts [data-run-attempt]", count: 25)
+      |> assert_has("#run-#{first.id}-attempts [data-run-attempt]", count: 25)
       |> click_button("Show 5 more")
-      |> assert_has("#run-#{last.id}-attempts [data-run-attempt]", count: 30)
-      |> assert_has("#run-#{last.id}-attempts", text: "Showing 30 of 30")
+      |> assert_has("#run-#{first.id}-attempts [data-run-attempt]", count: 30)
+      |> assert_has("#run-#{first.id}-attempts", text: "Showing 30 of 30")
     end
   end
 
