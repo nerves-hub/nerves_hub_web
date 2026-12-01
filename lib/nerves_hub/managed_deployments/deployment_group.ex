@@ -70,9 +70,10 @@ defmodule NervesHub.ManagedDeployments.DeploymentGroup do
     field(:name, :string)
     field(:healthy, :boolean, default: true)
     field(:penalty_timeout_minutes, :integer, default: 1440)
-    # How long a device whose update expired, or that came back without it, is
-    # left before it's sent another, in case it's still working on that one.
-    # See `NervesHub.Devices.DeviceUpdateAttempt`.
+    # How long the orchestrator leaves a device whose update expired, or that
+    # came back without it, before sending it another, in case it's still
+    # working on that one. An update sent by hand, or one the device asks for,
+    # doesn't wait. See `NervesHub.Devices.DeviceUpdateAttempt`.
     field(:unanswered_update_pause_minutes, :integer, default: 15)
     field(:connecting_code, :string)
     field(:notes, :string)

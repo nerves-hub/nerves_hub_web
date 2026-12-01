@@ -568,8 +568,8 @@ defmodule NervesHub.FirmwareUpdates do
   end
 
   # The device reported how its update ended, from the firmware it is still on.
-  # Recorded, unless the attempt was reopened after its expiry or abandonment
-  # had been: an attempt has one recorded outcome, which only a success adds to.
+  # Recorded unless the attempt was reopened after its expiry or abandonment was
+  # recorded: an attempt has one recorded outcome, which only a success adds to.
   defp end_reported_update(%{inflight_update: attempt} = device, outcome, reason) do
     record? = is_nil(attempt.recorded_at)
 

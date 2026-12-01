@@ -13,8 +13,8 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
 
   An attempt that ends `:expired` or `:abandoned` (`unanswered/0`) is one the
   device never said the end of, and it may still be working on it. Until
-  `pause_ends_at` the device is sent no new update, and the outcome waits to be
-  recorded, so a late report can reopen the attempt
+  `pause_ends_at` the orchestrator sends the device no new update, and the
+  outcome waits to be recorded, so a late report can reopen the attempt
   (`NervesHub.FirmwareUpdates`). `recorded_at` is when the outcome was
   recorded, which an attempt reopened afterwards keeps, so its next failure
   isn't recorded a second time.

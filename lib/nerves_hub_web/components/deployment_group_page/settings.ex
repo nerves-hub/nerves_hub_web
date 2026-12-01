@@ -385,7 +385,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
             </.penalty_row>
             <.penalty_row
               label="After an update goes unanswered, wait"
-              hint="A device whose update timed out, or that came back without it, may still be working on it. It's sent nothing new for this long, and the failure is only reported once it's over."
+              hint="A device whose update timed out, or that came back without it, may still be working on it. The group sends it nothing new for this long, and the failure is only reported once it's over."
               errors={errors(@forms.penalty[:unanswered_update_pause_minutes])}
             >
               <.number_input field={@forms.penalty[:unanswered_update_pause_minutes]} label="After an update goes unanswered, wait" min="0" />

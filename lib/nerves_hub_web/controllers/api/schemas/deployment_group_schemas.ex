@@ -96,7 +96,7 @@ defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
           minimum: 0,
           maximum: 60,
           description:
-            "Minutes a device whose update expired, or that came back without it, is sent no new update, in case it's still working on that one. Expired and abandoned outcomes are recorded once it passes."
+            "Minutes the orchestrator sends no new update to a device whose update expired, or that came back without it, in case it's still working on that one. Updates sent by hand, or that the device asks for, still go out. Expired and abandoned outcomes are recorded once the pause passes."
         },
         device_count: %Schema{type: :integer},
         releases_count: %Schema{type: :integer},
@@ -207,7 +207,7 @@ defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
               minimum: 0,
               maximum: 60,
               description:
-                "Minutes a device whose update expired, or that came back without it, is sent no new update, in case it's still working on that one. Expired and abandoned outcomes are recorded once it passes."
+                "Minutes the orchestrator sends no new update to a device whose update expired, or that came back without it, in case it's still working on that one. Updates sent by hand, or that the device asks for, still go out. Expired and abandoned outcomes are recorded once the pause passes."
             },
             notes: %Schema{type: :string, description: "Free-text notes describing why this deployment group exists"}
           }
