@@ -149,7 +149,7 @@ when adding or removing one.
   two have been compared on production; attempts that ended before the table
   kept them are copied in by the `CopyUpdateHistoryFromClickhouse` migration,
   so no migration may drop `device_update_history`; and a trigger gives an
-  attempt a node on an earlier release inserts its device's product), and
+  attempt inserted by a node on an earlier release its device's product), and
   network identities
   (a device's identity on networks NervesHub doesn't run, such as iroh or
   NetBird). Each connection records the client library and version the device

@@ -11,7 +11,7 @@ defmodule NervesHub.Repo.Migrations.AddProductIdToDeviceUpdateAttempts do
   attempt inserted without a product its device's. The column, the fill and
   the trigger commit together, and adding the column locks the table until
   then, so no attempt is left without one whichever release inserts it. The
-  migration that drops the view drops the trigger and its function too.
+  migration that drops the view must drop the trigger and its function too.
 
   Its indexes are added concurrently by the next migration.
   """

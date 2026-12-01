@@ -271,8 +271,8 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   attempt it keeps ended, and the first with a duration. Both are nil for a
   product with no ended attempts.
 
-  An attempt copied from ClickHouse that didn't say how long it took has no
-  duration (the `CopyUpdateHistoryFromClickhouse` migration).
+  An attempt the `CopyUpdateHistoryFromClickhouse` migration copied without a
+  duration doesn't count toward `durations`.
   """
   @spec history_began(DeploymentGroup.t()) :: %{outcomes: DateTime.t() | nil, durations: DateTime.t() | nil}
   def history_began(%DeploymentGroup{product_id: product_id}) do

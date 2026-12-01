@@ -257,8 +257,8 @@ defmodule NervesHub.Insights.Trends do
 
   # Every firmware change a device reports is recorded, whether an update
   # sent it or not: a revert, an update from outside NervesHub, or an
-  # attempt that was recorded as failed before the device came back on its
-  # firmware. Each is a move from the version the device reported before,
+  # attempt that was recorded as failed before the device came back on the
+  # new firmware. Each is a move from the version the device reported before,
   # and versions are the reported ones, as the live counts' are. A device's
   # first report has nothing before it and isn't a move, so the device is
   # counted on that version from the start.

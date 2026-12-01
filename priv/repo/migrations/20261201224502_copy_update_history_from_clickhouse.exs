@@ -9,6 +9,14 @@ defmodule NervesHub.Repo.Migrations.CopyUpdateHistoryFromClickhouse do
   then is copied, and only as far back as `UPDATE_ATTEMPTS_DAYS_TO_KEEP`, since
   retention would delete anything older.
 
+  It leaves out what nodes still on the previous release record during the
+  rolling deploy. Those nodes delete a succeeded, expired or abandoned attempt
+  through `inflight_updates` and write its outcome only to ClickHouse, after
+  the point this copies until. Copying those would take a pass after the last
+  old node stops, and a migration can't count on running then. A failed,
+  ignored or rescheduled attempt stays on its row, without `ended_at` until
+  the migration that drops the view sets it.
+
   There is nothing to copy when analytics is off, or when ClickHouse has no
   `device_update_history` yet, as on a new install, whose ClickHouse
   migrations can run after this one. With analytics on, a ClickHouse that
