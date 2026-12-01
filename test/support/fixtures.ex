@@ -668,6 +668,7 @@ defmodule NervesHub.Fixtures do
   def ended_update_attempt(device, outcome \\ :failed, ended_at \\ DateTime.utc_now()) do
     Repo.insert!(%DeviceUpdateAttempt{
       device_id: device.id,
+      product_id: device.product_id,
       status: outcome,
       ended_at: DateTime.truncate(ended_at, :second)
     })
