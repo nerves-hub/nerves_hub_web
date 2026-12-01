@@ -675,6 +675,40 @@ defmodule NervesHub.Fixtures do
   end
 
   @doc """
+  An update attempt of `device`'s that ended with `outcome`, with what the
+  update history reads.
+
+  ## Options
+
+    * `:ended_at` - when it ended, now by default.
+    * `:started_at` - when the update was sent, `:ended_at` by default, which
+      leaves it without a duration.
+    * `:firmware` - the firmware it was moving the device to.
+    * `:deployment_group` - the deployment group that sent it.
+    * `:source_firmware_uuid` - the firmware the device was running.
+    * `:reason` - what the device said.
+  """
+  def update_attempt(device, outcome, opts \\ []) do
+    ended_at = opts |> Keyword.get_lazy(:ended_at, &DateTime.utc_now/0) |> DateTime.truncate(:second)
+    started_at = opts |> Keyword.get(:started_at, ended_at) |> DateTime.to_naive() |> NaiveDateTime.truncate(:second)
+    firmware = opts[:firmware]
+
+    Repo.insert!(%DeviceUpdateAttempt{
+      device_id: device.id,
+      product_id: device.product_id,
+      deployment_id: opts[:deployment_group] && opts[:deployment_group].id,
+      firmware_id: firmware && firmware.id,
+      firmware_uuid: firmware && firmware.uuid,
+      source_firmware_uuid: opts[:source_firmware_uuid],
+      reason: opts[:reason],
+      status: outcome,
+      ended_at: ended_at,
+      inserted_at: started_at,
+      updated_at: DateTime.to_naive(ended_at)
+    })
+  end
+
+  @doc """
   `count` failed update attempts of `device`'s, all ended at `ended_at`.
   """
   def failed_update_attempts(device, count, ended_at \\ DateTime.utc_now()) do

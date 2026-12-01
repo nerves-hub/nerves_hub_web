@@ -10,9 +10,7 @@ defmodule NervesHub.Insights.TrendsTest do
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DeviceHealthHistory
-  alias NervesHub.Devices.DeviceUpdateHistory
   alias NervesHub.Devices.Health
-  alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Fixtures
   alias NervesHub.Insights
@@ -59,7 +57,7 @@ defmodule NervesHub.Insights.TrendsTest do
   end
 
   defp record_update(device, status, at, opts \\ []) do
-    :ok = UpdateHistory.record(device, status, Keyword.put(opts, :timestamp, at))
+    Fixtures.update_attempt(device, status, Keyword.put(opts, :ended_at, at))
   end
 
   defp recorded(schema, device, count) do
@@ -133,7 +131,6 @@ defmodule NervesHub.Insights.TrendsTest do
       record_update(device, :failed, ago(24))
       record_update(device, :abandoned, ago(24))
       record_update(device, :succeeded, ago(1))
-      recorded(DeviceUpdateHistory, device, 4)
 
       updates = trends(product).updates
 
@@ -145,7 +142,6 @@ defmodule NervesHub.Insights.TrendsTest do
 
     test "leave a reschedule out of both, because deferring is not failing", %{product: product, device: device} do
       record_update(device, :rescheduled, ago(24))
-      recorded(DeviceUpdateHistory, device, 1)
 
       assert Enum.all?(trends(product).updates, &(&1 == %{succeeded: 0, failed: 0}))
     end
@@ -199,12 +195,7 @@ defmodule NervesHub.Insights.TrendsTest do
       newer = Fixtures.firmware_fixture(ctx.org_key, ctx.product, %{dir: ctx.tmp_dir, version: "2.0.0"})
       updated = Fixtures.device_fixture(ctx.org, ctx.product, newer)
 
-      record_update(updated, :succeeded, ago(25),
-        source_firmware_uuid: ctx.firmware.uuid,
-        target_firmware_uuid: newer.uuid
-      )
-
-      recorded(DeviceUpdateHistory, updated, 1)
+      record_update(updated, :succeeded, ago(25), source_firmware_uuid: ctx.firmware.uuid, firmware: newer)
 
       adoption = trends(ctx.product).adoption
       version = ctx.firmware.version

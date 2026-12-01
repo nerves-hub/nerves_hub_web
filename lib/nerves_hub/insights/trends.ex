@@ -10,7 +10,7 @@ defmodule NervesHub.Insights.Trends do
 
     * `updates` - finished update attempts in each bucket, split into those
       that succeeded and those that failed
-      (`NervesHub.Devices.UpdateHistory.failure_statuses/0`). A reschedule
+      (`NervesHub.Devices.DeviceUpdateAttempt.failures/0`). A reschedule
       is neither: it defers an update rather than ending it.
     * `online` - the share of the fleet connected at the end of each bucket,
       from the connection history. The last is the live figure.
@@ -26,16 +26,16 @@ defmodule NervesHub.Insights.Trends do
   on its first version from the start, and one removed isn't counted at all,
   which moves a share by that device's weight and no more.
 
-  Everything but the release reads ClickHouse, so callers check that
-  analytics is enabled first.
+  `online` and `healthy` read ClickHouse, so callers check that analytics is
+  enabled first. `updates` and `adoption` read the update attempts in
+  PostgreSQL (`NervesHub.Devices.UpdateHistory`).
   """
 
   import Ecto.Query
 
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices.DeviceHealthHistory
-  alias NervesHub.Devices.DeviceUpdateHistory
-  alias NervesHub.Devices.UpdateHistory
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Insights
   alias NervesHub.ManagedDeployments.DeploymentRelease
@@ -45,7 +45,7 @@ defmodule NervesHub.Insights.Trends do
   @periods %{"24h" => {:hour, 24}, "14d" => {:day, 14}, "4w" => {:day, 28}, "90d" => {:day, 90}}
 
   # A reschedule is left out: it defers an update rather than ending it.
-  @graphed_statuses ["succeeded" | Enum.map(UpdateHistory.failure_statuses(), &Atom.to_string/1)]
+  @graphed_statuses [:succeeded | DeviceUpdateAttempt.failures()]
 
   # A connection with no disconnect is still open; this stands in for "never"
   # when comparing disconnect times as integers.
@@ -85,6 +85,7 @@ defmodule NervesHub.Insights.Trends do
     {unit, count} = Map.fetch!(@periods, period)
     {time_zone, buckets} = buckets(unit, count, time_zone, now)
     ends = Enum.map(buckets, &DateTime.to_unix(&1.until, :microsecond))
+    utc_ends = Enum.map(buckets, &DateTime.shift_zone!(&1.until, "Etc/UTC"))
     window_start = DateTime.shift_zone!(hd(buckets).from, "Etc/UTC")
 
     %{
@@ -94,10 +95,10 @@ defmodule NervesHub.Insights.Trends do
       now: now,
       total: composition.total,
       buckets: buckets,
-      updates: updates(product, window_start, now, ends),
+      updates: updates(product, window_start, now, utc_ends),
       online: online(product, now, ends, composition),
       healthy: healthy(product, window_start, ends, composition),
-      adoption: adoption(product, window_start, now, ends, composition),
+      adoption: adoption(product, window_start, now, utc_ends, composition),
       release: release(product, composition.newest_version, window_start)
     }
   end
@@ -141,25 +142,36 @@ defmodule NervesHub.Insights.Trends do
     end
   end
 
-  defp updates(product, window_start, now, ends) do
+  # The same for an attempt's `ended_at` in PostgreSQL, given the buckets'
+  # ends in UTC. `width_bucket` counts the ends at or before it, so the bucket
+  # is one more.
+  defmacrop attempt_bucket(ended_at, ends) do
+    quote do
+      fragment("width_bucket(?, ?) + 1", unquote(ended_at), type(unquote(ends), {:array, :utc_datetime_usec}))
+    end
+  end
+
+  defp updates(product, window_start, now, utc_ends) do
+    bucketed =
+      from(a in DeviceUpdateAttempt,
+        where: a.product_id == ^product.id,
+        where: a.status in ^@graphed_statuses,
+        where: a.ended_at >= ^window_start and a.ended_at < ^now,
+        select: %{bucket: attempt_bucket(a.ended_at, ^utc_ends), status: a.status}
+      )
+
     counts =
-      from(h in DeviceUpdateHistory,
-        where: h.org_id == ^product.org_id and h.product_id == ^product.id,
-        where: h.status in ^@graphed_statuses,
-        where: h.timestamp >= ^window_start and h.timestamp < ^now,
-        group_by: bucket(h.timestamp, ^ends),
+      from(b in subquery(bucketed),
+        group_by: b.bucket,
         select: {
-          bucket(h.timestamp, ^ends),
-          %{
-            succeeded: fragment("countIf(? = 'succeeded')", h.status),
-            failed: fragment("countIf(? != 'succeeded')", h.status)
-          }
+          b.bucket,
+          %{succeeded: filter(count(), b.status == :succeeded), failed: filter(count(), b.status != :succeeded)}
         }
       )
-      |> AnalyticsRepo.all()
+      |> Repo.all()
       |> Map.new()
 
-    for index <- 1..length(ends), do: Map.get(counts, index, %{succeeded: 0, failed: 0})
+    for index <- 1..length(utc_ends), do: Map.get(counts, index, %{succeeded: 0, failed: 0})
   end
 
   defp online(product, now, ends, composition) do
@@ -239,16 +251,25 @@ defmodule NervesHub.Insights.Trends do
     |> Enum.map(&share(&1, composition.total))
   end
 
-  defp adoption(product, window_start, now, ends, composition) do
-    moves =
-      from(h in DeviceUpdateHistory,
-        where: h.org_id == ^product.org_id and h.product_id == ^product.id,
-        where: h.status == "succeeded",
-        where: h.timestamp >= ^window_start and h.timestamp < ^now,
-        group_by: [bucket(h.timestamp, ^ends), h.source_firmware_uuid, h.target_firmware_uuid],
-        select: {bucket(h.timestamp, ^ends), h.source_firmware_uuid, h.target_firmware_uuid, fragment("count()")}
+  defp adoption(product, window_start, now, utc_ends, composition) do
+    bucketed =
+      from(a in DeviceUpdateAttempt,
+        where: a.product_id == ^product.id,
+        where: a.status == :succeeded,
+        where: a.ended_at >= ^window_start and a.ended_at < ^now,
+        select: %{
+          bucket: attempt_bucket(a.ended_at, ^utc_ends),
+          source: a.source_firmware_uuid,
+          target: a.firmware_uuid
+        }
       )
-      |> AnalyticsRepo.all()
+
+    moves =
+      from(b in subquery(bucketed),
+        group_by: [b.bucket, b.source, b.target],
+        select: {b.bucket, b.source, b.target, count()}
+      )
+      |> Repo.all()
 
     versions = firmware_versions(product, Enum.flat_map(moves, fn {_, source, target, _} -> [source, target] end))
 
@@ -265,7 +286,7 @@ defmodule NervesHub.Insights.Trends do
 
     live = Map.new(composition.versions, &{&1.version, &1.count})
 
-    walk_back(ends, live, fn counts, index ->
+    walk_back(utc_ends, live, fn counts, index ->
       Enum.reduce(Map.get(gains, index, %{}), counts, fn {version, gain}, counts ->
         Map.update(counts, version, max(-gain, 0), &max(&1 - gain, 0))
       end)
@@ -273,7 +294,7 @@ defmodule NervesHub.Insights.Trends do
   end
 
   defp firmware_versions(product, uuids) do
-    uuids = uuids |> Enum.reject(&(&1 == "")) |> Enum.uniq()
+    uuids = uuids |> Enum.reject(&is_nil/1) |> Enum.uniq()
 
     from(f in Firmware, where: f.product_id == ^product.id and f.uuid in ^uuids, select: {f.uuid, f.version})
     |> Repo.all()

@@ -4,6 +4,8 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
   use NervesHub.DataCase, async: false
   use AssertEventually, timeout: 2000, interval: 50
 
+  import Ecto.Query
+
   alias NervesHub.Analytics.Buffer
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices
@@ -13,6 +15,7 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
   alias NervesHub.Firmwares
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
+  alias NervesHub.Repo
 
   setup %{tmp_dir: tmp_dir} do
     user = Fixtures.user_fixture()
@@ -26,7 +29,7 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
 
     on_exit(fn -> AnalyticsRepo.query!("TRUNCATE TABLE device_update_history") end)
 
-    %{user: user, org: org, product: product, firmware: firmware, device: device}
+    %{user: user, org: org, product: product, firmware: firmware, device: device, tmp_dir: tmp_dir}
   end
 
   defp history_for(device) do
@@ -50,26 +53,25 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
       deployment_group = Fixtures.deployment_group_fixture(firmware, %{name: "beta", user: user})
       now = DateTime.utc_now()
 
-      :ok =
-        UpdateHistory.record(device, :failed,
-          deployment_id: deployment_group.id,
-          target_firmware_uuid: firmware.uuid,
-          reason: "fwup error",
-          timestamp: DateTime.add(now, -60)
-        )
-
-      :ok = UpdateHistory.record(device, :succeeded, target_firmware_uuid: firmware.uuid, timestamp: now)
-
-      other = Fixtures.device_fixture(org, product, firmware)
-      :ok = UpdateHistory.record(other, :failed)
-      :ok = Buffer.flush(DeviceUpdateHistory)
-
-      assert_eventually(
-        {[latest, earlier], %{total_count: 2, total_pages: 1}} = UpdateHistory.device_attempts(device, 1, 25)
+      Fixtures.update_attempt(device, :failed,
+        deployment_group: deployment_group,
+        firmware: firmware,
+        reason: "fwup error",
+        ended_at: DateTime.add(now, -60)
       )
+
+      Fixtures.update_attempt(device, :succeeded, firmware: firmware, ended_at: now)
+
+      # Another device's, and one still in progress.
+      other = Fixtures.device_fixture(org, product, firmware)
+      Fixtures.update_attempt(other, :failed)
+      {:ok, _in_progress} = Fixtures.inflight_update(device, firmware)
+
+      assert {[latest, earlier], %{total_count: 2, total_pages: 1}} = UpdateHistory.device_attempts(device, 1, 25)
 
       assert latest.status == :succeeded
       assert latest.target == %{uuid: firmware.uuid, version: firmware.version, available?: true}
+      assert latest.source == nil
       assert latest.deployment_group == nil
 
       assert earlier.status == :failed
@@ -80,20 +82,49 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
     end
 
     test "clamps a page and page size taken from the URL", %{device: device, firmware: firmware} do
-      :ok = UpdateHistory.record(device, :succeeded, target_firmware_uuid: firmware.uuid)
-      :ok = Buffer.flush(DeviceUpdateHistory)
+      Fixtures.update_attempt(device, :succeeded, firmware: firmware)
 
-      assert_eventually({[_attempt], %{current_page: 1, page_size: 1}} = UpdateHistory.device_attempts(device, 0, 0))
+      assert {[_attempt], %{current_page: 1, page_size: 1}} = UpdateHistory.device_attempts(device, 0, 0)
       assert {[_attempt], %{current_page: 1, page_size: 100}} = UpdateHistory.device_attempts(device, -3, 1_000_000)
     end
 
-    test "is empty without querying ClickHouse where analytics is off", %{device: device} do
+    test "reads the attempts where analytics is off", %{device: device, firmware: firmware} do
       original = Application.get_env(:nerves_hub, :analytics_enabled)
       Application.put_env(:nerves_hub, :analytics_enabled, false)
       on_exit(fn -> Application.put_env(:nerves_hub, :analytics_enabled, original) end)
 
-      assert {[], %{current_page: 1, page_size: 25, total_count: 0, total_pages: 0}} =
-               UpdateHistory.device_attempts(device, 2, 25)
+      Fixtures.update_attempt(device, :failed, firmware: firmware)
+
+      assert {[%{status: :failed}], %{total_count: 1}} = UpdateHistory.device_attempts(device, 1, 25)
+    end
+
+    # ClickHouse has a row for the expiry and another for the success, which
+    # this used to show as two attempts.
+    test "shows an attempt reopened after its expiry was recorded once, as it ended", %{
+      device: device,
+      firmware: firmware,
+      user: user
+    } do
+      deployment_group = Fixtures.deployment_group_fixture(firmware, %{user: user})
+      {:ok, device} = Devices.update_device(device, %{deployment_id: deployment_group.id})
+      {:ok, attempt} = Fixtures.inflight_update(device, deployment_group)
+
+      {1, _} =
+        DeviceUpdateAttempt
+        |> where(id: ^attempt.id)
+        |> update(set: [updated_at: fragment("now() - interval '31 minutes'")])
+        |> Repo.update_all([])
+
+      assert FirmwareUpdates.expire_inflight_updates() == 1
+
+      assert FirmwareUpdates.record_unanswered_outcomes(due_by: DateTime.add(DateTime.utc_now(), 16, :minute)) ==
+               1
+
+      previous_metadata = %{device.firmware_metadata | uuid: Ecto.UUID.generate()}
+      {:ok, _device} = FirmwareUpdates.firmware_update_successful(device, previous_metadata)
+
+      assert_eventually(length(history_for(device)) == 2)
+      assert {[%{status: :succeeded}], %{total_count: 1}} = UpdateHistory.device_attempts(device, 1, 25)
     end
   end
 
@@ -328,30 +359,34 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
     end
   end
 
-  describe "failed_attempts_count/4" do
-    test "counts failed attempts to move the product's devices to one firmware since a time", %{
+  describe "failed_attempts_count/2" do
+    test "counts failed attempts to move a device to the firmware since a time", %{
       device: device,
       firmware: firmware,
       org: org,
-      product: product
+      product: product,
+      tmp_dir: tmp_dir,
+      user: user
     } do
       now = DateTime.utc_now()
-      record = fn status, opts -> :ok = UpdateHistory.record(device, status, opts) end
+      attempt = fn status, opts -> Fixtures.update_attempt(device, status, opts) end
 
-      record.(:failed, target_firmware_uuid: firmware.uuid, timestamp: DateTime.add(now, -1, :day))
-      record.(:expired, target_firmware_uuid: firmware.uuid, timestamp: DateTime.add(now, -2, :day))
+      attempt.(:failed, firmware: firmware, ended_at: DateTime.add(now, -1, :day))
+      attempt.(:expired, firmware: firmware, ended_at: DateTime.add(now, -2, :day))
 
       # Not failures, too old, or another firmware.
-      record.(:succeeded, target_firmware_uuid: firmware.uuid, timestamp: now)
-      record.(:rescheduled, target_firmware_uuid: firmware.uuid, timestamp: now)
-      record.(:failed, target_firmware_uuid: firmware.uuid, timestamp: DateTime.add(now, -8, :day))
-      record.(:failed, target_firmware_uuid: Ecto.UUID.generate(), timestamp: now)
+      attempt.(:succeeded, firmware: firmware, ended_at: now)
+      attempt.(:rescheduled, firmware: firmware, ended_at: now)
+      attempt.(:failed, firmware: firmware, ended_at: DateTime.add(now, -8, :day))
+
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      other = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      attempt.(:failed, firmware: other, ended_at: now)
 
       since = DateTime.add(now, -7, :day)
-      :ok = Buffer.flush(DeviceUpdateHistory)
 
-      assert_eventually(UpdateHistory.failed_attempts_count(org.id, product.id, firmware.uuid, since) == 2)
-      assert UpdateHistory.failed_attempts_count(org.id, product.id + 1, firmware.uuid, since) == 0
+      assert UpdateHistory.failed_attempts_count(firmware, since) == 2
+      assert UpdateHistory.failed_attempts_count(other, since) == 1
     end
   end
 end
