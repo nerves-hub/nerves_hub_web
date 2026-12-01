@@ -792,14 +792,13 @@ defmodule NervesHub.FirmwareUpdates do
     do: ignore_report(device, status, true)
 
   defp named_attempt(device, status, update_id, opts) do
-    with false <- Keyword.get(opts, :on_missing, :reopen) == :nothing,
-         result when result in [:reopened, :in_progress] <-
-           reopen_latest_attempt(device, status, update_id: update_id) do
+    if Keyword.get(opts, :on_missing, :reopen) != :nothing and
+         reopen_latest_attempt(device, status, update_id: update_id) in [:reopened, :in_progress] do
       # Read again, as above. An attempt another request started since is
       # only this report's if it's the one named, which the read decides.
       fetch_device(device.id, status, Keyword.put(opts, :on_missing, :nothing))
     else
-      _ -> ignore_report(device, status, false)
+      ignore_report(device, status, false)
     end
   end
 
