@@ -267,8 +267,9 @@ when adding or removing one.
   flags old versions for their dead devices. Its groupings match the devices
   list's filters, so each count links to the devices it counts. `insights/trends.ex` is how the
   fleet moved over a period (adoption, update outcomes, online, healthy):
-  online and healthy from ClickHouse, adoption and update outcomes from the
-  update attempts in Postgres. History keeps only changes, so the shares are walked back
+  online and healthy from ClickHouse, update outcomes from the update
+  attempts and adoption from the firmware devices reported
+  (`device_firmwares`), both in Postgres. History keeps only changes, so the shares are walked back
   from today's live counts and are shares of today's fleet. A version's
   release is the first deployment group given it, or its upload if none was.
 - `scripts.ex` / `scripts/` — support scripts run against a device console.

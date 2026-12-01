@@ -226,7 +226,7 @@ defmodule NervesHub.Devices.UpdateHistory do
   def failed_attempts_count(%Firmware{id: firmware_id}, %DateTime{} = since) do
     DeviceUpdateAttempt
     |> where([a], a.firmware_id == ^firmware_id)
-    |> where([a], a.status in ^@failure_statuses)
+    |> where([a], a.status in ^DeviceUpdateAttempt.failures())
     |> where([a], a.ended_at >= ^since)
     |> Repo.aggregate(:count)
   end

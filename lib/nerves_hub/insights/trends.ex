@@ -146,9 +146,8 @@ defmodule NervesHub.Insights.Trends do
     end
   end
 
-  # The same for an attempt's `ended_at` in PostgreSQL, given the buckets'
-  # ends in UTC. `width_bucket` counts the ends at or before it, so the bucket
-  # is one more.
+  # The same in PostgreSQL, given the buckets' ends in UTC. `width_bucket`
+  # counts the ends at or before the timestamp, so the bucket is one more.
   defmacrop postgres_bucket(at, ends) do
     quote do
       fragment("width_bucket(?, ?) + 1", unquote(at), type(unquote(ends), {:array, :utc_datetime_usec}))
