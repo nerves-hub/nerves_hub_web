@@ -18,7 +18,7 @@ defmodule NervesHub.Devices.FirmwareHistoryTest do
     deployment_group = Fixtures.deployment_group_fixture(firmware, %{user: user})
     device = Fixtures.device_fixture(org, product, firmware)
 
-    %{device: device, firmware: firmware, deployment_group: deployment_group}
+    %{device: device, firmware: firmware, deployment_group: deployment_group, org: org, user: user}
   end
 
   defp page(device, page \\ 1, page_size \\ 25), do: FirmwareHistory.page(device, page, page_size, "Etc/UTC")
@@ -56,6 +56,9 @@ defmodule NervesHub.Devices.FirmwareHistoryTest do
   end
 
   defp other_firmware(), do: %{id: nil, uuid: Ecto.UUID.generate()}
+
+  # As if the attempt was made before the device moved here from `product`.
+  defp made_in(attempt, product), do: attempt |> Ecto.Changeset.change(product_id: product.id) |> Repo.update!()
 
   test "a device with no history has none", %{device: device} do
     assert {[], %{total_count: 0, total_pages: 0, current_page: 1}} = page(device)
@@ -269,6 +272,17 @@ defmodule NervesHub.Devices.FirmwareHistoryTest do
       assert Enum.all?(listed, &is_nil(&1.reason))
     end
 
+    test "a run's attempts leave out one made in another product", %{device: device, org: org, user: user} do
+      other = Fixtures.product_fixture(user, org, %{name: "Other"})
+      target = other_firmware()
+
+      [_, moved | _] = for minutes <- [0, 10, 20, 30], do: attempt(device, :failed, minutes, firmware: target)
+      made_in(moved, other)
+
+      assert [%{range: range}] = entries(device)
+      assert {_listed, 3} = FirmwareHistory.run_attempts(range, nil, 25)
+    end
+
     test "a run's attempts are only its own", %{device: device, firmware: firmware} do
       target = other_firmware()
 
@@ -283,6 +297,16 @@ defmodule NervesHub.Devices.FirmwareHistoryTest do
   end
 
   describe "attempts" do
+    test "leaves out attempts made while the device was in another product", context do
+      %{device: device, firmware: firmware, org: org, user: user} = context
+      other = Fixtures.product_fixture(user, org, %{name: "Other"})
+
+      device |> attempt(:failed, 0, firmware: firmware) |> made_in(other)
+      attempt(device, :succeeded, 10, firmware: firmware)
+
+      assert [%{status: :succeeded}] = entries(device)
+    end
+
     test "an update in progress is the newest entry", %{device: device, firmware: firmware} do
       attempt(device, :succeeded, 0, firmware: firmware)
 

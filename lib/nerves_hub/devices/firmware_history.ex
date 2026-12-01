@@ -20,6 +20,11 @@ defmodule NervesHub.Devices.FirmwareHistory do
   run: a success, an install, an update in progress, or an attempt at other
   firmware. `run_attempts/3` lists a run's attempts.
 
+  Only the attempts made in the device's current product are on it: a device
+  moved from another product, or another organization, doesn't bring that
+  product's attempts with it. Its installs follow the device, as they always
+  have.
+
   Attempts and installs are each read in one query of a few columns, so the
   timeline can be grouped and paged as a whole. Only the page's entries are
   then read in full.
@@ -127,6 +132,7 @@ defmodule NervesHub.Devices.FirmwareHistory do
   @typedoc "Which of a device's attempts a run holds: those sent from its first to its last."
   @type range() :: %{
           device_id: pos_integer(),
+          product_id: pos_integer(),
           from: {NaiveDateTime.t(), pos_integer()},
           to: {NaiveDateTime.t(), pos_integer()}
         }
@@ -203,9 +209,9 @@ defmodule NervesHub.Devices.FirmwareHistory do
     {rows, Repo.aggregate(query, :count)}
   end
 
-  defp in_range(%{device_id: device_id, from: {from_at, from_id}, to: {to_at, to_id}}) do
+  defp in_range(%{device_id: device_id, product_id: product_id, from: {from_at, from_id}, to: {to_at, to_id}}) do
     from(a in DeviceUpdateAttempt,
-      where: a.device_id == ^device_id and not is_nil(a.ended_at),
+      where: a.device_id == ^device_id and a.product_id == ^product_id and not is_nil(a.ended_at),
       where: fragment("(?, ?) >= (?, ?)", a.inserted_at, a.id, type(^from_at, :naive_datetime), type(^from_id, :id)),
       where: fragment("(?, ?) <= (?, ?)", a.inserted_at, a.id, type(^to_at, :naive_datetime), type(^to_id, :id))
     )
@@ -223,7 +229,7 @@ defmodule NervesHub.Devices.FirmwareHistory do
   defp timeline(device) do
     attempts =
       from(a in DeviceUpdateAttempt,
-        where: a.device_id == ^device.id,
+        where: a.device_id == ^device.id and a.product_id == ^device.product_id,
         select: %{id: a.id, uuid: a.uuid, status: a.status, firmware_uuid: a.firmware_uuid, inserted_at: a.inserted_at}
       )
       |> Repo.all()
@@ -440,7 +446,12 @@ defmodule NervesHub.Devices.FirmwareHistory do
       failures: statuses |> Map.take(@failures) |> Map.values() |> Enum.sum(),
       attempts: length(attempts),
       counts: for(status <- @outcome_order, count = Map.get(statuses, status), do: {status, count}),
-      range: %{device_id: device.id, from: {first.inserted_at, first.id}, to: {last.inserted_at, last.id}}
+      range: %{
+        device_id: device.id,
+        product_id: device.product_id,
+        from: {first.inserted_at, first.id},
+        to: {last.inserted_at, last.id}
+      }
     }
   end
 
