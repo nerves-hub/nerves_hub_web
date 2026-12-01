@@ -268,8 +268,9 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
 
   @doc """
   When the update history began for the group's product: when the first
-  attempt it keeps ended, and the first with a duration. Both are nil for a
-  product with no ended attempts.
+  attempt it keeps ended, and the first success with a duration, since only
+  a success's duration is counted. Both are nil for a product with no ended
+  attempts.
 
   An attempt the `CopyUpdateHistoryFromClickhouse` migration copied without a
   duration doesn't count toward `durations`.
@@ -288,7 +289,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
 
     %{
       outcomes: first.(DeviceUpdateAttempt),
-      durations: first.(from(a in DeviceUpdateAttempt, where: a.ended_at > a.inserted_at))
+      durations: first.(from(a in DeviceUpdateAttempt, where: a.status == :succeeded and a.ended_at > a.inserted_at))
     }
   end
 

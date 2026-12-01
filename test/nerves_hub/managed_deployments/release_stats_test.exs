@@ -185,6 +185,22 @@ defmodule NervesHub.ManagedDeployments.ReleaseStatsTest do
       assert durations == first
     end
 
+    # Only a success's duration is counted.
+    test "history_began/1 dates durations from the first timed success", context do
+      %{deployment_group: deployment_group, devices: [a | _], new: new, now: now} = context
+      failed_at = now |> DateTime.add(-3, :day) |> DateTime.truncate(:second)
+
+      Fixtures.update_attempt(a, :failed,
+        deployment_group: deployment_group,
+        firmware: new,
+        ended_at: failed_at,
+        started_at: DateTime.add(failed_at, -300)
+      )
+
+      assert %{outcomes: ^failed_at, durations: durations} = ReleaseStats.history_began(deployment_group)
+      assert durations == now |> DateTime.add(-2, :day) |> DateTime.truncate(:second)
+    end
+
     test "outcomes_by_release/2 counts each release's attempts inside its window", context do
       windows = ReleaseStats.windows([context.first, context.second])
 
