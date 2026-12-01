@@ -26,6 +26,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   import Ecto.Query
 
   alias NervesHub.Devices.DeviceUpdateAttempt
+  alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Devices.UpdateStat
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.FirmwareDelta
@@ -76,7 +77,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
             buckets: %{duration_bucket() => %{delta: non_neg_integer(), full: non_neg_integer()}}
           },
           reasons: [
-            %{status: :failed | :expired | :abandoned | :ignored, reason: String.t() | nil, count: pos_integer()}
+            %{status: UpdateHistory.failure_status(), reason: String.t() | nil, count: pos_integer()}
           ],
           sources: [
             %{
@@ -344,7 +345,6 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
           filter(count(), w.status == :succeeded),
           filter(count(), w.status in ^failures),
           filter(count(), w.status == :rescheduled),
-          filter(count(), w.status == :succeeded and w.duration > 0),
           fragment(
             "percentile_disc(0.5) WITHIN GROUP (ORDER BY ?) FILTER (WHERE ? = 'succeeded' AND ? > 0)",
             w.duration,
@@ -363,11 +363,11 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   defp by_release(rows, oldest_first) do
     by_window = oldest_first |> Enum.with_index(1) |> Map.new(fn {window, index} -> {index, window.release} end)
 
-    for {index, uuid, succeeded, failed, rescheduled, timed, median} <- rows,
+    for {index, uuid, succeeded, failed, rescheduled, median} <- rows,
         release = by_window[index],
         release && release_firmware_uuid(release) == uuid,
         into: %{} do
-      {release.id, %{succeeded: succeeded, failed: failed, rescheduled: rescheduled, median: if(timed > 0, do: median)}}
+      {release.id, %{succeeded: succeeded, failed: failed, rescheduled: rescheduled, median: median}}
     end
   end
 
@@ -568,7 +568,6 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
         uuid: a.source_firmware_uuid,
         succeeded: filter(count(), a.status == :succeeded),
         failed: filter(count(), a.status in ^failures),
-        timed: filter(count(), a.status == :succeeded and duration(a) > 0),
         median:
           fragment(
             "percentile_disc(0.5) WITHIN GROUP (ORDER BY ?) FILTER (WHERE ? = 'succeeded' AND ? > 0)",
@@ -579,9 +578,6 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
       }
     )
     |> Repo.all(timeout: @timeout)
-    |> Enum.map(fn source ->
-      source |> Map.delete(:timed) |> Map.put(:median, if(source.timed > 0, do: source.median))
-    end)
   end
 
   @doc """

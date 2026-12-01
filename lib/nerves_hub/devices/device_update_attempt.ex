@@ -29,6 +29,7 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
 
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceUpdateAttempt
+  alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.Products.Product
@@ -108,7 +109,7 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   Every way an attempt ends without the device taking the firmware, except
   `:rescheduled`, which is the device asking for the update later.
   """
-  @spec failures() :: [:failed | :expired | :abandoned | :ignored, ...]
+  @spec failures() :: [UpdateHistory.failure_status(), ...]
   def failures(), do: @failures
 
   @doc """
