@@ -4,6 +4,7 @@ defmodule NervesHub.Devices.DeviceFirmware do
   import Ecto.Changeset
 
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Firmwares
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.FirmwareMetadata
@@ -16,6 +17,12 @@ defmodule NervesHub.Devices.DeviceFirmware do
     belongs_to(:device, Device)
 
     belongs_to(:firmware, Firmware)
+
+    # The update attempt that sent this firmware, by its `uuid`. Nil when
+    # NervesHub didn't send it (a first connection, a local update or a revert),
+    # for an install recorded before the link existed, and once the attempt is
+    # deleted.
+    belongs_to(:update_attempt, DeviceUpdateAttempt, foreign_key: :update_id, references: :uuid, type: Ecto.UUID)
 
     embeds_one(:firmware_metadata, FirmwareMetadata, on_replace: :update)
     field(:firmware_validation_status, Ecto.Enum, values: @validation_statuses, default: :unknown)

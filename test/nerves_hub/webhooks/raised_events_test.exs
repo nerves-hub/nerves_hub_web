@@ -371,6 +371,7 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
 
       assert [data] = raised("device.firmware_update.finished")
       assert data["outcome"] == "expired"
+      assert data["update_id"] == attempt.uuid
       assert data["target_firmware"] == %{"uuid" => firmware.uuid, "version" => firmware.version}
     end
 
@@ -395,9 +396,25 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
       assert [data] = raised("device.firmware_update.finished")
       assert data["outcome"] == "succeeded"
       assert data["reason"] == nil
+      # Firmware the device took without being sent it.
+      assert data["update_id"] == nil
       assert data["source_firmware"]["uuid"] == firmware.uuid
       assert data["target_firmware"] == %{"uuid" => new_firmware.uuid, "version" => new_firmware.version}
       assert data["device"]["firmware"]["uuid"] == new_firmware.uuid
+    end
+
+    test "device.firmware_update.finished names the attempt that succeeded", context do
+      %{device: device, org_key: org_key, product: product, tmp_dir: tmp_dir} = context
+      new_firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      {:ok, attempt} = Fixtures.inflight_update(device, new_firmware)
+      {:ok, new_metadata} = NervesHub.Firmwares.metadata_from_firmware(new_firmware)
+
+      updated = %{device | firmware_metadata: new_metadata}
+      {:ok, _device} = FirmwareUpdates.firmware_update_successful(updated, device.firmware_metadata)
+
+      assert [data] = raised("device.firmware_update.finished")
+      assert data["outcome"] == "succeeded"
+      assert data["update_id"] == attempt.uuid
     end
 
     test "device.firmware_validated", %{device: device, device_info: device_info} do

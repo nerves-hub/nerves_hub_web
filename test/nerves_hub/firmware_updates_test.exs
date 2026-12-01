@@ -3,11 +3,14 @@ defmodule NervesHub.FirmwareUpdatesTest do
 
   alias NervesHub.AuditLogs
   alias NervesHub.Devices
+  alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.DeviceUpdateAttempt
+  alias NervesHub.Devices.PubSub
   alias NervesHub.Devices.Updates
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
+  alias Phoenix.Socket.Broadcast
 
   setup %{tmp_dir: tmp_dir} do
     user = Fixtures.user_fixture()
@@ -751,6 +754,281 @@ defmodule NervesHub.FirmwareUpdatesTest do
       {:ok, _device} = FirmwareUpdates.firmware_update_successful(other, previous_metadata)
 
       assert %{status: :expired, pause_ends_at: nil, recorded_at: %DateTime{}} = Repo.reload(attempt)
+    end
+  end
+
+  # The device sends back the ID each update was sent with. A report that names
+  # its attempt goes to that attempt or to none.
+  describe "a report that names its attempt" do
+    setup %{deployment_group: deployment_group, device: device} do
+      {:ok, device} = Devices.update_device(device, %{deployment_id: deployment_group.id})
+      {:ok, attempt} = Fixtures.inflight_update(device, deployment_group)
+      Fixtures.device_connection_fixture(device, %{lib: "custom#my-agent", lib_version: "0.3.0"})
+
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [
+          [:nerves_hub, :devices, :update, :reopened],
+          [:nerves_hub, :devices, :update, :report_ignored]
+        ])
+
+      %{attempt: attempt, device: device, ref: ref}
+    end
+
+    test "goes to that attempt while it's in progress", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 40}, update_id: attempt.uuid)
+
+      assert %{status: :downloading, progress: 40} = Repo.reload(attempt)
+    end
+
+    test "is ignored while another attempt is in progress", %{
+      attempt: attempt,
+      deployment_group: deployment_group,
+      device: device,
+      ref: ref
+    } do
+      expire(attempt)
+      {:ok, newer} = Fixtures.inflight_update(device, deployment_group)
+      PubSub.subscribe(device.id)
+
+      :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 40}, update_id: attempt.uuid)
+      :ok = FirmwareUpdates.status_update("failed", device.id, %{"reason" => "fwup error"}, update_id: attempt.uuid)
+
+      assert %{status: :expired} = Repo.reload(attempt)
+      assert %{status: :requested, progress: nil} = Repo.reload(newer)
+      assert consecutive_failures(device) == 0
+      refute_received %Broadcast{event: "firmware_update_progress"}
+
+      assert_received {[:nerves_hub, :devices, :update, :report_ignored], ^ref, %{count: 1}, metadata}
+
+      assert metadata == %{
+               identifier: device.identifier,
+               report: "downloading",
+               another_in_progress: true,
+               lib: "custom#my-agent",
+               lib_version: "0.3.0"
+             }
+    end
+
+    # A device still downloading an update the server moved on from reports
+    # on it every percent.
+    test "is counted at most once a minute per device", %{attempt: attempt, device: device, ref: ref} do
+      for progress <- [40, 41, 42] do
+        :ok =
+          FirmwareUpdates.status_update("downloading", device.id, %{"progress" => progress},
+            update_id: Ecto.UUID.generate()
+          )
+      end
+
+      assert %{status: :requested} = Repo.reload(attempt)
+      assert_received {[:nerves_hub, :devices, :update, :report_ignored], ^ref, _measurements, _metadata}
+      refute_received {[:nerves_hub, :devices, :update, :report_ignored], ^ref, _measurements, _metadata}
+    end
+
+    test "is counted under 'other' for a status the server doesn't know", %{device: device, ref: ref} do
+      :ok = FirmwareUpdates.status_update("made up by the device", device.id, %{}, update_id: Ecto.UUID.generate())
+
+      assert_received {[:nerves_hub, :devices, :update, :report_ignored], ^ref, _measurements, %{report: "other"}}
+    end
+
+    test "reopens it when it went unanswered", %{attempt: attempt, device: device, ref: ref} do
+      expire(attempt)
+
+      :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 40}, update_id: attempt.uuid)
+
+      assert %{status: :downloading, progress: 40, ended_at: nil} = Repo.reload(attempt)
+      assert_received {[:nerves_hub, :devices, :update, :reopened], ^ref, _measurements, %{with_update_id: true}}
+    end
+
+    # Without an ID it's taken to be about the device's latest attempt.
+    test "doesn't reopen the device's latest attempt when it isn't the one named", %{
+      attempt: attempt,
+      device: device,
+      ref: ref
+    } do
+      expire(attempt)
+
+      :ok =
+        FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 40}, update_id: Ecto.UUID.generate())
+
+      assert %{status: :expired} = Repo.reload(attempt)
+
+      assert_received {[:nerves_hub, :devices, :update, :report_ignored], ^ref, _measurements,
+                       %{another_in_progress: false}}
+    end
+
+    test "doesn't reopen one that ended any other way", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.status_update("failed", device.id, %{"reason" => "fwup error"})
+
+      :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 40}, update_id: attempt.uuid)
+
+      assert %{status: :failed} = Repo.reload(attempt)
+    end
+
+    # Without an ID, an outcome reported with no attempt in progress is kept on
+    # an attempt with no firmware. With one, it's about an update the server
+    # sent, and there's nothing to keep it on.
+    test "never records an attempt with no firmware", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.status_update("failed", device.id, %{"reason" => "fwup error"})
+      %{updates_blocked_until: blocked_until} = Devices.get_device(device.id)
+      logs = AuditLogs.logs_for(device)
+
+      for status <- ["failed", "ignored", "rescheduled"] do
+        info = %{"reason" => "busy", "delay_for" => 15}
+        :ok = FirmwareUpdates.status_update(status, device.id, info, update_id: Ecto.UUID.generate())
+      end
+
+      assert [%{id: id}] = Repo.all(where(DeviceUpdateAttempt, device_id: ^device.id))
+      assert id == attempt.id
+      assert Devices.get_device(device.id).updates_blocked_until == blocked_until
+      assert AuditLogs.logs_for(device) == logs
+      assert consecutive_failures(device) == 1
+    end
+
+    # Without an ID, `started` is taken to be an archive's download.
+    test "reopens it for 'started'", %{attempt: attempt, device: device} do
+      expire(attempt)
+
+      :ok = FirmwareUpdates.status_update("started", device.id, %{}, update_id: attempt.uuid)
+
+      assert %{status: :started, ended_at: nil} = Repo.reload(attempt)
+    end
+
+    test "ends it with the outcome reported", %{attempt: attempt, device: device} do
+      :ok = FirmwareUpdates.status_update("failed", device.id, %{"reason" => "fwup error"}, update_id: attempt.uuid)
+
+      assert %{status: :failed, reason: "fwup error"} = Repo.reload(attempt)
+      assert consecutive_failures(device) == 1
+    end
+
+    test "names no attempt with an ID that isn't a UUID", %{attempt: attempt, device: device, ref: ref} do
+      :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 40}, update_id: "not-a-uuid")
+
+      assert %{status: :requested} = Repo.reload(attempt)
+
+      assert_received {[:nerves_hub, :devices, :update, :report_ignored], ^ref, _measurements,
+                       %{another_in_progress: true}}
+    end
+
+    test "names none with an empty ID", %{attempt: attempt, device: device, ref: ref} do
+      expire(attempt)
+
+      :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 40}, update_id: "")
+
+      assert %{status: :downloading} = Repo.reload(attempt)
+      assert_received {[:nerves_hub, :devices, :update, :reopened], ^ref, _measurements, %{with_update_id: false}}
+    end
+  end
+
+  describe "resume_update/2" do
+    setup %{deployment_group: deployment_group, device: device} do
+      {:ok, device} = Devices.update_device(device, %{deployment_id: deployment_group.id})
+      {:ok, attempt} = Fixtures.inflight_update(device, deployment_group)
+
+      %{attempt: attempt, device: device}
+    end
+
+    test "keeps the attempt named in progress", %{attempt: attempt, device: device} do
+      assert :ok = FirmwareUpdates.resume_update(device, attempt.uuid)
+
+      assert %{status: :requested, ended_at: nil} = Repo.reload(attempt)
+    end
+
+    test "abandons another attempt in progress", %{attempt: attempt, device: device} do
+      assert :ok = FirmwareUpdates.resume_update(device, Ecto.UUID.generate())
+
+      assert %{status: :abandoned, pause_ends_at: %DateTime{}} = Repo.reload(attempt)
+    end
+
+    test "reopens the attempt named when it went unanswered", %{attempt: attempt, device: device} do
+      expire(attempt)
+      ref = :telemetry_test.attach_event_handlers(self(), [[:nerves_hub, :devices, :update, :reopened]])
+
+      assert :ok = FirmwareUpdates.resume_update(device, attempt.uuid)
+
+      assert %{status: :requested, ended_at: nil, pause_ends_at: nil} = Repo.reload(attempt)
+
+      assert_received {_event, ^ref, _measurements, %{report: "joined", outcome: :expired, with_update_id: true}}
+    end
+
+    test "leaves an unanswered attempt it doesn't name", %{attempt: attempt, device: device} do
+      expire(attempt)
+
+      assert :ok = FirmwareUpdates.resume_update(device, Ecto.UUID.generate())
+
+      assert %{status: :expired} = Repo.reload(attempt)
+    end
+  end
+
+  describe "the install an update led to" do
+    # The fixture device already runs the group's firmware. Joining on it again,
+    # from other firmware, records a new install of it, as a join does before
+    # the success is recorded.
+    setup %{deployment_group: deployment_group, device: device} do
+      {:ok, device} = Devices.update_device(device, %{deployment_id: deployment_group.id})
+      previous_metadata = %{device.firmware_metadata | uuid: Ecto.UUID.generate()}
+
+      join = fn device ->
+        {:ok, device} =
+          Devices.update_firmware_metadata(device, Map.from_struct(device.firmware_metadata), :unknown, false)
+
+        {:ok, device} = FirmwareUpdates.firmware_update_successful(device, previous_metadata)
+        Repo.get!(DeviceFirmware, device.current_device_firmware_id)
+      end
+
+      %{device: device, join: join}
+    end
+
+    test "is linked to the attempt that sent it", %{deployment_group: deployment_group, device: device, join: join} do
+      {:ok, attempt} = Fixtures.inflight_update(device, deployment_group)
+
+      install = join.(device)
+
+      assert install.update_id == attempt.uuid
+      assert Repo.preload(install, :update_attempt).update_attempt.id == attempt.id
+    end
+
+    test "is linked to nothing when the device took firmware it wasn't sent", %{device: device, join: join} do
+      assert join.(device).update_id == nil
+    end
+
+    test "loses its link once the attempt is deleted", %{deployment_group: deployment_group, device: device, join: join} do
+      {:ok, attempt} = Fixtures.inflight_update(device, deployment_group)
+      install = join.(device)
+      age(attempt, :ended_at, day: 400)
+
+      assert FirmwareUpdates.delete_ended_attempts(DateTime.add(DateTime.utc_now(), -365, :day)) == 1
+
+      assert Repo.reload(install).update_id == nil
+    end
+
+    # A local update or a revert while the attempt was in progress.
+    test "isn't linked when the device joined on other firmware than the attempt sent", %{
+      deployment_group: deployment_group,
+      device: device
+    } do
+      {:ok, attempt} = Fixtures.inflight_update(device, deployment_group)
+      other = %{Map.from_struct(device.firmware_metadata) | uuid: Ecto.UUID.generate()}
+
+      {:ok, device} = Devices.update_firmware_metadata(device, other, :unknown, false)
+      {:ok, _device} = FirmwareUpdates.firmware_update_successful(device, nil)
+
+      assert %{status: :succeeded} = Repo.reload(attempt)
+      assert Repo.get!(DeviceFirmware, device.current_device_firmware_id).update_id == nil
+    end
+
+    test "isn't linked when the device's current install is of other firmware", %{
+      deployment_group: deployment_group,
+      device: device
+    } do
+      {:ok, _attempt} = Fixtures.inflight_update(device, deployment_group)
+      other = %{Map.from_struct(device.firmware_metadata) | uuid: Ecto.UUID.generate()}
+      {:ok, joined} = Devices.update_firmware_metadata(device, other, :unknown, false)
+
+      # On the attempt's firmware, with the other install as its current one.
+      stale = %{device | current_device_firmware_id: joined.current_device_firmware_id}
+      {:ok, _device} = FirmwareUpdates.firmware_update_successful(stale, nil)
+
+      assert Repo.get!(DeviceFirmware, joined.current_device_firmware_id).update_id == nil
     end
   end
 

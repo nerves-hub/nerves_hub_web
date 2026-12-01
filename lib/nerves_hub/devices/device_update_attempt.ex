@@ -9,7 +9,10 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   `:inflight_update` is that one. Every other status is an outcome, written onto
   the row with `ended_at` when the attempt ends, after which the row is history
   until `NervesHub.Workers.DeleteEndedUpdateAttempts` deletes it. `uuid` names
-  the attempt outside the database.
+  the attempt outside the database. The device is sent it with the update, as
+  `update_id`, and a client that knows it sends it back with its reports, so a
+  report goes to the attempt it's about (`NervesHub.FirmwareUpdates.status_update/4`).
+  The install the attempt led to links back to it (`NervesHub.Devices.DeviceFirmware`).
 
   An attempt that ends `:expired` or `:abandoned` (`unanswered/0`) is one the
   device never said the end of, and it may still be working on it. Until

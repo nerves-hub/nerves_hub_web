@@ -178,7 +178,12 @@ defmodule NervesHub.DeviceEvents do
         [target_release: target_release]
       end
 
-    update_payload = Updates.resolve_update(device, deployment_group, update_opts)
+    update_payload =
+      case Updates.resolve_update(device, deployment_group, update_opts) do
+        # The device sends the attempt's ID back with what it reports on it.
+        %{update_available: true} = payload -> %{payload | update_id: inflight_update.uuid}
+        payload -> payload
+      end
 
     device = %{device | deployment_group: deployment_group}
 
@@ -274,9 +279,9 @@ defmodule NervesHub.DeviceEvents do
           {:ok, Device.t()} | {:error, :already_updating}
   def manual_update(device, firmware, actor, opts \\ []) do
     Repo.transact(fn ->
-      with {:ok, _inflight_update} <-
+      with {:ok, inflight_update} <-
              insert_inflight_update(DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)) do
-        send_manual_update(device, firmware, actor, opts)
+        send_manual_update(device, firmware, inflight_update, actor, opts)
       end
     end)
     |> case do
@@ -311,7 +316,7 @@ defmodule NervesHub.DeviceEvents do
     end
   end
 
-  defp send_manual_update(device, firmware, actor, opts) do
+  defp send_manual_update(device, firmware, inflight_update, actor, opts) do
     # When a delta is being sent it is the delta that the device downloads, so
     # it is the delta that describes the download.
     {:ok, firmware_or_delta} =
@@ -342,7 +347,8 @@ defmodule NervesHub.DeviceEvents do
       firmware_meta: meta,
       size: firmware_or_delta.size,
       checksum: firmware_or_delta.checksum,
-      partials_checksums: firmware_or_delta.partials_checksums
+      partials_checksums: firmware_or_delta.partials_checksums,
+      update_id: inflight_update.uuid
     }
 
     :telemetry.execute([:nerves_hub, :devices, :update, :manual], %{count: 1})

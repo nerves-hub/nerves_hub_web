@@ -85,6 +85,28 @@ defmodule NervesHub.DeviceLinkTest do
       assert %{status: :started} = Repo.get_by(DeviceUpdateAttempt, device_id: device.id)
     end
 
+    # Naming the update, it can't be an archive's download.
+    test "'started' naming an update that expired puts it back in progress", %{device: device, firmware: firmware} do
+      {:ok, attempt} = Fixtures.inflight_update(device, firmware)
+      expire(attempt)
+
+      :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "started", "update_id" => attempt.uuid})
+
+      assert %{status: :started, ended_at: nil} = Repo.reload!(attempt)
+    end
+
+    test "an fwup error naming another update ends nothing", %{device: device, firmware: firmware} do
+      {:ok, attempt} = Fixtures.inflight_update(device, firmware)
+
+      :ok =
+        DeviceLink.status_update(to_device_info(device), %{
+          "status" => "fwup error: bad signature",
+          "update_id" => Ecto.UUID.generate()
+        })
+
+      assert %{status: :requested} = Repo.reload!(attempt)
+    end
+
     test "manually requested firmware update is ignored by the device", %{device: device, firmware: firmware} do
       # Create an inflight update
       {:ok, _inflight_update} = Fixtures.inflight_update(device, firmware)
@@ -488,6 +510,37 @@ defmodule NervesHub.DeviceLinkTest do
       assert Repo.reload!(device).firmware_metadata.uuid == previous_uuid
       assert Repo.get_by(DeviceUpdateAttempt, device_id: device.id)
     end
+
+    test "keeps the update the device says it's working on", %{device: device, firmware: firmware} do
+      {:ok, attempt} = Fixtures.inflight_update(device, firmware)
+
+      assert {:ok, _device_info} =
+               DeviceLink.join(connected_device_info(device), still_on(device, %{"current_update_id" => attempt.uuid}))
+
+      assert %{status: :requested, ended_at: nil} = Repo.reload!(attempt)
+    end
+
+    test "abandons an update other than the one the device says it's working on", %{
+      device: device,
+      firmware: firmware
+    } do
+      {:ok, attempt} = Fixtures.inflight_update(device, firmware)
+      params = still_on(device, %{"current_update_id" => Ecto.UUID.generate(), "currently_downloading_uuid" => "x"})
+
+      assert {:ok, _device_info} = DeviceLink.join(connected_device_info(device), params)
+
+      assert %{status: :abandoned} = Repo.reload!(attempt)
+    end
+
+    test "reopens the update the device says it's working on, if it expired", %{device: device, firmware: firmware} do
+      {:ok, attempt} = Fixtures.inflight_update(device, firmware)
+      expire(attempt)
+
+      assert {:ok, _device_info} =
+               DeviceLink.join(connected_device_info(device), still_on(device, %{"current_update_id" => attempt.uuid}))
+
+      assert %{status: :requested, ended_at: nil} = Repo.reload!(attempt)
+    end
   end
 
   describe "device_message/3 sleeping and rebooting" do
@@ -610,6 +663,25 @@ defmodule NervesHub.DeviceLinkTest do
       assert {_session, []} = DeviceLink.device_message(session, "update_progress", %{"value" => 100})
 
       assert Repo.reload!(inflight_update).status == :completed
+    end
+
+    test "fwup_progress naming another update leaves this one alone", %{
+      inflight_update: inflight_update,
+      session: session
+    } do
+      payload = %{"value" => 42, "stage" => "downloading", "update_id" => Ecto.UUID.generate()}
+
+      assert {_session, []} = DeviceLink.device_message(session, "fwup_progress", payload)
+
+      assert %{status: :requested, progress: nil} = Repo.reload!(inflight_update)
+    end
+
+    test "update_progress naming this update records it", %{inflight_update: inflight_update, session: session} do
+      payload = %{"value" => 42, "stage" => "downloading", "update_id" => inflight_update.uuid}
+
+      assert {_session, []} = DeviceLink.device_message(session, "update_progress", payload)
+
+      assert %{status: :downloading, progress: 42} = Repo.reload!(inflight_update)
     end
 
     # The catch-all clause must swallow a malformed message rather than crash
@@ -795,6 +867,21 @@ defmodule NervesHub.DeviceLinkTest do
       assert [notification] = Repo.all(Notification)
       assert notification.occurrence_count == 2
     end
+  end
+
+  # Ends the attempt the way the expiry job does, after 30 minutes of quiet.
+  defp expire(attempt) do
+    {1, _} =
+      DeviceUpdateAttempt
+      |> where(id: ^attempt.id)
+      |> Repo.update_all(set: [updated_at: NaiveDateTime.add(NaiveDateTime.utc_now(:second), -31, :minute)])
+
+    assert FirmwareUpdates.expire_inflight_updates() == 1
+  end
+
+  # Join params for a device still on the firmware it last joined on.
+  defp still_on(device, params) do
+    Map.merge(%{"nerves_fw_uuid" => device.firmware_metadata.uuid, "device_api_version" => "2.2.0"}, params)
   end
 
   # The device's one attempt ended with `outcome`, which leaves it with no
