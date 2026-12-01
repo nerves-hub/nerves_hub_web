@@ -318,6 +318,24 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.SettingsTabTest do
     assert deployment_group.penalty_timeout_minutes == 60
   end
 
+  test "can change the pause after an unanswered update", %{conn: conn, deployment_group: deployment_group} do
+    conn
+    |> assert_has("#settings-penalty-form", text: "may still be working on it")
+    |> fill_in("After an update goes unanswered, wait", with: "0")
+    |> submit()
+
+    assert Repo.reload(deployment_group).unanswered_update_pause_minutes == 0
+  end
+
+  test "a pause longer than an hour shows an error", %{conn: conn, deployment_group: deployment_group} do
+    conn
+    |> fill_in("After an update goes unanswered, wait", with: "61")
+    |> submit()
+    |> assert_has("p", text: "must be less than or equal to 60")
+
+    assert Repo.reload(deployment_group).unanswered_update_pause_minutes == 15
+  end
+
   test "a workflow takes over how many devices update at once", %{
     conn: conn,
     path: path,

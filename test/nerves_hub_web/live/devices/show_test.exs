@@ -15,8 +15,8 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
   alias NervesHub.Devices.Deployments
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceConnection
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.Health
-  alias NervesHub.Devices.InflightUpdate
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.NetworkIdentities
   alias NervesHub.Devices.Pinning
@@ -519,7 +519,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       conn
@@ -539,7 +539,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "received", nil, true)
@@ -558,7 +558,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "downloading", 50, true)
@@ -578,7 +578,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "updating", 50, true)
@@ -598,7 +598,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "expired", nil, true)
@@ -617,7 +617,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "completed", nil, true)
@@ -637,7 +637,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       conn
@@ -673,7 +673,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "completed", nil, true)
@@ -692,7 +692,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       end)
       |> assert_has("#updating-panel", text: "Installed · rebooting")
       |> unwrap(fn view ->
-        Repo.delete_all(InflightUpdate)
+        Repo.delete_all(DeviceUpdateAttempt)
 
         send(view.pid, %Broadcast{
           topic: "internal:device:#{device.id}",
@@ -1594,7 +1594,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> click_button("Skip the queue")
       |> assert_has("div", text: "Pushing available firmware update")
 
-      assert Repo.aggregate(InflightUpdate, :count) == 1
+      assert Repo.aggregate(DeviceUpdateAttempt, :count) == 1
 
       topic = "device:#{device.id}"
 
@@ -1637,7 +1637,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> refute_has("#firmware-updates-card span", text: "Device is up to date")
       |> assert_has("#firmware-updates-card span", text: "Group is paused")
 
-      assert Repo.aggregate(InflightUpdate, :count) == 0
+      assert Repo.aggregate(DeviceUpdateAttempt, :count) == 0
     end
 
     test "a device in the penalty box isn't up to date", %{
@@ -2096,7 +2096,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
         ManagedDeployments.update_deployment_group(deployment_group, %{is_active: true}, user)
 
       device.id
-      |> InflightUpdate.manual_requested_changeset(new_firmware)
+      |> DeviceUpdateAttempt.manual_requested_changeset(new_firmware)
       |> Repo.insert!()
 
       # The button gives way to the update under way, so the event is sent
@@ -2439,7 +2439,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> Repo.insert!()
 
       device.id
-      |> InflightUpdate.manual_requested_changeset(firmware)
+      |> DeviceUpdateAttempt.manual_requested_changeset(firmware)
       |> Repo.insert!()
 
       conn

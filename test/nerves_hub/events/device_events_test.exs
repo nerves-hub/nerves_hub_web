@@ -65,6 +65,20 @@ defmodule NervesHub.DeviceEventsTest do
       refute payload.partials_checksums == []
     end
 
+    test "names the attempt, which the device sends back with its reports", context do
+      %{device: device, org_key: org_key, product: product, tmp_dir: tmp_dir, user: user} = context
+
+      new_firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+
+      {:ok, _device} = DeviceEvents.manual_update(device, new_firmware, user)
+
+      assert_receive %Broadcast{event: "update", payload: payload}
+
+      assert payload.update_id == FirmwareUpdates.inflight_update_for(device).uuid
+      assert %{"update_id" => update_id} = payload |> Jason.encode!() |> Jason.decode!()
+      assert update_id == payload.update_id
+    end
+
     test "describes the delta being sent rather than the firmware it produces", context do
       %{device: device, firmware: firmware, org_key: org_key} = context
       %{product: product, tmp_dir: tmp_dir, user: user} = context
@@ -140,6 +154,22 @@ defmodule NervesHub.DeviceEventsTest do
 
       assert inflight_update.firmware_uuid == new_firmware.uuid
       assert FirmwareUpdates.inflight_update_for(device).id == inflight_update.id
+    end
+
+    test "names the attempt, which the device sends back with its reports", context do
+      %{device: device, org_key: org_key, product: product, tmp_dir: tmp_dir, user: user} = context
+
+      new_firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      deployment_group = Fixtures.deployment_group_fixture(new_firmware, %{is_active: true, user: user})
+      device = Deployments.update_deployment_group(device, deployment_group)
+
+      assert {:ok, inflight_update} = DeviceEvents.schedule_update(device.id, deployment_group)
+
+      assert_received %Broadcast{event: "update", payload: %{update_available: true} = payload}
+      assert payload.update_id == inflight_update.uuid
+
+      assert %{"update_id" => update_id} = payload |> Msgpax.pack!(iodata: false) |> Msgpax.unpack!()
+      assert update_id == inflight_update.uuid
     end
   end
 

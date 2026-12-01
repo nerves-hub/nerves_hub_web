@@ -10,7 +10,6 @@ defmodule NervesHub.Devices.Updates do
 
   import Ecto.Query
 
-  alias Ecto.Changeset
   alias Ecto.Multi
   alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.DeviceTemplates
@@ -20,7 +19,7 @@ defmodule NervesHub.Devices.Updates do
   alias NervesHub.Devices
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFirmware
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.PubSub
   alias NervesHub.Devices.UpdatePayload
   alias NervesHub.Firmwares
@@ -68,6 +67,8 @@ defmodule NervesHub.Devices.Updates do
   - not currently updating
   - not be running the same firmware version associated with the deployment
   - not in the penalty box (based on `updates_blocked_until`)
+  - not in the pause after an update that expired, or that the device came
+    back without (`DeviceUpdateAttempt`'s `pause_ends_at`)
 
   If the deployment group's `queue_management` is `:FIFO` (the default), devices
   are ordered by their `latest_connection`: devices connected the longest will be
@@ -128,10 +129,7 @@ defmodule NervesHub.Devices.Updates do
     |> from(as: :device)
     |> join(:inner, [d], dc in assoc(d, :latest_connection), as: :latest_connection)
     |> join(:inner, [d], dg in assoc(d, :deployment_group), as: :deployment_group)
-    |> join(:left, [d], ifu in InflightUpdate,
-      on: d.id == ifu.device_id and ifu.status in ^InflightUpdate.active_statuses(),
-      as: :inflight_update
-    )
+    |> join(:left, [d], ifu in assoc(d, :inflight_update), as: :inflight_update)
     |> ManagedDeployments.join_current_release()
     |> join_release_firmware()
     |> join_firmware()
@@ -162,6 +160,18 @@ defmodule NervesHub.Devices.Updates do
       fragment("(? #>> '{\"uuid\"}') IS DISTINCT FROM ?", d.firmware_metadata, rf.uuid)
     )
     |> where([inflight_update: ifu], is_nil(ifu))
+    # A device whose last update expired, or that came back without it, may
+    # still be working on it. It's sent nothing new until the pause after that
+    # attempt ends, so a report it sends late reopens the right one.
+    |> where(
+      [device: d],
+      not exists(
+        from(a in DeviceUpdateAttempt,
+          where: a.device_id == parent_as(:device).id and a.pause_ends_at > ^now,
+          select: 1
+        )
+      )
+    )
     # Only include devices where: delta is completed OR no delta row exists
     |> where([firmware_delta: fd], is_nil(fd.id) or fd.status == :completed)
     |> maybe_version_threshold(version_threshold)
@@ -343,6 +353,12 @@ defmodule NervesHub.Devices.Updates do
   end
 
   @typedoc """
+  A device's update attempts that count against its failure limits, as
+  `failure_counts/3` counts them.
+  """
+  @type failure_count :: %{total: non_neg_integer(), recent: non_neg_integer()}
+
+  @typedoc """
   Where a device stands against its deployment group's release, as
   `update_status/3` reports it.
   """
@@ -406,22 +422,33 @@ defmodule NervesHub.Devices.Updates do
     end
   end
 
-  @spec failure_threshold_met?(Device.t(), DeploymentGroup.t()) :: boolean()
-  def failure_threshold_met?(%Device{} = device, %DeploymentGroup{} = deployment_group) do
-    Enum.count(device.update_attempts) >= deployment_group.device_failure_threshold
-  end
+  @doc """
+  How many update attempts count against each of `devices`' failure limits.
 
-  @spec failure_rate_met?(Device.t(), DeploymentGroup.t()) :: boolean()
-  def failure_rate_met?(%Device{} = device, %DeploymentGroup{} = deployment_group) do
-    seconds_ago =
-      DateTime.add(DateTime.utc_now(), -deployment_group.device_failure_rate_seconds)
+  `total` is every attempt that ended without the device taking the firmware
+  since its attempts were last reset (`update_attempts_reset_at`), other than
+  a reschedule (`DeviceUpdateAttempt.failures/0`). `recent` is those of them
+  that ended within the deployment group's failure rate window. One query for
+  all of them, so the orchestrator counts a batch at once. A device with none
+  is left out of the map.
+  """
+  @spec failure_counts([Device.t()], DeploymentGroup.t(), DateTime.t()) :: %{pos_integer() => failure_count()}
+  def failure_counts(devices, deployment_group, now \\ DateTime.utc_now())
 
-    attempts =
-      Enum.filter(device.update_attempts, fn attempt ->
-        DateTime.before?(seconds_ago, attempt)
-      end)
+  def failure_counts([], _deployment_group, _now), do: %{}
 
-    Enum.count(attempts) >= deployment_group.device_failure_rate_amount
+  def failure_counts(devices, %DeploymentGroup{} = deployment_group, now) do
+    window_start = DateTime.add(now, -deployment_group.device_failure_rate_seconds, :second)
+
+    DeviceUpdateAttempt
+    |> join(:inner, [a], d in Device, on: d.id == a.device_id)
+    |> where([a], a.device_id in ^Enum.map(devices, & &1.id))
+    |> where([a], a.status in ^DeviceUpdateAttempt.failures())
+    |> where([a, d], is_nil(d.update_attempts_reset_at) or a.ended_at > d.update_attempts_reset_at)
+    |> group_by([a], a.device_id)
+    |> select([a], {a.device_id, %{total: count(), recent: filter(count(), a.ended_at > ^window_start)}})
+    |> Repo.all()
+    |> Map.new()
   end
 
   @doc """
@@ -481,22 +508,28 @@ defmodule NervesHub.Devices.Updates do
   Put the device in the penalty box if it has failed to update too often, by the
   deployment group's failure rate or its failure threshold.
 
-  The penalty clears the device's update attempts, so once it ends the device has
+  The penalty resets the device's update attempts, so once it ends the device has
   a full set of tries again. This is the one place a device is penalized for its
   failures, whether the orchestrator is about to send it an update or
   `verify_update_eligibility/3` is about to hand one out.
 
+  `counts` is `failure_counts/3` for a batch the device is in, counted once for
+  all of them. Without it, the device's are counted here.
+
   A device over its limits is never updated, even when recording the penalty
   fails; the failure is logged instead.
   """
-  @spec enforce_failure_limits(Device.t(), DeploymentGroup.t()) ::
+  @spec enforce_failure_limits(Device.t(), DeploymentGroup.t(), %{pos_integer() => failure_count()} | nil) ::
           {:ok, Device.t()} | {:error, :updates_blocked, Device.t()}
-  def enforce_failure_limits(device, deployment_group) do
+  def enforce_failure_limits(device, deployment_group, counts \\ nil) do
+    counts = counts || failure_counts([device], deployment_group)
+    failures = Map.get(counts, device.id, %{total: 0, recent: 0})
+
     cond do
-      failure_rate_met?(device, deployment_group) ->
+      failures.recent >= deployment_group.device_failure_rate_amount ->
         put_device_in_penalty_box(device, deployment_group, :exceeded_failure_rate)
 
-      failure_threshold_met?(device, deployment_group) ->
+      failures.total >= deployment_group.device_failure_threshold ->
         put_device_in_penalty_box(device, deployment_group, :exceeded_failure_threshold)
 
       true ->
@@ -521,7 +554,13 @@ defmodule NervesHub.Devices.Updates do
     # penalty that cannot be recorded does not abort the one
     # `DeviceEvents.schedule_update/3` has open.
     Multi.new()
-    |> Multi.update(:device, Device.changeset(device, %{updates_blocked_until: blocked_until, update_attempts: []}))
+    |> Multi.update(
+      :device,
+      Device.changeset(device, %{
+        updates_blocked_until: blocked_until,
+        update_attempts_reset_at: DateTime.utc_now(:second)
+      })
+    )
     |> Multi.run(:audit, fn _repo, %{device: device} ->
       {:ok, DeviceTemplates.audit_firmware_upgrade_blocked(deployment_group, device, target_release.firmware)}
     end)
@@ -558,33 +597,6 @@ defmodule NervesHub.Devices.Updates do
         _ = FirmwareUpdates.clear_inflight_update(device)
 
         {:error, :updates_blocked, device}
-    end
-  end
-
-  @spec update_attempted(DeviceInfo.t(), DateTime.t()) :: :ok | {:error, Changeset.t()}
-  def update_attempted(device_info, now \\ DateTime.utc_now()) do
-    now = DateTime.truncate(now, :second)
-
-    Multi.new()
-    |> Multi.update_all(
-      :device,
-      fn _ ->
-        Device
-        |> where(id: ^device_info.device_id)
-        |> update(set: [update_attempts: fragment("update_attempts || ?::timestamp", ^now)])
-      end,
-      []
-    )
-    |> Multi.run(:audit_device, fn _, _ ->
-      DeviceTemplates.audit_update_attempt(device_info)
-    end)
-    |> Repo.transact()
-    |> case do
-      {:ok, _} ->
-        :ok
-
-      err ->
-        err
     end
   end
 
@@ -641,7 +653,7 @@ defmodule NervesHub.Devices.Updates do
 
     params =
       if mode == :automatic do
-        %{update_mode: mode, update_attempts: []}
+        %{update_mode: mode, update_attempts_reset_at: DateTime.utc_now(:second)}
       else
         %{update_mode: mode}
       end
@@ -746,7 +758,7 @@ defmodule NervesHub.Devices.Updates do
           {:ok, Device.t()} | {:error, any(), any(), any()}
   def enable_updates(%Device{} = device, actor) do
     description = "#{AuditLogs.actor_name(actor)} enabled updates for device #{device.identifier}"
-    params = %{update_mode: :automatic, update_attempts: []}
+    params = %{update_mode: :automatic, update_attempts_reset_at: DateTime.utc_now(:second)}
 
     case Devices.update_device_with_audit(device, params, actor, description, :updates_enabled) do
       {:ok, device} = result ->
@@ -784,8 +796,8 @@ defmodule NervesHub.Devices.Updates do
   to fail once this afternoon. Ties break on the longest-running failure.
 
   Reads PostgreSQL alone, so it answers in a deployment with no analytics, and
-  answers exactly: the count is a column maintained beside the ClickHouse
-  history rather than something summed out of it. See
+  answers quickly: the count is a column kept as each outcome is recorded
+  rather than summed out of the history. See
   `NervesHub.Devices.UpdateHistory`.
   """
   @spec failing_updates(Product.t(), non_neg_integer(), DateTime.t()) :: [Device.t()]
@@ -843,7 +855,7 @@ defmodule NervesHub.Devices.Updates do
 
   def clear_penalty_box(%Device{} = device, actor) do
     description = "#{AuditLogs.actor_name(actor)} removed device #{device.identifier} from the penalty box"
-    params = %{updates_blocked_until: nil, update_attempts: []}
+    params = %{updates_blocked_until: nil, update_attempts_reset_at: DateTime.utc_now(:second)}
     Devices.update_device_with_audit(device, params, actor, description, :penalty_box_cleared)
   end
 end

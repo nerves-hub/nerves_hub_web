@@ -330,6 +330,7 @@ installed.
 
 ```json
 {
+  "update_id": "019ad6c2-5f3e-7b1a-9c4d-2e8f0a6b3c71",
   "outcome": "failed",
   "reason": "fwup error: signature verification failed",
   "source_firmware": { "uuid": "6bb3bf62-…", "version": "1.4.2" },
@@ -347,9 +348,22 @@ installed.
 | `expired` | The device stopped reporting progress for 30 minutes. |
 | `abandoned` | The device reconnected still running its old firmware, without saying why. |
 
-`reason` is whatever the device said, if anything, cut to 200 characters.
-`source_firmware`, `target_firmware` and `deployment_group` are `null` when
-not known, and a firmware's `version` is `null` once it has been deleted.
+`update_id` names the update attempt, and is the ID the device was sent with
+the update. It's `null` for a success with no attempt behind it, when the
+device took firmware it was never sent. `reason` is whatever the device said, if anything,
+cut to 200 characters. `source_firmware`, `target_firmware` and
+`deployment_group` are `null` when not known, and a firmware's `version` is
+`null` once it has been deleted.
+
+A device can carry on with an update that has expired, or that it reconnected
+without, and report on it later. So `expired` and `abandoned` are sent only
+once a pause after the attempt has passed without the device reporting on it
+again: the deployment group's `unanswered_update_pause_minutes`, 15 by default,
+and up to 5 minutes more. A report within the pause picks the attempt back up,
+and the event is whichever outcome it then reaches. A report after the pause
+picks it up too. If the device then takes the firmware, `succeeded` follows
+the `expired` or `abandoned` already sent for the same attempt, with the same
+`update_id`. Any other outcome sends nothing more.
 
 ### `device.firmware_validated`
 

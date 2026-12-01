@@ -25,8 +25,8 @@ defmodule NervesHub.DevicesTest do
   alias NervesHub.Devices.DeviceFiltering
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.Health
-  alias NervesHub.Devices.InflightUpdate
   alias NervesHub.Devices.NetworkIdentities
   alias NervesHub.Devices.Pinning
   alias NervesHub.Devices.PubSub
@@ -1415,11 +1415,11 @@ defmodule NervesHub.DevicesTest do
     firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
     device = Fixtures.device_fixture(org, product, firmware, %{update_mode: :off})
 
-    :ok = Updates.update_attempted(to_device_info(device))
+    failure = Fixtures.ended_update_attempt(device, :failed, DateTime.add(DateTime.utc_now(), -60, :second))
     {:ok, device} = Updates.enable_updates(device, user)
 
     assert device.update_mode == :automatic
-    assert device.update_attempts == []
+    assert DateTime.after?(device.update_attempts_reset_at, failure.ended_at)
   end
 
   describe "enable_updates_for_devices/2" do
@@ -1475,15 +1475,19 @@ defmodule NervesHub.DevicesTest do
       assert Repo.reload(device).update_mode == :device_managed
     end
 
-    test "moving back to automatic clears recorded update attempts", %{device: device, user: user} do
-      {:ok, device} = Devices.update_device(device, %{update_attempts: [DateTime.utc_now()]})
+    test "moving back to automatic resets the device's update attempts", %{
+      device: device,
+      deployment_group: deployment_group,
+      user: user
+    } do
+      Fixtures.failed_update_attempts(device, 1, DateTime.add(DateTime.utc_now(), -60, :second))
       {:ok, device} = Updates.set_update_mode(device, :device_managed, user)
 
-      assert Enum.count(device.update_attempts) == 1
+      assert %{total: 1} = Updates.failure_counts([device], deployment_group)[device.id]
 
       {:ok, device} = Updates.set_update_mode(device, :automatic, user)
 
-      assert device.update_attempts == []
+      assert Updates.failure_counts([device], deployment_group) == %{}
     end
 
     test "attributes the change to the user who made it", %{device: device, user: user} do
@@ -1597,8 +1601,7 @@ defmodule NervesHub.DevicesTest do
       deployment_group: deployment_group
     } do
       # Asking a question must never be a way for a device to punish itself.
-      attempts = for _ <- 1..(deployment_group.device_failure_threshold + 1), do: DateTime.utc_now()
-      {:ok, device} = Devices.update_device(device, %{update_attempts: attempts})
+      Fixtures.failed_update_attempts(device, deployment_group.device_failure_threshold + 1)
 
       _ = Updates.check_update(device)
 
@@ -2574,36 +2577,19 @@ defmodule NervesHub.DevicesTest do
   end
 
   describe "tracking update attempts and verifying eligibility" do
-    test "records the timestamp of an attempt", %{device: device} do
-      :ok = Updates.update_attempted(to_device_info(device))
-      device = Repo.reload(device)
-      assert Enum.count(device.update_attempts) == 1
+    test "resets update attempts on successful update", %{device: device, deployment_group: deployment_group} do
+      Fixtures.failed_update_attempts(device, 1, DateTime.add(DateTime.utc_now(), -60, :second))
+      assert %{total: 1} = Updates.failure_counts([device], deployment_group)[device.id]
 
-      :ok = Updates.update_attempted(to_device_info(device))
-      device = Repo.reload(device)
-      assert Enum.count(device.update_attempts) == 2
-    end
-
-    test "records and audit log for updating", %{device: device} do
-      assert [] = AuditLogs.logs_for(device)
-
-      :ok = Updates.update_attempted(to_device_info(device))
-
-      [audit_log] = AuditLogs.logs_for(device)
-
-      assert audit_log.description =~ ~r/attempting to update/
-    end
-
-    test "resets update attempts on successful update", %{device: device} do
-      :ok = to_device_info(device) |> Updates.update_attempted()
-      device = Repo.reload(device)
-      assert Enum.count(device.update_attempts) == 1
+      # As a node on the previous release counts them
+      {1, _} = Device |> where(id: ^device.id) |> Repo.update_all(set: [update_attempts: [DateTime.utc_now(:second)]])
 
       {:ok, device} = FirmwareUpdates.firmware_update_successful(device, device.firmware_metadata)
-      assert Enum.empty?(device.update_attempts)
+      assert Updates.failure_counts([device], deployment_group) == %{}
+      assert Repo.reload(device).update_attempts == []
     end
 
-    test "clears an inflight update if it matches", %{
+    test "ends an inflight update as succeeded, and keeps it", %{
       device: device,
       deployment_group: deployment_group
     } do
@@ -2613,8 +2599,8 @@ defmodule NervesHub.DevicesTest do
 
       {:ok, _device} = FirmwareUpdates.firmware_update_successful(device, device.firmware_metadata)
 
-      inflight_update = Repo.reload(inflight_update)
-      assert is_nil(inflight_update)
+      assert %DeviceUpdateAttempt{status: :succeeded, ended_at: %DateTime{}} = Repo.reload(inflight_update)
+      assert is_nil(FirmwareUpdates.inflight_update_for(device))
     end
 
     test "increments the deployment's updated count", %{
@@ -2636,7 +2622,7 @@ defmodule NervesHub.DevicesTest do
     test "device updates successfully", %{device: device, deployment_group: deployment_group} do
       {:ok, device} = update_firmware_uuid(device, Ecto.UUID.generate())
 
-      :ok = Updates.update_attempted(to_device_info(device))
+      Fixtures.failed_update_attempts(device, 1)
 
       {:ok, device} = Updates.verify_update_eligibility(device, deployment_group)
 
@@ -2650,10 +2636,7 @@ defmodule NervesHub.DevicesTest do
     } do
       {:ok, device} = update_firmware_uuid(device, Ecto.UUID.generate())
 
-      :ok = Updates.update_attempted(to_device_info(device))
-      :ok = Updates.update_attempted(to_device_info(device))
-
-      device = Repo.reload(device)
+      Fixtures.failed_update_attempts(device, 2)
 
       {:ok, device} = Updates.verify_update_eligibility(device, deployment_group)
 
@@ -2674,11 +2657,9 @@ defmodule NervesHub.DevicesTest do
 
       now = DateTime.utc_now()
 
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -3600, :second))
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -1200, :second))
-      :ok = Updates.update_attempted(to_device_info(device), now)
-
-      device = Repo.reload(device)
+      Fixtures.failed_update_attempts(device, 1, DateTime.add(now, -3600, :second))
+      Fixtures.failed_update_attempts(device, 1, DateTime.add(now, -1200, :second))
+      Fixtures.failed_update_attempts(device, 1, now)
 
       {:ok, device} = Updates.verify_update_eligibility(device, deployment_group)
 
@@ -2703,20 +2684,16 @@ defmodule NervesHub.DevicesTest do
 
       now = DateTime.utc_now()
 
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -3600, :second))
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -1200, :second))
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -500, :second))
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -500, :second))
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -500, :second))
-      :ok = Updates.update_attempted(to_device_info(device), now)
-
-      device = Repo.reload(device)
+      Fixtures.failed_update_attempts(device, 1, DateTime.add(now, -3600, :second))
+      Fixtures.failed_update_attempts(device, 1, DateTime.add(now, -1200, :second))
+      Fixtures.failed_update_attempts(device, 3, DateTime.add(now, -500, :second))
+      Fixtures.failed_update_attempts(device, 1, now)
 
       {:error, :updates_blocked, device} =
         Updates.verify_update_eligibility(device, deployment_group)
 
       assert device.updates_blocked_until
-      assert device.update_attempts == []
+      assert Updates.failure_counts([device], deployment_group) == %{}
       assert FirmwareUpdates.count_inflight_updates_for(deployment_group) == 0
     end
 
@@ -2730,19 +2707,15 @@ defmodule NervesHub.DevicesTest do
 
       now = DateTime.utc_now()
 
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -13, :second))
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -10, :second))
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -5, :second))
-      :ok = Updates.update_attempted(to_device_info(device), DateTime.add(now, -2, :second))
-      :ok = Updates.update_attempted(to_device_info(device), now)
-
-      device = Repo.reload(device)
+      for seconds_ago <- [13, 10, 5, 2, 0] do
+        Fixtures.failed_update_attempts(device, 1, DateTime.add(now, -seconds_ago, :second))
+      end
 
       {:error, :updates_blocked, device} =
         Updates.verify_update_eligibility(device, deployment_group)
 
       assert device.updates_blocked_until
-      assert device.update_attempts == []
+      assert Updates.failure_counts([device], deployment_group) == %{}
       assert FirmwareUpdates.count_inflight_updates_for(deployment_group) == 0
     end
 
@@ -2840,7 +2813,7 @@ defmodule NervesHub.DevicesTest do
       refute_receive %Broadcast{topic: ^topic, event: "firmware_update_progress", payload: %{"stage" => "expired"}},
                      1_000
 
-      assert 0 = FirmwareUpdates.delete_expired_inflight_updates()
+      assert 0 = FirmwareUpdates.expire_inflight_updates()
 
       FirmwareUpdates.clear_inflight_update(device)
 
@@ -2852,11 +2825,11 @@ defmodule NervesHub.DevicesTest do
         |> DateTime.truncate(:second)
 
       assert {1, _} =
-               InflightUpdate
+               DeviceUpdateAttempt
                |> where([i], i.device_id == ^device.id)
                |> Repo.update_all(set: [updated_at: updated_at])
 
-      task = Task.async(fn -> FirmwareUpdates.delete_expired_inflight_updates() end)
+      task = Task.async(fn -> FirmwareUpdates.expire_inflight_updates() end)
 
       assert 1 = Task.await(task)
 
@@ -4828,15 +4801,6 @@ defmodule NervesHub.DevicesTest do
       {devices, _meta} = Devices.filter(product, user, %{sort: {:asc, :identifier}, filters: filters})
       Enum.map(devices, & &1.id)
     end
-  end
-
-  def to_device_info(device) do
-    %DeviceInfo{
-      device_id: device.id,
-      device_identifier: device.identifier,
-      org_id: device.org_id,
-      product_id: device.product_id
-    }
   end
 
   describe "count_by_product/2" do

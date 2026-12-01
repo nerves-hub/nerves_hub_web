@@ -358,6 +358,28 @@ defmodule NervesHub.LoggerTest do
     end
   end
 
+  describe "log_event [:nerves_hub, :devices, :update, :report_ignored]" do
+    test "says what the device reported and from which client" do
+      metadata = %{
+        identifier: "dev-late",
+        report: "downloading",
+        another_in_progress: true,
+        lib: "custom#my-agent",
+        lib_version: "0.3.0"
+      }
+
+      log =
+        capture_log([metadata: [:report, :another_in_progress, :lib]], fn ->
+          NHLogger.log_event([:nerves_hub, :devices, :update, :report_ignored], %{count: 1}, metadata, :ok)
+        end)
+
+      assert log =~ "Ignored a device's report on an update that isn't in progress"
+      assert log =~ "report=downloading"
+      assert log =~ "another_in_progress=true"
+      assert log =~ "lib=custom#my-agent"
+    end
+  end
+
   describe "log_event [:nerves_hub, :devices, :network_interface_mismatch]" do
     test "logs Network interface mismatch warning" do
       metadata = [params: %{interface: "eth0"}]
