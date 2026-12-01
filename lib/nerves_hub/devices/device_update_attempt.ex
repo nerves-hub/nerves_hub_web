@@ -29,8 +29,10 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
 
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceUpdateAttempt
+  alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.ManagedDeployments.DeploymentGroup
+  alias NervesHub.Products.Product
 
   @type t :: %__MODULE__{}
 
@@ -66,6 +68,10 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
 
   schema "device_update_attempts" do
     belongs_to(:device, Device)
+    # The product the device was in when the attempt was made, which it keeps
+    # if the device moves. A node on an earlier release inserts attempts
+    # without one, and a trigger gives those the device's.
+    belongs_to(:product, Product)
     belongs_to(:deployment_group, DeploymentGroup, foreign_key: :deployment_id)
     belongs_to(:firmware, Firmware)
 
@@ -103,7 +109,7 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   Every way an attempt ends without the device taking the firmware, except
   `:rescheduled`, which is the device asking for the update later.
   """
-  @spec failures() :: [:failed | :expired | :abandoned | :ignored, ...]
+  @spec failures() :: [UpdateHistory.failure_status(), ...]
   def failures(), do: @failures
 
   @doc """
@@ -133,10 +139,10 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
     {:unsafe_fragment, "(device_id) WHERE " <> String.replace(@active_condition, "?", "status")}
   end
 
-  def empty_requested_changeset(device_id) do
+  def empty_requested_changeset(device) do
     %DeviceUpdateAttempt{}
-    |> change(%{device_id: device_id})
-    |> validate_required([:device_id])
+    |> change(%{device_id: device.id, product_id: device.product_id})
+    |> validate_required([:device_id, :product_id])
     |> unique_constraint(:device_id, name: @unique_active_index)
   end
 
@@ -144,10 +150,11 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
     %DeviceUpdateAttempt{}
     |> change(%{
       device_id: device_id,
+      product_id: firmware.product_id,
       firmware_id: firmware.id,
       firmware_uuid: firmware.uuid
     })
-    |> validate_required([:device_id, :firmware_id, :firmware_uuid])
+    |> validate_required([:device_id, :product_id, :firmware_id, :firmware_uuid])
     |> unique_constraint(:device_id, name: @unique_active_index)
   end
 
@@ -159,12 +166,13 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
     %DeviceUpdateAttempt{}
     |> change(%{
       device_id: device_id,
+      product_id: deployment_group.product_id,
       deployment_id: deployment_group.id,
       firmware_id: target_release.firmware_id,
       firmware_uuid: target_release.firmware.uuid,
       priority_queue: priority_queue
     })
-    |> validate_required([:device_id, :deployment_id, :firmware_id, :firmware_uuid])
+    |> validate_required([:device_id, :product_id, :deployment_id, :firmware_id, :firmware_uuid])
     |> unique_constraint(:device_id, name: @unique_active_index)
   end
 

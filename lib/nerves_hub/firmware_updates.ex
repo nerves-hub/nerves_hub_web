@@ -878,7 +878,7 @@ defmodule NervesHub.FirmwareUpdates do
     # moment, in a transaction the read above could not see. The insert waits
     # for it to commit and then gives way, and the device is read again with
     # its row, rather than the conflict being raised.
-    DeviceUpdateAttempt.empty_requested_changeset(device.id)
+    DeviceUpdateAttempt.empty_requested_changeset(device)
     |> Repo.insert!(on_conflict: :nothing, conflict_target: DeviceUpdateAttempt.active_conflict_target())
     |> case do
       %DeviceUpdateAttempt{id: nil} ->

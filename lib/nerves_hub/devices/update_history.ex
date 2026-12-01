@@ -3,26 +3,22 @@ defmodule NervesHub.Devices.UpdateHistory do
   The record of how firmware update attempts ended.
 
   Every attempt is a row in `device_update_attempts`
-  (`NervesHub.Devices.DeviceUpdateAttempt`), which keeps how it ended, but
-  nothing reads ended attempts from there yet. The audit log carries a sentence
-  per event, which is readable one device at a time and useless in aggregate:
-  a product with a badly behaved fleet fills pages of it without ever saying how
-  many updates failed this week.
+  (`NervesHub.Devices.DeviceUpdateAttempt`), which keeps how it ended for a
+  year, and that is the history every page reads: the device page's attempts,
+  the firmware page's failed installs, a release's stats
+  (`NervesHub.ManagedDeployments.ReleaseStats`) and the Insights trends
+  (`NervesHub.Insights.Trends`). Attempts that ended before the table kept
+  them are copied in from ClickHouse by the `CopyUpdateHistoryFromClickhouse`
+  migration.
 
-  So this module writes two more things for every attempt that ends:
+  When an attempt's outcome is final, `record/3` also writes:
 
     * a row in `device_update_history` (ClickHouse, via
-      `NervesHub.Analytics.Buffer`) — the history itself, which the Insights
-      graph reads; and
-    * the device's `consecutive_failed_updates` counter (PostgreSQL) — the
+      `NervesHub.Analytics.Buffer`), read only by the
+      `CopyUpdateHistoryFromClickhouse` migration. It is kept while the two
+      are compared on production, and then stops; and
+    * the device's `consecutive_failed_updates` counter (PostgreSQL), the
       current state, which the penalty box list reads.
-
-  Two stores for one fact, as with `device_health` / `device_health_history` and
-  `device_alarms` / `device_alarm_history`. The counter is not derived from the
-  history because the history is analytics: it is eventually consistent, it is
-  only written where `:analytics_enabled` is set, and its buffer sheds rows
-  rather than block. "How many times in a row has this device failed" is an
-  operational answer that has to be exact and has to exist everywhere.
 
   ## Statuses
 
@@ -49,8 +45,8 @@ defmodule NervesHub.Devices.UpdateHistory do
   import Ecto.Query
 
   alias NervesHub.Analytics.Buffer
-  alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.DeviceUpdateHistory
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Integrations
@@ -220,26 +216,19 @@ defmodule NervesHub.Devices.UpdateHistory do
   defp reason(reason), do: reason |> inspect() |> String.slice(0, @reason_max_length)
 
   @doc """
-  How many attempts to move one of the product's devices to `firmware_uuid`
-  have failed since `since`, for the firmware's page.
+  How many attempts to move a device to `firmware` have failed since `since`,
+  for the firmware's page.
 
   Counts attempts, not devices: a device that failed twice counts twice, the
   same as the Insights graph does.
   """
-  @spec failed_attempts_count(pos_integer(), pos_integer(), String.t(), DateTime.t()) :: non_neg_integer()
-  def failed_attempts_count(org_id, product_id, firmware_uuid, %DateTime{} = since) do
-    failure_names = Enum.map(@failure_statuses, &Atom.to_string/1)
-
-    query =
-      from h in DeviceUpdateHistory,
-        where: h.org_id == ^org_id,
-        where: h.product_id == ^product_id,
-        where: h.target_firmware_uuid == ^firmware_uuid,
-        where: h.status in ^failure_names,
-        where: h.timestamp >= ^since,
-        select: fragment("count()")
-
-    AnalyticsRepo.one(query)
+  @spec failed_attempts_count(Firmware.t(), DateTime.t()) :: non_neg_integer()
+  def failed_attempts_count(%Firmware{id: firmware_id}, %DateTime{} = since) do
+    DeviceUpdateAttempt
+    |> where([a], a.firmware_id == ^firmware_id)
+    |> where([a], a.status in ^DeviceUpdateAttempt.failures())
+    |> where([a], a.ended_at >= ^since)
+    |> Repo.aggregate(:count)
   end
 
   @max_attempts_page_size 100
@@ -276,8 +265,9 @@ defmodule NervesHub.Devices.UpdateHistory do
   One page of a device's finished update attempts, newest first, for the
   device page's Update attempts view.
 
-  Reads ClickHouse, so it is empty where `:analytics_enabled` is not set, and
-  an attempt that has just ended may take a moment to appear.
+  Only the attempts made in the device's current product: a device moved from
+  another product, or another organization, doesn't bring that product's
+  history with it.
 
   `page` and `page_size` come from the page's URL, so they are clamped: the
   page to 1 or more, and the page size to between 1 and #{@max_attempts_page_size}.
@@ -287,37 +277,30 @@ defmodule NervesHub.Devices.UpdateHistory do
     page = max(page, 1)
     page_size = page_size |> max(1) |> min(@max_attempts_page_size)
 
-    if Application.get_env(:nerves_hub, :analytics_enabled) do
-      attempts_page(device, page, page_size)
-    else
-      {[], %{current_page: 1, page_size: page_size, total_count: 0, total_pages: 0}}
-    end
-  end
-
-  defp attempts_page(device, page, page_size) do
     base =
-      from h in DeviceUpdateHistory,
-        where: h.org_id == ^device.org_id,
-        where: h.product_id == ^device.product_id,
-        where: h.device_id == ^device.id
+      where(
+        DeviceUpdateAttempt,
+        [a],
+        a.device_id == ^device.id and a.product_id == ^device.product_id and not is_nil(a.ended_at)
+      )
 
-    total_count = AnalyticsRepo.one(from(h in base, select: fragment("count()"))) || 0
+    total_count = Repo.aggregate(base, :count)
 
     rows =
-      from(h in base,
-        order_by: [desc: h.timestamp],
+      from(a in base,
+        order_by: [desc: a.ended_at, desc: a.id],
         limit: ^page_size,
         offset: ^((page - 1) * page_size),
         select: %{
-          timestamp: h.timestamp,
-          status: h.status,
-          reason: h.reason,
-          source_firmware_uuid: h.source_firmware_uuid,
-          target_firmware_uuid: h.target_firmware_uuid,
-          deployment_id: h.deployment_id
+          timestamp: a.ended_at,
+          status: a.status,
+          reason: a.reason,
+          source_firmware_uuid: a.source_firmware_uuid,
+          target_firmware_uuid: a.firmware_uuid,
+          deployment_id: a.deployment_id
         }
       )
-      |> AnalyticsRepo.all()
+      |> Repo.all()
 
     {resolve(rows, device.product_id),
      %{
@@ -332,7 +315,7 @@ defmodule NervesHub.Devices.UpdateHistory do
     uuids =
       rows
       |> Enum.flat_map(&[&1.source_firmware_uuid, &1.target_firmware_uuid])
-      |> Enum.reject(&(&1 == ""))
+      |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
     versions =
@@ -344,7 +327,7 @@ defmodule NervesHub.Devices.UpdateHistory do
       |> Repo.all()
       |> Map.new()
 
-    deployment_ids = rows |> Enum.map(& &1.deployment_id) |> Enum.reject(&(&1 == 0)) |> Enum.uniq()
+    deployment_ids = rows |> Enum.map(& &1.deployment_id) |> Enum.reject(&is_nil/1) |> Enum.uniq()
 
     groups =
       from(d in DeploymentGroup,
@@ -358,8 +341,8 @@ defmodule NervesHub.Devices.UpdateHistory do
     Enum.map(rows, fn row ->
       %{
         timestamp: row.timestamp,
-        status: String.to_existing_atom(row.status),
-        reason: if(row.reason != "", do: row.reason),
+        status: row.status,
+        reason: row.reason,
         source: firmware(row.source_firmware_uuid, versions),
         target: firmware(row.target_firmware_uuid, versions),
         deployment_group: Map.get(groups, row.deployment_id)
@@ -367,7 +350,7 @@ defmodule NervesHub.Devices.UpdateHistory do
     end)
   end
 
-  defp firmware("", _versions), do: nil
+  defp firmware(nil, _versions), do: nil
 
   defp firmware(uuid, versions) do
     case Map.fetch(versions, uuid) do

@@ -316,7 +316,7 @@ defmodule NervesHub.FirmwareUpdatesTest do
   # behind each time.
   describe "an outcome reported for an attempt the server never asked for" do
     setup %{device: device} do
-      {:ok, _placeholder} = Repo.insert(DeviceUpdateAttempt.empty_requested_changeset(device.id))
+      {:ok, _placeholder} = Repo.insert(DeviceUpdateAttempt.empty_requested_changeset(device))
 
       assert %{firmware_id: nil} = FirmwareUpdates.inflight_update_for(device)
 
@@ -556,7 +556,7 @@ defmodule NervesHub.FirmwareUpdatesTest do
       device: device
     } do
       :ok = FirmwareUpdates.status_update("failed", device.id)
-      {:ok, placeholder} = Repo.insert(DeviceUpdateAttempt.empty_requested_changeset(device.id))
+      {:ok, placeholder} = Repo.insert(DeviceUpdateAttempt.empty_requested_changeset(device))
       :ok = FirmwareUpdates.abandon_inflight_update(device)
 
       :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 40})
