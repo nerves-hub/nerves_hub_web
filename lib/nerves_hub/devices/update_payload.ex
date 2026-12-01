@@ -1,10 +1,10 @@
 defmodule NervesHub.Devices.UpdatePayload do
   @moduledoc """
-  This struct represents the payload that gets dispatched to devices
+  This struct represents the payload that gets dispatched to devices.
 
-  `update_id` names the attempt the update is
-  (`NervesHub.Devices.DeviceUpdateAttempt`'s `uuid`). A device that knows it
-  sends it back with its progress and status reports, and on join as
+  `update_id` is the `uuid` of the update's attempt
+  (`NervesHub.Devices.DeviceUpdateAttempt`). A device that knows it sends it
+  back with its progress and status reports, and on join as
   `current_update_id`, so a report goes to the attempt it's about. Clients
   read only the keys they know, so older ones ignore it.
   """
