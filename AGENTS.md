@@ -142,9 +142,13 @@ when adding or removing one.
   another or adding one with no firmware; the install an attempt led to links
   back to it through `device_firmwares.update_id`),
   firmware update history (`update_history.ex` — how each update
-  attempt ended, and for a success how long it took from being sent, split
-  across both stores: the device's consecutive failure count in Postgres, the
-  history itself in ClickHouse), and network identities
+  attempt ended, and for a success how long it took from being sent, read
+  from the ended attempts in `device_update_attempts`, each of which keeps
+  the product it was made in; `record/3` still writes each final outcome to
+  ClickHouse's `device_update_history`, which nothing reads, until the two
+  have been compared on production; attempts that ended before the table
+  kept them are copied in by `Workers.BackfillUpdateAttempts`, run once by
+  hand), and network identities
   (a device's identity on networks NervesHub doesn't run, such as iroh or
   NetBird). Each connection records the client library and version the device
   connected with (`lib` / `lib_version`), read from the `User-Agent` of its
@@ -182,8 +186,8 @@ when adding or removing one.
   help (penalty box, failed, updates off).
   `ReleaseStats` is how each release went, for a group's Stats tab, counted
   over the release's window (from when it was made until the next one): what
-  its updates downloaded from `update_stats` in Postgres, and how attempts
-  ended and how long they took from `device_update_history` in ClickHouse.
+  its updates downloaded from `update_stats`, and how attempts ended and how
+  long they took from `device_update_attempts`, both in Postgres.
   The history began after some releases went out, so `kept?/2` says whether a
   release's numbers are whole, and the page shows a dash where they aren't.
 - `firmwares.ex` / `firmwares/` and `archives.ex` / `archives/` — firmware and
@@ -260,8 +264,9 @@ when adding or removing one.
   report its health and stays on the firmware it left with, so counting it
   flags old versions for their dead devices. Its groupings match the devices
   list's filters, so each count links to the devices it counts. `insights/trends.ex` is how the
-  fleet moved over a period (adoption, update outcomes, online, healthy),
-  from ClickHouse. History keeps only changes, so the shares are walked back
+  fleet moved over a period (adoption, update outcomes, online, healthy):
+  online and healthy from ClickHouse, adoption and update outcomes from the
+  update attempts in Postgres. History keeps only changes, so the shares are walked back
   from today's live counts and are shares of today's fleet. A version's
   release is the first deployment group given it, or its upload if none was.
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
@@ -435,7 +440,7 @@ when adding or removing one.
   from `?new=release`; deleting a delta asks first, since every group sending
   the release shares it, and Remove connecting code only empties the field
   until the dialog is saved), Stats (`?release=` picks a release or `all`; its
-  ClickHouse numbers load in a task and only when the choice changes), Activity
+  update history numbers load in a task and only when the choice changes), Activity
   (the group's audit log by day, paged in the URL, drawn as the device page's
   Activity tab is, so a change to one belongs in both) and Settings (cards that
   each save only their own fields, the workflow upload, and deleting the
