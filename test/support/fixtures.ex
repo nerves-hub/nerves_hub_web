@@ -660,8 +660,10 @@ defmodule NervesHub.Fixtures do
   end
 
   @doc """
-  An update attempt of `device`'s that ended with `outcome` at `ended_at`, which
-  for `DeviceUpdateAttempt.failures/0` counts against its failure limits.
+  An update attempt of `device`'s that ended with `outcome` at `ended_at`.
+
+  It counts against the device's failure limits when `outcome` is in
+  `DeviceUpdateAttempt.failures/0`.
   """
   def ended_update_attempt(device, outcome \\ :failed, ended_at \\ DateTime.utc_now()) do
     Repo.insert!(%DeviceUpdateAttempt{

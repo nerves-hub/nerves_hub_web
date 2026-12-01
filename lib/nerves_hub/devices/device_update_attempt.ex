@@ -38,10 +38,6 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   # `:abandoned` is the device rejoining without it, `:ignored` is the device
   # declining it, and `:rescheduled` is the device asking for it later.
   @outcomes [:succeeded, :failed, :expired, :abandoned, :ignored, :rescheduled]
-
-  # The outcomes that count against a device's failure limits: every way an
-  # attempt ends without the device taking the firmware, except a reschedule,
-  # which is the device asking for it later.
   @failures [:failed, :expired, :abandoned, :ignored]
   @outcomes_by_name Map.new(@outcomes, &{to_string(&1), &1})
 

@@ -114,9 +114,13 @@ defmodule NervesHub.Devices.Device do
 
     # To be removed in a migration in the next release, replaced by :update_mode
     field(:updates_enabled, :boolean, default: true)
-    # When the device's failed updates were last let go of: its success, a
-    # penalty, or a person giving it more tries. The penalty box counts the
-    # attempts that ended without succeeding since then
+    # Nodes on the previous release count the penalty box from this, so a
+    # reset empties it too (`empty_update_attempts_on_reset/1`). To be removed,
+    # with its column, in the next release.
+    field(:update_attempts, {:array, :utc_datetime}, default: [])
+    # When the device's failed updates were last reset: its success, a penalty,
+    # or a person giving it more tries. The penalty box counts the attempts that
+    # ended without succeeding since then
     # (`NervesHub.Devices.Updates.failure_counts/3`). Nil counts them all.
     field(:update_attempts_reset_at, :utc_datetime)
     field(:updates_blocked_until, :utc_datetime)
@@ -153,6 +157,7 @@ defmodule NervesHub.Devices.Device do
     |> validate_required(@required_params)
     |> unique_constraint(:identifier)
     |> validate_not_deleted(device)
+    |> empty_update_attempts_on_reset()
   end
 
   @doc """
@@ -254,6 +259,20 @@ defmodule NervesHub.Devices.Device do
     |> change()
     |> put_change(:update_attempts_reset_at, DateTime.utc_now(:second))
     |> put_change(:updates_blocked_until, nil)
+    |> empty_update_attempts_on_reset()
+  end
+
+  # Nodes still on the previous release count the penalty box from
+  # `update_attempts`, so a reset has to empty it too, or one of them could put
+  # the device straight back in. Forced, because the device in hand may not
+  # have it loaded, or may predate what one of those nodes added to it.
+  # Goes with the column in the next release.
+  defp empty_update_attempts_on_reset(changeset) do
+    if Map.has_key?(changeset.changes, :update_attempts_reset_at) do
+      force_change(changeset, :update_attempts, [])
+    else
+      changeset
+    end
   end
 
   def firmware_validated(%Device{} = device) do

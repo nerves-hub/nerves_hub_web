@@ -2579,8 +2579,12 @@ defmodule NervesHub.DevicesTest do
       Fixtures.failed_update_attempts(device, 1, DateTime.add(DateTime.utc_now(), -60, :second))
       assert %{total: 1} = Updates.failure_counts([device], deployment_group)[device.id]
 
+      # As a node on the previous release counts them
+      {1, _} = Device |> where(id: ^device.id) |> Repo.update_all(set: [update_attempts: [DateTime.utc_now(:second)]])
+
       {:ok, device} = FirmwareUpdates.firmware_update_successful(device, device.firmware_metadata)
       assert Updates.failure_counts([device], deployment_group) == %{}
+      assert Repo.reload(device).update_attempts == []
     end
 
     test "ends an inflight update as succeeded, and keeps it", %{

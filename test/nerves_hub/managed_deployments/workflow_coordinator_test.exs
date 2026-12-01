@@ -941,7 +941,11 @@ defmodule NervesHub.ManagedDeployments.WorkflowCoordinatorTest do
       Fixtures.failed_update_attempts(canary_device, 1, DateTime.add(DateTime.utc_now(), -60, :second))
 
       canary_device
-      |> Ecto.Changeset.change(%{updates_blocked_until: DateTime.utc_now(:second) |> DateTime.add(3600, :second)})
+      |> Ecto.Changeset.change(%{
+        updates_blocked_until: DateTime.utc_now(:second) |> DateTime.add(3600, :second),
+        # As a node on the previous release counts them
+        update_attempts: [DateTime.utc_now(:second)]
+      })
       |> Repo.update!()
 
       _ = WorkflowCoordinator.schedule_updates(deployment_group)
@@ -955,6 +959,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowCoordinatorTest do
       released = Repo.reload(canary_device)
       refute released.updates_blocked_until
       assert Updates.failure_counts([released], deployment_group) == %{}
+      assert released.update_attempts == []
 
       # It still holds its devices, so the workflow carries on where it stopped.
       assert Workflows.claimed_device_count(deployment_group, step(release, 1)) == 1

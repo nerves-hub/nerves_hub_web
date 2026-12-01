@@ -215,6 +215,44 @@ defmodule NervesHub.Devices.UpdatesTest do
     end
   end
 
+  # Nodes on the previous release count the penalty box from `update_attempts`,
+  # so a reset here has to empty it, even when the device in hand predates what
+  # they added to it.
+  describe "a reset, for nodes on the previous release" do
+    test "a penalty empties update_attempts", %{device: device, deployment_group: deployment_group} do
+      fail_days_apart(device, 3)
+      add_old_node_attempt(device)
+
+      assert {:error, :updates_blocked, _device} = Updates.enforce_failure_limits(device, deployment_group)
+
+      assert Repo.reload(device).update_attempts == []
+    end
+
+    test "clearing the penalty box empties update_attempts", %{device: device, user: user} do
+      add_old_node_attempt(device)
+
+      {:ok, _device} = Updates.clear_penalty_box(device, user)
+
+      assert Repo.reload(device).update_attempts == []
+    end
+
+    test "enabling updates empties update_attempts", %{device: device, user: user} do
+      add_old_node_attempt(device)
+
+      {:ok, _device} = Updates.enable_updates(device, user)
+
+      assert Repo.reload(device).update_attempts == []
+    end
+
+    test "a change that isn't a reset leaves update_attempts be", %{device: device, user: user} do
+      add_old_node_attempt(device)
+
+      {:ok, _device} = Updates.set_update_mode(device, :off, user)
+
+      assert [_attempt] = Repo.reload(device).update_attempts
+    end
+  end
+
   describe "device_in_penalty_box?/2" do
     test "returns false for DeviceInfo with nil updates_blocked_until" do
       device_info = %DeviceInfo{device_updates_blocked_until: nil}
@@ -373,6 +411,15 @@ defmodule NervesHub.Devices.UpdatesTest do
     now = DateTime.utc_now(:second)
 
     for days <- 1..count, do: Fixtures.ended_update_attempt(device, :failed, DateTime.add(now, -days, :day))
+  end
+
+  # An attempt as a node on the previous release records it, behind the back of
+  # the device struct in hand
+  defp add_old_node_attempt(device) do
+    {1, _} =
+      Devices.Device
+      |> where(id: ^device.id)
+      |> Repo.update_all(set: [update_attempts: [DateTime.utc_now(:second)]])
   end
 
   defp set_different_firmware_uuid(device) do

@@ -9,7 +9,8 @@ defmodule NervesHub.Repo.Migrations.AddUpdateAttemptsResetAtToDevices do
   row, and the default then goes, so a device added later starts with none.
 
   Nodes still on the previous release keep reading and writing
-  `update_attempts`, so it stays. The next release drops it.
+  `update_attempts`, so it stays, and this release empties it wherever it sets
+  `update_attempts_reset_at`. The next release drops it.
   """
   use Ecto.Migration
 
