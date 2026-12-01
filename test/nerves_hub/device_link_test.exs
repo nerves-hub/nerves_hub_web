@@ -869,8 +869,6 @@ defmodule NervesHub.DeviceLinkTest do
     end
   end
 
-  # The device's one attempt ended with `outcome`, which leaves it with no
-  # update in progress.
   # Ends the attempt the way the expiry job does, after 30 minutes of quiet.
   defp expire(attempt) do
     {1, _} =
@@ -886,6 +884,8 @@ defmodule NervesHub.DeviceLinkTest do
     Map.merge(%{"nerves_fw_uuid" => device.firmware_metadata.uuid, "device_api_version" => "2.2.0"}, params)
   end
 
+  # The device's one attempt ended with `outcome`, which leaves it with no
+  # update in progress.
   defp assert_ended(device, outcome) do
     assert [%DeviceUpdateAttempt{status: ^outcome, ended_at: %DateTime{}}] =
              Repo.all(where(DeviceUpdateAttempt, device_id: ^device.id))
