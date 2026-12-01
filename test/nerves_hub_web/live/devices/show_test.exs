@@ -665,6 +665,78 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> assert_has("#updating-panel", text: "Installed · rebooting")
     end
 
+    test "looks up the next update once one has ended", %{
+      conn: conn,
+      org: org,
+      org_key: org_key,
+      product: product,
+      device: device,
+      firmware: firmware,
+      tmp_dir: tmp_dir
+    } do
+      next_firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir, version: "2.4.0"})
+
+      {:ok, _inflight_update} =
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
+        |> Repo.insert()
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> unwrap(fn view ->
+        FirmwareUpdates.update_inflight_update(device.id, "downloading", 35, true)
+        render(view)
+      end)
+      |> assert_has("#updating-panel", text: "Updating to #{firmware.version}")
+      |> unwrap(fn view ->
+        :ok = FirmwareUpdates.status_update("failed", device.id, %{})
+
+        {:ok, _inflight_update} =
+          DeviceUpdateAttempt.manual_requested_changeset(device.id, next_firmware)
+          |> Repo.insert()
+
+        FirmwareUpdates.update_inflight_update(device.id, "downloading", 10, true)
+        render(view)
+      end)
+      |> assert_has("#updating-panel", text: "Updating to 2.4.0")
+      |> assert_has("#updating-panel", text: "Downloading · 10%")
+    end
+
+    # A node on an earlier release records progress on an update it lost track
+    # of as an attempt with no firmware, so one can be in progress while a
+    # release rolls out.
+    test "opens on an update with no firmware", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      Repo.insert!(%DeviceUpdateAttempt{device_id: device.id, status: :downloading, progress: 35})
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#updating-panel", text: "Updating firmware")
+      |> assert_has("#updating-panel", text: "Downloading · 35%")
+      |> assert_has("#device-header", text: device.firmware_metadata.version)
+    end
+
+    test "follows an update with no firmware", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> refute_has("#updating-panel")
+      |> unwrap(fn view ->
+        Repo.insert!(%DeviceUpdateAttempt{device_id: device.id, status: :started})
+        :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 20})
+        render(view)
+      end)
+      |> assert_has("#updating-panel", text: "Updating firmware")
+      |> assert_has("#updating-panel", text: "Downloading · 20%")
+    end
+
     test "hides the update after the device has restarted", %{
       conn: conn,
       org: org,
