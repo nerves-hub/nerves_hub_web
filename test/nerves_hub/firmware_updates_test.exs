@@ -3,11 +3,14 @@ defmodule NervesHub.FirmwareUpdatesTest do
 
   alias NervesHub.AuditLogs
   alias NervesHub.Devices
+  alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.DeviceUpdateAttempt
+  alias NervesHub.Devices.PubSub
   alias NervesHub.Devices.Updates
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
+  alias Phoenix.Socket.Broadcast
 
   setup %{tmp_dir: tmp_dir} do
     user = Fixtures.user_fixture()
@@ -751,6 +754,65 @@ defmodule NervesHub.FirmwareUpdatesTest do
       {:ok, _device} = FirmwareUpdates.firmware_update_successful(other, previous_metadata)
 
       assert %{status: :expired, pause_ends_at: nil, recorded_at: %DateTime{}} = Repo.reload(attempt)
+    end
+  end
+
+  describe "the install an update led to" do
+    # The fixture device already runs the group's firmware. Joining on it again,
+    # from other firmware, records a new install of it, as a join does before
+    # the success is recorded.
+    setup %{deployment_group: deployment_group, device: device} do
+      {:ok, device} = Devices.update_device(device, %{deployment_id: deployment_group.id})
+      previous_metadata = %{device.firmware_metadata | uuid: Ecto.UUID.generate()}
+
+      join = fn device ->
+        {:ok, device} =
+          Devices.update_firmware_metadata(device, Map.from_struct(device.firmware_metadata), :unknown, false)
+
+        {:ok, device} = FirmwareUpdates.firmware_update_successful(device, previous_metadata)
+        Repo.get!(DeviceFirmware, device.current_device_firmware_id)
+      end
+
+      %{device: device, join: join}
+    end
+
+    test "is linked to the attempt that sent it", %{deployment_group: deployment_group, device: device, join: join} do
+      {:ok, attempt} = Fixtures.inflight_update(device, deployment_group)
+
+      install = join.(device)
+
+      assert install.update_id == attempt.uuid
+      assert Repo.preload(install, :update_attempt).update_attempt.id == attempt.id
+    end
+
+    test "is linked to nothing when the device took firmware it wasn't sent", %{device: device, join: join} do
+      assert join.(device).update_id == nil
+    end
+
+    test "loses its link once the attempt is deleted", %{deployment_group: deployment_group, device: device, join: join} do
+      {:ok, attempt} = Fixtures.inflight_update(device, deployment_group)
+      install = join.(device)
+      age(attempt, :ended_at, day: 400)
+
+      assert FirmwareUpdates.delete_ended_attempts(DateTime.add(DateTime.utc_now(), -365, :day)) == 1
+
+      assert Repo.reload(install).update_id == nil
+    end
+
+    test "isn't linked when the device's current install is of other firmware", %{
+      deployment_group: deployment_group,
+      device: device
+    } do
+      {:ok, attempt} = Fixtures.inflight_update(device, deployment_group)
+
+      {:ok, device} =
+        Devices.update_firmware_metadata(device, Map.from_struct(device.firmware_metadata), :unknown, false)
+
+      other = %{device | firmware_metadata: %{device.firmware_metadata | uuid: Ecto.UUID.generate()}}
+      {:ok, _device} = FirmwareUpdates.firmware_update_successful(other, nil)
+
+      assert %{status: :succeeded} = Repo.reload(attempt)
+      assert Repo.get!(DeviceFirmware, device.current_device_firmware_id).update_id == nil
     end
   end
 

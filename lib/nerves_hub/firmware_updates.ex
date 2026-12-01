@@ -7,6 +7,7 @@ defmodule NervesHub.FirmwareUpdates do
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.PubSub
   alias NervesHub.Devices.UpdateHistory
@@ -90,6 +91,8 @@ defmodule NervesHub.FirmwareUpdates do
             source_firmware_uuid: firmware_uuid(previous_metadata),
             recorded: true
           )
+
+          link_install(device)
         end
 
       _ = UpdateStats.log_update(device, previous_metadata)
@@ -621,6 +624,19 @@ defmodule NervesHub.FirmwareUpdates do
       |> Repo.update_all(set: DeviceUpdateAttempt.end_changes(outcome, opts))
 
     :ok
+  end
+
+  # The firmware the device joined on, recorded as it joined
+  # (`NervesHub.Devices.update_firmware_metadata/4`), is the install this
+  # attempt led to. Only that firmware's row, and only one not yet linked, in
+  # case the device's current row is an older one.
+  defp link_install(%Device{current_device_firmware_id: nil}), do: {0, nil}
+
+  defp link_install(device) do
+    DeviceFirmware
+    |> where([df], df.id == ^device.current_device_firmware_id and is_nil(df.update_id))
+    |> where([df], fragment("? ->> 'uuid'", df.firmware_metadata) == ^device.firmware_metadata.uuid)
+    |> Repo.update_all(set: [update_id: device.inflight_update.uuid])
   end
 
   # Total rather than a field access: a device can join with no firmware
