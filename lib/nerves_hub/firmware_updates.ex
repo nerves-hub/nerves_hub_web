@@ -402,8 +402,8 @@ defmodule NervesHub.FirmwareUpdates do
   end
 
   @doc """
-  Records the outcome of each attempt that expired or was abandoned, and has
-  waited out its pause without a late report reopening it.
+  Records the outcome of each attempt that expired or was abandoned, once a late
+  report can no longer reopen it.
 
     * `due_by: now` records every attempt whose pause has ended by `now`, which
       `NervesHub.Workers.ExpireInflightUpdates` does every 5 minutes.

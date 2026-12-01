@@ -206,9 +206,8 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   value that would not fit the column is dropped rather than failing the
   update, and a long `reason` is cut to 200 characters.
 
-  `recorded: true` marks the outcome as recorded
-  (`NervesHub.Devices.UpdateHistory.record/3`) as it ends, which the caller
-  does in the same transaction.
+  `recorded: true` also sets `recorded_at`; the caller records the outcome with
+  `NervesHub.Devices.UpdateHistory.record/3` in the same transaction.
   """
   @spec end_changes(atom(), keyword()) :: keyword()
   def end_changes(outcome, opts \\ []) when outcome in @outcomes do

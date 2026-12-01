@@ -1,15 +1,13 @@
 defmodule NervesHub.Repo.Migrations.AddUnansweredUpdatePause do
   @moduledoc """
-  An update that expires, or that the device comes back without, is held open
-  for a pause before its outcome is recorded, so a report the device sends late
-  can reopen it.
+  Holds an expired or abandoned update open for a pause before its outcome is
+  recorded, so a late report can reopen it.
 
-  `deployments.unanswered_update_pause_minutes` is how long the pause lasts.
+  `deployments.unanswered_update_pause_minutes` is how long the pause lasts,
   `device_update_attempts.pause_ends_at` is when an attempt's pause ends, and
-  `recorded_at` when its outcome was recorded.
-
-  Nodes still on the previous release record those outcomes at once and never
-  set `pause_ends_at`, so nothing here records them a second time.
+  `recorded_at` is when its outcome was recorded. Nodes still on the previous
+  release record outcomes at once and leave `pause_ends_at` null, so the
+  recording job never picks up their rows and doesn't record them a second time.
   """
   use Ecto.Migration
 
