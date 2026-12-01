@@ -48,6 +48,9 @@ defmodule NervesHub.Devices.UpdateOutcomesTest do
 
   defp failure_count(device), do: Devices.get_device(device.id).consecutive_failed_updates
 
+  # Past the deployment group's default pause after an unanswered update.
+  defp after_the_pause(), do: DateTime.add(DateTime.utc_now(:second), 16, :minute)
+
   describe "a device that reports how its update went" do
     test "'failed' counts against it", %{device: device, deployment_group: deployment_group} do
       _ = request_update(deployment_group, device)
@@ -112,6 +115,10 @@ defmodule NervesHub.Devices.UpdateOutcomesTest do
 
       assert FirmwareUpdates.expire_inflight_updates() == 1
 
+      # Not until the pause after it passes, when a late report can no longer
+      # reopen it.
+      assert failure_count(device) == 0
+      assert FirmwareUpdates.record_unanswered_outcomes(due_by: after_the_pause()) == 1
       assert failure_count(device) == 1
     end
 
@@ -123,8 +130,10 @@ defmodule NervesHub.Devices.UpdateOutcomesTest do
 
       assert :ok = FirmwareUpdates.abandon_inflight_update(device)
 
-      assert failure_count(device) == 1
       assert is_nil(FirmwareUpdates.inflight_update_for(device))
+      assert failure_count(device) == 0
+      assert FirmwareUpdates.record_unanswered_outcomes(due_by: after_the_pause()) == 1
+      assert failure_count(device) == 1
     end
 
     test "rejoining with nothing inflight is not a failure", %{device: device} do
