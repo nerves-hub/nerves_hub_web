@@ -29,7 +29,7 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
 
     on_exit(fn -> AnalyticsRepo.query!("TRUNCATE TABLE device_update_history") end)
 
-    %{user: user, org: org, product: product, firmware: firmware, device: device, tmp_dir: tmp_dir}
+    %{user: user, org: org, product: product, firmware: firmware, device: device}
   end
 
   defp history_for(device) do
@@ -79,6 +79,21 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
       assert earlier.deployment_group == %{id: deployment_group.id, name: "beta"}
 
       assert {[^earlier], %{current_page: 2}} = UpdateHistory.device_attempts(device, 2, 1)
+    end
+
+    test "leaves out attempts made while the device was in another product", %{
+      device: device,
+      firmware: firmware,
+      org: org,
+      user: user
+    } do
+      other = Fixtures.product_fixture(user, org, %{name: "Other"})
+      moved = Fixtures.update_attempt(device, :failed, firmware: firmware)
+      Fixtures.update_attempt(device, :succeeded, firmware: firmware)
+
+      {1, _} = Repo.update_all(where(DeviceUpdateAttempt, id: ^moved.id), set: [product_id: other.id])
+
+      assert {[%{status: :succeeded}], %{total_count: 1}} = UpdateHistory.device_attempts(device, 1, 25)
     end
 
     test "clamps a page and page size taken from the URL", %{device: device, firmware: firmware} do

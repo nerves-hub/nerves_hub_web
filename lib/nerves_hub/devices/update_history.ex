@@ -265,6 +265,10 @@ defmodule NervesHub.Devices.UpdateHistory do
   One page of a device's finished update attempts, newest first, for the
   device page's Update attempts view.
 
+  Only the attempts made in the device's current product: a device moved from
+  another product, or another organization, doesn't bring that product's
+  history with it.
+
   `page` and `page_size` come from the page's URL, so they are clamped: the
   page to 1 or more, and the page size to between 1 and #{@max_attempts_page_size}.
   """
@@ -273,7 +277,12 @@ defmodule NervesHub.Devices.UpdateHistory do
     page = max(page, 1)
     page_size = page_size |> max(1) |> min(@max_attempts_page_size)
 
-    base = where(DeviceUpdateAttempt, [a], a.device_id == ^device.id and not is_nil(a.ended_at))
+    base =
+      where(
+        DeviceUpdateAttempt,
+        [a],
+        a.device_id == ^device.id and a.product_id == ^device.product_id and not is_nil(a.ended_at)
+      )
 
     total_count = Repo.aggregate(base, :count)
 
