@@ -796,8 +796,8 @@ defmodule NervesHub.Devices.Updates do
   to fail once this afternoon. Ties break on the longest-running failure.
 
   Reads PostgreSQL alone, so it answers in a deployment with no analytics, and
-  answers quickly: the count is a column moved as each outcome is recorded
-  rather than something summed out of the history. See
+  answers quickly: the count is a column kept as each outcome is recorded
+  rather than summed out of the history. See
   `NervesHub.Devices.UpdateHistory`.
   """
   @spec failing_updates(Product.t(), non_neg_integer(), DateTime.t()) :: [Device.t()]

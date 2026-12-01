@@ -17,10 +17,12 @@ defmodule NervesHub.Repo.Migrations.CopyUpdateHistoryFromClickhouse do
   ignored or rescheduled attempt stays on its row, without `ended_at` until
   the migration that drops the view sets it.
 
-  There is nothing to copy when analytics is off, or when ClickHouse has no
-  `device_update_history` yet, as on a new install, whose ClickHouse
-  migrations can run after this one. With analytics on, a ClickHouse that
-  can't be reached fails the migration rather than leave a gap nothing fills.
+  There is nothing to copy when analytics is off, or on a new install, whose
+  history is empty. A new install may not even have `device_update_history`
+  yet: `mix ecto.migrate` and `Release.Tasks.migrate` run the ClickHouse
+  migrations first, but the boot migrator (`DATABASE_AUTO_MIGRATOR`) runs
+  PostgreSQL's first. With analytics on, a ClickHouse that can't be reached
+  fails the migration rather than leave a gap nothing fills.
 
   It copies a day at a time, and each insert commits on its own rather than in
   one transaction. A copy's `uuid` is made from the row it copies, so a run
