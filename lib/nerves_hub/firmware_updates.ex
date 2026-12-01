@@ -810,8 +810,8 @@ defmodule NervesHub.FirmwareUpdates do
     end
   end
 
-  # An ID that isn't a UUID is kept as it came, so it names no attempt, rather
-  # than none.
+  # An ID that isn't a UUID is kept as it came, so it matches no attempt rather
+  # than counting as no ID.
   defp cast_update_id(id) do
     case Ecto.UUID.cast(id) do
       {:ok, uuid} -> uuid
