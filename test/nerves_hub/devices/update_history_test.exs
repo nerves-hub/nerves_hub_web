@@ -98,8 +98,7 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
       assert {[%{status: :failed}], %{total_count: 1}} = UpdateHistory.device_attempts(device, 1, 25)
     end
 
-    # ClickHouse has a row for the expiry and another for the success, which
-    # this used to show as two attempts.
+    # ClickHouse has a row for the expiry and another for the success.
     test "shows an attempt reopened after its expiry was recorded once, as it ended", %{
       device: device,
       firmware: firmware,

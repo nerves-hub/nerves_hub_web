@@ -14,8 +14,9 @@ defmodule NervesHub.Devices.UpdateHistory do
   When an attempt's outcome is final, `record/3` also writes:
 
     * a row in `device_update_history` (ClickHouse, via
-      `NervesHub.Analytics.Buffer`), which nothing reads any more. It is kept
-      while the two are compared on production, and then stops; and
+      `NervesHub.Analytics.Buffer`), read only by
+      `NervesHub.Devices.UpdateHistoryBackfill`. It is kept while the two are
+      compared on production, and then stops; and
     * the device's `consecutive_failed_updates` counter (PostgreSQL), the
       current state, which the penalty box list reads.
 
