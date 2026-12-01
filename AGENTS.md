@@ -135,7 +135,12 @@ when adding or removing one.
   rather than making a new one, and its outcome is recorded only once the
   deployment group's `unanswered_update_pause_minutes` pass without one
   (`pause_ends_at`, `FirmwareUpdates.record_unanswered_outcomes/1`), during
-  which the orchestrator sends the device nothing new),
+  which the orchestrator sends the device nothing new; an update goes out with
+  its attempt's `uuid` as `update_id`, which a client that knows it sends back
+  with its reports and as `current_update_id` when it joins, and a report that
+  names its attempt goes to that attempt or is ignored, never reopening
+  another or adding one with no firmware; the install an attempt led to links
+  back to it through `device_firmwares.update_id`),
   firmware update history (`update_history.ex` — how each update
   attempt ended, and for a success how long it took from being sent, split
   across both stores: the device's consecutive failure count in Postgres, the
