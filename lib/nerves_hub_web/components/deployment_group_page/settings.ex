@@ -38,7 +38,8 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
     connecting_code: ~w(connecting_code),
     sending:
       ~w(delta_updatable queue_management concurrent_updates priority_queue_enabled priority_queue_concurrent_updates priority_queue_firmware_version_threshold),
-    penalty: ~w(device_failure_threshold device_failure_rate_amount device_failure_rate_seconds penalty_timeout_minutes)
+    penalty:
+      ~w(device_failure_threshold device_failure_rate_amount device_failure_rate_seconds penalty_timeout_minutes unanswered_update_pause_minutes)
   }
 
   @titles %{
@@ -382,6 +383,14 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
               <.number_input field={@forms.penalty[:penalty_timeout_minutes]} label="It stays in the penalty box for" />
               <span>minutes</span>
             </.penalty_row>
+            <.penalty_row
+              label="After an update goes unanswered, wait"
+              hint="A device whose update timed out, or that came back without it, may still be working on it. The group sends it nothing new for this long, and the failure is only reported once it's over."
+              errors={errors(@forms.penalty[:unanswered_update_pause_minutes])}
+            >
+              <.number_input field={@forms.penalty[:unanswered_update_pause_minutes]} label="After an update goes unanswered, wait" min="0" />
+              <span>minutes</span>
+            </.penalty_row>
           </.card_form>
         </div>
       </div>
@@ -609,13 +618,17 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
   end
 
   attr(:label, :string, required: true)
+  attr(:hint, :string, default: nil)
   attr(:errors, :list, default: [])
   slot(:inner_block, required: true)
 
   defp penalty_row(assigns) do
     ~H"""
     <div class="flex items-center justify-between gap-x-6 gap-y-2 border-t border-line-default px-4 py-3.5 max-sm:flex-col max-sm:items-stretch">
-      <span class="text-sm/5 font-medium text-content-strong" aria-hidden="true">{@label}</span>
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <span class="text-sm/5 font-medium text-content-strong" aria-hidden="true">{@label}</span>
+        <span :if={@hint} class="text-ui/4.5 text-content-muted">{@hint}</span>
+      </div>
       <div class="flex flex-col gap-2">
         <div class="flex items-center gap-2 text-ui whitespace-nowrap text-content-muted">{render_slot(@inner_block)}</div>
         <DeploymentGroups.field_error :for={message <- @errors}>{message}</DeploymentGroups.field_error>
@@ -626,12 +639,13 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
 
   attr(:field, FormField, required: true)
   attr(:label, :string, required: true)
+  attr(:min, :string, default: "1")
 
   defp number_input(assigns) do
     ~H"""
     <label for={@field.id} class="sr-only">{@label}</label>
     <div class="w-20 shrink-0">
-      <input type="number" min="1" id={@field.id} name={@field.name} value={@field.value} class={DeploymentGroups.field_class(error?(@field), "tabular-nums")} />
+      <input type="number" min={@min} id={@field.id} name={@field.name} value={@field.value} class={DeploymentGroups.field_class(error?(@field), "tabular-nums")} />
     </div>
     """
   end

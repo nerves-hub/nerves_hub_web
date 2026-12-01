@@ -529,8 +529,7 @@ defmodule NervesHub.ManagedDeployments.RequiredReleaseTest do
       %{deployment_group: deployment_group} = add_releases(context)
       device = connected_device(context, deployment_group, context.fw1)
 
-      now = DateTime.utc_now(:second)
-      device = device |> Ecto.Changeset.change(update_attempts: [now, now, now]) |> Repo.update!()
+      Fixtures.failed_update_attempts(device, 3)
 
       %{deployment_group: deployment_group, device: device}
     end

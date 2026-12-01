@@ -13,7 +13,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Deployments
   alias NervesHub.Devices.Device
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.Updates
   alias NervesHub.Firmwares
   alias NervesHub.Firmwares.UpdateTool.Fwup
@@ -1167,10 +1167,8 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
 
       # Give device1 enough failed update attempts to meet the failure threshold
       # The default device_failure_threshold is 3, so we'll add 3 attempts
-      # This will cause Updates.enforce_failure_limits/2 to penalty box it, so it is skipped
-      :ok = to_device_info(old_device1) |> Updates.update_attempted()
-      :ok = to_device_info(old_device1) |> Updates.update_attempted()
-      :ok = to_device_info(old_device1) |> Updates.update_attempted()
+      # This will cause Updates.enforce_failure_limits/3 to penalty box it, so it is skipped
+      Fixtures.failed_update_attempts(old_device1, 3)
 
       # Start orchestrator
       {:ok, pid} =
@@ -1195,7 +1193,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
       Process.sleep(100)
 
       # Verify that we have inflight updates for devices 2, 3, and 4
-      inflight_updates = Repo.all(InflightUpdate)
+      inflight_updates = Repo.all(DeviceUpdateAttempt.active())
       assert length(inflight_updates) == 3
 
       # Find each device's inflight update
@@ -1238,7 +1236,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
       Orchestrator.trigger_update(%{coordinator: DefaultCoordinator, deployment_group: deployment_group})
 
       # Only the normal queue's single slot is filled
-      assert [%InflightUpdate{priority_queue: false}] = Repo.all(InflightUpdate)
+      assert [%DeviceUpdateAttempt{priority_queue: false}] = Repo.all(DeviceUpdateAttempt)
     end
 
     test "re-triggers when a priority device is skipped while the normal queue is full",
@@ -1279,7 +1277,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
       assert DefaultCoordinator.available_slots(deployment_group) == 0
 
       # The first priority device in line is skipped for its failures
-      for _ <- 1..3, do: :ok = failing |> to_device_info() |> Updates.update_attempted()
+      Fixtures.failed_update_attempts(failing, 3)
 
       # Starting the orchestrator runs its first pass. Skipping `failing` frees
       # the priority slot, so it must run again and give the slot to `waiting`.
@@ -1290,8 +1288,8 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
           restart: :temporary
         })
 
-      assert_eventually Repo.get_by(InflightUpdate, device_id: waiting.id, priority_queue: true)
-      refute Repo.get_by(InflightUpdate, device_id: failing.id)
+      assert_eventually Repo.get_by(DeviceUpdateAttempt, device_id: waiting.id, priority_queue: true)
+      refute Repo.get_by(DeviceUpdateAttempt.active(), device_id: failing.id)
     end
   end
 

@@ -1,7 +1,7 @@
 defmodule NervesHub.Workers.ExpireInflightUpdatesTest do
   use NervesHub.DataCase, async: true
 
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Workers.ExpireInflightUpdates
 
   describe "perform/1" do
@@ -20,7 +20,7 @@ defmodule NervesHub.Workers.ExpireInflightUpdatesTest do
   describe "perform/1 with expired inflight updates" do
     @moduletag :tmp_dir
 
-    test "deletes inflight updates that haven't been updated in 30+ minutes", %{tmp_dir: tmp_dir} do
+    test "ends inflight updates that haven't been updated in 30+ minutes as expired", %{tmp_dir: tmp_dir} do
       alias NervesHub.Fixtures
       alias NervesHub.Repo
 
@@ -35,7 +35,7 @@ defmodule NervesHub.Workers.ExpireInflightUpdatesTest do
 
       {1, _} =
         Repo.insert_all(
-          "inflight_updates",
+          "device_update_attempts",
           [
             %{
               device_id: device.id,
@@ -49,7 +49,10 @@ defmodule NervesHub.Workers.ExpireInflightUpdatesTest do
 
       assert :ok = ExpireInflightUpdates.perform(%Oban.Job{id: 1, attempt: 1, args: %{}})
 
-      assert Repo.all(InflightUpdate) == []
+      assert [%DeviceUpdateAttempt{status: :expired, ended_at: %DateTime{}, source_firmware_uuid: source_uuid}] =
+               Repo.all(DeviceUpdateAttempt)
+
+      assert source_uuid == firmware.uuid
     end
   end
 end

@@ -120,10 +120,43 @@ when adding or removing one.
   (judged off the report path: reports queue an evaluation per device on a
   per-node `HealthEvaluation.Queue` with a fixed number of workers, so a slow
   ClickHouse never holds up a device's message), metrics, firmware update
-  history (`update_history.ex` — how each update
-  attempt ended, and for a success how long it took from being sent, split
-  across both stores: the device's consecutive failure count in Postgres, the
-  history itself in ClickHouse), and network identities
+  attempts (`device_update_attempt.ex`, one row per attempt in
+  `device_update_attempts`: a device has at most one in progress, which is its
+  `:inflight_update` and the lock a partial unique index keeps, and an attempt
+  that ends keeps its row with its outcome until
+  `Workers.DeleteEndedUpdateAttempts` deletes it, so every query after the one
+  in progress narrows with `DeviceUpdateAttempt.active/1`; the penalty box
+  counts the ones that ended without succeeding, other than a reschedule,
+  since the device's `update_attempts_reset_at`, with
+  `Updates.failure_counts/3`, which the orchestrator runs once per batch; an
+  attempt that expires, or that the device rejoins without, may still be
+  running on the device, so a report that finds none in progress reopens the
+  device's latest attempt if it ended that way (`FirmwareUpdates.fetch_device/3`)
+  rather than making a new one, and its outcome is recorded only once the
+  deployment group's `unanswered_update_pause_minutes` pass without one
+  (`pause_ends_at`, `FirmwareUpdates.record_unanswered_outcomes/1`), during
+  which the orchestrator sends the device nothing new; an update goes out with
+  its attempt's `uuid` as `update_id`, which a client that knows it sends back
+  with its reports and as `current_update_id` when it joins, and a report that
+  names its attempt goes to that attempt or is ignored, never reopening
+  another or adding one with no firmware; the install an attempt led to links
+  back to it through `device_firmwares.update_id`),
+  firmware update history (`update_history.ex` — how each update
+  attempt ended, and for a success how long it took from being sent, read
+  from the ended attempts in `device_update_attempts`, each of which keeps
+  the product it was made in; `record/3` still writes each final outcome to
+  ClickHouse's `device_update_history`, read only by the copy below, until the
+  two have been compared on production; attempts that ended before the table
+  kept them are copied in by the `CopyUpdateHistoryFromClickhouse` migration,
+  so no migration may drop `device_update_history`; and a trigger gives an
+  attempt inserted by a node on an earlier release its device's product), the
+  device page's Firmware History timeline (`firmware_history.ex`:
+  attempts and installs newest first, each install inside the attempt that
+  sent it, by `update_id` or, for an older install, by coming next with the
+  same firmware, and three or more unsuccessful attempts in a row at the same
+  firmware rolled into one run, reschedules included; the whole timeline is
+  grouped from two narrow queries, then only the page is read in full), and
+  network identities
   (a device's identity on networks NervesHub doesn't run, such as iroh or
   NetBird). Each connection records the client library and version the device
   connected with (`lib` / `lib_version`), read from the `User-Agent` of its
@@ -141,6 +174,16 @@ when adding or removing one.
   stored as a string), and a device that says it is going to sleep is shown
   as asleep until it is due back rather than offline; see
   [docs/device_sleep.md](docs/device_sleep.md).
+  The web UI's devices list (`Devices.filter/3`), the API's
+  (`get_devices_by_org_id_and_product_id_with_pager/3`) and
+  `Devices.list_summaries/3`, which other applications in the cluster call for
+  plain maps and the tab counts, start from one query (`list_query/1`), so a
+  filter or sort behaves the same in all three. Each pages a query that
+  selects devices only and loads what it shows afterwards:
+  Postgres builds every row before an OFFSET, so a selected join would cost a
+  whole product's lookups on every page. Every sort but identifier's (unique
+  in an org) ends on the device id, so devices that tie, such as every one
+  that never connected, keep their place from one page to the next.
 - `managed_deployments.ex` / `managed_deployments/` — deployment groups and the
   `Distributed.Orchestrator` (one per deployment). A release with a workflow
   is walked a step at a time (`Workflows`, `WorkflowCoordinator`); each step
@@ -151,8 +194,8 @@ when adding or removing one.
   help (penalty box, failed, updates off).
   `ReleaseStats` is how each release went, for a group's Stats tab, counted
   over the release's window (from when it was made until the next one): what
-  its updates downloaded from `update_stats` in Postgres, and how attempts
-  ended and how long they took from `device_update_history` in ClickHouse.
+  its updates downloaded from `update_stats`, and how attempts ended and how
+  long they took from `device_update_attempts`, both in Postgres.
   The history began after some releases went out, so `kept?/2` says whether a
   release's numbers are whole, and the page shows a dash where they aren't.
 - `firmwares.ex` / `firmwares/` and `archives.ex` / `archives/` — firmware and
@@ -229,8 +272,10 @@ when adding or removing one.
   report its health and stays on the firmware it left with, so counting it
   flags old versions for their dead devices. Its groupings match the devices
   list's filters, so each count links to the devices it counts. `insights/trends.ex` is how the
-  fleet moved over a period (adoption, update outcomes, online, healthy),
-  from ClickHouse. History keeps only changes, so the shares are walked back
+  fleet moved over a period (adoption, update outcomes, online, healthy):
+  online and healthy from ClickHouse, update outcomes from the update
+  attempts and adoption from the firmware devices reported
+  (`device_firmwares`), both in Postgres. History keeps only changes, so the shares are walked back
   from today's live counts and are shares of today's fleet. A version's
   release is the first deployment group given it, or its upload if none was.
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
@@ -286,7 +331,14 @@ when adding or removing one.
   drawn from `Devices.ConnectionTimeline`: time offline with why it began and
   where the device came back, and reconnects too quick to count as offline.
   Hovering or tapping an offline span darkens the charts' matching Offline
-  bands (the `ConnectionLane` hook). Below `sm` the device page scrolls as one, under tabs
+  bands (the `ConnectionLane` hook). The Firmware History tab draws
+  `Devices.FirmwareHistory` down a rail; a run's attempts open under it 25 at
+  a time and filter by the reason clicked, held per run in the tab's
+  `history_runs` assign, and the timeline is read again a second after an
+  update changes stage or the device comes back online, which is when a
+  success or an abandoned update ends (`:refresh_firmware_history`), while download and
+  install progress only moves the newest entry's bar from the page's own
+  progress assigns. Below `sm` the device page scrolls as one, under tabs
   that stick to the top, and each tab has its own `max-sm:` layout (a table
   becomes a card per row by restyling its rows, not by rendering them twice).
   Two states on a phone are marked on `<html>`, which a patch never touches,
@@ -404,7 +456,7 @@ when adding or removing one.
   from `?new=release`; deleting a delta asks first, since every group sending
   the release shares it, and Remove connecting code only empties the field
   until the dialog is saved), Stats (`?release=` picks a release or `all`; its
-  ClickHouse numbers load in a task and only when the choice changes), Activity
+  update history numbers load in a task and only when the choice changes), Activity
   (the group's audit log by day, paged in the URL, drawn as the device page's
   Activity tab is, so a change to one belongs in both) and Settings (cards that
   each save only their own fields, the workflow upload, and deleting the
@@ -444,7 +496,13 @@ when adding or removing one.
   and edited metrics (`HealthProfiles.preview_counts/5`), which judge every
   device the way `HealthEvaluation` does but leave out readings still in the
   analytics buffer.
-- `controllers/` — JSON API (`controllers/api/`) and others.
+- `controllers/` — JSON API (`controllers/api/`) and others. The API's
+  devices list casts its filters with `DeviceFiltering.cast_filters/1`, as
+  the web UI casts them with `parse_filters/1`, but answers a key that isn't
+  a filter, or a value its filter can't take, with a 422 rather than dropping
+  it; the scripts list does the same with `ScriptFiltering.filters/0`. So a
+  new filter is taken by the API at once, and `api_spec_test.exs` fails until
+  the spec documents it.
 - `plugs/`, `router.ex`, `endpoint.ex`, `device_endpoint.ex`,
   `health_check_endpoint.ex`, `auth*.ex`.
 
@@ -551,6 +609,19 @@ when adding or removing one.
   `require_membership`, or `plug(:require_no_permission, :reason)` for
   sign-in pages and requests that prove themselves (a Slack signature). A
   refusal raises `NervesHubWeb.UnauthorizedError` everywhere.
+- **Async work in LiveViews is traced.** `use NervesHubWeb, :live_view`,
+  `:live_component` and `tab_component:` import `start_async` and
+  `assign_async` from `NervesHub.Telemetry.AsyncTrace` in place of
+  `Phoenix.LiveView`'s, so a task's queries join the trace of the callback
+  that started it. Call them bare: `Phoenix.LiveView.start_async` written
+  out, or a module that imports `Phoenix.LiveView` itself, runs untraced.
+  The span is named for what the async is, so put which one after a `:` in
+  a string name (`"load_chart:#{key}"`) or after the first element of a
+  tuple (`{:send_test, id}`). There's no traced `stream_async`, since
+  nothing uses one. A LiveComponent's `update` runs during the render, after
+  the callback's span has ended, so `NervesHub.Telemetry.ComponentTrace`
+  opens a span for it under the callback that rendered it. Its handlers have
+  to be attached before `OpentelemetryPhoenix`'s.
 - Never weaken a test, disable a lint, or add a suppression to get green — if
   you're blocked, say so.
 
@@ -626,6 +697,12 @@ moment a consumer changed.
   thing PhoenixTest doesn't cover, `unwrap(fn view -> … end)` drops down to
   `Phoenix.LiveViewTest` (both are imported by `ConnCase.Browser`) — reach for it
   only for the gaps.
+- **Tracing tests** capture spans by pointing the SDK's own batch processor at
+  the test process (`:otel_batch_processor.set_exporter(:otel_exporter_pid,
+  self())`), then in `on_exit` at an exporter that declines to start. Every
+  test shares that processor, so these modules can't be async. `config/test.exs`
+  lifts its queue limit: with the limit, the spans the rest of the suite makes
+  fill the buffer, and the processor drops the tracing test's own.
 - **Known-flaky / environment-dependent (not code smells):**
   - **ClickHouse is eventually consistent.** Connection-history and Insights
     tests assert with `assert_eventually`; under a loaded runner they can fail

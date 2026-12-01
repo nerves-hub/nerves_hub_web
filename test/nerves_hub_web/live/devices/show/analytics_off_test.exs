@@ -24,7 +24,6 @@ defmodule NervesHubWeb.Live.Devices.Show.AnalyticsOffTest do
     "",
     "/health",
     "/firmware_history",
-    "/firmware_history?view=attempts",
     "/console",
     "/local_shell",
     "/logs",
