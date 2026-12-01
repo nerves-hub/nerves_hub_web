@@ -398,14 +398,14 @@ defmodule NervesHub.FirmwareUpdates do
   end
 
   @doc """
-  A device joined saying it's still working on the update `update_id`, the
-  `uuid` it was sent with it.
+  Resumes the update a device says, as it joins, that it's still working on:
+  `update_id`, the `uuid` the update was sent with.
 
-  That attempt stays in progress if it is. Another one in progress is an update
-  the device isn't working on, and is abandoned as `abandon_inflight_update/1`
-  abandons it. With none in progress, the device's latest attempt is reopened if
-  it's the one named and it went unanswered, as a report naming it would reopen
-  it (`status_update/4`).
+  That attempt stays in progress if it is. Any other attempt in progress is one
+  the device isn't working on, and is abandoned (`abandon_inflight_update/1`).
+  With none in progress, the device's latest attempt is reopened if it's the one
+  named and it went unanswered, as a report naming it would reopen it
+  (`status_update/4`).
   """
   @spec resume_update(Device.t(), String.t()) :: :ok
   def resume_update(%Device{} = device, update_id) when is_binary(update_id) do
@@ -715,7 +715,7 @@ defmodule NervesHub.FirmwareUpdates do
   defp inflight_field(inflight_update, field), do: Map.get(inflight_update, field)
 
   # The device, with its update in progress, or `:ignored` for a report about an
-  # attempt that isn't (`named_attempt/4`). A device with none was usually
+  # attempt not in progress (`named_attempt/4`). A device with none was usually
   # sent one that expired, or that it came back without, while it carried on
   # working on it. `:on_missing` says what the report `status` does then:
   #
