@@ -17,6 +17,7 @@ defmodule NervesHub.FirmwareUpdates do
   alias NervesHub.Integrations
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.DeploymentWorkflowStep
+  alias NervesHub.RateLimit.UpdateReports, as: UpdateReportsLimit
   alias NervesHub.Repo
   alias NervesHub.Webhooks.Payloads
 
@@ -26,6 +27,19 @@ defmodule NervesHub.FirmwareUpdates do
   @min_reschedule_minutes 5
 
   @uuid_pattern "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+  # The statuses a report can name that the server knows, and "joined", for an
+  # attempt a device names as it joins (`resume_update/2`).
+  @known_reports [
+    "joined" | Enum.map(DeviceUpdateAttempt.active_statuses() ++ DeviceUpdateAttempt.outcomes(), &to_string/1)
+  ]
+
+  # One ignored report event per device per minute, as a bucket that takes
+  # sixty seconds to fill and an event that empties it, the way
+  # `NervesHub.Devices.Metrics` spaces its notifications.
+  @ignored_report_tokens_per_sec 1
+  @ignored_report_max_capacity 60
+  @ignored_report_token_cost 60
 
   # Rows deleted per statement by `delete_ended_attempts/1`, so one run never
   # holds a long lock or a huge transaction.
@@ -821,19 +835,37 @@ defmodule NervesHub.FirmwareUpdates do
 
   # How often a device reports on an update it isn't working on, whether
   # because it went on to another or because the server ended this one for
-  # good, and from which client.
+  # good, and from which client. At most once a minute per device
+  # (`NervesHub.RateLimit.UpdateReports`): a device still downloading an
+  # update the server moved on from reports every percent.
   defp ignore_report(device, status, another_in_progress?) do
-    :telemetry.execute(
-      [:nerves_hub, :devices, :update, :report_ignored],
-      %{count: 1},
-      Map.merge(
-        %{identifier: device.identifier, report: status, another_in_progress: another_in_progress?},
-        client(device)
-      )
-    )
+    case UpdateReportsLimit.hit(
+           "device_#{device.id}",
+           @ignored_report_tokens_per_sec,
+           @ignored_report_max_capacity,
+           @ignored_report_token_cost
+         ) do
+      {:allow, _count} ->
+        :telemetry.execute(
+          [:nerves_hub, :devices, :update, :report_ignored],
+          %{count: 1},
+          Map.merge(
+            %{identifier: device.identifier, report: known_report(status), another_in_progress: another_in_progress?},
+            client(device)
+          )
+        )
+
+      {:deny, _ms} ->
+        :ok
+    end
 
     :ignored
   end
+
+  # The status a device reported, for telemetry and the log line: the device
+  # chooses it, so one the server doesn't know is named as "other".
+  defp known_report(status) when status in @known_reports, do: status
+  defp known_report(_status), do: "other"
 
   # The client library and version the device last connected with.
   defp client(device) do
@@ -964,7 +996,7 @@ defmodule NervesHub.FirmwareUpdates do
         %{
           identifier: device.identifier,
           outcome: attempt.status,
-          report: status,
+          report: known_report(status),
           within_pause: not is_nil(attempt.pause_ends_at) and DateTime.after?(attempt.pause_ends_at, now),
           with_update_id: with_update_id?
         },

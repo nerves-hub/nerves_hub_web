@@ -809,6 +809,27 @@ defmodule NervesHub.FirmwareUpdatesTest do
              }
     end
 
+    # A device still downloading an update the server moved on from reports
+    # on it every percent.
+    test "is counted at most once a minute per device", %{attempt: attempt, device: device, ref: ref} do
+      for progress <- [40, 41, 42] do
+        :ok =
+          FirmwareUpdates.status_update("downloading", device.id, %{"progress" => progress},
+            update_id: Ecto.UUID.generate()
+          )
+      end
+
+      assert %{status: :requested} = Repo.reload(attempt)
+      assert_received {[:nerves_hub, :devices, :update, :report_ignored], ^ref, _measurements, _metadata}
+      refute_received {[:nerves_hub, :devices, :update, :report_ignored], ^ref, _measurements, _metadata}
+    end
+
+    test "is counted under 'other' for a status the server doesn't know", %{device: device, ref: ref} do
+      :ok = FirmwareUpdates.status_update("made up by the device", device.id, %{}, update_id: Ecto.UUID.generate())
+
+      assert_received {[:nerves_hub, :devices, :update, :report_ignored], ^ref, _measurements, %{report: "other"}}
+    end
+
     test "reopens it when it went unanswered", %{attempt: attempt, device: device, ref: ref} do
       expire(attempt)
 
