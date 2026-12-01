@@ -51,6 +51,10 @@ defmodule NervesHub.Devices.DeviceUpdateHistory do
     # Seconds from the update being sent to the attempt ending, or 0 when
     # unknown. See the migration that added it.
     field(:duration_seconds, Ch, type: "UInt32", default: 0)
+
+    # The attempt's `uuid` in `device_update_attempts`, or "" when there was
+    # none. See the migration that added it.
+    field(:update_id, Ch, type: "String", default: "")
   end
 
   @doc """

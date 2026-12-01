@@ -120,6 +120,7 @@ defmodule NervesHub.Devices.UpdateHistory do
     * `:timestamp` - when the attempt ended, defaulting to now.
     * `:started_at` - when the update was sent, so the row can say how long
       it took. Left out, the duration is recorded as unknown (0).
+    * `:update_id` - the attempt's `uuid`, when there was an attempt.
 
   Raises the `device.firmware_update.finished` event (`NervesHub.Integrations`).
 
@@ -153,7 +154,8 @@ defmodule NervesHub.Devices.UpdateHistory do
           source_firmware_uuid: uuid(opts[:source_firmware_uuid]),
           target_firmware_uuid: uuid(opts[:target_firmware_uuid]),
           reason: reason(opts[:reason]),
-          duration_seconds: duration_seconds(opts[:started_at], timestamp)
+          duration_seconds: duration_seconds(opts[:started_at], timestamp),
+          update_id: uuid(opts[:update_id])
         })
       )
     end

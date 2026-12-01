@@ -100,7 +100,8 @@ defmodule NervesHub.FirmwareUpdates do
           source_firmware_uuid: firmware_uuid(previous_metadata),
           target_firmware_uuid: device.firmware_metadata.uuid,
           # The inflight row is written as the update is sent.
-          started_at: inflight_field(device.inflight_update, :inserted_at)
+          started_at: inflight_field(device.inflight_update, :inserted_at),
+          update_id: inflight_field(device.inflight_update, :uuid)
         )
 
       device
@@ -440,6 +441,7 @@ defmodule NervesHub.FirmwareUpdates do
           deployment_id: a.deployment_id,
           source_firmware_uuid: a.source_firmware_uuid,
           target_firmware_uuid: a.firmware_uuid,
+          update_id: a.uuid,
           ended_at: a.ended_at
         })
         |> Repo.update_all(set: [pause_ends_at: nil, recorded_at: DateTime.utc_now(:second)])
@@ -451,7 +453,8 @@ defmodule NervesHub.FirmwareUpdates do
           deployment_id: attempt.deployment_id,
           source_firmware_uuid: attempt.source_firmware_uuid,
           target_firmware_uuid: attempt.target_firmware_uuid,
-          timestamp: attempt.ended_at
+          timestamp: attempt.ended_at,
+          update_id: attempt.update_id
         )
       end)
 
@@ -563,7 +566,8 @@ defmodule NervesHub.FirmwareUpdates do
       deployment_id: inflight_field(device.inflight_update, :deployment_id),
       source_firmware_uuid: firmware_uuid(device.firmware_metadata),
       target_firmware_uuid: inflight_field(device.inflight_update, :firmware_uuid),
-      reason: reason
+      reason: reason,
+      update_id: inflight_field(device.inflight_update, :uuid)
     )
   end
 

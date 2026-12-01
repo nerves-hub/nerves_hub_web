@@ -108,7 +108,8 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
           deployment_id: 42,
           source_firmware_uuid: "aaaaaaaa-0000-0000-0000-000000000000",
           target_firmware_uuid: "bbbbbbbb-0000-0000-0000-000000000000",
-          reason: "fwup error"
+          reason: "fwup error",
+          update_id: "cccccccc-0000-0000-0000-000000000000"
         )
 
       assert_eventually([%DeviceUpdateHistory{} = row] = history_for(device))
@@ -121,6 +122,7 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
       assert row.source_firmware_uuid == "aaaaaaaa-0000-0000-0000-000000000000"
       assert row.target_firmware_uuid == "bbbbbbbb-0000-0000-0000-000000000000"
       assert row.reason == "fwup error"
+      assert row.update_id == "cccccccc-0000-0000-0000-000000000000"
     end
 
     test "records an absent deployment as 0 rather than failing on a null", %{device: device} do
@@ -132,6 +134,7 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
       assert row.source_firmware_uuid == ""
       assert row.target_firmware_uuid == ""
       assert row.reason == ""
+      assert row.update_id == ""
     end
 
     test "truncates a device supplied reason", %{device: device} do
@@ -201,7 +204,7 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
       sent_at =
         DateTime.utc_now() |> DateTime.add(-4, :minute) |> DateTime.to_naive() |> NaiveDateTime.truncate(:second)
 
-      {:ok, _} =
+      {:ok, attempt} =
         deployment_group
         |> DeviceUpdateAttempt.deployment_requested_changeset(device.id, false)
         |> Ecto.Changeset.put_change(:inserted_at, sent_at)
@@ -218,6 +221,28 @@ defmodule NervesHub.Devices.UpdateHistoryTest do
       assert row.status == "succeeded"
       assert row.deployment_id == deployment_group.id
       assert row.duration_seconds in 240..250
+      assert row.update_id == attempt.uuid
+    end
+  end
+
+  describe "the attempt's ID" do
+    test "is on the rows for an outcome the device reported and one it left unanswered", %{
+      device: device,
+      firmware: firmware
+    } do
+      {:ok, failed} = Fixtures.inflight_update(device, firmware)
+      :ok = FirmwareUpdates.status_update("failed", device.id, %{"reason" => "fwup error"})
+
+      {:ok, abandoned} = Fixtures.inflight_update(device, firmware)
+      :ok = FirmwareUpdates.abandon_inflight_update(device)
+
+      assert FirmwareUpdates.record_unanswered_outcomes(due_by: DateTime.add(DateTime.utc_now(:second), 16, :minute)) ==
+               1
+
+      assert_eventually([_, _] = rows = history_for(device))
+
+      assert rows |> Enum.map(&{&1.status, &1.update_id}) |> Enum.sort() ==
+               Enum.sort([{"failed", failed.uuid}, {"abandoned", abandoned.uuid}])
     end
   end
 
