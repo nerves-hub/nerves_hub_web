@@ -68,8 +68,8 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   schema "device_update_attempts" do
     belongs_to(:device, Device)
     # The product the device was in when the attempt was made, which it keeps
-    # if the device moves. Nil only for an attempt a node on an earlier release
-    # made, until `NervesHub.Workers.BackfillUpdateAttempts` fills it in.
+    # if the device moves. A node on an earlier release inserts attempts
+    # without one, and a trigger gives those the device's.
     belongs_to(:product, Product)
     belongs_to(:deployment_group, DeploymentGroup, foreign_key: :deployment_id)
     belongs_to(:firmware, Firmware)
