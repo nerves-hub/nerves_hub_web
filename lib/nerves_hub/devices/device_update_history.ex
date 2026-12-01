@@ -5,10 +5,12 @@ defmodule NervesHub.Devices.DeviceUpdateHistory do
   Rows are batched into ClickHouse by `NervesHub.Analytics.Buffer`. The attempt
   itself, outcome included, is a row of `NervesHub.Devices.DeviceUpdateAttempt`
   in PostgreSQL, which is what every page reads; this is the same outcome as
-  an append-only analytics record. Nothing reads it but
-  `NervesHub.Devices.UpdateHistoryBackfill`, which copies what it has from
-  before the attempts were kept. It is still written so the two can be
-  compared on production, and then it stops.
+  an append-only analytics record. Nothing reads it but the
+  `CopyUpdateHistoryFromClickhouse` migration, which copies what it has from
+  before the attempts were kept, so no migration may drop the table: an
+  install that skips releases may run the copy after the ClickHouse
+  migrations. It is still written so the two can be compared on production,
+  and then it stops, leaving its TTL to empty it.
 
   Only outcomes are written, never progress. A device reports `downloading` and
   `updating` repeatedly through a single update; one row is written when that

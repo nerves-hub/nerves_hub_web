@@ -145,10 +145,12 @@ when adding or removing one.
   attempt ended, and for a success how long it took from being sent, read
   from the ended attempts in `device_update_attempts`, each of which keeps
   the product it was made in; `record/3` still writes each final outcome to
-  ClickHouse's `device_update_history`, read only by the backfill, until the two
-  have been compared on production; attempts that ended before the table
-  kept them are copied in by `Workers.BackfillUpdateAttempts`, run once by
-  hand), and network identities
+  ClickHouse's `device_update_history`, read only by the copy below, until the
+  two have been compared on production; attempts that ended before the table
+  kept them are copied in by the `CopyUpdateHistoryFromClickhouse` migration,
+  so no migration may drop `device_update_history`; and a trigger gives an
+  attempt a node on an earlier release inserts its device's product), and
+  network identities
   (a device's identity on networks NervesHub doesn't run, such as iroh or
   NetBird). Each connection records the client library and version the device
   connected with (`lib` / `lib_version`), read from the `User-Agent` of its

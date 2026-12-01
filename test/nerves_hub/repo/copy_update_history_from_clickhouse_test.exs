@@ -1,6 +1,11 @@
-defmodule NervesHub.Devices.UpdateHistoryBackfillTest do
+migration = Path.expand("../../../priv/repo/migrations/20261201224502_copy_update_history_from_clickhouse.exs", __DIR__)
+
+# `mix test` runs pending migrations first, which may have loaded it already.
+Code.ensure_loaded?(NervesHub.Repo.Migrations.CopyUpdateHistoryFromClickhouse) || Code.require_file(migration)
+
+defmodule NervesHub.Repo.CopyUpdateHistoryFromClickhouseTest do
   # Not async: these tests read and write the AnalyticsRepo (ClickHouse), which
-  # does not support concurrent writes.
+  # does not support concurrent writes, and change the application env.
   use NervesHub.DataCase, async: false
   use AssertEventually, timeout: 2000, interval: 50
 
@@ -9,10 +14,9 @@ defmodule NervesHub.Devices.UpdateHistoryBackfillTest do
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.DeviceUpdateHistory
-  alias NervesHub.Devices.UpdateHistoryBackfill
   alias NervesHub.Fixtures
   alias NervesHub.Repo
-  alias NervesHub.Workers.BackfillUpdateAttempts
+  alias NervesHub.Repo.Migrations.CopyUpdateHistoryFromClickhouse, as: Migration
 
   setup %{tmp_dir: tmp_dir} do
     user = Fixtures.user_fixture()
@@ -75,7 +79,14 @@ defmodule NervesHub.Devices.UpdateHistoryBackfillTest do
   defp attempts(device),
     do: Repo.all(from(a in DeviceUpdateAttempt, where: a.device_id == ^device.id, order_by: a.ended_at))
 
-  describe "copy_from_clickhouse/2" do
+  # When the table began keeping attempts, which the migration copies until.
+  defp kept_since() do
+    from(m in "schema_migrations", where: m.version == 20_261_201_110_143, select: m.inserted_at)
+    |> Repo.one!()
+    |> DateTime.from_naive!("Etc/UTC")
+  end
+
+  describe "copy/3" do
     test "copies each outcome from before the table kept them as an ended attempt", context do
       %{device: device, deployment_group: deployment_group, firmware: firmware, since: since, before: before} = context
       source = Ecto.UUID.generate()
@@ -94,7 +105,7 @@ defmodule NervesHub.Devices.UpdateHistoryBackfillTest do
         row(device, "failed", DateTime.add(before, 1, :hour))
       ])
 
-      assert UpdateHistoryBackfill.copy_from_clickhouse(since, before) == 2
+      assert Migration.copy(Repo, since, before) == 2
 
       assert [failed, succeeded] = attempts(device)
 
@@ -119,8 +130,8 @@ defmodule NervesHub.Devices.UpdateHistoryBackfillTest do
     test "copies nothing twice", %{device: device, since: since, before: before} do
       history!([row(device, "failed", DateTime.add(before, -2, :day))])
 
-      assert UpdateHistoryBackfill.copy_from_clickhouse(since, before) == 1
-      assert UpdateHistoryBackfill.copy_from_clickhouse(since, before) == 0
+      assert Migration.copy(Repo, since, before) == 1
+      assert Migration.copy(Repo, since, before) == 0
       assert [_attempt] = attempts(device)
     end
 
@@ -133,64 +144,53 @@ defmodule NervesHub.Devices.UpdateHistoryBackfillTest do
         row(device, "expired", at, %{deployment_id: 999_999, target_firmware_uuid: Ecto.UUID.generate()})
       ])
 
-      assert UpdateHistoryBackfill.copy_from_clickhouse(since, before) == 1
+      assert Migration.copy(Repo, since, before) == 1
       assert [%{status: :expired, deployment_id: nil, firmware_id: nil, firmware_uuid: uuid}] = attempts(device)
       refute is_nil(uuid)
     end
 
-    # The previous release left some outcomes on their rows, which the
-    # migration ended.
+    # The release before kept some outcomes on their rows, which the migration
+    # that renamed the table ended.
     test "skips an outcome the table already kept", %{device: device, since: since, before: before} do
       at = before |> DateTime.add(-2, :day) |> DateTime.truncate(:second)
       Fixtures.ended_update_attempt(device, :rescheduled, DateTime.add(at, 20))
 
       history!([row(device, "rescheduled", at), row(device, "rescheduled", DateTime.add(at, 1, :hour))])
 
-      assert UpdateHistoryBackfill.copy_from_clickhouse(since, before) == 1
+      assert Migration.copy(Repo, since, before) == 1
       assert length(attempts(device)) == 2
     end
   end
 
-  describe "fill_products/0" do
-    test "gives an attempt without a product its device's", %{device: device} do
-      attempt = Fixtures.ended_update_attempt(device, :failed)
-      {1, _} = Repo.update_all(where(DeviceUpdateAttempt, id: ^attempt.id), set: [product_id: nil])
-
-      assert UpdateHistoryBackfill.fill_products() == 1
-      assert Repo.reload(attempt).product_id == device.product_id
-    end
-  end
-
-  describe "the worker" do
-    test "copies until the time it's given", %{device: device, before: before} do
-      history!([row(device, "failed", DateTime.add(before, -2, :day)), row(device, "failed", DateTime.add(before, 1))])
-
-      assert :ok = perform_job(BackfillUpdateAttempts, %{"before" => DateTime.to_iso8601(before)})
-      assert [_attempt] = attempts(device)
-    end
-
+  describe "run/1" do
     test "copies until the table began keeping attempts", %{device: device} do
-      kept_since = UpdateHistoryBackfill.kept_since()
-      refute is_nil(kept_since)
+      history!([row(device, "failed", DateTime.add(kept_since(), -1, :hour))])
 
-      history!([row(device, "failed", DateTime.add(kept_since, -1, :hour))])
-
-      assert :ok = perform_job(BackfillUpdateAttempts, %{})
+      assert Migration.run(Repo) == 1
       assert [_attempt] = attempts(device)
     end
 
     # The table has every outcome from then on, so a copy would count one
     # twice.
-    test "never copies past when the table began keeping attempts", %{device: device, now: now} do
-      kept_since = UpdateHistoryBackfill.kept_since()
-
+    test "never copies past when the table began keeping attempts", %{device: device} do
       history!([
-        row(device, "failed", DateTime.add(kept_since, -1, :hour)),
-        row(device, "failed", DateTime.add(kept_since, 1))
+        row(device, "failed", DateTime.add(kept_since(), -1, :hour)),
+        row(device, "failed", DateTime.add(kept_since(), 1))
       ])
 
-      assert :ok = perform_job(BackfillUpdateAttempts, %{"before" => DateTime.to_iso8601(DateTime.add(now, 1, :hour))})
+      assert Migration.run(Repo) == 1
       assert [_attempt] = attempts(device)
+    end
+
+    test "copies nothing with analytics off", %{device: device} do
+      history!([row(device, "failed", DateTime.add(kept_since(), -1, :hour))])
+
+      enabled = Application.get_env(:nerves_hub, :analytics_enabled)
+      Application.put_env(:nerves_hub, :analytics_enabled, false)
+      on_exit(fn -> Application.put_env(:nerves_hub, :analytics_enabled, enabled) end)
+
+      assert Migration.run(Repo) == 0
+      assert attempts(device) == []
     end
   end
 end

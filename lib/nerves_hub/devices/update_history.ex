@@ -8,15 +8,15 @@ defmodule NervesHub.Devices.UpdateHistory do
   the firmware page's failed installs, a release's stats
   (`NervesHub.ManagedDeployments.ReleaseStats`) and the Insights trends
   (`NervesHub.Insights.Trends`). Attempts that ended before the table kept
-  them are copied in from ClickHouse by
-  `NervesHub.Workers.BackfillUpdateAttempts`.
+  them are copied in from ClickHouse by the `CopyUpdateHistoryFromClickhouse`
+  migration.
 
   When an attempt's outcome is final, `record/3` also writes:
 
     * a row in `device_update_history` (ClickHouse, via
-      `NervesHub.Analytics.Buffer`), read only by
-      `NervesHub.Devices.UpdateHistoryBackfill`. It is kept while the two are
-      compared on production, and then stops; and
+      `NervesHub.Analytics.Buffer`), read only by the
+      `CopyUpdateHistoryFromClickhouse` migration. It is kept while the two
+      are compared on production, and then stops; and
     * the device's `consecutive_failed_updates` counter (PostgreSQL), the
       current state, which the penalty box list reads.
 

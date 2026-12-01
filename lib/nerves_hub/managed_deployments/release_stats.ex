@@ -271,7 +271,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   product with no ended attempts.
 
   An attempt copied from ClickHouse that didn't say how long it took has no
-  duration (`NervesHub.Workers.BackfillUpdateAttempts`).
+  duration (the `CopyUpdateHistoryFromClickhouse` migration).
   """
   @spec history_began(DeploymentGroup.t()) :: %{outcomes: DateTime.t() | nil, durations: DateTime.t() | nil}
   def history_began(%DeploymentGroup{product_id: product_id}) do
