@@ -171,15 +171,6 @@ defmodule NervesHub.FirmwareUpdatesTest do
       end
     end
 
-    test "'rescheduled' takes back the attempt the offer counted", %{device: device} do
-      assert :ok = FirmwareUpdates.status_update("received", device.id)
-      assert [_attempt] = Devices.get_device(device.id).update_attempts
-
-      assert :ok = FirmwareUpdates.status_update("rescheduled", device.id, %{"delay_for" => 15})
-
-      assert Devices.get_device(device.id).update_attempts == []
-    end
-
     test "asking to wait three times does not reach the failure threshold", %{
       deployment_group: deployment_group,
       device: device
@@ -191,14 +182,14 @@ defmodule NervesHub.FirmwareUpdatesTest do
         assert :ok = FirmwareUpdates.status_update("rescheduled", device.id, %{"delay_for" => 15})
       end
 
-      refute Updates.failure_threshold_met?(Devices.get_device(device.id), deployment_group)
+      assert Updates.failure_counts([device], deployment_group) == %{}
     end
 
-    test "an attempt that goes ahead still counts", %{device: device} do
+    test "an attempt that goes ahead still counts", %{deployment_group: deployment_group, device: device} do
       assert :ok = FirmwareUpdates.status_update("received", device.id)
       assert :ok = FirmwareUpdates.status_update("failed", device.id, %{"reason" => "fwup error"})
 
-      assert [_attempt] = Devices.get_device(device.id).update_attempts
+      assert %{total: 1} = Updates.failure_counts([device], deployment_group)[device.id]
     end
   end
 
@@ -379,6 +370,20 @@ defmodule NervesHub.FirmwareUpdatesTest do
 
       # Once ended, it is not expired again.
       assert FirmwareUpdates.expire_inflight_updates() == 0
+    end
+
+    test "counts an update the device never answered against its failure limits", %{
+      deployment_group: deployment_group,
+      device: device
+    } do
+      {:ok, quiet} =
+        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
+        |> Repo.insert()
+
+      age(quiet, :updated_at, minute: 31)
+
+      assert FirmwareUpdates.expire_inflight_updates() == 1
+      assert %{total: 1} = Updates.failure_counts([device], deployment_group)[device.id]
     end
 
     # The device reports its own firmware metadata, so its uuid can be anything.

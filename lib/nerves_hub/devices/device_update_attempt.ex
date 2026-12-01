@@ -38,6 +38,7 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   # `:abandoned` is the device rejoining without it, `:ignored` is the device
   # declining it, and `:rescheduled` is the device asking for it later.
   @outcomes [:succeeded, :failed, :expired, :abandoned, :ignored, :rescheduled]
+  @failures [:failed, :expired, :abandoned, :ignored]
   @outcomes_by_name Map.new(@outcomes, &{to_string(&1), &1})
 
   # As `NervesHub.Devices.UpdateHistory` and the audit log keep it: `reason`
@@ -81,6 +82,15 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   """
   @spec outcomes() :: [:succeeded | :failed | :expired | :abandoned | :ignored | :rescheduled, ...]
   def outcomes(), do: @outcomes
+
+  @doc """
+  The outcomes that count against a device's failure limits.
+
+  Every way an attempt ends without the device taking the firmware, except
+  `:rescheduled`, which is the device asking for the update later.
+  """
+  @spec failures() :: [:failed | :expired | :abandoned | :ignored, ...]
+  def failures(), do: @failures
 
   @doc """
   The condition `active_statuses/0` puts on a status column, as SQL with a `?`

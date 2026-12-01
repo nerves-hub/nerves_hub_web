@@ -528,10 +528,7 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
       _ = WorkflowCoordinator.schedule_updates(deployment_group)
 
       canary
-      |> Ecto.Changeset.change(%{
-        updates_blocked_until: DateTime.add(DateTime.utc_now(:second), 3600),
-        update_attempts: [DateTime.utc_now(:second)]
-      })
+      |> Ecto.Changeset.change(%{updates_blocked_until: DateTime.add(DateTime.utc_now(:second), 3600)})
       |> Repo.update!()
 
       _ = WorkflowCoordinator.schedule_updates(deployment_group)

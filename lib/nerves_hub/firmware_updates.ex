@@ -121,8 +121,6 @@ defmodule NervesHub.FirmwareUpdates do
     callback = fn device ->
       _ = record_outcome(device, :rescheduled, info["reason"])
 
-      :ok = withdraw_update_attempt(device)
-
       end_reported_update(device, :rescheduled, info["reason"])
 
       DeviceTemplates.audit_firmware_upgrade_rescheduled(
@@ -233,8 +231,6 @@ defmodule NervesHub.FirmwareUpdates do
           {:ok, device}
 
         device ->
-          device = maybe_update_update_attempts(device)
-
           _ = update_fn.(device)
 
           broadcast_firmware_update_status!(device_id, status, payload)
@@ -484,33 +480,6 @@ defmodule NervesHub.FirmwareUpdates do
     PubSub.broadcast(device_id, "firmware_update_progress", payload)
   end
 
-  defp maybe_update_update_attempts(%{inflight_update: %{status: :requested}} = device) do
-    {1, _} =
-      Device
-      |> where(id: ^device.id)
-      |> update(push: [update_attempts: ^DateTime.utc_now(:second)])
-      |> Repo.update_all([])
-
-    device
-  end
-
-  defp maybe_update_update_attempts(device), do: device
-
-  # A reschedule is not a failed attempt, so it takes back the attempt its offer
-  # counted. That is the last one: an offer is only made to a device with nothing
-  # inflight, so nothing else counts one while it is open. Left in, three
-  # reschedules would put the device in the penalty box for the group's timeout.
-  defp withdraw_update_attempt(device) do
-    {_count, _} =
-      Device
-      |> where(id: ^device.id)
-      |> where([d], fragment("cardinality(?) > 0", d.update_attempts))
-      |> update(set: [update_attempts: fragment("update_attempts[1:cardinality(update_attempts) - 1]")])
-      |> Repo.update_all([])
-
-    :ok
-  end
-
   # The device's update ended. Reads the deployment group and the firmware it
   # was being moved to off the inflight row, which every caller is about to
   # end, and the firmware it is running off the device itself.
@@ -601,7 +570,6 @@ defmodule NervesHub.FirmwareUpdates do
       :product_id,
       :org_id,
       :firmware_metadata,
-      :update_attempts,
       :updates_blocked_until
     ])
     |> where([d], d.id == ^device_id)

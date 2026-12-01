@@ -63,17 +63,6 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
 
   ## Firmware and upgrades
 
-  @spec audit_update_attempt(Device.t() | DeviceInfo.t()) :: :ok
-  def audit_update_attempt(%DeviceInfo{} = device_info) do
-    %Device{id: device_info.device_id, identifier: device_info.device_identifier, org_id: device_info.org_id}
-    |> audit_update_attempt()
-  end
-
-  def audit_update_attempt(%Device{} = device) do
-    description = "Device #{device.identifier} is attempting to update"
-    AuditLogs.audit(device, device, description, kind: :update_attempted)
-  end
-
   @spec audit_pushed_available_update(AuditLogs.actor(), Device.t(), Firmware.t()) :: :ok
   def audit_pushed_available_update(actor, device, firmware) do
     description =

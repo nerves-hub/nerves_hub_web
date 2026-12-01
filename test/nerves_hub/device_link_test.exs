@@ -59,7 +59,6 @@ defmodule NervesHub.DeviceLinkTest do
       :ok = DeviceLink.status_update(to_device_info(device), %{"status" => "started"})
 
       refute Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
-      assert Repo.reload!(device).update_attempts == []
     end
 
     test "'started' moves an update that was recorded along", %{device: device, firmware: firmware} do
