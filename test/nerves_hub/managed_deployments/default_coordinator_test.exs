@@ -42,14 +42,14 @@ defmodule NervesHub.ManagedDeployments.DefaultCoordinatorTest do
     device: device
   } do
     now = DateTime.utc_now(:second)
-    {:ok, device} = Devices.update_device(device, %{update_attempts: [now, now, now]})
+    Fixtures.failed_update_attempts(device, 3, now)
 
     # Skipping a device asks for another pass, to find someone else for the slot
     assert DefaultCoordinator.schedule_updates(deployment_group)
 
     device = Repo.reload(device)
     assert Updates.device_in_penalty_box?(device)
-    assert device.update_attempts == []
+    assert Updates.failure_counts([device], deployment_group) == %{}
     refute inflight_update?(device)
 
     {:ok, _device} = Devices.update_device(device, %{updates_blocked_until: DateTime.add(now, -1, :second)})
@@ -59,10 +59,10 @@ defmodule NervesHub.ManagedDeployments.DefaultCoordinatorTest do
   end
 
   test "penalty boxes a device that has no firmware on record", %{deployment_group: deployment_group, device: device} do
-    now = DateTime.utc_now(:second)
+    Fixtures.failed_update_attempts(device, 3)
 
     device
-    |> change(current_device_firmware_id: nil, update_attempts: [now, now, now])
+    |> change(current_device_firmware_id: nil)
     |> Repo.update!()
 
     # config/test.exs pins the logger to :warning, and the penalty is logged at :info
@@ -76,5 +76,5 @@ defmodule NervesHub.ManagedDeployments.DefaultCoordinatorTest do
     assert Updates.device_in_penalty_box?(Repo.reload(device))
   end
 
-  defp inflight_update?(device), do: Repo.exists?(where(DeviceUpdateAttempt, device_id: ^device.id))
+  defp inflight_update?(device), do: Repo.exists?(where(DeviceUpdateAttempt.active(), device_id: ^device.id))
 end

@@ -125,8 +125,11 @@ when adding or removing one.
   `:inflight_update` and the lock a partial unique index keeps, and an attempt
   that ends keeps its row with its outcome until
   `Workers.DeleteEndedUpdateAttempts` deletes it, so every query after the one
-  in progress narrows with `DeviceUpdateAttempt.active/1`), firmware update
-  history (`update_history.ex` — how each update
+  in progress narrows with `DeviceUpdateAttempt.active/1`; the penalty box
+  counts the ones that ended without succeeding, other than a reschedule,
+  since the device's `update_attempts_reset_at`, with
+  `Updates.failure_counts/3`, which the orchestrator runs once per batch),
+  firmware update history (`update_history.ex` — how each update
   attempt ended, and for a success how long it took from being sent, split
   across both stores: the device's consecutive failure count in Postgres, the
   history itself in ClickHouse), and network identities

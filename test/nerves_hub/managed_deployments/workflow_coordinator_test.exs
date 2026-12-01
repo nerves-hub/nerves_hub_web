@@ -13,6 +13,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowCoordinatorTest do
   alias NervesHub.DeviceEvents
   alias NervesHub.Devices
   alias NervesHub.Devices.Connections
+  alias NervesHub.Devices.Updates
   alias NervesHub.Firmwares
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
@@ -563,15 +564,10 @@ defmodule NervesHub.ManagedDeployments.WorkflowCoordinatorTest do
     }
 
     # A device counts as failed once it is in the penalty box, which is where
-    # repeated failed update attempts put it. Both halves matter: the attempts
-    # are what say the failure belongs to the step that is running, rather than
-    # to whatever boxed the device before it started.
+    # repeated failed update attempts put it.
     defp fail_device(device) do
       device
-      |> Ecto.Changeset.change(%{
-        updates_blocked_until: DateTime.utc_now(:second) |> DateTime.add(3600, :second),
-        update_attempts: [DateTime.utc_now(:second)]
-      })
+      |> Ecto.Changeset.change(%{updates_blocked_until: DateTime.utc_now(:second) |> DateTime.add(3600, :second)})
       |> Repo.update!()
     end
 
@@ -942,11 +938,10 @@ defmodule NervesHub.ManagedDeployments.WorkflowCoordinatorTest do
 
       _ = WorkflowCoordinator.schedule_updates(deployment_group)
 
+      Fixtures.failed_update_attempts(canary_device, 1, DateTime.add(DateTime.utc_now(), -60, :second))
+
       canary_device
-      |> Ecto.Changeset.change(%{
-        updates_blocked_until: DateTime.utc_now(:second) |> DateTime.add(3600, :second),
-        update_attempts: [DateTime.utc_now(:second)]
-      })
+      |> Ecto.Changeset.change(%{updates_blocked_until: DateTime.utc_now(:second) |> DateTime.add(3600, :second)})
       |> Repo.update!()
 
       _ = WorkflowCoordinator.schedule_updates(deployment_group)
@@ -959,7 +954,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowCoordinatorTest do
 
       released = Repo.reload(canary_device)
       refute released.updates_blocked_until
-      assert released.update_attempts == []
+      assert Updates.failure_counts([released], deployment_group) == %{}
 
       # It still holds its devices, so the workflow carries on where it stopped.
       assert Workflows.claimed_device_count(deployment_group, step(release, 1)) == 1

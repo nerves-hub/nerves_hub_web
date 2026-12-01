@@ -659,6 +659,25 @@ defmodule NervesHub.Fixtures do
     |> Repo.insert()
   end
 
+  @doc """
+  An update attempt of `device`'s that ended with `outcome` at `ended_at`, which
+  for `DeviceUpdateAttempt.failures/0` counts against its failure limits.
+  """
+  def ended_update_attempt(device, outcome \\ :failed, ended_at \\ DateTime.utc_now()) do
+    Repo.insert!(%DeviceUpdateAttempt{
+      device_id: device.id,
+      status: outcome,
+      ended_at: DateTime.truncate(ended_at, :second)
+    })
+  end
+
+  @doc """
+  `count` failed update attempts of `device`'s, all ended at `ended_at`.
+  """
+  def failed_update_attempts(device, count, ended_at \\ DateTime.utc_now()) do
+    for _ <- 1..count//1, do: ended_update_attempt(device, :failed, ended_at)
+  end
+
   def add_audit_logs(device_id, org_id, days_to_add) do
     now = NaiveDateTime.utc_now()
 
