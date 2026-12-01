@@ -114,9 +114,8 @@ defmodule NervesHub.Devices.Device do
 
     # To be removed in a migration in the next release, replaced by :update_mode
     field(:updates_enabled, :boolean, default: true)
-    # Nodes on the previous release count the penalty box from this, so a
-    # reset empties it too (`empty_update_attempts_on_reset/1`). To be removed,
-    # with its column, in the next release.
+    # Read by nodes on the previous release (`empty_update_attempts_on_reset/1`).
+    # To be removed, with its column, in the next release.
     field(:update_attempts, {:array, :utc_datetime}, default: [])
     # When the device's failed updates were last reset: its success, a penalty,
     # or a person giving it more tries. The penalty box counts the attempts that
