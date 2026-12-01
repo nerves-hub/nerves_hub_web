@@ -12,8 +12,9 @@ defmodule NervesHub.Workers.BackfillUpdateAttempts do
 
   It copies what ClickHouse has from the last `UPDATE_ATTEMPTS_DAYS_TO_KEEP`
   days (older attempts would be deleted at once) until the table began
-  keeping attempts. `"before"`, an ISO 8601 time, copies until then instead.
-  Running it again copies nothing twice.
+  keeping attempts. `"before"`, an ISO 8601 time, copies until then instead,
+  but never past when the table began keeping them: after that it has every
+  outcome ClickHouse does. Running it again copies nothing twice.
   """
 
   use Oban.Worker,
@@ -45,7 +46,11 @@ defmodule NervesHub.Workers.BackfillUpdateAttempts do
 
   defp before(%{"before" => before}) do
     {:ok, before, _offset} = DateTime.from_iso8601(before)
-    before
+
+    case UpdateHistoryBackfill.kept_since() do
+      nil -> before
+      kept_since -> Enum.min([before, kept_since], DateTime)
+    end
   end
 
   defp before(_args), do: UpdateHistoryBackfill.kept_since()

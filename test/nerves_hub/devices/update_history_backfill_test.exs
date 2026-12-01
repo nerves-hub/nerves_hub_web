@@ -178,5 +178,19 @@ defmodule NervesHub.Devices.UpdateHistoryBackfillTest do
       assert :ok = perform_job(BackfillUpdateAttempts, %{})
       assert [_attempt] = attempts(device)
     end
+
+    # The table has every outcome from then on, so a copy would count one
+    # twice.
+    test "never copies past when the table began keeping attempts", %{device: device, now: now} do
+      kept_since = UpdateHistoryBackfill.kept_since()
+
+      history!([
+        row(device, "failed", DateTime.add(kept_since, -1, :hour)),
+        row(device, "failed", DateTime.add(kept_since, 1))
+      ])
+
+      assert :ok = perform_job(BackfillUpdateAttempts, %{"before" => DateTime.to_iso8601(DateTime.add(now, 1, :hour))})
+      assert [_attempt] = attempts(device)
+    end
   end
 end

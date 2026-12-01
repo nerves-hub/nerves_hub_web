@@ -153,6 +153,8 @@ defmodule NervesHub.Devices.UpdateHistoryBackfill do
     end
   end
 
+  # The guard is for dialyzer: `insert_all/3`'s count is untyped, so without
+  # it the sum widens to `number()` and the spec's `non_neg_integer()` fails.
   defp insert_batches([], inserted) when is_integer(inserted) and inserted >= 0, do: inserted
 
   defp insert_batches([batch | rest], inserted) do
