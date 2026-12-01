@@ -5,8 +5,8 @@ defmodule NervesHub.RateLimit.UpdateReports do
 
   A device still downloading an update the server has moved on from reports on
   it every percent, and a device can send as many reports as it likes. One
-  event a minute per device shows which devices and clients do it without a
-  log line, and a query for the device's client, for every report.
+  event a minute per device still shows which devices and clients do it,
+  without a log line and a client query for every report.
   """
 
   use Hammer, backend: :atomic, algorithm: :token_bucket
