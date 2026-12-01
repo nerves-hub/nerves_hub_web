@@ -5,6 +5,7 @@ defmodule NervesHubWeb.Live.Devices.Show.FirmwareHistoryTabTest do
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Fixtures
   alias NervesHub.Repo
+  alias Phoenix.Socket.Broadcast
 
   defp install(device, attrs \\ %{}) do
     metadata = Map.merge(Map.from_struct(device.firmware_metadata), attrs)
@@ -21,7 +22,35 @@ defmodule NervesHubWeb.Live.Devices.Show.FirmwareHistoryTabTest do
 
   defp tab(org, product, device), do: ~p"/org/#{org}/#{product}/devices/#{device}/firmware_history"
 
-  test "a device with no history", %{conn: conn, org: org, product: product, device: device} do
+  defp in_progress(device, firmware, status, progress) do
+    Repo.insert!(%DeviceUpdateAttempt{
+      device_id: device.id,
+      product_id: device.product_id,
+      firmware_id: firmware.id,
+      firmware_uuid: firmware.uuid,
+      status: status,
+      progress: progress
+    })
+  end
+
+  defp end_attempt(attempt, outcome, opts \\ []) do
+    Repo.update!(Ecto.Changeset.change(attempt, DeviceUpdateAttempt.end_changes(outcome, opts)))
+  end
+
+  defp broadcast(view, device, event, payload) do
+    send(view.pid, %Broadcast{topic: "device:#{device.id}", event: event, payload: payload})
+  end
+
+  # Traces the messages the page receives, so a test can wait for the timeline
+  # to be read again rather than send the message itself.
+  defp trace_refreshes(view) do
+    _ = :erlang.trace(view.pid, true, [:receive])
+    view
+  end
+
+  defp refresh_scheduled?(view), do: :sys.get_state(view.pid).socket.assigns.history_refresh_scheduled
+
+  test "shows an empty state for a device with no history", %{conn: conn, org: org, product: product, device: device} do
     conn
     |> visit(tab(org, product, device))
     |> assert_has("span", text: "No firmware reported and no updates sent yet.")
@@ -69,15 +98,7 @@ defmodule NervesHubWeb.Live.Devices.Show.FirmwareHistoryTabTest do
     device: device,
     firmware: firmware
   } do
-    attempt =
-      Repo.insert!(%DeviceUpdateAttempt{
-        device_id: device.id,
-        product_id: device.product_id,
-        firmware_id: firmware.id,
-        firmware_uuid: firmware.uuid,
-        status: :downloading,
-        progress: 42
-      })
+    attempt = in_progress(device, firmware, :downloading, 42)
 
     conn
     |> visit(tab(org, product, device))
@@ -92,13 +113,78 @@ defmodule NervesHubWeb.Live.Devices.Show.FirmwareHistoryTabTest do
     device: device,
     firmware: firmware
   } do
+    attempt = in_progress(device, firmware, :downloading, 42)
     {:ok, view, _html} = live(conn, tab(org, product, device))
+    trace_refreshes(view)
 
-    attempt = Fixtures.update_attempt(device, :failed, firmware: firmware, reason: "disk full")
-    send(view.pid, :refresh_firmware_history)
+    end_attempt(attempt, :failed, reason: "disk full")
 
-    assert render(view) =~ "disk full"
+    broadcast(view, device, "firmware_update_progress", %{"stage" => "failed"})
+
+    assert_receive {:trace, _pid, :receive, :refresh_firmware_history}, 2_000
     assert has_element?(view, "#attempt-#{attempt.id}", "Couldn't update to")
+    assert render(view) =~ "disk full"
+  end
+
+  test "reads the timeline again once the device comes back online, as an update it took ends then", %{
+    conn: conn,
+    org: org,
+    product: product,
+    device: device,
+    firmware: firmware
+  } do
+    attempt = in_progress(device, firmware, :completed, 100)
+    {:ok, view, _html} = live(conn, tab(org, product, device))
+    trace_refreshes(view)
+
+    end_attempt(attempt, :succeeded)
+
+    broadcast(view, device, "connection:change", %{status: "online"})
+
+    assert_receive {:trace, _pid, :receive, :refresh_firmware_history}, 2_000
+    assert has_element?(view, "#attempt-#{attempt.id}", "Updated to #{firmware.version}")
+  end
+
+  test "progress the timeline shows only moves its bar, and a burst of stages reads it once", %{
+    conn: conn,
+    org: org,
+    product: product,
+    device: device,
+    firmware: firmware
+  } do
+    attempt = in_progress(device, firmware, :downloading, 10)
+    {:ok, view, _html} = live(conn, tab(org, product, device))
+    trace_refreshes(view)
+
+    broadcast(view, device, "firmware_update_progress", %{"stage" => "downloading", "progress" => 20})
+    refute refresh_scheduled?(view)
+    assert has_element?(view, "#attempt-#{attempt.id}", "Downloading · 20%")
+
+    for stage <- ~w(completed failed ignored) do
+      broadcast(view, device, "firmware_update_progress", %{"stage" => stage})
+    end
+
+    assert refresh_scheduled?(view)
+    assert_receive {:trace, _pid, :receive, :refresh_firmware_history}, 2_000
+    refute_receive {:trace, _pid, :receive, :refresh_firmware_history}, 200
+    refute refresh_scheduled?(view)
+  end
+
+  test "reads the timeline again for progress on an update it doesn't show yet", %{
+    conn: conn,
+    org: org,
+    product: product,
+    device: device,
+    firmware: firmware
+  } do
+    {:ok, view, _html} = live(conn, tab(org, product, device))
+    trace_refreshes(view)
+
+    attempt = in_progress(device, firmware, :downloading, 10)
+    broadcast(view, device, "firmware_update_progress", %{"stage" => "downloading", "progress" => 10})
+
+    assert_receive {:trace, _pid, :receive, :refresh_firmware_history}, 2_000
+    assert has_element?(view, "#attempt-#{attempt.id}", "Updating to #{firmware.version}")
   end
 
   describe "runs" do

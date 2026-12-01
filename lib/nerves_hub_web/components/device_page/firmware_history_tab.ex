@@ -12,8 +12,8 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
 
   An update in progress shows how far it has got from the page's own progress
   assigns, and the timeline is read again shortly after an update moves on to
-  another stage. On a phone the date moves inside each entry, beside a
-  narrower rail.
+  another stage or the device comes back online. On a phone the date moves
+  inside each entry, beside a narrower rail.
   """
 
   use NervesHubWeb, tab_component: :firmware_history
@@ -619,12 +619,15 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
           phx-value-run={@entry.key}
           class="cursor-pointer font-medium text-content-body hover:text-content-strong"
         >
-          Show {min(@run.total - length(@run.attempts), 25)} more
+          Show {more_count(@run)} more
         </button>
       </div>
     </div>
     """
   end
+
+  # How many more of a run's attempts "Show more" adds.
+  defp more_count(run), do: min(run.total - length(run.attempts), @run_attempts_step)
 
   attr(:firmware, :map, default: nil)
 
@@ -724,8 +727,8 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
 
   defp short_duration(seconds), do: "#{div(seconds, 86_400)} d #{seconds |> rem(86_400) |> div(3600)} h"
 
-  # The page's own progress assigns move with each report, so an update in
-  # progress shows them while they're about it.
+  # While the page's own progress assigns show an update under way, an active
+  # entry draws them, as they move with each report.
   defp live_stage(%{stage: stage, entry: entry}) do
     if UpdateProgress.updating?(stage), do: stage, else: Atom.to_string(entry.status)
   end
@@ -801,6 +804,12 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
       do: {:cont, socket},
       else: {:cont, schedule_refresh(socket)}
   end
+
+  # An update the device took, or came back without, ends as the device joins,
+  # with no progress report, so the page hears only that it's back online. The
+  # page goes on to handle it too.
+  def hooked_info(%Broadcast{event: "connection:change", payload: %{status: "online"}}, socket),
+    do: {:cont, schedule_refresh(socket)}
 
   def hooked_info(:refresh_firmware_history, socket) do
     %{history_pager: pager} = socket.assigns

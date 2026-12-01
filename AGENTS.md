@@ -335,7 +335,8 @@ when adding or removing one.
   `Devices.FirmwareHistory` down a rail; a run's attempts open under it 25 at
   a time and filter by the reason clicked, held per run in the tab's
   `history_runs` assign, and the timeline is read again a second after an
-  update changes stage (`:refresh_firmware_history`), while download and
+  update changes stage or the device comes back online, which is when a
+  success or an abandoned update ends (`:refresh_firmware_history`), while download and
   install progress only moves the newest entry's bar from the page's own
   progress assigns. Below `sm` the device page scrolls as one, under tabs
   that stick to the top, and each tab has its own `max-sm:` layout (a table
