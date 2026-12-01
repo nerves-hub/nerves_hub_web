@@ -283,6 +283,17 @@ defmodule NervesHub.Devices.FirmwareHistoryTest do
       assert {_listed, 3} = FirmwareHistory.run_attempts(range, nil, 25)
     end
 
+    test "a run lists an attempt a node on the previous release ended without ended_at", %{device: device} do
+      target = other_firmware()
+
+      [_, _, unstamped] = for minutes <- [0, 10, 20], do: attempt(device, :failed, minutes, firmware: target)
+      Repo.update!(Ecto.Changeset.change(unstamped, ended_at: nil))
+
+      assert [%{range: range, attempts: 3, reasons: [%{count: 3} = reason]}] = entries(device)
+      assert {_listed, 3} = FirmwareHistory.run_attempts(range, nil, 25)
+      assert {_listed, 3} = FirmwareHistory.run_attempts(range, reason, 25)
+    end
+
     test "a run's attempts are only its own", %{device: device, firmware: firmware} do
       target = other_firmware()
 

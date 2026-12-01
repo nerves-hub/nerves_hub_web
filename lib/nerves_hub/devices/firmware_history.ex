@@ -26,8 +26,9 @@ defmodule NervesHub.Devices.FirmwareHistory do
   have.
 
   Attempts and installs are each read in one query of a few columns, so the
-  timeline can be grouped and paged as a whole. Only the page's entries are
-  then read in full.
+  timeline can be grouped and paged as a whole, and a run's reasons and chart
+  are counted from that read. Only the page's entries are then read in full,
+  and one deleted in between is left off the page.
   """
 
   import Ecto.Query
@@ -186,9 +187,9 @@ defmodule NervesHub.Devices.FirmwareHistory do
   end
 
   @doc """
-  A run's attempts, newest first: the first `limit` of them, and how many
-  there are. With `reason` (one of the run's `reasons`), only the attempts
-  that ended that way.
+  A run's attempts, newest first: the first `limit` of them, and how many there are.
+
+  With `reason` (one of the run's `reasons`), only the attempts that ended that way.
   """
   @spec run_attempts(range(), reason() | nil, pos_integer()) :: {[run_attempt()], non_neg_integer()}
   def run_attempts(range, reason, limit) do
@@ -209,9 +210,11 @@ defmodule NervesHub.Devices.FirmwareHistory do
     {rows, Repo.aggregate(query, :count)}
   end
 
+  # Selected by outcome rather than by `ended_at`, which a node on the previous
+  # release doesn't set, so the list counts what the run's summary counts.
   defp in_range(%{device_id: device_id, product_id: product_id, from: {from_at, from_id}, to: {to_at, to_id}}) do
     from(a in DeviceUpdateAttempt,
-      where: a.device_id == ^device_id and a.product_id == ^product_id and not is_nil(a.ended_at),
+      where: a.device_id == ^device_id and a.product_id == ^product_id and a.status in ^@unsuccessful,
       where: fragment("(?, ?) >= (?, ?)", a.inserted_at, a.id, type(^from_at, :naive_datetime), type(^from_id, :id)),
       where: fragment("(?, ?) <= (?, ?)", a.inserted_at, a.id, type(^to_at, :naive_datetime), type(^to_id, :id))
     )
@@ -230,7 +233,14 @@ defmodule NervesHub.Devices.FirmwareHistory do
     attempts =
       from(a in DeviceUpdateAttempt,
         where: a.device_id == ^device.id and a.product_id == ^device.product_id,
-        select: %{id: a.id, uuid: a.uuid, status: a.status, firmware_uuid: a.firmware_uuid, inserted_at: a.inserted_at}
+        select: %{
+          id: a.id,
+          uuid: a.uuid,
+          status: a.status,
+          reason: a.reason,
+          firmware_uuid: a.firmware_uuid,
+          inserted_at: a.inserted_at
+        }
       )
       |> Repo.all()
       |> Enum.map(&Map.merge(&1, %{kind: :attempt, at: utc(&1.inserted_at)}))
@@ -378,13 +388,14 @@ defmodule NervesHub.Devices.FirmwareHistory do
 
     groups = attempts |> Map.values() |> Enum.map(& &1.deployment_id) |> deployment_groups(device)
 
-    Enum.map(entries, fn
+    entries
+    |> Enum.filter(&still_there?(&1, attempts, installs))
+    |> Enum.map(fn
       %{kind: :attempt} = entry ->
         attempt_entry(entry, Map.fetch!(attempts, entry.id), firmwares, groups, installs)
 
       %{kind: :run} = entry ->
-        run = run_entry(entry, Map.fetch!(attempts, hd(entry.attempts).id), firmwares, groups, device)
-        Map.merge(run, run_details(run.range, entry.attempts, time_zone))
+        run_entry(entry, Map.fetch!(attempts, hd(entry.attempts).id), firmwares, groups, device, time_zone)
 
       %{kind: :install} = entry ->
         %{
@@ -399,6 +410,13 @@ defmodule NervesHub.Devices.FirmwareHistory do
 
   defp run_target(%{kind: :run, attempts: [last | _]}), do: [last.firmware_uuid]
   defp run_target(_entry), do: []
+
+  # Whether an entry's row is still there to read in full. An attempt can be
+  # deleted between the timeline's read and this one: once it has been kept
+  # long enough, or, for a placeholder with no firmware, when a report ends it.
+  defp still_there?(%{kind: :attempt, id: id}, attempts, _installs), do: Map.has_key?(attempts, id)
+  defp still_there?(%{kind: :run, attempts: [last | _]}, attempts, _installs), do: Map.has_key?(attempts, last.id)
+  defp still_there?(%{kind: :install, id: id}, _attempts, installs), do: Map.has_key?(installs, id)
 
   defp load_installs(skeletons) do
     ids = Enum.map(skeletons, & &1.id)
@@ -427,11 +445,11 @@ defmodule NervesHub.Devices.FirmwareHistory do
       picked_back_up?:
         attempt.status == :succeeded and not is_nil(attempt.recorded_at) and not is_nil(ended_at) and
           DateTime.before?(attempt.recorded_at, ended_at),
-      install: entry.install && install(Map.fetch!(installs, entry.install.id), firmwares)
+      install: entry.install && install(Map.get(installs, entry.install.id), firmwares)
     }
   end
 
-  defp run_entry(%{attempts: [last | _] = attempts}, attempt, firmwares, groups, device) do
+  defp run_entry(%{attempts: [last | _] = attempts}, attempt, firmwares, groups, device, time_zone) do
     first = List.last(attempts)
     statuses = Enum.frequencies_by(attempts, & &1.status)
 
@@ -446,6 +464,8 @@ defmodule NervesHub.Devices.FirmwareHistory do
       failures: statuses |> Map.take(@failures) |> Map.values() |> Enum.sum(),
       attempts: length(attempts),
       counts: for(status <- @outcome_order, count = Map.get(statuses, status), do: {status, count}),
+      reasons: reasons(attempts),
+      bars: bars(attempts, time_zone),
       range: %{
         device_id: device.id,
         product_id: device.product_id,
@@ -455,21 +475,17 @@ defmodule NervesHub.Devices.FirmwareHistory do
     }
   end
 
-  # How a run's attempts ended, by reason, and its chart, drawn from the
-  # attempts already read (newest first) in days of `time_zone`.
-  defp run_details(range, attempts, time_zone) do
-    reasons =
-      from(a in in_range(range),
-        group_by: [a.status, a.reason],
-        select: %{status: a.status, reason: a.reason, count: count(), last_at: max(a.inserted_at)}
-      )
-      |> Repo.all()
-      |> Enum.map(&%{&1 | last_at: utc(&1.last_at)})
-      |> Enum.sort_by(&{Enum.find_index(@outcome_order, fn status -> status == &1.status end), -&1.count})
-
-    %{reasons: reasons, bars: bars(attempts, time_zone)}
+  # How a run's attempts, newest first, ended, by reason.
+  defp reasons(attempts) do
+    attempts
+    |> Enum.group_by(&{&1.status, &1.reason})
+    |> Enum.map(fn {{status, reason}, [newest | _] = group} ->
+      %{status: status, reason: reason, count: length(group), last_at: newest.at}
+    end)
+    |> Enum.sort_by(&{Enum.find_index(@outcome_order, fn status -> status == &1.status end), -&1.count})
   end
 
+  # A run's chart, in days of `time_zone`, from its attempts, newest first.
   defp bars([last | _] = attempts, time_zone) do
     day = fn attempt -> attempt.at |> DateTime.shift_zone!(time_zone) |> DateTime.to_date() end
 
@@ -493,6 +509,8 @@ defmodule NervesHub.Devices.FirmwareHistory do
         end
     }
   end
+
+  defp install(nil, _firmwares), do: nil
 
   defp install({%DeviceFirmware{} = row, mark}, firmwares) do
     uuid = row.firmware_metadata.uuid
