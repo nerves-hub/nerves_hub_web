@@ -980,20 +980,34 @@ defmodule NervesHub.FirmwareUpdatesTest do
       assert Repo.reload(install).update_id == nil
     end
 
-    test "isn't linked when the device's current install is of other firmware", %{
+    # A local update or a revert while the attempt was in progress.
+    test "isn't linked when the device joined on other firmware than the attempt sent", %{
       deployment_group: deployment_group,
       device: device
     } do
       {:ok, attempt} = Fixtures.inflight_update(device, deployment_group)
+      other = %{Map.from_struct(device.firmware_metadata) | uuid: Ecto.UUID.generate()}
 
-      {:ok, device} =
-        Devices.update_firmware_metadata(device, Map.from_struct(device.firmware_metadata), :unknown, false)
-
-      other = %{device | firmware_metadata: %{device.firmware_metadata | uuid: Ecto.UUID.generate()}}
-      {:ok, _device} = FirmwareUpdates.firmware_update_successful(other, nil)
+      {:ok, device} = Devices.update_firmware_metadata(device, other, :unknown, false)
+      {:ok, _device} = FirmwareUpdates.firmware_update_successful(device, nil)
 
       assert %{status: :succeeded} = Repo.reload(attempt)
       assert Repo.get!(DeviceFirmware, device.current_device_firmware_id).update_id == nil
+    end
+
+    test "isn't linked when the device's current install is of other firmware", %{
+      deployment_group: deployment_group,
+      device: device
+    } do
+      {:ok, _attempt} = Fixtures.inflight_update(device, deployment_group)
+      other = %{Map.from_struct(device.firmware_metadata) | uuid: Ecto.UUID.generate()}
+      {:ok, joined} = Devices.update_firmware_metadata(device, other, :unknown, false)
+
+      # On the attempt's firmware, with the other install as its current one.
+      stale = %{device | current_device_firmware_id: joined.current_device_firmware_id}
+      {:ok, _device} = FirmwareUpdates.firmware_update_successful(stale, nil)
+
+      assert Repo.get!(DeviceFirmware, joined.current_device_firmware_id).update_id == nil
     end
   end
 
