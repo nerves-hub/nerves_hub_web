@@ -149,7 +149,13 @@ when adding or removing one.
   two have been compared on production; attempts that ended before the table
   kept them are copied in by the `CopyUpdateHistoryFromClickhouse` migration,
   so no migration may drop `device_update_history`; and a trigger gives an
-  attempt inserted by a node on an earlier release its device's product), and
+  attempt inserted by a node on an earlier release its device's product), the
+  device page's Firmware History timeline (`firmware_history.ex`:
+  attempts and installs newest first, each install inside the attempt that
+  sent it, by `update_id` or, for an older install, by coming next with the
+  same firmware, and three or more unsuccessful attempts in a row at the same
+  firmware rolled into one run, reschedules included; the whole timeline is
+  grouped from two narrow queries, then only the page is read in full), and
   network identities
   (a device's identity on networks NervesHub doesn't run, such as iroh or
   NetBird). Each connection records the client library and version the device
@@ -325,7 +331,13 @@ when adding or removing one.
   drawn from `Devices.ConnectionTimeline`: time offline with why it began and
   where the device came back, and reconnects too quick to count as offline.
   Hovering or tapping an offline span darkens the charts' matching Offline
-  bands (the `ConnectionLane` hook). Below `sm` the device page scrolls as one, under tabs
+  bands (the `ConnectionLane` hook). The Firmware History tab draws
+  `Devices.FirmwareHistory` down a rail; a run's attempts open under it 25 at
+  a time and filter by the reason clicked, held per run in the tab's
+  `history_runs` assign, and the timeline is read again a second after an
+  update changes stage (`:refresh_firmware_history`), while download and
+  install progress only moves the newest entry's bar from the page's own
+  progress assigns. Below `sm` the device page scrolls as one, under tabs
   that stick to the top, and each tab has its own `max-sm:` layout (a table
   becomes a card per row by restyling its rows, not by rendering them twice).
   Two states on a phone are marked on `<html>`, which a patch never touches,
