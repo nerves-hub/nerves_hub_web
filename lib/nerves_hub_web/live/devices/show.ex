@@ -155,6 +155,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
     |> put_flash(:notice, "Update aborted: No updates have been received in the last 15 minutes.")
     |> assign(:firmware_update_progress, nil)
     |> assign(:firmware_update_stage, nil)
+    |> forget_inflight_update()
     |> noreply()
   end
 
@@ -173,7 +174,8 @@ defmodule NervesHubWeb.Live.Devices.Show do
       )
       when stage in ["downloading", "updating"] do
     # Loaded on the first report of an update the page didn't know about. Gated
-    # on the update having been found, since its version can be nil.
+    # on the update having been found, since its version can be nil, and
+    # forgotten when it ends, so the next update is looked up in turn.
     socket
     |> then(&if(&1.assigns.inflight_started_at, do: &1, else: load_inprogress_firmware_update(&1)))
     |> assign(:firmware_update_progress, percent)
@@ -181,8 +183,11 @@ defmodule NervesHubWeb.Live.Devices.Show do
     |> noreply()
   end
 
+  # A stage the update passes through (`started`), or the outcome it ends with
+  # (`failed`, `ignored`, `rescheduled`).
   def handle_info(%Broadcast{event: "firmware_update_progress", payload: %{"stage" => stage}}, socket) do
     socket
+    |> then(&if(UpdateProgress.updating?(stage), do: &1, else: forget_inflight_update(&1)))
     |> assign(:firmware_update_progress, nil)
     |> assign(:firmware_update_stage, stage)
     |> noreply()
@@ -384,9 +389,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
         socket
         |> assign(:firmware_update_progress, nil)
         |> assign(:firmware_update_stage, nil)
-        |> assign(:inflight_version, nil)
-        |> assign(:inflight_started_at, nil)
-        |> assign(:inflight_firmware_uuid, nil)
+        |> forget_inflight_update()
 
       inflight_update ->
         socket
@@ -397,6 +400,15 @@ defmodule NervesHubWeb.Live.Devices.Show do
         |> assign(:inflight_started_at, inflight_update.inserted_at)
         |> assign(:inflight_firmware_uuid, inflight_update.firmware_uuid)
     end
+  end
+
+  # An update that has ended isn't the one the next progress report is about.
+  # `completed` hasn't ended it: the device is still to reboot into it.
+  defp forget_inflight_update(socket) do
+    socket
+    |> assign(:inflight_version, nil)
+    |> assign(:inflight_started_at, nil)
+    |> assign(:inflight_firmware_uuid, nil)
   end
 
   # The version an update is taking the device to, for the firmware fact in
