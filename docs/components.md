@@ -584,7 +584,7 @@ towards a step's failure tolerance, are left for later.
 | --- | --- |
 | `uf2` | A UF2 file, flashed to a microcontroller. |
 | `zigbee_ota` | A Zigbee OTA upgrade file, served to the node over the radio. |
-| `docker_archive` | A gzipped `docker save` or OCI image archive, for `docker load`. See [containers.md](containers.md). |
+| `docker_archive` | A gzipped OCI image layout, from `docker save` or `podman save --format oci-archive`, for `docker load`. See [containers.md](containers.md). |
 | `image_reference` | A container image the device pulls from its registry. See [containers.md](containers.md). |
 | `binary` | Any other file, handed to the device's application as it is. |
 
@@ -597,6 +597,7 @@ Every format but `image_reference` is a file:
 | `sha256` | Lower case hex. The device must check the file against it before installing anything. |
 | `expires_at` | When `url` stops working, ISO 8601 with an offset. At least 24 hours after it was sent. |
 | `platform` | `docker_archive` only: the one platform the archive holds, `linux/arm64`. |
+| `index_digest` | `docker_archive` only: the digest the archive's `index.json` points to. `version` is the image's config digest, which Podman and Docker's classic store report as its ID; Docker's containerd store reports this one instead. Either counts as `version`. |
 
 An `image_reference` names an image instead:
 
@@ -615,7 +616,8 @@ For each artifact in the list, the device:
 
 1. Finds its components of that namespace, vendor and model, and ignores the
    artifact if it has none.
-2. Leaves out every component already reporting `version` under `key`.
+2. Leaves out every component already reporting `version` under `key` (or,
+   for a `docker_archive`, `index_digest`).
 3. Checks each of the rest can take it: that it really is that model, and that
    the device can install the format (a Zigbee node's OTA image type, a
    container's platform). One that can't is reported `failed` with
