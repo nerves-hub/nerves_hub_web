@@ -27,7 +27,7 @@ defmodule NervesHub.Devices.DeviceComponentHistory do
     field(:namespace, Ch, type: "LowCardinality(String)")
     field(:serial, Ch, type: "String")
 
-    # appeared, missing, returned, version_changed or forgotten.
+    # appeared, missing, returned, version_changed, forgotten or state_changed.
     field(:event, Ch, type: "LowCardinality(String)")
 
     # "unreachable" or "unlisted" for "missing"; empty otherwise.

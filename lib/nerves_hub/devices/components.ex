@@ -19,10 +19,10 @@ defmodule NervesHub.Devices.Components do
 
   A component can also report what it measures and what state it is in.
   `record_readings/2` keeps each component's latest readings on its row and
-  every reading in ClickHouse (`NervesHub.Devices.DeviceComponentReading`). `record_state/3` keeps the
-  current state on the row and each change in the component's history. A
-  snapshot may carry state too, which replaces what is stored. Neither
-  changes whether a component is working or missing.
+  every reading in ClickHouse (`NervesHub.Devices.DeviceComponentReading`).
+  `record_state/3` keeps the current state on the row and each change in the
+  component's history. A snapshot may carry state too, which replaces what is
+  stored. Neither changes whether a component is working or missing.
   """
 
   import Ecto.Query
@@ -51,11 +51,6 @@ defmodule NervesHub.Devices.Components do
   @max_models 200
   @namespace_pattern ~r/\A[a-z][a-z0-9_]{0,31}\z/
 
-  # A key in `versions` names something the component holds ("firmware",
-  # "keypad_config"), written as a namespace is.
-  @max_versions 16
-  @version_key_pattern @namespace_pattern
-
   # Reading and state names, and how much of either is kept.
   @name_pattern ~r/\A[a-z][a-z0-9_]{0,63}\z/
   @max_states 8
@@ -80,6 +75,11 @@ defmodule NervesHub.Devices.Components do
   # Far past anything a sensor measures, and small enough that drawing a
   # sparkline's range from two readings can't overflow a float.
   @max_reading_magnitude 1.0e15
+
+  # A key in `versions` names something the component holds ("firmware",
+  # "keypad_config"), written as a namespace is.
+  @max_versions 16
+  @version_key_pattern @namespace_pattern
 
   # The same window `NervesHub.Extensions.Alarms` believes a device's clock in.
   @max_future_skew_seconds 60 * 60

@@ -22,8 +22,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
 
   A component is Working or Missing. Its readings and state show in the
   Reading column, the cards and the panel (`ComponentReadings`), but don't
-  change its status. Error and
-  Warning wait for thresholds and faults.
+  change its status. Error and Warning wait for thresholds and faults.
 
   A component's panel loads its history, its readings over the last few hours
   and its state over the last day from ClickHouse in one task. When a new
@@ -82,7 +81,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
 
   defp select_component(socket, nil) do
     socket
-    |> Phoenix.LiveView.cancel_async(:component_history)
+    |> Phoenix.LiveView.cancel_async(:component_detail)
     |> assign(:selected_component, nil)
     |> assign(:component_history, nil)
     |> assign(:component_series, nil)
@@ -95,7 +94,6 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
 
       component ->
         socket
-        |> Phoenix.LiveView.cancel_async(:component_history)
         |> assign(:selected_component, component)
         |> assign(:component_history, nil)
         |> assign(:component_series, nil)
@@ -104,9 +102,12 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   end
 
   # Everything the panel reads from ClickHouse, in one task. The window ends
-  # when the task runs, so the timeline and its "now" agree.
+  # when the task runs, so the timeline and its "now" agree. A read still
+  # running for the component before is cancelled rather than left to finish.
   defp load_detail(socket, component) do
-    start_async(socket, :component_detail, fn ->
+    socket
+    |> Phoenix.LiveView.cancel_async(:component_detail)
+    |> start_async(:component_detail, fn ->
       now = DateTime.utc_now()
       from = DateTime.add(now, -24, :hour)
 
@@ -278,13 +279,6 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
 
   def hooked_info(_message, socket), do: {:cont, socket}
 
-  defp device_connected?(socket) do
-    case socket.assigns[:device_connection] do
-      %{status: :connected} -> true
-      _ -> false
-    end
-  end
-
   # Every accepted readings message and state change broadcasts, so a busy
   # device could otherwise have each open tab read its whole list from
   # Postgres several times a second. Holding re-reads for a second keeps that
@@ -332,6 +326,13 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     before.readings_at != now.readings_at or before.state != now.state or
       DeviceComponent.status(before) != DeviceComponent.status(now) or
       before.versions != now.versions
+  end
+
+  defp device_connected?(socket) do
+    case socket.assigns[:device_connection] do
+      %{status: :connected} -> true
+      _ -> false
+    end
   end
 
   defp tab_path(socket) do
