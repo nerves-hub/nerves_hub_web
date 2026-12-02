@@ -502,37 +502,51 @@ device -> server   components:request_target_versions  {}
 
 ### When updates are sent
 
-NervesHub sends `components:target_versions` only to a device that runs the
-firmware its release carries, and only:
+A device is sent the list its deployment group's current release carries, and
+only once it runs that release's firmware. The orchestrator stages firmware
+and nothing else, so it plays no part here.
+
+NervesHub sends `components:target_versions` only:
 
 - **When the device joins**, once the extension is attached.
-- **When its release changes without changing its firmware**, such as a
-  release that only updates the door locks. A release with new firmware
-  reaches the device when it joins again on that firmware.
+- **When its group gets a release without new firmware**, such as one that only
+  updates the door locks, or its paused group is resumed. A release with new
+  firmware is sent when the device joins again on that firmware.
 - **When a person retries** one of its components from the web UI.
 
 A device can also ask for it with
 [`components:request_target_versions`](#componentsrequest_target_versions).
 
-The device's own channel sends it, not the deployment group's orchestrator.
-The channel already follows its group's release changes (archives are re-sent
-the same way), and checks the device's firmware itself.
-
-A device whose firmware updates are Off is sent nothing. Automatic and Device
-managed devices are sent the same list, since the update mode only decides how
-a firmware update starts.
+A device in a paused group, or whose firmware updates are Off, is sent
+nothing, and keeps what it had. Automatic and Device managed devices are sent the same list, since the
+update mode only decides how a firmware update starts.
 
 Each message is the whole list, never a change, for the reason snapshots are:
 a missed change would leave a device installing something nobody wants any
-more. It holds every artifact the device's release carries, and is empty when
-the release carries none, so a device drops what an earlier release asked
-for.
+more. It holds every artifact the release carries, and is empty when the
+release carries none, so a device drops what an earlier release asked for.
 
 NervesHub never sends a list just to stop a device. A device that starts a
 firmware update stops its component updates itself (see
 [What the device does with it](#what-the-device-does-with-it)). A device that
 leaves its group, or has its updates turned Off, is sent nothing and finishes
 what it has until it next joins.
+
+### Workflow steps
+
+Workflow steps wait for firmware only, for now.
+
+- **A release with new firmware** is staged by its steps, and its components
+  with it, since a device is sent its list once it runs the new firmware. A
+  step completes once its devices run the firmware, whether or not their
+  components have finished.
+- **A release without new firmware** skips its group's workflow and goes to
+  every device in the group at once, since every device already runs its
+  firmware and no step would have anything to wait for. The release dialog
+  says so, and suggests trying it on a smaller group first.
+
+Steps that also wait for components, with component failures counting
+towards a step's failure tolerance, are left for later.
 
 ### `components:target_versions`
 
