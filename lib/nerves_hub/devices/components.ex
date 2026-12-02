@@ -218,6 +218,11 @@ defmodule NervesHub.Devices.Components do
     end
   end
 
+  # Storable text of at most `max` code points, refused by its size before it
+  # is read, as `check_length/3` does.
+  defp fits?(value, max),
+    do: byte_size(value) <= max * 4 and storable?(value) and length(String.to_charlist(value)) <= max
+
   # Whether PostgreSQL can store `value` as text or in jsonb: valid UTF-8 with
   # no NUL.
   defp storable?(value) when is_binary(value), do: String.valid?(value) and not String.contains?(value, <<0>>)
@@ -260,15 +265,14 @@ defmodule NervesHub.Devices.Components do
 
   defp state_name?(name), do: is_binary(name) and Regex.match?(@name_pattern, name)
 
-  defp state_value?(value),
-    do: is_binary(value) and value != "" and storable?(value) and String.length(value) <= @max_state_value_length
+  defp state_value?(value), do: is_binary(value) and value != "" and fits?(value, @max_state_value_length)
 
   # A readings report or state change names its component as a snapshot does.
   # Checked before the name reaches a query, which would raise on text
   # PostgreSQL can't store.
   defp component_key?(namespace, serial) do
     is_binary(namespace) and is_binary(serial) and Regex.match?(@namespace_pattern, namespace) and serial != "" and
-      storable?(serial) and String.length(serial) <= @max_string_length
+      fits?(serial, @max_string_length)
   end
 
   defp reachable(nil), do: {:ok, true}
@@ -852,7 +856,7 @@ defmodule NervesHub.Devices.Components do
 
   defp detail?(nil), do: true
 
-  defp detail?(detail), do: is_binary(detail) and storable?(detail) and String.length(detail) <= @max_string_length
+  defp detail?(detail), do: is_binary(detail) and fits?(detail, @max_string_length)
 
   defp put_state(state, change) do
     case state[change.state] do
