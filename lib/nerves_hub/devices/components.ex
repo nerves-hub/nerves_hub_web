@@ -623,7 +623,7 @@ defmodule NervesHub.Devices.Components do
   end
 
   @doc "How many models `models/1` returns at most."
-  @spec max_models() :: pos_integer()
+  @spec max_models() :: 200
   def max_models(), do: @max_models
 
   # ------------------------------------------------------------------ effects
