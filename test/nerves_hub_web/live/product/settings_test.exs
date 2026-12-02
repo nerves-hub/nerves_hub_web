@@ -282,6 +282,18 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> refute_has("[id^=extension-turned-off-]")
     end
 
+    test "marks Components as an early release", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> assert_has("#extension-row-components a[href='https://github.com/nerves-hub/nerves_hub_web/issues']",
+        text: "Early release"
+      )
+      |> assert_has("#extension-early-release-components [role=tooltip]",
+        text: "Components is an early release, so it may still change. Please leave all feedback in a GitHub issue."
+      )
+      |> refute_has("#extension-row-geo", text: "Early release")
+    end
+
     test "turning one on doesn't ask", %{conn: conn, org: org, product: product} do
       {:ok, _} = Products.disable_extension_setting(product, "health")
 

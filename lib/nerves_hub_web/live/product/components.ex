@@ -22,6 +22,7 @@ defmodule NervesHubWeb.Live.Product.Components do
 
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceComponent
+  alias NervesHubWeb.Components.EarlyRelease
   alias NervesHubWeb.Mounts.RequireEveryDevice
 
   on_mount(RequireEveryDevice)
@@ -69,7 +70,10 @@ defmodule NervesHubWeb.Live.Product.Components do
     ~H"""
     <NervesHubWeb.Layouts.sidebar flash={@flash} current_scope={@current_scope} sidebar_tab={@sidebar_tab}>
       <:top_bar>
-        <h1 class="text-card-title text-content-strong">Components</h1>
+        <div class="flex items-center gap-2">
+          <h1 class="text-card-title text-content-strong">Components</h1>
+          <EarlyRelease.badge id="components-early-release" feature="Components" />
+        </div>
       </:top_bar>
 
       <div class="@container h-0 flex-1 overflow-y-auto overscroll-y-none">
