@@ -165,11 +165,15 @@ defmodule NervesHub.Devices.Components do
     end)
   end
 
-  # Counted in code points, as PostgreSQL counts a varchar. Text that isn't
-  # valid UTF-8, or holds a NUL, is malformed: PostgreSQL can store neither, and
-  # would raise mid-transaction rather than refuse the snapshot.
+  # Counted in code points, as PostgreSQL counts a varchar. This runs on
+  # whatever a device sends, before its rate limit, and a code point is at
+  # most four bytes, so anything longer than that is refused before it is
+  # read. Text that isn't valid UTF-8, or holds a NUL, is malformed:
+  # PostgreSQL can store neither, and would raise mid-transaction rather than
+  # refuse the snapshot.
   defp check_length(key, value, acc) do
     cond do
+      byte_size(value) > @max_string_length * 4 -> {:halt, {:error, :too_long}}
       not storable?(value) -> {:halt, {:error, :malformed_entry}}
       length(String.to_charlist(value)) > @max_string_length -> {:halt, {:error, :too_long}}
       true -> {:cont, {:ok, Map.put(acc, key, value)}}

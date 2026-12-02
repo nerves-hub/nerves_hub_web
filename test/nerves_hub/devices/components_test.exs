@@ -129,8 +129,15 @@ defmodule NervesHub.Devices.ComponentsTest do
       assert {:ok, _} = Components.parse([probe(%{"namespace" => "one_wire"})], @now)
     end
 
-    test "rejects a string over 255 characters" do
+    test "rejects a string over 255 characters, counting characters rather than bytes" do
       assert Components.parse([probe(%{"name" => String.duplicate("a", 256)})], @now) == {:error, :too_long}
+      assert {:ok, _} = Components.parse([probe(%{"name" => String.duplicate("😀", 255)})], @now)
+      assert Components.parse([probe(%{"name" => String.duplicate("😀", 256)})], @now) == {:error, :too_long}
+    end
+
+    test "rejects a long string by its size before reading it" do
+      too_big = String.duplicate("a", 255 * 4 + 1) <> <<0xFF>>
+      assert Components.parse([probe(%{"name" => too_big})], @now) == {:error, :too_long}
     end
 
     test "rejects text PostgreSQL can't store, rather than raising on the write" do
