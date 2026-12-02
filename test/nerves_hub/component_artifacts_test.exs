@@ -81,6 +81,21 @@ defmodule NervesHub.ComponentArtifactsTest do
       assert info.suggested_key == nil
     end
 
+    test "stops a pre-release version at the file's extension" do
+      {info, _path} = inspect!("fw-1.2.3-rc.1.uf2", Files.uf2())
+      assert info.suggested_version == "1.2.3-rc.1"
+    end
+
+    test "keeps the file name the browser sent as a short base name, without control characters" do
+      path = Files.write!("upload.bin", "keypad")
+
+      {:ok, info} = ComponentArtifacts.inspect_file(path, "dir/key\0pad\n.bin")
+      assert info.filename == "keypad.bin"
+
+      {:ok, info} = ComponentArtifacts.inspect_file(path, String.duplicate("a", 300) <> ".bin")
+      assert String.length(info.filename) == 255
+    end
+
     test "takes anything else as it is" do
       {info, _path} = inspect!("keypad_config.bin", "keypad")
 
@@ -169,6 +184,46 @@ defmodule NervesHub.ComponentArtifactsTest do
 
       assert {:ok, _artifact} =
                ComponentArtifacts.create(product, user, @rp2350, info, path, %{params | "key" => "power_profile"})
+    end
+
+    test "leaves out a label of spaces, and refuses a NUL character", %{product: product, user: user} do
+      {info, path} = inspect!("power.uf2", Files.uf2())
+
+      assert {:ok, artifact} =
+               ComponentArtifacts.create(product, user, @rp2350, info, path, %{
+                 "key" => "firmware",
+                 "version" => "1.0.0",
+                 "label" => "   "
+               })
+
+      assert artifact.label == nil
+
+      assert {:error, changeset} =
+               ComponentArtifacts.create(product, user, @rp2350, info, path, %{
+                 "key" => "firmware",
+                 "version" => "1.0\0"
+               })
+
+      assert errors_on(changeset).version == ["can't contain a NUL character"]
+    end
+
+    test "removes the stored file when the insert raises", %{product: product, user: user} do
+      {info, path} = inspect!("power.uf2", Files.uf2())
+      dir = Path.join(System.tmp_dir(), "/component_artifacts/#{product.org_id}/#{product.id}")
+
+      # A name longer than the column holds, which inspect_file/2 never gives.
+      info = %{info | filename: String.duplicate("a", 300)}
+
+      assert_raise Postgrex.Error, fn ->
+        ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.0.0"})
+      end
+
+      assert dir
+             |> File.ls()
+             |> then(fn
+               {:ok, files} -> files
+               {:error, _} -> []
+             end) == []
     end
 
     test "refuses a key no component could report, and a blank version", %{product: product, user: user} do

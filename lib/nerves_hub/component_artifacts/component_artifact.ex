@@ -8,9 +8,6 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
   compared exactly as written, and `label` what the web UI shows in its place
   (`1.0.6` for `0x00001006`). `details` keeps what was read from the file:
   a Zigbee OTA file's header, a UF2 file's families and blocks.
-
-  Nothing is sent to a device yet: a release will carry it, once sending
-  artifacts is built.
   """
   use Ecto.Schema
 
@@ -30,6 +27,7 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
   @max_version_length 255
   @max_label_length 64
   @max_notes_length 1000
+  @max_filename_length 255
 
   schema "component_artifacts" do
     belongs_to(:product, Product, where: [deleted_at: nil])
@@ -69,6 +67,10 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
   @spec max_notes_length() :: 1000
   def max_notes_length(), do: @max_notes_length
 
+  @doc "How long a stored file name may be."
+  @spec max_filename_length() :: 255
+  def max_filename_length(), do: @max_filename_length
+
   @doc """
   A changeset for what a person chooses about an upload: the `versions` key,
   the version, a label and notes. The model, the file and what was read from
@@ -76,12 +78,13 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
   from params.
 
   A label or notes sent blank are left out, and a version is trimmed, since
-  a stray space would make it a version no component reports.
+  a stray space would make it a version no component reports. None of them
+  may hold a NUL character, which Postgres won't store.
   """
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(%__MODULE__{} = artifact, params) do
     artifact
-    |> cast(params, [:key, :version, :label, :notes], empty_values: [""])
+    |> cast(params, [:key, :version, :label, :notes])
     |> update_change(:version, &String.trim/1)
     |> update_change(:label, &String.trim/1)
     |> validate_required([:key, :version], message: "can't be blank")
@@ -89,11 +92,20 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
     |> validate_length(:version, max: @max_version_length)
     |> validate_length(:label, max: @max_label_length)
     |> validate_length(:notes, max: @max_notes_length)
+    |> validate_no_nul([:version, :label, :notes])
     |> unique_constraint([:product_id, :namespace, :vendor, :model, :key, :version],
       name: :component_artifacts_model_key_version_index,
       error_key: :version,
       message: "is already uploaded"
     )
+  end
+
+  defp validate_no_nul(changeset, fields) do
+    Enum.reduce(fields, changeset, fn field, changeset ->
+      validate_change(changeset, field, fn ^field, value ->
+        if String.contains?(value, <<0>>), do: [{field, "can't contain a NUL character"}], else: []
+      end)
+    end)
   end
 
   @doc "What the web UI calls the version: its label when it has one."

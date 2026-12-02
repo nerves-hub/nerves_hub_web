@@ -18,7 +18,7 @@ defmodule NervesHubWeb.Live.Product.Components do
 
   use NervesHubWeb, :live_view
 
-  import NervesHubWeb.Components.ComponentStats, only: [bar: 1, percent: 2, spread: 1]
+  import NervesHubWeb.Components.ComponentPages, only: [bar: 1, model_path: 2, percent: 2, spread: 1]
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
 
   alias NervesHub.Devices.Components
@@ -69,9 +69,6 @@ defmodule NervesHubWeb.Live.Product.Components do
     |> assign(:uploading?, uploading?)
     |> noreply()
   end
-
-  defp model_path(scope, model),
-    do: ~p"/org/#{scope.org}/#{scope.product}/components/#{model.namespace}/#{model.vendor}/#{model.model}"
 
   # Models by namespace, namespaces in the order the docs list them and any
   # others after, alphabetically.

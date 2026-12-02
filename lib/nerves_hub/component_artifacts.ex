@@ -1,17 +1,13 @@
 defmodule NervesHub.ComponentArtifacts do
   @moduledoc """
   The files a product's components can be updated to (`ComponentArtifact`),
-  added a version at a time on a component model's page.
+  one version of one model's `versions` key at a time.
 
-  Uploading one is two steps, as the upload dialog is: `inspect_file/2` reads
-  the file as soon as it's picked, so the dialog can show what's in it and
-  suggest a version, then `create/6` stores it once the person has chosen the
-  key and version. `check_model/2` says whether a file can be for a model,
-  for the dialog to say before anything is stored and for `create/6` to check
-  again.
-
-  Nothing here sends anything to a device. A release does that, once it
-  includes an artifact.
+  Uploading is two steps: `inspect_file/2` reads the file as soon as it's
+  picked, so the caller can show what's in it and suggest a version, then
+  `create/6` stores it once the key and version are chosen. `check_model/2`
+  says whether a file can be for a model before anything is stored, and
+  `create/6` checks it again. Nothing here sends anything to a device.
   """
 
   import Ecto.Query
@@ -58,6 +54,9 @@ defmodule NervesHub.ComponentArtifacts do
   fails if it's cut short or malformed, since a device would refuse it too.
   Anything else is a `:binary`. The version is suggested from a Zigbee OTA
   header's file version, or else from a version number in the file name.
+
+  `filename` is the name the browser sent, so it's kept as a base name
+  without control characters, cut to the 255 characters a row stores.
   """
   @spec inspect_file(Path.t(), String.t()) ::
           {:ok, file_info()} | {:error, :empty | :not_uf2 | :truncated | :size_mismatch | File.posix()}
@@ -67,7 +66,7 @@ defmodule NervesHub.ComponentArtifacts do
          {:ok, format, details} <- read_format(path, prefix, size) do
       {:ok,
        %{
-         filename: Path.basename(filename),
+         filename: clean_filename(filename),
          size: size,
          sha256: sha256(path),
          format: format,
@@ -81,9 +80,17 @@ defmodule NervesHub.ComponentArtifacts do
     end
   end
 
+  defp clean_filename(filename) do
+    name = if String.valid?(filename), do: filename, else: "file"
+
+    name
+    |> Path.basename()
+    |> String.replace(~r/[\x00-\x1f\x7f]/u, "")
+    |> String.slice(0, ComponentArtifact.max_filename_length())
+  end
+
   defp read_prefix(path) do
-    File.open(path, [:read, :binary], fn file -> IO.binread(file, ZigbeeOTA.header_size()) end)
-    |> case do
+    case File.open(path, [:read, :binary], fn file -> IO.binread(file, ZigbeeOTA.header_size()) end) do
       {:ok, prefix} when is_binary(prefix) -> {:ok, prefix}
       {:ok, _eof_or_error} -> {:ok, ""}
       {:error, _reason} = error -> error
@@ -112,7 +119,7 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   # A version in a file name: `power-controller-1.5.1.uf2` suggests 1.5.1.
-  @version_in_filename ~r/(?<![0-9A-Za-z])v?(\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z.]+)?)(?=\.[A-Za-z0-9]+$|$|[_\s])/
+  @version_in_filename ~r/(?<![0-9A-Za-z])v?(\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z.]+?)?)(?=\.[A-Za-z0-9]+$|$|[_\s])/
 
   defp suggested_version(:zigbee_ota, %{file_version: file_version}, _filename), do: file_version
 
@@ -129,8 +136,7 @@ defmodule NervesHub.ComponentArtifacts do
   A Zigbee OTA file is only for a Zigbee model from the manufacturer its
   header names, and a Zigbee model takes nothing but Zigbee OTA files. A UF2
   file is refused for a model whose part isn't one of the families it's
-  tagged with, when those are families `UF2` knows. Anything else is left to
-  the device, which reports a file it can't install as `not_applicable`.
+  tagged with, when those are families `UF2` knows. Anything else is `:ok`.
   """
   @spec check_model(file_info(), model()) :: :ok | {:error, mismatch()}
   def check_model(%{format: :zigbee_ota, details: details}, %{namespace: namespace, vendor: vendor}) do
@@ -167,7 +173,7 @@ defmodule NervesHub.ComponentArtifacts do
   A Zigbee OTA file always fills `firmware`. The file is checked against the
   model again (`check_model/2`), and the model must be one the product's
   components report. The file is stored before the row is written, and
-  removed again if the row isn't.
+  removed again if the row isn't, whether the insert fails or raises.
   """
   @spec create(Product.t(), User.t(), model(), file_info(), Path.t(), map()) ::
           {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, mismatch() | :unknown_model | term()}
@@ -195,18 +201,26 @@ defmodule NervesHub.ComponentArtifacts do
          {:ok, artifact} <- Ecto.Changeset.apply_action(changeset, :insert),
          storage_key = storage_key(product, artifact),
          :ok <- Uploads.upload(path, storage_key) do
-      changeset
-      |> Ecto.Changeset.put_change(:storage_key, storage_key)
-      |> Repo.insert()
-      |> case do
-        {:ok, artifact} ->
-          {:ok, artifact}
-
-        {:error, changeset} ->
-          _ = Uploads.delete(storage_key)
-          {:error, changeset}
-      end
+      insert_or_delete_file(changeset, storage_key)
     end
+  end
+
+  defp insert_or_delete_file(changeset, storage_key) do
+    changeset
+    |> Ecto.Changeset.put_change(:storage_key, storage_key)
+    |> Repo.insert()
+    |> case do
+      {:ok, artifact} ->
+        {:ok, artifact}
+
+      {:error, changeset} ->
+        _ = Uploads.delete(storage_key)
+        {:error, changeset}
+    end
+  rescue
+    exception ->
+      _ = Uploads.delete(storage_key)
+      reraise exception, __STACKTRACE__
   end
 
   defp check_known_model(product, model) do
@@ -261,16 +275,5 @@ defmodule NervesHub.ComponentArtifacts do
         {:ok, artifact}
       end
     end)
-  end
-
-  @doc """
-  Whether any version's file is stored at `storage_key`. A file is only
-  deleted once nothing uses it.
-  """
-  @spec file_in_use?(String.t()) :: boolean()
-  def file_in_use?(storage_key) when is_binary(storage_key) do
-    ComponentArtifact
-    |> where(storage_key: ^storage_key)
-    |> Repo.exists?()
   end
 end

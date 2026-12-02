@@ -19,9 +19,9 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
 
   use NervesHubWeb, :live_view
 
-  import NervesHubWeb.Components.ComponentStats, only: [bar: 1, percent: 2, spread: 1]
+  import NervesHubWeb.Components.ComponentPages, only: [bar: 1, model_path: 2, percent: 2, spread: 1]
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
-  import NervesHubWeb.Components.ProductList, only: [format_megabytes: 1, uploaded_label: 2]
+  import NervesHubWeb.Components.ProductList, only: [format_megabytes: 1, short_uuid: 1, uploaded_label: 2]
 
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
@@ -39,8 +39,10 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     %{current_scope: scope} = socket.assigns
     product = scope.product
 
+    # With components off, the product has no Components pages to reach.
     summary =
-      Components.model_summary(product, %{namespace: namespace, vendor: vendor, model: model}) ||
+      (product.extensions.components &&
+         Components.model_summary(product, %{namespace: namespace, vendor: vendor, model: model})) ||
         raise Ecto.NoResultsError, queryable: DeviceComponent
 
     socket
@@ -140,9 +142,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     end)
   end
 
-  defp model_path(%{current_scope: scope, model: model}),
-    do: ~p"/org/#{scope.org}/#{scope.product}/components/#{model.namespace}/#{model.vendor}/#{model.model}"
-
   @impl Phoenix.LiveView
   def render(assigns) do
     ~H"""
@@ -154,7 +153,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         </.breadcrumb>
 
         <div :if={authorized?(:"component_artifact:upload", @current_scope)} class="flex shrink-0 items-center gap-2 sm:mr-6">
-          <.button style="primary" type="link" patch={model_path(assigns) <> "?upload=version"}>
+          <.button style="primary" type="link" patch={model_path(@current_scope, @model) <> "?upload=version"}>
             <span class="lucide-upload" aria-hidden="true"></span><span class="max-sm:hidden">Upload version</span>
           </.button>
         </div>
@@ -200,7 +199,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
                   <span class="text-xs text-content-muted">· {length(@artifacts)} uploaded</span>
                 </div>
                 <p class="text-xs/4 text-content-muted">
-                  Each file sets one of the versions this model reports. A release sends it to every device it reaches, once the device runs the release's firmware.
+                  Each file sets one of the versions this model reports.
                 </p>
               </div>
               <.distribution versions={Map.get(@running, "firmware", [])} total={@model.count} />
@@ -238,7 +237,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
                 </div>
                 <div class="flex min-w-0 grow basis-0 flex-col gap-0.5">
                   <span class="truncate font-mono text-xs text-content-body">{artifact.filename}</span>
-                  <span class="truncate font-mono text-2xs text-content-muted">sha256 {short_hash(artifact.sha256)}</span>
+                  <span class="truncate font-mono text-2xs text-content-muted">sha256 {short_uuid(artifact.sha256)}</span>
                 </div>
                 <.running_on count={count} total={@model.count} />
                 <span class="w-36 shrink-0 text-xs text-content-muted">No release yet</span>
@@ -287,7 +286,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         fixed_model={true}
         title={"Upload a version of #{DeviceComponent.model_label(@model)}"}
         hint={upload_hint(@model)}
-        on_cancel={JS.patch(model_path(assigns))}
+        on_cancel={JS.patch(model_path(@current_scope, @model))}
       >
         <:subtitle>
           <span class="font-mono">{@model.namespace} · {@model.vendor} · {@model.model}</span>. Nothing is sent to a device until a release includes it.
@@ -309,8 +308,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   defp upload_hint(%{namespace: "zigbee"}), do: "A Zigbee OTA file for this model"
   defp upload_hint(%{namespace: "mcu"}), do: "A .uf2 file, or any file the device flashes"
   defp upload_hint(_model), do: "Any file the device installs on this model"
-
-  defp short_hash(hash), do: String.slice(hash, 0, 8) <> "…" <> String.slice(hash, -4, 4)
 
   attr(:count, :integer, required: true)
   attr(:total, :integer, required: true)
