@@ -16,6 +16,13 @@ defmodule NervesHub.Devices.Components do
   Neither deletes it, because a sensor that dropped off its gateway is the one
   somebody is looking for. `forget/3` deletes one, and a device storing more
   than 1,000 loses those missing longest.
+
+  A component can also report what it measures and what state it is in.
+  `record_readings/2` keeps each component's latest readings on its row and
+  every reading in ClickHouse (`NervesHub.Devices.DeviceComponentReading`).
+  `record_state/3` keeps the current state on the row and each change in the
+  component's history. A snapshot may carry state too, which replaces what is
+  stored. Neither changes whether a component is working or missing.
   """
 
   import Ecto.Query
@@ -26,6 +33,7 @@ defmodule NervesHub.Devices.Components do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Devices.DeviceComponentHistory
+  alias NervesHub.Devices.DeviceComponentReading
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Products.Product
   alias NervesHub.Repo
@@ -42,6 +50,31 @@ defmodule NervesHub.Devices.Components do
   # How many models the product's Components page lists.
   @max_models 200
   @namespace_pattern ~r/\A[a-z][a-z0-9_]{0,31}\z/
+
+  # Reading and state names, and how much of either is kept.
+  @name_pattern ~r/\A[a-z][a-z0-9_]{0,63}\z/
+  @max_states 8
+  @max_state_value_length 64
+  @max_reports_per_message 60
+  @max_readings 20
+
+  # A reading is believed from a day back to an hour ahead. A clock further
+  # ahead would make its readings the newest for as long as it was ahead, so
+  # the corrected clock's readings couldn't replace them.
+  @max_reading_age_seconds 24 * 60 * 60
+
+  # A component's row holds its latest readings for the device page's list,
+  # not a record: ClickHouse has every one. So the row is rewritten at most
+  # once in this many seconds of the device's clock, unless a report brings a
+  # reading it doesn't have yet. The list can be that far behind.
+  @latest_readings_interval_seconds 10
+
+  # How many of a state's changes a panel's timeline reads from the last day.
+  # A contact that bounces can change thousands of times.
+  @max_state_changes 300
+  # Far past anything a sensor measures, and small enough that drawing a
+  # sparkline's range from two readings can't overflow a float.
+  @max_reading_magnitude 1.0e15
 
   # A key in `versions` names something the component holds ("firmware",
   # "keypad_config"), written as a namespace is.
@@ -70,6 +103,7 @@ defmodule NervesHub.Devices.Components do
     :listed,
     :last_seen_at,
     :missing_since,
+    :state,
     :updated_at
   ]
 
@@ -89,7 +123,8 @@ defmodule NervesHub.Devices.Components do
           versions: %{optional(String.t()) => String.t()},
           address: String.t() | nil,
           reachable: boolean(),
-          last_seen_at: DateTime.t() | nil
+          last_seen_at: DateTime.t() | nil,
+          state: %{String.t() => String.t()} | nil
         }
 
   @type rejection() ::
@@ -100,6 +135,7 @@ defmodule NervesHub.Devices.Components do
           | :bad_version_key
           | :too_long
           | :duplicate
+          | :bad_state
 
   @doc """
   Reads a snapshot's `components` list, or says why it is rejected.
@@ -138,13 +174,15 @@ defmodule NervesHub.Devices.Components do
          {:ok, optional} <- strings(component, @optional, required: false),
          :ok <- check_namespace(required["namespace"]),
          {:ok, versions} <- versions(component["versions"]),
-         {:ok, reachable} <- reachable(component["reachable"]) do
+         {:ok, reachable} <- reachable(component["reachable"]),
+         {:ok, state} <- snapshot_state(component["state"]) do
       entry =
         Map.merge(required, optional)
         |> Map.new(fn {key, value} -> {String.to_existing_atom(key), value} end)
         |> Map.put(:versions, versions)
         |> Map.put(:reachable, reachable)
         |> Map.put(:last_seen_at, device_time(component["last_seen_at"], now))
+        |> Map.put(:state, state)
 
       {:ok, entry}
     end
@@ -180,6 +218,11 @@ defmodule NervesHub.Devices.Components do
     end
   end
 
+  # Storable text of at most `max` code points, refused by its size before it
+  # is read, as `check_length/3` does.
+  defp fits?(value, max),
+    do: byte_size(value) <= max * 4 and storable?(value) and length(String.to_charlist(value)) <= max
+
   # Whether PostgreSQL can store `value` as text or in jsonb: valid UTF-8 with
   # no NUL.
   defp storable?(value) when is_binary(value), do: String.valid?(value) and not String.contains?(value, <<0>>)
@@ -208,6 +251,29 @@ defmodule NervesHub.Devices.Components do
   end
 
   defp versions(_versions), do: {:error, :malformed_entry}
+
+  # `nil` when the entry says nothing about state, which leaves what is stored.
+  defp snapshot_state(nil), do: {:ok, nil}
+
+  defp snapshot_state(state) when is_map(state) and map_size(state) <= @max_states do
+    if Enum.all?(state, fn {name, value} -> state_name?(name) and state_value?(value) end),
+      do: {:ok, state},
+      else: {:error, :bad_state}
+  end
+
+  defp snapshot_state(_state), do: {:error, :bad_state}
+
+  defp state_name?(name), do: is_binary(name) and Regex.match?(@name_pattern, name)
+
+  defp state_value?(value), do: is_binary(value) and value != "" and fits?(value, @max_state_value_length)
+
+  # A readings report or state change names its component as a snapshot does.
+  # Checked before the name reaches a query, which would raise on text
+  # PostgreSQL can't store.
+  defp component_key?(namespace, serial) do
+    is_binary(namespace) and is_binary(serial) and Regex.match?(@namespace_pattern, namespace) and serial != "" and
+      fits?(serial, @max_string_length)
+  end
 
   defp reachable(nil), do: {:ok, true}
   defp reachable(reachable) when is_boolean(reachable), do: {:ok, reachable}
@@ -316,9 +382,29 @@ defmodule NervesHub.Devices.Components do
       last_seen_at: last_seen_at(entry, previous),
       first_seen_at: (previous && previous.first_seen_at) || now,
       missing_since: missing_since,
+      state: stored_state(entry.state, previous, now),
       inserted_at: now,
       updated_at: now
     }
+  end
+
+  # A snapshot's state replaces what is stored, keeping when each value it
+  # repeats was set. One that says nothing about state leaves it alone.
+  #
+  # A snapshot carries no time for its state, so a value it sets is stamped
+  # with the platform's clock and marked as coming from a snapshot. A change
+  # is stamped with the device's clock, and the two can't be compared.
+  defp stored_state(nil, previous, _now), do: (previous && previous.state) || %{}
+
+  defp stored_state(state, previous, now) do
+    stored = (previous && previous.state) || %{}
+
+    Map.new(state, fn {name, value} ->
+      case stored do
+        %{^name => %{"value" => ^value} = kept} -> {name, kept}
+        _ -> {name, %{"value" => value, "since" => DateTime.to_iso8601(now), "detail" => nil, "snapshot" => true}}
+      end
+    end)
   end
 
   # The device's time where it gave a believable one, and otherwise the last
@@ -339,9 +425,12 @@ defmodule NervesHub.Devices.Components do
 
     # A microsecond after appearing, so the Recent list, ordered by time alone,
     # shows the two in the order they happened.
-    if entry.reachable,
-      do: [appeared],
-      else: [appeared, event(entry, "missing", "unreachable", DateTime.add(now, 1, :microsecond))]
+    status =
+      if entry.reachable,
+        do: [appeared],
+        else: [appeared, event(entry, "missing", "unreachable", DateTime.add(now, 1, :microsecond))]
+
+    status ++ state_changes(entry, %{}, now)
   end
 
   defp changes(entry, previous, now) do
@@ -354,7 +443,7 @@ defmodule NervesHub.Devices.Components do
         true -> []
       end
 
-    status ++ version_changes(entry, previous, now)
+    status ++ version_changes(entry, previous, now) ++ state_changes(entry, previous.state, now)
   end
 
   # One event however many versions moved, so a snapshot writes at most one
@@ -372,6 +461,19 @@ defmodule NervesHub.Devices.Components do
     if moved == %{},
       do: [],
       else: [entry |> event("version_changed", "", now) |> Map.put(:previous_versions, moved)]
+  end
+
+  # A state the snapshot sets to a value it didn't have. One it leaves out is
+  # no longer shown but isn't a change: the device has stopped saying, not
+  # said something new.
+  defp state_changes(%{state: nil}, _stored, _now), do: []
+
+  defp state_changes(entry, stored, now) do
+    for {name, value} <- Enum.sort(entry.state), get_in(stored, [name, "value"]) != value do
+      entry
+      |> event("state_changed", "", now)
+      |> Map.merge(%{state: name, value: value})
+    end
   end
 
   defp unlisted(entries, stored, now) do
@@ -399,6 +501,8 @@ defmodule NervesHub.Devices.Components do
       detail: detail,
       versions: component.versions,
       previous_versions: %{},
+      state: "",
+      value: "",
       timestamp: at
     }
   end
@@ -462,6 +566,321 @@ defmodule NervesHub.Devices.Components do
 
     :ok
   end
+
+  # ------------------------------------------------------- readings and state
+
+  @typedoc """
+  One `components:readings` report once `parse_readings/2` has read it: the
+  component, when the device took the readings, and the readings kept, sorted
+  by name.
+  """
+  @type readings_report() :: %{
+          namespace: String.t(),
+          serial: String.t(),
+          timestamp: DateTime.t(),
+          metrics: [{String.t(), float()}]
+        }
+
+  @doc """
+  Reads a `components:readings` message's reports, skipping the ones that
+  can't be read, as docs/components.md describes. Unlike a snapshot, one bad
+  report doesn't cost the rest: each stands alone.
+  """
+  @spec parse_readings(term(), DateTime.t()) :: [readings_report()]
+  def parse_readings(reports, now \\ DateTime.utc_now())
+
+  def parse_readings(reports, now) when is_list(reports) do
+    reports
+    |> Enum.take(@max_reports_per_message)
+    |> Enum.flat_map(&parse_report(&1, now))
+  end
+
+  def parse_readings(_reports, _now), do: []
+
+  defp parse_report(
+         %{"namespace" => namespace, "serial" => serial, "timestamp" => timestamp, "metrics" => metrics},
+         now
+       )
+       when is_binary(timestamp) and is_map(metrics) do
+    with true <- component_key?(namespace, serial),
+         {:ok, at, _offset} <- DateTime.from_iso8601(timestamp),
+         ahead = DateTime.diff(at, now, :second),
+         true <- ahead <= @max_future_skew_seconds and -ahead <= @max_reading_age_seconds,
+         [_ | _] = kept <- readings(metrics) do
+      [%{namespace: namespace, serial: serial, timestamp: usec(at), metrics: kept}]
+    else
+      _ -> []
+    end
+  end
+
+  defp parse_report(_report, _now), do: []
+
+  # At most `@max_readings` names, in sorted order, so which are kept doesn't
+  # depend on how the device's JSON library ordered them.
+  defp readings(metrics) do
+    metrics
+    |> Enum.filter(fn {name, value} ->
+      is_binary(name) and Regex.match?(@name_pattern, name) and is_number(value) and
+        abs(value) <= @max_reading_magnitude
+    end)
+    |> Enum.sort()
+    |> Enum.take(@max_readings)
+    |> Enum.map(fn {name, value} -> {name, value / 1} end)
+  end
+
+  @doc """
+  Records what a device's components measured: every reading in ClickHouse,
+  and the latest value of each on the component's row.
+
+  The rows are written in one statement, and a row is rewritten at most once
+  every ten seconds of the device's clock unless a report brings a reading it
+  hasn't had, so a gateway with many busy sensors doesn't rewrite a row per
+  sensor per message. The list can be that far behind the panel's charts.
+
+  Reports for a component the device hasn't listed in a snapshot are ignored.
+  How many there were comes back as `unknown`, so the extension can ask the
+  device for its set.
+  """
+  @spec record_readings(DeviceInfo.t(), [readings_report()]) :: %{
+          stored: non_neg_integer(),
+          unknown: non_neg_integer()
+        }
+  def record_readings(%DeviceInfo{} = device_info, reports) when is_list(reports) do
+    stored = components_by_key(device_info.device_id, reports)
+    {known, unknown} = Enum.split_with(reports, &Map.has_key?(stored, {&1.namespace, &1.serial}))
+
+    if known != [] do
+      :ok = write_latest(stored, known)
+      :ok = write_readings(device_info, known, stored)
+      broadcast(device_info.device_id, "components:reported")
+    end
+
+    %{stored: length(known), unknown: length(unknown)}
+  end
+
+  defp components_by_key(_device_id, []), do: %{}
+
+  defp components_by_key(device_id, frames) do
+    keys = MapSet.new(frames, &{&1.namespace, &1.serial})
+    namespaces = keys |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+    serials = keys |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+
+    DeviceComponent
+    |> where(device_id: ^device_id)
+    |> where([c], c.namespace in ^namespaces and c.serial in ^serials)
+    |> Repo.all()
+    |> Enum.filter(&MapSet.member?(keys, {&1.namespace, &1.serial}))
+    |> Map.new(&{{&1.namespace, &1.serial}, &1})
+  end
+
+  defp write_latest(stored, reports) do
+    reports
+    |> Enum.group_by(&{&1.namespace, &1.serial})
+    |> Enum.flat_map(fn {key, component_reports} ->
+      component = Map.fetch!(stored, key)
+
+      case latest(component, component_reports) do
+        {readings, readings_at} -> [{component.id, readings, readings_at}]
+        :skip -> []
+      end
+    end)
+    |> update_latest()
+  end
+
+  # Merged into what is stored, so a component that reports its battery less
+  # often than its temperature keeps both, and a report older than the stored
+  # value of a reading doesn't replace it. The most recent `@max_readings`
+  # names are kept, so one that stops being reported eventually goes.
+  defp latest(component, reports) do
+    readings =
+      reports
+      |> Enum.sort_by(& &1.timestamp, DateTime)
+      |> Enum.reduce(component.readings, fn report, readings ->
+        Enum.reduce(report.metrics, readings, fn {name, value}, readings ->
+          if newer?(report.timestamp, readings[name]),
+            do: Map.put(readings, name, %{"value" => value, "at" => DateTime.to_iso8601(report.timestamp)}),
+            else: readings
+        end)
+      end)
+      |> Enum.sort_by(fn {_name, %{"at" => at}} -> at end, :desc)
+      |> Enum.take(@max_readings)
+      |> Map.new()
+
+    readings_at = readings |> Enum.map(fn {_name, %{"at" => at}} -> parse_time(at) end) |> Enum.max(DateTime)
+
+    if due?(component, readings, readings_at), do: {readings, readings_at}, else: :skip
+  end
+
+  defp due?(%DeviceComponent{readings: readings}, readings, _readings_at), do: false
+  defp due?(%DeviceComponent{readings_at: nil}, _readings, _readings_at), do: true
+
+  defp due?(%DeviceComponent{readings: stored, readings_at: stored_at}, readings, readings_at) do
+    Enum.any?(Map.keys(readings), &(not Map.has_key?(stored, &1))) or
+      DateTime.diff(readings_at, stored_at) >= @latest_readings_interval_seconds
+  end
+
+  defp update_latest([]), do: :ok
+
+  # One UPDATE for every row, joined to the new values by id. An UPDATE rather
+  # than an upsert, so a component forgotten meanwhile isn't brought back.
+  defp update_latest(updates) do
+    {ids, readings, readings_at} =
+      updates
+      |> Enum.map(fn {id, readings, at} -> {id, readings, DateTime.to_naive(at)} end)
+      |> unzip3()
+
+    {_count, _} =
+      DeviceComponent
+      |> join(
+        :inner,
+        [c],
+        v in fragment(
+          "SELECT * FROM unnest(?::bigint[], ?::jsonb[], ?::timestamp[]) AS v(id, readings, readings_at)",
+          ^ids,
+          ^readings,
+          ^readings_at
+        ),
+        on: c.id == v.id
+      )
+      |> update([c, v], set: [readings: v.readings, readings_at: v.readings_at])
+      |> Repo.update_all([])
+
+    :ok
+  end
+
+  defp unzip3(triples) do
+    {as, bs, cs} =
+      Enum.reduce(triples, {[], [], []}, fn {a, b, c}, {as, bs, cs} -> {[a | as], [b | bs], [c | cs]} end)
+
+    {Enum.reverse(as), Enum.reverse(bs), Enum.reverse(cs)}
+  end
+
+  defp newer?(_at, nil), do: true
+  defp newer?(at, %{"at" => stored}), do: DateTime.compare(at, parse_time(stored)) != :lt
+
+  defp parse_time(iso8601) do
+    {:ok, at, _offset} = DateTime.from_iso8601(iso8601)
+    usec(at)
+  end
+
+  defp write_readings(device_info, reports, stored) do
+    if Application.get_env(:nerves_hub, :analytics_enabled) do
+      firmware_uuid = firmware_uuid(device_info)
+
+      reports
+      |> Enum.flat_map(fn report ->
+        component = Map.fetch!(stored, {report.namespace, report.serial})
+
+        Enum.map(report.metrics, fn {key, value} ->
+          %{
+            timestamp: report.timestamp,
+            org_id: device_info.org_id,
+            product_id: device_info.product_id,
+            device_id: device_info.device_id,
+            namespace: report.namespace,
+            serial: report.serial,
+            key: key,
+            value: value,
+            firmware_uuid: firmware_uuid,
+            firmware_version: DeviceComponent.firmware_version(component) || ""
+          }
+        end)
+      end)
+      |> Enum.each(&Buffer.insert(DeviceComponentReading, DeviceComponentReading.changeset(&1)))
+    end
+
+    :ok
+  end
+
+  defp firmware_uuid(%DeviceInfo{firmware_metadata: %{uuid: uuid}}) when is_binary(uuid), do: uuid
+  defp firmware_uuid(_device_info), do: ""
+
+  @type state_rejection() :: :malformed | :unknown_component | :too_many_states
+
+  @doc """
+  Records a `components:state` change: the component's current state on its
+  row, and the change in its history.
+
+  Sending the value the state already has does nothing, so a device unsure
+  whether a change arrived can send it again. So does a change older than the
+  stored value, which a later change has already overtaken. A value a snapshot
+  set is stamped with the platform's clock rather than the device's, so any
+  change replaces it.
+  """
+  @spec record_state(DeviceInfo.t(), term(), DateTime.t()) :: :ok | {:error, state_rejection()}
+  def record_state(%DeviceInfo{} = device_info, change, %DateTime{} = now \\ DateTime.utc_now()) do
+    now = usec(now)
+
+    with {:ok, change} <- parse_state(change, now),
+         %DeviceComponent{} = component <-
+           components_by_key(device_info.device_id, [change])[{change.namespace, change.serial}] ||
+             {:error, :unknown_component},
+         {:ok, state} <- put_state(component.state, change) do
+      {_count, _} =
+        DeviceComponent
+        |> where(id: ^component.id)
+        |> Repo.update_all(set: [state: state, updated_at: now])
+
+      event =
+        component
+        |> event("state_changed", change.detail || "", change.changed_at)
+        |> Map.merge(%{state: change.state, value: change.value})
+
+      :ok = write_history(device_info, [event])
+      broadcast(device_info.device_id, "components:reported")
+    else
+      :unchanged -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp parse_state(%{"namespace" => namespace, "serial" => serial, "state" => state, "value" => value} = change, now) do
+    detail = change["detail"]
+
+    if component_key?(namespace, serial) and state_name?(state) and state_value?(value) and detail?(detail) do
+      {:ok,
+       %{
+         namespace: namespace,
+         serial: serial,
+         state: state,
+         value: value,
+         detail: if(detail != "", do: detail),
+         changed_at: usec(device_time(change["changed_at"], now) || now)
+       }}
+    else
+      {:error, :malformed}
+    end
+  end
+
+  defp parse_state(_change, _now), do: {:error, :malformed}
+
+  defp detail?(nil), do: true
+
+  defp detail?(detail), do: is_binary(detail) and fits?(detail, @max_string_length)
+
+  defp put_state(state, change) do
+    case state[change.state] do
+      %{"value" => value} when value == change.value ->
+        :unchanged
+
+      %{"snapshot" => true} ->
+        {:ok, Map.put(state, change.state, stored_change(change))}
+
+      %{"since" => since} ->
+        if DateTime.before?(change.changed_at, parse_time(since)),
+          do: :unchanged,
+          else: {:ok, Map.put(state, change.state, stored_change(change))}
+
+      nil when map_size(state) >= @max_states ->
+        {:error, :too_many_states}
+
+      nil ->
+        {:ok, Map.put(state, change.state, stored_change(change))}
+    end
+  end
+
+  defp stored_change(change),
+    do: %{"value" => change.value, "since" => DateTime.to_iso8601(change.changed_at), "detail" => change.detail}
 
   @doc """
   Forgets one of the device's components: deletes it and records who did.
@@ -556,6 +975,140 @@ defmodule NervesHub.Devices.Components do
     end
   end
 
+  @typedoc """
+  A component's readings over a window, for the sparklines on its panel:
+  each reading's averages, oldest first, and which window they cover.
+  """
+  @type readings_history() :: %{
+          window: :six_hours | :fourteen_days,
+          series: %{String.t() => [{DateTime.t(), float()}]}
+        }
+
+  @doc """
+  The component's readings over the last six hours, averaged in five-minute
+  steps. A component that reports too rarely to draw a line in six hours, such
+  as a lock's battery, gets the last fourteen days in four-hour steps instead.
+  Empty where analytics are off.
+  """
+  @spec readings_history(DeviceComponent.t(), DateTime.t()) :: readings_history()
+  def readings_history(%DeviceComponent{} = component, %DateTime{} = now \\ DateTime.utc_now()) do
+    if Application.get_env(:nerves_hub, :analytics_enabled) do
+      six_hours = readings_series(component, :six_hours, DateTime.add(now, -6, :hour))
+
+      if Enum.any?(six_hours, fn {_key, points} -> length(points) > 1 end),
+        do: %{window: :six_hours, series: six_hours},
+        else: %{
+          window: :fourteen_days,
+          series: readings_series(component, :fourteen_days, DateTime.add(now, -14, :day))
+        }
+    else
+      %{window: :six_hours, series: %{}}
+    end
+  end
+
+  defp readings_series(component, window, since) do
+    component
+    |> readings_since(since)
+    |> bucketed(window)
+    |> AnalyticsRepo.all()
+    |> Enum.group_by(& &1.key, &{to_utc_datetime(&1.at), &1.value})
+    |> Map.new(fn {key, points} -> {key, Enum.sort_by(points, &elem(&1, 0), DateTime)} end)
+  end
+
+  defp readings_since(component, since) do
+    DeviceComponentReading
+    |> where(product_id: ^component.product_id, device_id: ^component.device_id)
+    |> where(namespace: ^component.namespace, serial: ^component.serial)
+    |> where([r], r.timestamp >= ^since)
+  end
+
+  # Separate clauses because the interval has to be written into the SQL: a
+  # bound parameter in the select wouldn't match the one in the GROUP BY.
+  defp bucketed(query, :six_hours) do
+    query
+    |> group_by([r], [r.key, fragment("toStartOfFiveMinutes(?)", r.timestamp)])
+    |> select([r], %{key: r.key, at: fragment("toStartOfFiveMinutes(?)", r.timestamp), value: avg(r.value)})
+  end
+
+  defp bucketed(query, :fourteen_days) do
+    query
+    |> group_by([r], [r.key, fragment("toStartOfInterval(?, INTERVAL 4 HOUR)", r.timestamp)])
+    |> select([r], %{
+      key: r.key,
+      at: fragment("toStartOfInterval(?, INTERVAL 4 HOUR)", r.timestamp),
+      value: avg(r.value)
+    })
+  end
+
+  # Bucketing functions come back as a naive datetime or a datetime, depending
+  # on the column type; both name the same instant in UTC.
+  defp to_utc_datetime(%NaiveDateTime{} = at), do: DateTime.from_naive!(at, "Etc/UTC")
+  defp to_utc_datetime(%DateTime{} = at), do: at
+
+  @typedoc """
+  How one of a component's states changed over a window: its value when the
+  window began (`nil` if nothing says), and each change in it, oldest first.
+
+  At most `@max_state_changes` changes, the latest. `truncated` says there
+  were more, in which case `before` is `nil`: what the state was between the
+  window opening and the first change kept isn't known.
+  """
+  @type state_history() :: %{
+          String.t() => %{
+            before: String.t() | nil,
+            changes: [%{at: DateTime.t(), value: String.t(), detail: String.t()}],
+            truncated: boolean()
+          }
+        }
+
+  @doc """
+  How each of the component's current states changed from `since` until now,
+  for the timelines on its panel, as `t:state_history/0` describes. One query
+  per state, since each is cut to its latest changes, and a component holds at
+  most eight. Empty where analytics are off.
+  """
+  @spec state_history(DeviceComponent.t(), DateTime.t()) :: state_history()
+  def state_history(%DeviceComponent{state: state} = component, %DateTime{} = since) when map_size(state) > 0 do
+    if Application.get_env(:nerves_hub, :analytics_enabled) do
+      names = Map.keys(state)
+
+      base =
+        DeviceComponentHistory
+        |> where(product_id: ^component.product_id, device_id: ^component.device_id)
+        |> where(namespace: ^component.namespace, serial: ^component.serial)
+        |> where([h], h.event == "state_changed" and h.state in ^names)
+
+      before =
+        base
+        |> where([h], h.timestamp < ^since)
+        |> group_by([h], h.state)
+        |> select([h], {h.state, fragment("argMax(?, ?)", h.value, h.timestamp)})
+        |> AnalyticsRepo.all()
+        |> Map.new()
+
+      Map.new(names, fn name ->
+        changes =
+          base
+          |> where([h], h.state == ^name and h.timestamp >= ^since)
+          |> order_by(desc: :timestamp)
+          |> limit(^(@max_state_changes + 1))
+          |> select([h], %{at: h.timestamp, value: h.value, detail: h.detail})
+          |> AnalyticsRepo.all()
+
+        if length(changes) > @max_state_changes do
+          kept = changes |> Enum.take(@max_state_changes) |> Enum.reverse()
+          {name, %{before: nil, changes: kept, truncated: true}}
+        else
+          {name, %{before: before[name], changes: Enum.reverse(changes), truncated: false}}
+        end
+      end)
+    else
+      %{}
+    end
+  end
+
+  def state_history(%DeviceComponent{}, _since), do: %{}
+
   @doc """
   The product's components counted as the Components page shows them: how
   many there are, on how many devices, and how many are missing.
@@ -639,9 +1192,12 @@ defmodule NervesHub.Devices.Components do
 
   # ------------------------------------------------------------------ effects
 
-  # Tells an open device page to re-read the device's components.
-  defp broadcast(device_id) do
-    ExtensionsPubSub.broadcast_report(device_id, "components:updated", %{})
+  # Tells an open device page to re-read the device's components:
+  # `components:updated` when the set or a status may have changed, so the
+  # Components tab's missing count needs recounting, and
+  # `components:reported` for readings and state, which never change it.
+  defp broadcast(device_id, event \\ "components:updated") do
+    ExtensionsPubSub.broadcast_report(device_id, event, %{})
   end
 
   # Gated explicitly, as `NervesHub.Devices.Alarms` gates its history: a
