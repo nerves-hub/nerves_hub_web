@@ -127,49 +127,89 @@ the daemon is down or its socket doesn't answer. Every container then shows
 ## Updating containers
 
 Not in the protocol yet. Container images would go out the way other
-component artifacts are planned to: a deployment release carries the device's
-firmware and one artifact per model, and an update counts as done once the
-component reports the version it carried.
+component artifacts are planned to.
 
-A container image can come from either of two places.
+Versions are added on the model's page, under the product's Components. A
+deployment release carries the device's firmware plus one artifact per model
+and `versions` key. A device gets its firmware first, then its components. An
+update counts as done once the component reports, under that key, the version
+the artifact carries.
 
-**An image reference.** NervesHub stores a reference such as
-`ghcr.io/nerves-hub/nerves-hub:beae951@sha256:9f2c...` and hosts nothing. The
-device pulls the image from the registry itself, and only the layers it
-doesn't already have are downloaded.
+A container image can come from either of two places, picked when the version
+is added.
 
-**An uploaded image archive.** The output of `docker save` (or an OCI image
+**From its registry.** NervesHub stores a reference such as
+`ghcr.io/nerves-hub/nerves-hub:2.6.1` and hosts nothing. The device pulls the
+image from the registry itself, and only the layers it doesn't already have
+are downloaded.
+
+**From an uploaded archive.** The output of `docker save` (or an OCI image
 layout), gzipped and uploaded. NervesHub hosts it as it does firmware, and the
 device downloads it and loads it (`docker load`). This is for devices that
 can't reach the registry, or images they have no credentials for. The whole
 image is downloaded every time.
 
-Either way:
+### What NervesHub reads when a version is added
 
-- **The image is pinned by its digest.** A tag can be moved after a release is
-  made, and devices updating over several days would then run different
-  images. The release stores the digest: either the reference is given with
-  `@sha256:...`, or NervesHub looks the tag up once, when the artifact is
-  added. NervesHub can only look up tags on a registry it can read, and a
-  lookup is a request to an address someone typed, so it follows the rules
-  webhooks follow (public addresses only, unless the instance allows others).
-- **An update is confirmed by the version the component reports.** For a
-  reference, that is `image_digest`. A loaded image has no `image_digest`, so
-  for an archive it is `image_id`, which NervesHub reads from the archive when
-  it is uploaded.
+| | From its registry | From an uploaded archive |
+| --- | --- | --- |
+| Read from | The registry, once, when the version is added | The archive, when it is uploaded |
+| Version | The digest the reference points to | The image ID |
+| Key it updates | `image_digest` | `image_id` |
+| Label | The tag in the reference | The tag saved in the archive |
+| Platforms | Every platform the image has | The one platform the archive holds |
+
+The key isn't picked by hand: it follows from where the image comes from. A
+loaded image has no `image_digest`, which is why an archive is checked by
+`image_id`.
+
+The version is what an update is checked against, compared exactly as
+written. The label (`2.6.1`) is what the web UI shows in its place, since a
+digest means nothing to a person. It can be changed when the version is added,
+and changing it never changes what counts as done.
+
+### Pinned by digest
+
+A tag can be moved after a release is made, and devices updating over several
+days would then run different images. So the release never stores a tag on
+its own: either the reference is given with `@sha256:...`, or NervesHub looks
+the tag up once, when the version is added, and keeps the digest it found.
+Moving the tag afterwards changes nothing.
+
+NervesHub can only look up tags on a registry it can read, and a lookup is a
+request to an address someone typed, so it follows the rules webhooks follow
+(public addresses only, unless the instance allows others).
+
+### Architectures
+
+A reference to a multi-platform image works on every device, which pulls its
+own platform. NervesHub checks, when the version is added, that the image has
+a platform for each architecture the product's devices run.
+
+An archive holds one platform. NervesHub reads it on upload and says which of
+the product's devices can't run it. A release never sends the archive to those
+devices; they keep the version they have.
+
+### Components that never reported the key
+
+A container that has never reported the key a version updates (its client was
+written before it sent `image_id`, say) is still sent the update. NervesHub
+can't tell whether it took, so the rollout shows it as sent, can't confirm. It
+never counts as done or as failed, and the release dialog counts these before
+the release is made.
+
+### On the device
+
 - **The device pulls with its own registry credentials.** NervesHub holding
   credentials for private registries, and handing them to devices, is a later
   step with secrets of its own to look after.
-- **Architectures.** A reference to a multi-platform image works on every
-  device, which pulls its own platform. An archive holds one platform, which
-  NervesHub reads from it on upload and checks against the device before
-  sending it.
 - **The device recreates the service itself.** The image is only half of a
   container: its ports, volumes and environment are in the Compose file on the
   device. The device changes the service's image and recreates it
   (`docker compose up -d <service>`), keeping the old image until the new
   container is running, and healthy if it has a health check, and going back
-  to the old image if it isn't.
+  to the old image if it isn't. A container that goes back has failed to
+  update.
 - **Integrity.** The runtime checks a pulled image against its digest. An
   archive is checked against the SHA-256 NervesHub records when it is
   uploaded.
