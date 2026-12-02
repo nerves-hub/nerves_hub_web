@@ -87,6 +87,7 @@ defmodule NervesHub.Devices.ComponentsTest do
     test "rejects the whole snapshot for one bad entry" do
       assert Components.parse([probe(), %{"namespace" => "zigbee"}], @now) == {:error, :malformed_entry}
       assert Components.parse([probe(%{"serial" => 42})], @now) == {:error, :malformed_entry}
+      assert Components.parse([probe(%{"name" => 42})], @now) == {:error, :malformed_entry}
       assert Components.parse([probe(%{"reachable" => "no"})], @now) == {:error, :malformed_entry}
       assert Components.parse(["zigbee"], @now) == {:error, :malformed_entry}
     end

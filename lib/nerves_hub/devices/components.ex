@@ -575,10 +575,8 @@ defmodule NervesHub.Devices.Components do
   end
 
   @doc "How many of the product's components are missing, for the sidebar."
-  @spec product_missing_count(Product.t() | pos_integer()) :: non_neg_integer()
-  def product_missing_count(%Product{id: product_id}), do: product_missing_count(product_id)
-
-  def product_missing_count(product_id) when is_integer(product_id) do
+  @spec product_missing_count(Product.t()) :: non_neg_integer()
+  def product_missing_count(%Product{id: product_id}) do
     DeviceComponent
     |> where(product_id: ^product_id)
     |> where([c], not (c.listed and c.reachable))

@@ -161,8 +161,9 @@ A snapshot is rejected whole, and nothing stored changes, when:
 
 - `components` isn't a list,
 - it has more than **500** entries,
-- any entry is missing a required field, or has one that is empty or isn't a
-  string,
+- any entry is missing a required field or sends one empty,
+- a required field isn't a string, or `name`, `vendor_name`, `model_name`,
+  `hardware_revision` or `address` is sent and isn't a string,
 - any string isn't valid UTF-8, holds a NUL character, is longer than
   **255 characters**, or is a `namespace` that breaks the rule below,
 - `reachable` is sent and isn't `true` or `false`,
