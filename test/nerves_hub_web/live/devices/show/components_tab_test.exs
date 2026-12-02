@@ -31,6 +31,22 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
     %{product: product, device: %{device | product: product}}
   end
 
+  # Sent to the test for each read of a device's component list, the query
+  # `Components.list_for_device/1` makes, from any process but the test's own.
+  def count_list_read(_event, _measurements, %{source: "device_components", query: query}, test_pid) do
+    if self() != test_pid and query =~ "ORDER BY", do: send(test_pid, :list_read)
+  end
+
+  def count_list_read(_event, _measurements, _metadata, _test_pid), do: :ok
+
+  defp list_reads(count \\ 0) do
+    receive do
+      :list_read -> list_reads(count + 1)
+    after
+      0 -> count
+    end
+  end
+
   defp components_path(org, product, device),
     do: "/org/#{org.name}/#{product.name}/devices/#{device.identifier}/components"
 
@@ -360,6 +376,11 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
       session = visit(conn, components_path(org, product, device))
       info = %DeviceInfo{device_id: device.id, org_id: device.org_id, product_id: device.product_id}
 
+      test_pid = self()
+      handler = "count-list-reads-#{inspect(test_pid)}"
+      :ok = :telemetry.attach(handler, [:nerves_hub, :repo, :query], &__MODULE__.count_list_read/4, test_pid)
+      on_exit(fn -> :telemetry.detach(handler) end)
+
       for value <- ["jammed", "locked", "unlocked", "open"] do
         :ok =
           Components.record_state(info, %{
@@ -371,6 +392,10 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
       end
 
       assert_has(session, "#components-list td", text: "Open", timeout: 2000)
+
+      # One re-read straight away and one at the end of the second it holds,
+      # rather than one per change.
+      assert list_reads() in 1..2
     end
 
     test "a state change shows without a reload", %{conn: conn, org: org, product: product, device: device} do

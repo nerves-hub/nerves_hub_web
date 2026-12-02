@@ -66,5 +66,26 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadingsTest do
                now: @now
              }) == [%{value: nil, seconds: 18 * 3600}, %{value: "locked", seconds: 6 * 3600}]
     end
+
+    test "a history cut to its latest changes leaves a gap before the first one it kept" do
+      assert ComponentReadings.segments(%{
+               history: %{
+                 before: nil,
+                 changes: [
+                   %{at: ~U[2026-11-24 08:00:00Z], value: "unlocked"},
+                   %{at: ~U[2026-11-24 10:00:00Z], value: "locked"}
+                 ],
+                 truncated: true
+               },
+               value: "locked",
+               since: ~U[2026-11-24 10:00:00Z],
+               from: @from,
+               now: @now
+             }) == [
+               %{value: nil, seconds: 20 * 3600},
+               %{value: "unlocked", seconds: 2 * 3600},
+               %{value: "locked", seconds: 2 * 3600}
+             ]
+    end
   end
 end

@@ -420,6 +420,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
     totals = totals(segments)
     colors = totals |> Enum.map(&elem(&1, 0)) |> Enum.zip(@segment_colors) |> Map.new()
     changes = if assigns.history, do: length(assigns.history.changes), else: 0
+    truncated? = assigns.history != nil and Map.get(assigns.history, :truncated, false)
 
     assigns =
       assign(assigns,
@@ -427,6 +428,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
         totals: totals,
         colors: colors,
         changes: changes,
+        truncated?: truncated?,
         window: max(DateTime.diff(assigns.now, assigns.from), 1)
       )
 
@@ -438,10 +440,10 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
           <span class="font-mono text-2xs text-content-faint">{@name}</span>
         </span>
         <span :if={!@loading} class="text-xs text-content-muted">
-          {@changes} {if @changes == 1, do: "change", else: "changes"}<span
+          {if @truncated?, do: "Over #{@changes}", else: @changes} {if @changes == 1, do: "change", else: "changes"}<span
             :for={{value, seconds} <- @totals}
             :if={length(@totals) > 1}
-          > · {value} {span(seconds)}</span>
+          > · {state_value(value)} {span(seconds)}</span>
         </span>
       </div>
 
@@ -472,7 +474,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
       <div :if={!@loading and @totals != []} class="flex flex-wrap gap-x-3.5 gap-y-1 text-xs text-content-body">
         <span :for={{value, _seconds} <- @totals} class="flex items-center gap-1.5">
           <span class={["size-2 rounded-xs", Map.get(@colors, value)]} aria-hidden="true"></span>
-          {value}
+          {state_value(value)}
         </span>
       </div>
     </div>
@@ -493,9 +495,10 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
   # The window cut into spans of one value each, oldest first. The value
   # when the window opened is what the history says it was then; failing
   # that, the current value if it was set before the window, and otherwise
-  # unknown, drawn as a gap. The current value is added as a change of its
-  # own if the history hasn't caught up with it, as it won't have where
-  # analytics are off.
+  # unknown, drawn as a gap. A history cut to its latest changes has no value
+  # for the window's opening, so the time before the first change it kept is
+  # a gap too. The current value is added as a change of its own if the
+  # history hasn't caught up with it, as it won't have where analytics are off.
   def segments(%{history: history, value: value, since: since, from: from, now: now}) do
     history = history || %{before: nil, changes: []}
     changes = history.changes |> Enum.map(&{to_utc(&1.at), &1.value}) |> with_current(value, since)

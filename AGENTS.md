@@ -220,7 +220,7 @@ when adding or removing one.
   listing or can't reach is kept as missing until it returns, someone
   forgets it, or the device passes 1,000 stored and it is among those missing
   longest. A component can also report readings (numbers, the latest
-  merged into `readings` on its row, every one in
+  merged into `readings` on its row at most every ten seconds, every one in
   `device_component_readings` in ClickHouse) and state (named values, the
   current set in `state` on its row, each change a `state_changed` row of
   its history). Neither changes whether it is working or missing. A reading

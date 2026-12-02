@@ -362,6 +362,12 @@ is put right by the next snapshot.
 state left out is no longer shown. Leave the field out to say nothing about
 state. Readings are never part of a snapshot.
 
+Each name and value follows the rules for [`components:state`](#componentsstate).
+An entry whose `state` isn't an object, has more than **8** states, has a name
+that breaks the rule, or has a value that is empty, isn't a string, holds a NUL
+or is over 64 characters, rejects the whole snapshot, as anything under
+[What is rejected](#what-is-rejected) does.
+
 ### `components:readings`
 
 ```json
@@ -390,8 +396,13 @@ metrics, applied per component:
   the components measured since the last message, rather than one message per
   reading.
 - A report missing a field is skipped, and the rest of the batch is stored.
-- A `timestamp` more than **24 hours** from the platform's clock is unreadable,
-  and the report is skipped.
+  So is one whose `namespace` breaks the namespace rule, or whose `serial` is
+  empty, over 255 characters, or not text PostgreSQL can store (invalid UTF-8,
+  or holding a NUL).
+- A `timestamp` more than **24 hours** behind the platform's clock, or more
+  than **1 hour** ahead of it, is unreadable, and the report is skipped. A
+  clock further ahead would make its readings newer than any the corrected
+  clock sent.
 - A metric name must match `^[a-z][a-z0-9_]{0,63}$`. At most **20** names per
   report are kept, in sorted order. A value that is not a number is dropped,
   and so is one larger than **10¹⁵** either side of zero.
@@ -405,6 +416,11 @@ merged from every report, so a component that reports its battery less often
 than its temperature keeps both. A report older than the stored value of a
 reading doesn't replace it. A component keeps at most **20** latest values,
 the most recently reported.
+
+The latest values are written at most once every **10 seconds** of the
+device's clock for each component, unless a report brings a reading the
+component hasn't had before. So a component reporting every second shows a
+value up to ten seconds old in the lists, while its charts have every reading.
 
 ### `components:state`
 
@@ -423,9 +439,12 @@ the most recently reported.
 | --- | --- | --- |
 | `namespace`, `serial` | yes | The component. |
 | `state` | yes | What changed. Matches `^[a-z][a-z0-9_]{0,63}$`. |
-| `value` | yes | What it is now. A string of at most 64 characters. |
+| `value` | yes | What it is now. A string of at most 64 characters, with no NUL. |
 | `changed_at` | no, but send it | ISO 8601 with an offset. Believed within **1 hour** ahead and **72 hours** behind the platform's clock, as in [alarms.md](alarms.md#timestamps), and otherwise replaced by the time the message arrived. |
-| `detail` | no | Who or what changed it, shown beside the change. At most 255 characters. |
+| `detail` | no | Who or what changed it, shown beside the change. At most 255 characters, with no NUL. |
+
+A change whose `namespace`, `serial`, `state`, `value` or `detail` breaks
+these rules is dropped.
 
 A component may have at most **8** states. Sending the value it already has
 does nothing, so a device unsure whether a change arrived can send it again.
@@ -450,4 +469,6 @@ snapshot has no time from the device, so any change replaces it.
 - Every reading is kept as history in ClickHouse for **30 days**, for the
   charts, with the device's firmware at the time.
 - Every state change is added to the component's history in ClickHouse, which
-  is kept for **90 days**.
+  is kept for **90 days**. A component's panel draws each state's last day
+  from its latest **300** changes; a state that changed more often than that
+  shows the time before them as unknown.

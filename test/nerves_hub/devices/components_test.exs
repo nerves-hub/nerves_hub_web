@@ -486,6 +486,33 @@ defmodule NervesHub.Devices.ComponentsTest do
 
       assert length(Components.parse_readings(reports, @now)) == 60
     end
+
+    test "skips a report naming its component in a way it can't look up" do
+      reports = [
+        report("a", %{"temperature" => 21.4}),
+        report("b\u0000", %{"temperature" => 21.4}),
+        report(<<0xFF, 0xFE>>, %{"temperature" => 21.4}),
+        report(String.duplicate("c", 256), %{"temperature" => 21.4}),
+        %{report("d", %{"temperature" => 21.4}) | "namespace" => "Zigbee"}
+      ]
+
+      assert [%{serial: "a"}] = Components.parse_readings(reports, @now)
+    end
+
+    test "drops a metric whose name isn't a string, as a MessagePack map can send" do
+      assert [%{metrics: [{"temperature", 21.4}]}] =
+               Components.parse_readings([report("a", %{1 => 5, "temperature" => 21.4})], @now)
+    end
+
+    test "believes a timestamp from a day behind to an hour ahead" do
+      reports = [
+        report("behind", %{"t" => 1}, DateTime.add(@now, -23, :hour)),
+        report("ahead", %{"t" => 1}, DateTime.add(@now, 59, :minute)),
+        report("too_far_ahead", %{"t" => 1}, DateTime.add(@now, 61, :minute))
+      ]
+
+      assert reports |> Components.parse_readings(@now) |> Enum.map(& &1.serial) == ["behind", "ahead"]
+    end
   end
 
   describe "record_readings/2" do
@@ -551,6 +578,58 @@ defmodule NervesHub.Devices.ComponentsTest do
 
       assert_receive %Broadcast{event: "components:reported"}
       refute_receive %Broadcast{event: "components:updated"}, 100
+    end
+
+    test "rewrites a component's latest readings at most every ten seconds, unless a reading is new",
+         %{device: device, device_info: info} do
+      sync(info, [probe()])
+      serial = probe()["serial"]
+
+      record = fn metrics, at ->
+        Components.record_readings(info, Components.parse_readings([report(serial, metrics, at)], @now))
+      end
+
+      record.(%{"temperature" => -18.0}, DateTime.add(@now, -30))
+      record.(%{"temperature" => -18.5}, DateTime.add(@now, -25))
+      assert [%{readings: %{"temperature" => %{"value" => -18.0}}}] = Components.list_for_device(device)
+
+      record.(%{"battery" => 87}, DateTime.add(@now, -24))
+
+      assert [%{readings: %{"temperature" => %{"value" => -18.0}, "battery" => %{"value" => 87.0}}}] =
+               Components.list_for_device(device)
+
+      record.(%{"temperature" => -19.0}, DateTime.add(@now, -14))
+      assert [%{readings: %{"temperature" => %{"value" => -19.0}}}] = Components.list_for_device(device)
+    end
+
+    test "writes every component a message reports on in one statement", %{device: device, device_info: info} do
+      sync(info, [probe(), probe(%{"serial" => "a4:c1:38:5e:20:7b:91:04", "name" => "Freezer probe B"})])
+
+      reports = [
+        report(probe()["serial"], %{"temperature" => -18.4}),
+        report("a4:c1:38:5e:20:7b:91:04", %{"co2" => 1240})
+      ]
+
+      ref = :telemetry_test.attach_event_handlers(self(), [[:nerves_hub, :repo, :query]])
+      assert Components.record_readings(info, Components.parse_readings(reports, @now)) == %{stored: 2, unknown: 0}
+      :telemetry.detach(ref)
+
+      updates =
+        Stream.repeatedly(fn ->
+          receive do
+            {[:nerves_hub, :repo, :query], ^ref, _measurements, %{query: "UPDATE" <> _}} -> :update
+            {[:nerves_hub, :repo, :query], ^ref, _measurements, _metadata} -> :other
+          after
+            0 -> nil
+          end
+        end)
+        |> Enum.take_while(& &1)
+        |> Enum.count(&(&1 == :update))
+
+      assert updates == 1
+
+      assert device |> Components.list_for_device() |> Enum.map(&Map.keys(&1.readings)) |> Enum.sort() ==
+               [["co2"], ["temperature"]]
     end
 
     test "doesn't touch another device's component with the same serial", %{device_info: info} = context do
@@ -665,6 +744,13 @@ defmodule NervesHub.Devices.ComponentsTest do
       assert Components.record_state(info, Map.delete(state_change(), "value"), @now) == {:error, :malformed}
       assert Components.record_state(info, state_change(%{"serial" => "other"}), @now) == {:error, :unknown_component}
     end
+
+    test "rejects text PostgreSQL can't store, rather than raising on the write", %{device_info: info} do
+      assert Components.record_state(info, state_change(%{"value" => "un\u0000locked"}), @now) == {:error, :malformed}
+      assert Components.record_state(info, state_change(%{"detail" => "by\u0000keypad"}), @now) == {:error, :malformed}
+      assert Components.record_state(info, state_change(%{"serial" => "34028\u0000"}), @now) == {:error, :malformed}
+      assert Components.record_state(info, state_change(%{"namespace" => 42}), @now) == {:error, :malformed}
+    end
   end
 
   describe "history reads" do
@@ -710,8 +796,26 @@ defmodule NervesHub.Devices.ComponentsTest do
 
       [component] = Components.list_for_device(device)
 
-      assert %{"lock" => %{before: "locked", changes: [%{value: "unlocked"}, %{value: "locked"}]}} =
+      assert %{"lock" => %{before: "locked", changes: [%{value: "unlocked"}, %{value: "locked"}], truncated: false}} =
                Components.state_history(component, DateTime.add(@now, -24, :hour))
+    end
+
+    test "state_history/2 keeps a state's latest 300 changes", %{device: device, device_info: info} do
+      sync(info, [lock()], DateTime.add(@now, -2, :hour))
+
+      for i <- 1..301 do
+        value = if rem(i, 2) == 0, do: "locked", else: "unlocked"
+        :ok = Components.record_state(info, change_at(value, DateTime.to_iso8601(DateTime.add(@now, i - 400))), @now)
+      end
+
+      :ok = Buffer.flush(DeviceComponentHistory)
+      [component] = Components.list_for_device(device)
+
+      assert %{"lock" => %{before: nil, changes: changes, truncated: true}} =
+               Components.state_history(component, DateTime.add(@now, -24, :hour))
+
+      assert length(changes) == 300
+      assert DateTime.compare(List.last(changes).at, DateTime.add(@now, 301 - 400)) == :eq
     end
   end
 
