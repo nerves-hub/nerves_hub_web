@@ -456,7 +456,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   defp list_view(assigns) do
     ~H"""
     <div class="overflow-x-auto max-sm:overflow-visible">
-      <table id="components-list" class="w-full min-w-3xl table-fixed text-left max-sm:block max-sm:min-w-0">
+      <table id="components-list" class="w-full min-w-5xl table-fixed text-left max-sm:block max-sm:min-w-0">
         <colgroup class="max-sm:hidden">
           <col class="w-36" />
           <col />

@@ -28,6 +28,25 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadingsTest do
     assert ComponentReadings.span(2 * 86_400 + 4 * 3600) == "2 d 4 h"
   end
 
+  test "every state colour is one app.css defines" do
+    css = File.read!("assets/css/app.css")
+    [_before, theme] = String.split(css, "@theme {", parts: 2)
+    [theme | _rest] = String.split(theme, "\n}", parts: 2)
+
+    for class <- ComponentReadings.segment_colors() do
+      case Regex.run(~r/^bg-\((--[a-z0-9-]+)\)$/, class) do
+        # A plain custom property, read with `bg-(...)`.
+        [_class, property] ->
+          assert css =~ "#{property}:", "#{class} reads #{property}, which app.css doesn't define"
+
+        # A utility Tailwind builds from an @theme token.
+        nil ->
+          "bg-" <> name = class
+          assert theme =~ "--color-#{name}:", "#{class} has no --color-#{name} in app.css's @theme"
+      end
+    end
+  end
+
   describe "segments/1" do
     @from ~U[2026-11-23 12:00:00Z]
     @now ~U[2026-11-24 12:00:00Z]

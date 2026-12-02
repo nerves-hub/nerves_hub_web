@@ -48,7 +48,13 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
 
   # Most time first. The first two are the neutrals a two-state timeline
   # needs; the rest only come out for a state with more values than that.
-  @segment_colors ~w(bg-content-strong bg-line-strong bg-chart-1 bg-chart-2 bg-chart-4 bg-chart-5)
+  # The chart colours are plain custom properties rather than @theme tokens
+  # (see app.css), so there is no `bg-chart-1`: they are read with `bg-(...)`.
+  @segment_colors ~w[bg-content-strong bg-line-strong bg-(--color-chart-1) bg-(--color-chart-2) bg-(--color-chart-4) bg-(--color-chart-5)]
+
+  @doc false
+  # For the test that checks each one is a colour app.css defines.
+  def segment_colors(), do: @segment_colors
 
   ## Names, units and values
 
@@ -119,7 +125,10 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
 
   defp parse_time(_at), do: nil
 
-  @doc "A short span of time: 26 m, 1 h 26 m, 2 d 4 h."
+  @doc """
+  A short span of time: 26 m, 1 h 26 m, 2 d 4 h. Templates keep it on one
+  line with `whitespace-nowrap`, so `<1 m` never wraps between `<1` and `m`.
+  """
   @spec span(integer()) :: String.t()
   def span(seconds) when seconds < 60, do: "<1 m"
   def span(seconds) when seconds < 3600, do: "#{div(seconds, 60)} m"
@@ -443,7 +452,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
           {if @truncated?, do: "Over #{@changes}", else: @changes} {if @changes == 1, do: "change", else: "changes"}<span
             :for={{value, seconds} <- @totals}
             :if={length(@totals) > 1}
-          > · {state_value(value)} {span(seconds)}</span>
+          > · <span class="whitespace-nowrap">{state_value(value)} {span(seconds)}</span></span>
         </span>
       </div>
 
@@ -451,7 +460,8 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
         <span :if={state_icon(@name, @value)} class={[state_icon(@name, @value), "size-4.5 shrink-0 self-center text-content-strong"]} aria-hidden="true"></span>
         <span class="text-xl/6 font-semibold text-content-strong">{state_value(@value)}</span>
         <span :if={@since} class="text-xs text-content-muted">
-          since {DateTimes.to_local_string(@since, @time_zone, since_format(@since, @time_zone), false)}, {span(max(DateTime.diff(@now, @since), 0))}<span :if={@detail}> · {@detail}</span>
+          since {DateTimes.to_local_string(@since, @time_zone, since_format(@since, @time_zone), false)},
+          <span class="whitespace-nowrap">{span(max(DateTime.diff(@now, @since), 0))}</span><span :if={@detail}> · {@detail}</span>
         </span>
       </div>
 
