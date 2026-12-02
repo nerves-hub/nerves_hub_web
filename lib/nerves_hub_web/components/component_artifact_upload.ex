@@ -20,8 +20,9 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   """
   use NervesHubWeb, :live_component
 
+  import NervesHubWeb.Components.ComponentPages, only: [model_path: 2]
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
-  import NervesHubWeb.Components.ProductList, only: [format_megabytes: 1]
+  import NervesHubWeb.Components.ProductList, only: [format_megabytes: 1, short_uuid: 1]
 
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
@@ -171,9 +172,6 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
         socket
     end
   end
-
-  defp model_path(scope, model),
-    do: ~p"/org/#{scope.org}/#{scope.product}/components/#{model.namespace}/#{model.vendor}/#{model.model}"
 
   defp selected_model(%{candidates: candidates, model_index: index}), do: Enum.at(candidates, index)
 
@@ -392,7 +390,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
       <div class="flex min-w-0 flex-1 flex-col gap-0.5">
         <span class="truncate font-mono text-ui/4 text-content-strong">{@file.filename}</span>
         <span class="truncate text-xs/4 text-content-muted">
-          {format_megabytes(@file.size)} · sha256 <span class="font-mono">{short_hash(@file.sha256)}</span>
+          {format_megabytes(@file.size)} · sha256 <span class="font-mono">{short_uuid(@file.sha256)}</span>
         </span>
       </div>
       <span class="flex shrink-0 items-center gap-1.5 text-xs text-content-body">
@@ -409,8 +407,6 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     </div>
     """
   end
-
-  defp short_hash(hash), do: String.slice(hash, 0, 8) <> "…" <> String.slice(hash, -4, 4)
 
   defp format_label(:zigbee_ota), do: "Zigbee OTA file"
   defp format_label(:uf2), do: "UF2 file"

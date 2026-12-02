@@ -99,6 +99,12 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     end
   end
 
+  test "isn't found while the product's components are off", %{conn: conn, org: org, product: product} do
+    {:ok, _product} = product |> Product.changeset(%{"extensions" => %{"components" => false}}) |> Repo.update()
+
+    assert_raise Ecto.NoResultsError, fn -> visit(conn, model_path(org, product)) end
+  end
+
   test "uploads a UF2 file as a version", %{conn: conn, org: org, product: product} do
     path = Files.write!("power-controller-1.5.1.uf2", Files.uf2())
 

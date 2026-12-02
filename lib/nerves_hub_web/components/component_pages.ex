@@ -1,12 +1,19 @@
-defmodule NervesHubWeb.Components.ComponentStats do
+defmodule NervesHubWeb.Components.ComponentPages do
   @moduledoc """
-  What the product's Components page and a component model's page share to
-  show how many components are which: a thin bar split into segments, and a
-  share written as a percentage.
+  What the product's Components page, a component model's page and the
+  upload dialog share: the path to a model's page, and, to show how many
+  components are which, a thin bar split into segments and a share written
+  as a percentage.
   """
   use Phoenix.Component
+  use NervesHubWeb, :verified_routes
 
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
+
+  @doc "The path to `model`'s page in `scope`'s product."
+  @spec model_path(map(), NervesHub.ComponentArtifacts.model()) :: String.t()
+  def model_path(scope, model),
+    do: ~p"/org/#{scope.org}/#{scope.product}/components/#{model.namespace}/#{model.vendor}/#{model.model}"
 
   @doc """
   A bar 6px tall, split into `segments` in order, each as wide as its share
@@ -42,7 +49,7 @@ defmodule NervesHubWeb.Components.ComponentStats do
   How a model's components are spread over devices: one on each device, or
   how many devices they're on.
   """
-  @spec spread(%{count: non_neg_integer(), devices: non_neg_integer()}) :: String.t()
+  @spec spread(%{:count => non_neg_integer(), :devices => non_neg_integer(), optional(atom()) => any()}) :: String.t()
   def spread(%{count: count, devices: devices}) when count == devices,
     do: "one on #{if devices == 1, do: "1 device", else: "each of #{delimited(devices)} devices"}"
 
