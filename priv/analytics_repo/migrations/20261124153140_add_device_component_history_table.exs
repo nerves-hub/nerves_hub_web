@@ -30,16 +30,17 @@ defmodule NervesHub.AnalyticsRepo.Migrations.AddDeviceComponentHistoryTable do
       # "appeared", "missing", "returned", "version_changed" or "forgotten".
       add(:event, :"LowCardinality(String)")
 
-      # For "missing", "unreachable" or "unlisted". For "version_changed",
-      # the version it moved from. Empty otherwise.
+      # For "missing", "unreachable" or "unlisted". Empty otherwise.
       add(:detail, :String)
-
-      # For "version_changed", which of `versions` moved. Empty otherwise.
-      add(:version_key, :"LowCardinality(String)")
 
       # Every version the component reported at the time, keyed by what it
       # holds ("firmware", "keypad_config").
       add(:versions, :"Map(LowCardinality(String), String)")
+
+      # For "version_changed", each of `versions` that moved and what it moved
+      # from. One row per component however many moved in a snapshot. Empty
+      # otherwise.
+      add(:previous_versions, :"Map(LowCardinality(String), String)")
     end
   end
 end

@@ -213,10 +213,8 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     socket
     |> load_components()
     |> then(fn socket ->
-      case selected && Enum.find(socket.assigns.components, &(&1.id == selected.id)) do
-        nil -> assign(socket, :selected_component, nil)
-        component -> assign(socket, :selected_component, component)
-      end
+      still_there = selected && Enum.find(socket.assigns.components, &(&1.id == selected.id))
+      assign(socket, :selected_component, still_there)
     end)
     |> halt()
   end

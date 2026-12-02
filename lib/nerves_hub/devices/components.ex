@@ -309,7 +309,7 @@ defmodule NervesHub.Devices.Components do
       address: entry.address,
       reachable: entry.reachable,
       listed: true,
-      last_seen_at: last_seen_at(entry, previous, now),
+      last_seen_at: last_seen_at(entry, previous),
       first_seen_at: (previous && previous.first_seen_at) || now,
       missing_since: missing_since,
       inserted_at: now,
@@ -322,9 +322,9 @@ defmodule NervesHub.Devices.Components do
   # snapshot, and an unchanged snapshot is meant to write nothing. The web UI
   # falls back to when the device itself was last seen for a working
   # component, and to when it went missing for a missing one.
-  defp last_seen_at(%{last_seen_at: %DateTime{} = at}, _previous, _now), do: usec(at)
-  defp last_seen_at(_entry, %DeviceComponent{last_seen_at: at}, _now), do: at
-  defp last_seen_at(_entry, nil, _now), do: nil
+  defp last_seen_at(%{last_seen_at: %DateTime{} = at}, _previous), do: usec(at)
+  defp last_seen_at(_entry, %DeviceComponent{last_seen_at: at}), do: at
+  defp last_seen_at(_entry, nil), do: nil
 
   defp unchanged?(row, previous) do
     Enum.all?(@replaced -- [:updated_at], fn field -> Map.fetch!(row, field) == Map.fetch!(previous, field) end)
@@ -332,7 +332,12 @@ defmodule NervesHub.Devices.Components do
 
   defp changes(entry, nil, now) do
     appeared = event(entry, "appeared", "", now)
-    if entry.reachable, do: [appeared], else: [appeared, event(entry, "missing", "unreachable", now)]
+
+    # A microsecond after appearing, so the Recent list, ordered by time alone,
+    # shows the two in the order they happened.
+    if entry.reachable,
+      do: [appeared],
+      else: [appeared, event(entry, "missing", "unreachable", DateTime.add(now, 1, :microsecond))]
   end
 
   defp changes(entry, previous, now) do
@@ -349,11 +354,10 @@ defmodule NervesHub.Devices.Components do
   end
 
   # One event however many versions moved, so a snapshot writes at most one
-  # per component: one per version let a snapshot of 500 components with 16
-  # versions each write 8,000 rows. A version the component stops reporting,
-  # or reports for the first time, isn't a change: a node that can't be asked
-  # for its firmware on one snapshot would otherwise record a change every
-  # time it answered again.
+  # per component. A version the component stops reporting, or reports for
+  # the first time, isn't a change: a node that can't be asked for its
+  # firmware on one snapshot would otherwise record a change every time it
+  # answered again.
   defp version_changes(entry, previous, now) do
     moved =
       for {key, version} <- entry.versions,
