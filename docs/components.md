@@ -186,7 +186,7 @@ whenever a component fits one:
 | `zigbee` | Manufacturer code, 4 hex digits | The Basic cluster's model identifier, as the node sends it: `SNZB-02D` | IEEE address, `00:12:4b:00:2a:3f:91:c7` |
 | `zwave` | Manufacturer ID, 4 hex digits | Product type and product ID, `8002:0600` | The node's DSK, `34028-23669-...`, or the home ID and node ID, `e3a177c2:9`, for a node without one |
 | `ble` | Bluetooth SIG company identifier, 4 hex digits | Yours | The device address, `c4:5b:be:01:22:9f` |
-| `usb` | Vendor ID, 4 hex digits | Product ID, 4 hex digits | The serial number string, or `address` when it has none |
+| `usb` | Vendor ID, 4 hex digits | Product ID, 4 hex digits | Vendor ID, product ID and serial number string, `0403:6001:A50285BI`, or the port path in place of the serial number when it has none, `1a86:7523@1-1.3` |
 | `custom` | Yours | Yours | Yours |
 
 Hex is lower case with no `0x`, so the same component is written the same way
@@ -202,6 +202,12 @@ A few of these are chosen to survive things a gateway does routinely:
   S2 device, which stays the same when the node is excluded and included again.
   A node ID doesn't, so a node without a DSK shows as a new component after
   it is included again. The old one goes Missing until somebody forgets it.
+- **USB `serial`** starts with the vendor and product ID because a USB serial
+  number is only meant to be unique for one vendor and product, and plenty of
+  cheap devices share one such as `0001`. Two that collided would reject the
+  whole snapshot. A device that comes back under another vendor or product ID
+  while its firmware is updated, as many do in their bootloader, should go on
+  being reported under the one it normally has until it returns.
 
 Any other namespace is accepted and shown as written, so a client doesn't have
 to wait for the platform to report a new kind of component. Use `custom` until
