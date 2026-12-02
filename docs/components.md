@@ -604,11 +604,22 @@ An `image_reference` names an image instead:
 ```json
 "format": "image_reference",
 "reference": "ghcr.io/nerves-hub/nerves-hub@sha256:7d41c0e2..a9f3",
-"tag": "2.6.1"
+"tag": "2.6.1",
+"manifest_digests": ["sha256:0b8e5f..", "sha256:c41a9d.."]
 ```
 
-`reference` is always pinned by digest. `tag` is the tag it was looked up
-from, for the device to apply locally if it wants to; never pull by it.
+`reference` is always pinned by digest, and that digest is `version`. `tag`
+is the tag it was looked up from, for the device to apply locally if it wants
+to; never pull by it. `manifest_digests` lists the digest of each platform's
+manifest when `reference` is a multi-platform index, since Podman may report
+its platform's manifest digest rather than the index's. Any of them counts as
+`version`.
+
+Artifacts aren't signed, unlike firmware. `sha256` and a pinned digest only
+prove the device got what NervesHub named, so anybody who can make a release
+can send any artifact. A device that needs more checks it against a key of
+its own, as a bootloader that only takes signed images does. See
+[containers.md](containers.md#on-the-device).
 
 ### What the device does with it
 
@@ -617,7 +628,8 @@ For each artifact in the list, the device:
 1. Finds its components of that namespace, vendor and model, and ignores the
    artifact if it has none.
 2. Leaves out every component already reporting `version` under `key` (or,
-   for a `docker_archive`, `index_digest`).
+   for a `docker_archive`, `index_digest`, and for an `image_reference`, one
+   of `manifest_digests`).
 3. Checks each of the rest can take it: that it really is that model, and that
    the device can install the format (a Zigbee node's OTA image type, a
    container's platform). One that can't is reported `failed` with
