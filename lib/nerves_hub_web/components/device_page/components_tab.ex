@@ -9,9 +9,14 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   it is, what has happened to it, and the two things a person can do about a
   missing one: ask the device to look again, or forget it.
 
-  The list re-reads whenever a snapshot changes something
-  (`components:updated`), which is rare, so there is no batching here as the
-  Errors tab needs.
+  The list is read when the tab opens and re-read whenever a snapshot changes
+  something (`components:updated`), which is rare, so there is no batching
+  here as the Errors tab needs. Moving between components (↑ ↓, or a click)
+  only changes `?component=`, so it reads the list from memory, and a panel
+  being left cancels its ClickHouse read.
+
+  Asking before Forget goes through `Dialog.confirm/1`, driven by
+  `:forgetting_component`.
 
   The extension reports only whether a component is there, so a component is
   Working or Missing. Error and Warning come in a later version.
@@ -25,12 +30,17 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   alias NervesHub.Devices.DeviceComponent
   alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Components.DevicePage.TabNotice
+  alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.Fleet
+
+  # How long after asking the device to look again another ask is refused.
+  @refresh_interval_seconds 10
 
   def tab_params(params, _uri, socket) do
     socket
     |> assign_new(:component_filter, fn -> :all end)
-    |> load_components()
+    |> assign_new(:forgetting_component, fn -> nil end)
+    |> then(&if(Map.has_key?(&1.assigns, :components), do: &1, else: load_components(&1)))
     |> select_component(params["component"])
     |> cont()
   end
@@ -38,7 +48,14 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   # Only assigns this tab alone owns. `:component_missing_count` is the page's,
   # since the tab's dot reads it on every tab.
   def cleanup() do
-    [:components, :component_filter, :selected_component, :component_history]
+    [
+      :components,
+      :component_filter,
+      :selected_component,
+      :component_history,
+      :forgetting_component,
+      :components_refreshed_at
+    ]
   end
 
   defp load_components(socket) do
@@ -51,6 +68,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
 
   defp select_component(socket, nil) do
     socket
+    |> Phoenix.LiveView.cancel_async(:component_history)
     |> assign(:selected_component, nil)
     |> assign(:component_history, nil)
   end
@@ -62,6 +80,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
 
       component ->
         socket
+        |> Phoenix.LiveView.cancel_async(:component_history)
         |> assign(:selected_component, component)
         |> assign(:component_history, nil)
         |> start_async(:component_history, fn -> Components.history(component) end)
@@ -127,18 +146,49 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     end
   end
 
+  # The ask only reaches a connected device, and the device answers at its own
+  # rate limit, so an offline device is told so and a second ask within
+  # `@refresh_interval_seconds` isn't sent.
   @decorate requires_permission(:"device:update")
   def hooked_event("refresh-components", _params, socket) do
-    :ok = Components.request_refresh(socket.assigns.device)
+    asked_at = socket.assigns[:components_refreshed_at]
+    now = System.monotonic_time(:second)
 
+    cond do
+      not device_connected?(socket) ->
+        socket |> put_flash(:error, "The device isn't connected, so it can't look again.") |> halt()
+
+      asked_at && now - asked_at < @refresh_interval_seconds ->
+        socket |> put_flash(:info, "Already asked the device to look again.") |> halt()
+
+      true ->
+        :ok = Components.request_refresh(socket.assigns.device)
+
+        socket
+        |> assign(:components_refreshed_at, now)
+        |> put_flash(:info, "Asked the device to look again.")
+        |> halt()
+    end
+  end
+
+  @decorate requires_permission(:"device:update")
+  def hooked_event("confirm-forget-component", %{"id" => id}, socket) do
     socket
-    |> put_flash(:info, "Asked the device to look again.")
+    |> assign(:forgetting_component, Components.get_for_device(socket.assigns.device, id))
+    |> halt()
+  end
+
+  @decorate requires_membership()
+  def hooked_event("cancel-forget-component", _params, socket) do
+    socket
+    |> assign(:forgetting_component, nil)
     |> halt()
   end
 
   @decorate requires_permission(:"device:update")
   def hooked_event("forget-component", %{"id" => id}, socket) do
     %{device: device, current_scope: scope} = socket.assigns
+    socket = assign(socket, :forgetting_component, nil)
 
     with %DeviceComponent{} = component <- Components.get_for_device(device, id),
          :ok <- Components.forget(device, component.id, scope.user.name) do
@@ -172,6 +222,13 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   end
 
   def hooked_info(_message, socket), do: {:cont, socket}
+
+  defp device_connected?(socket) do
+    case socket.assigns[:device_connection] do
+      %{status: :connected} -> true
+      _ -> false
+    end
+  end
 
   defp tab_path(socket) do
     %{org: org, product: product, device: device} = socket.assigns
@@ -262,7 +319,25 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
         current_scope={@current_scope}
         time_zone={@time_zone}
       />
+
+      <.forget_dialog :if={@forgetting_component} component={@forgetting_component} />
     </div>
+    """
+  end
+
+  attr(:component, DeviceComponent, required: true)
+
+  defp forget_dialog(assigns) do
+    ~H"""
+    <Dialog.confirm id="forget-component-dialog" title={"Forget #{DeviceComponent.display_name(@component)}?"} on_cancel={JS.push("cancel-forget-component")}>
+      <:subtitle><span class="font-mono">{@component.namespace} · {@component.serial}</span></:subtitle>
+      <p>
+        It's removed from this list and from the product's counts. Its history stays, and it comes back as a new component if the device lists it again.
+      </p>
+      <:actions>
+        <.button style="danger-solid" phx-click="forget-component" phx-value-id={@component.id}>Forget component</.button>
+      </:actions>
+    </Dialog.confirm>
     """
   end
 
@@ -430,8 +505,8 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   defp panel(assigns) do
     ~H"""
     <div class="fixed inset-0 z-50 bg-backdrop sm:hidden" phx-click="close-component" aria-hidden="true"></div>
-    <div phx-window-keydown="step-component" phx-key="ArrowUp" phx-value-by="-1" class="hidden"></div>
-    <div phx-window-keydown="step-component" phx-key="ArrowDown" phx-value-by="1" class="hidden"></div>
+    <div phx-window-keydown="step-component" phx-key="ArrowUp" phx-value-by="-1" phx-throttle="150" class="hidden"></div>
+    <div phx-window-keydown="step-component" phx-key="ArrowDown" phx-value-by="1" phx-throttle="150" class="hidden"></div>
     <aside
       id="component-panel"
       aria-labelledby="component-panel-title"
@@ -486,14 +561,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
             <.button type="button" size="sm" phx-click="refresh-components">
               <span class="lucide-refresh-cw size-3.5" aria-hidden="true"></span> Ask the device to look again
             </.button>
-            <.button
-              type="button"
-              size="sm"
-              style="danger"
-              phx-click="forget-component"
-              phx-value-id={@component.id}
-              data-confirm={"Forget #{DeviceComponent.display_name(@component)}? It comes back if the device lists it again."}
-            >
+            <.button type="button" size="sm" style="danger" phx-click="confirm-forget-component" phx-value-id={@component.id}>
               <span class="lucide-trash size-3.5" aria-hidden="true"></span> Forget component
             </.button>
           </div>

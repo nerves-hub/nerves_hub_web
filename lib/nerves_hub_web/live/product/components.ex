@@ -5,9 +5,11 @@ defmodule NervesHubWeb.Live.Product.Components do
   by namespace, with how many there are, how many are missing, and the
   firmware they run.
 
-  Read from Postgres alone (`NervesHub.Devices.Components`), once as the page
-  mounts. Built from every device in the product, so a member who sees only
-  some devices doesn't get it (`RequireEveryDevice`).
+  Read from Postgres alone (`NervesHub.Devices.Components`), once the page has
+  connected and only while the extension is on, so the static render and a
+  product with components off cost no queries. Built from every device in the
+  product, so a member who sees only some devices doesn't get it
+  (`RequireEveryDevice`).
 
   The extension reports only whether a component is there, so Need attention
   counts missing components alone. Errors, warnings and firmware rollout
@@ -29,14 +31,27 @@ defmodule NervesHubWeb.Live.Product.Components do
   def mount(_params, _session, %{assigns: %{current_scope: scope}} = socket) do
     product = scope.product
 
+    enabled? = product.extensions.components
+    load? = enabled? and connected?(socket)
+
     socket
     |> assign(:product, product)
     |> assign(:page_title, "#{product.name} Components")
     |> sidebar_tab(:components)
-    |> assign(:enabled?, product.extensions.components)
-    |> assign(:counts, Components.product_counts(product))
-    |> assign(:groups, product |> Components.models() |> group())
+    |> assign(:enabled?, enabled?)
+    |> assign(:counts, if(load?, do: Components.product_counts(product)))
+    |> assign_models(product, load?)
     |> ok()
+  end
+
+  defp assign_models(socket, _product, false), do: socket |> assign(:groups, []) |> assign(:models_capped?, false)
+
+  defp assign_models(socket, product, true) do
+    models = Components.models(product)
+
+    socket
+    |> assign(:groups, group(models))
+    |> assign(:models_capped?, length(models) >= Components.max_models())
   end
 
   # Models by namespace, namespaces in the order the docs list them and any
@@ -78,7 +93,7 @@ defmodule NervesHubWeb.Live.Product.Components do
         </div>
 
         <div
-          :if={@enabled? and @counts.components == 0}
+          :if={@enabled? and @counts != nil and @counts.components == 0}
           id="components-empty"
           class="m-4 flex flex-col items-center gap-2 rounded-card border border-line-default bg-surface-raised px-6 py-14 text-center sm:m-6"
         >
@@ -86,7 +101,7 @@ defmodule NervesHubWeb.Live.Product.Components do
           <p class="max-w-lg text-sm text-content-muted">They show here once devices send their first components snapshot.</p>
         </div>
 
-        <div :if={@enabled? and @counts.components > 0} class="flex flex-col gap-5 p-4 sm:p-6">
+        <div :if={@enabled? and @counts != nil and @counts.components > 0} class="flex flex-col gap-5 p-4 sm:p-6">
           <div class="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
             <p class="text-ui text-content-body">What's connected to {@product.name}'s devices, as each device last reported it.</p>
             <p id="components-total" class="text-xs text-content-muted">
@@ -158,6 +173,9 @@ defmodule NervesHubWeb.Live.Product.Components do
                 </div>
               </div>
             </section>
+            <p :if={@models_capped?} id="components-models-capped" class="border-t border-line-default px-4 py-2.5 text-xs text-content-muted">
+              Showing the {Components.max_models()} most common models.
+            </p>
           </div>
         </div>
       </div>

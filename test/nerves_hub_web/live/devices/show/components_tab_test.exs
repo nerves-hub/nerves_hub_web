@@ -9,6 +9,8 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceComponentHistory
+  alias NervesHub.Extensions.PubSub
+  alias NervesHub.Fixtures
   alias NervesHub.Products.Product
   alias NervesHub.Repo
 
@@ -178,16 +180,87 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
     |> assert_has("#component-history", text: "sensor_model 2026.10 → 2026.11", timeout: 2000)
   end
 
-  test "forgets a component", %{conn: conn, org: org, product: product, device: device} do
+  test "forgets a component once asked", %{conn: conn, org: org, product: product, device: device} do
     sync(device, [@door])
     [door] = Components.list_for_device(device)
 
     conn
     |> visit(components_path(org, product, device) <> "?component=#{door.id}")
-    |> click_button("Forget component")
+    |> click_button("#component-panel button", "Forget component")
+    |> assert_has("#forget-component-dialog", text: "Forget Dock door?")
+    |> click_button("#forget-component-dialog button", "Forget component")
     |> assert_has("span", text: "No components yet.")
+    |> refute_has("#forget-component-dialog")
 
     assert Components.list_for_device(device) == []
+  end
+
+  test "Cancel keeps the component", %{conn: conn, org: org, product: product, device: device} do
+    sync(device, [@door])
+    [door] = Components.list_for_device(device)
+
+    conn
+    |> visit(components_path(org, product, device) <> "?component=#{door.id}")
+    |> click_button("#component-panel button", "Forget component")
+    |> unwrap(&render_click(&1, "cancel-forget-component", %{}))
+    |> refute_has("#forget-component-dialog")
+
+    assert [_] = Components.list_for_device(device)
+  end
+
+  test "won't open or forget another device's component",
+       %{conn: conn, org: org, product: product, device: device} = context do
+    other = Fixtures.device_fixture(context.org, product, context.firmware)
+    sync(other, [@door])
+    [theirs] = Components.list_for_device(other)
+
+    conn
+    |> visit(components_path(org, product, device) <> "?component=#{theirs.id}")
+    |> refute_has("#component-panel")
+    |> unwrap(fn view -> render_click(view, "forget-component", %{"id" => theirs.id}) end)
+    |> assert_has("#flash-error", text: "That component has already gone.")
+
+    assert [_] = Components.list_for_device(other)
+  end
+
+  test "asks a connected device to look again, once in a while", %{
+    conn: conn,
+    org: org,
+    product: product,
+    device: device
+  } do
+    {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id, "198.51.100.2")
+    :ok = Connections.device_connected(connection.id)
+    :ok = PubSub.subscribe_device(device.id)
+    sync(device, [@door])
+    [door] = Components.list_for_device(device)
+
+    session =
+      conn
+      |> visit(components_path(org, product, device) <> "?component=#{door.id}")
+      |> click_button("Ask the device to look again")
+      |> assert_has("#flash-info", text: "Asked the device to look again.")
+
+    assert_receive {NervesHub.Extensions.Components, :refresh}
+
+    session
+    |> click_button("Ask the device to look again")
+    |> assert_has("#flash-info", text: "Already asked the device to look again.")
+
+    refute_receive {NervesHub.Extensions.Components, :refresh}, 100
+  end
+
+  test "says an offline device can't look again", %{conn: conn, org: org, product: product, device: device} do
+    :ok = PubSub.subscribe_device(device.id)
+    sync(device, [@door])
+    [door] = Components.list_for_device(device)
+
+    conn
+    |> visit(components_path(org, product, device) <> "?component=#{door.id}")
+    |> click_button("Ask the device to look again")
+    |> assert_has("#flash-error", text: "isn't connected")
+
+    refute_receive {NervesHub.Extensions.Components, :refresh}, 100
   end
 
   test "a new snapshot shows without a reload", %{conn: conn, org: org, product: product, device: device} do
@@ -222,6 +295,21 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
                catch_exit(unwrap(session, fn view -> render_click(view, "forget-component", %{"id" => door.id}) end))
 
       assert [_] = Components.list_for_device(device)
+    end
+
+    test "can't ask the device to look again", %{conn: conn, org: org, product: product, device: device} do
+      :ok = PubSub.subscribe_device(device.id)
+      sync(device, [@door])
+      [door] = Components.list_for_device(device)
+
+      session = visit(conn, components_path(org, product, device) <> "?component=#{door.id}")
+
+      Process.flag(:trap_exit, true)
+
+      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
+               catch_exit(unwrap(session, fn view -> render_click(view, "refresh-components", %{}) end))
+
+      refute_receive {NervesHub.Extensions.Components, :refresh}, 100
     end
   end
 end

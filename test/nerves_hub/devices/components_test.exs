@@ -132,6 +132,14 @@ defmodule NervesHub.Devices.ComponentsTest do
       assert Components.parse([probe(%{"name" => String.duplicate("a", 256)})], @now) == {:error, :too_long}
     end
 
+    test "rejects text PostgreSQL can't store, rather than raising on the write" do
+      assert Components.parse([probe(%{"name" => "dock\u0000door"})], @now) == {:error, :malformed_entry}
+      assert Components.parse([probe(%{"serial" => <<0xFF, 0xFE>>})], @now) == {:error, :malformed_entry}
+
+      assert Components.parse([probe(%{"versions" => %{"firmware" => "1.0\u0000"}})], @now) ==
+               {:error, :malformed_entry}
+    end
+
     test "rejects two entries with the same namespace and serial" do
       assert Components.parse([probe(), probe(%{"name" => "Copy"})], @now) == {:error, :duplicate}
       assert {:ok, [_, _]} = Components.parse([probe(), probe(%{"namespace" => "custom"})], @now)
@@ -280,6 +288,16 @@ defmodule NervesHub.Devices.ComponentsTest do
 
       sync(info, [probe()], DateTime.add(@now, 60))
       refute_receive %Broadcast{event: "components:updated"}, 100
+    end
+
+    test "tells an open device page about a change history doesn't record", %{device: device, device_info: info} do
+      sync(info, [probe()])
+      :ok = PubSub.subscribe_reports(device.id)
+
+      sync(info, [probe(%{"name" => "Freezer probe B"})], DateTime.add(@now, 60))
+
+      assert_receive %Broadcast{event: "components:updated"}
+      assert [%{name: "Freezer probe B"}] = Components.list_for_device(device)
     end
   end
 

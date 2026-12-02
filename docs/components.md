@@ -163,8 +163,9 @@ A snapshot is rejected whole, and nothing stored changes, when:
 - it has more than **500** entries,
 - any entry is missing a required field, or has one that is empty or isn't a
   string,
-- any string is longer than **255 characters**, or `namespace` breaks the rule
-  below,
+- any string isn't valid UTF-8, holds a NUL character, is longer than
+  **255 characters**, or is a `namespace` that breaks the rule below,
+- `reachable` is sent and isn't `true` or `false`,
 - `versions` isn't an object, has more than **16** keys, has a key that breaks
   the namespace rule, or has a value that isn't a string, or
 - two entries share a `namespace` and `serial`.
@@ -299,6 +300,12 @@ appearing, going missing, coming back, changing the version of something it
 holds, or being forgotten.
 A snapshot that changes nothing records nothing. A NervesHub deployment without
 ClickHouse keeps the current components and skips the history.
+
+Deleting a device deletes its components. A device that is restored lists them
+again with its next snapshot, as new components. A device moved to another
+product takes its components with it, but its history is kept under the
+product it was recorded in, so the component's Recent list starts again from
+the move, as its metrics do.
 
 Turning the extension off for a product or a device stops new snapshots and
 keeps what is stored.

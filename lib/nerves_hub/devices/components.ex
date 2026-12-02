@@ -38,6 +38,9 @@ defmodule NervesHub.Devices.Components do
   # so pruning only ever reaches components no snapshot lists any more.
   @max_stored 1000
   @max_string_length 255
+
+  # How many models the product's Components page lists.
+  @max_models 200
   @namespace_pattern ~r/\A[a-z][a-z0-9_]{0,31}\z/
 
   # A key in `versions` names something the component holds ("firmware",
@@ -162,13 +165,20 @@ defmodule NervesHub.Devices.Components do
     end)
   end
 
-  # Counted in code points, as PostgreSQL counts a varchar, and refused when not
-  # valid UTF-8, which PostgreSQL can't store at all.
+  # Counted in code points, as PostgreSQL counts a varchar. Text that isn't
+  # valid UTF-8, or holds a NUL, is malformed: PostgreSQL can store neither, and
+  # would raise mid-transaction rather than refuse the snapshot.
   defp check_length(key, value, acc) do
-    if String.valid?(value) and length(String.to_charlist(value)) <= @max_string_length,
-      do: {:cont, {:ok, Map.put(acc, key, value)}},
-      else: {:halt, {:error, :too_long}}
+    cond do
+      not storable?(value) -> {:halt, {:error, :malformed_entry}}
+      length(String.to_charlist(value)) > @max_string_length -> {:halt, {:error, :too_long}}
+      true -> {:cont, {:ok, Map.put(acc, key, value)}}
+    end
   end
+
+  # Whether PostgreSQL can store `value` as text or in jsonb: valid UTF-8 with
+  # no NUL.
+  defp storable?(value) when is_binary(value), do: String.valid?(value) and not String.contains?(value, <<0>>)
 
   defp check_namespace(namespace) do
     if Regex.match?(@namespace_pattern, namespace), do: :ok, else: {:error, :bad_namespace}
@@ -220,8 +230,9 @@ defmodule NervesHub.Devices.Components do
   snapshot leaves out are marked unlisted. The comparison and the writes are
   one transaction, so a page never reads half a snapshot. History is buffered
   after the commit, outside it, so a ClickHouse hiccup can't lose the
-  PostgreSQL write, and an open device page is told only when something
-  changed.
+  PostgreSQL write. An open device page is told whenever a row was written,
+  which is more often than history is: a new name or a later `last_seen_at`
+  changes what the page shows without being a change worth recording.
   """
   @spec sync_snapshot(DeviceInfo.t(), [entry()], DateTime.t()) :: :ok
   def sync_snapshot(%DeviceInfo{} = device_info, entries, %DateTime{} = now \\ DateTime.utc_now())
@@ -242,13 +253,14 @@ defmodule NervesHub.Devices.Components do
       :ok = mark_unlisted(unlisted, now)
       pruned_events = prune(device_info.device_id, entries, stored, now)
 
-      {:ok, events ++ unlisted_events ++ pruned_events}
+      written? = rows != [] or unlisted != [] or pruned_events != []
+      {:ok, {written?, events ++ unlisted_events ++ pruned_events}}
     end)
     |> case do
-      {:ok, []} ->
+      {:ok, {false, []}} ->
         :ok
 
-      {:ok, events} ->
+      {:ok, {_written?, events}} ->
         :ok = write_history(device_info, events)
         broadcast(device_info.device_id)
 
@@ -512,6 +524,10 @@ defmodule NervesHub.Devices.Components do
   @doc """
   The component's recent changes, newest first, from ClickHouse. Empty where
   analytics are off.
+
+  Read under the component's current product, as the table is ordered, so a
+  device moved to another product shows only what happened after the move,
+  as its metrics do.
   """
   @spec history(DeviceComponent.t(), pos_integer()) :: [DeviceComponentHistory.t()]
   def history(%DeviceComponent{} = component, limit \\ 10) do
@@ -565,6 +581,10 @@ defmodule NervesHub.Devices.Components do
   devices, how many are missing and on how many devices, and the firmware
   versions they run (`versions["firmware"]`), most common first (`nil` for
   those that don't say).
+
+  At most `max_models/0` models: `vendor` and `model` are the device's own
+  words, so a client that put something unique in them would otherwise make
+  the page as long as the product's component count.
   """
   @spec models(Product.t()) :: [map()]
   def models(%Product{id: product_id}) do
@@ -591,6 +611,7 @@ defmodule NervesHub.Devices.Components do
       missing_devices: filter(count(c.device_id, :distinct), not (c.listed and c.reachable))
     })
     |> order_by([c], desc: count(c.id), asc: c.namespace, asc: c.vendor, asc: c.model)
+    |> limit(@max_models)
     |> Repo.all()
     |> Enum.map(fn model ->
       key = {model.namespace, model.vendor, model.model}
@@ -600,6 +621,10 @@ defmodule NervesHub.Devices.Components do
       |> Map.put(:firmware_versions, versions |> Map.get(key, []) |> Enum.sort_by(&elem(&1, 1), :desc))
     end)
   end
+
+  @doc "How many models `models/1` returns at most."
+  @spec max_models() :: pos_integer()
+  def max_models(), do: @max_models
 
   # ------------------------------------------------------------------ effects
 

@@ -53,5 +53,14 @@ defmodule NervesHub.Repo.Migrations.CreateDeviceComponents do
 
     # The product's Components page, grouped by model.
     create(index(:device_components, [:product_id, :namespace, :vendor, :model]))
+
+    # The product sidebar's missing count, read on every product page: only the
+    # missing ones, so the count costs what is missing rather than the product.
+    create(
+      index(:device_components, [:product_id],
+        name: :device_components_missing_product_id_index,
+        where: "NOT (listed AND reachable)"
+      )
+    )
   end
 end
