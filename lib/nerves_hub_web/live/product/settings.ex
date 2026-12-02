@@ -15,6 +15,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   alias NervesHub.Products.HealthProfiles
   alias NervesHub.Products.Product
   alias NervesHubWeb.Components.Dialog
+  alias NervesHubWeb.Components.EarlyRelease
   alias NervesHubWeb.Mounts.RequireEveryDevice
 
   on_mount(RequireEveryDevice)
@@ -538,6 +539,9 @@ defmodule NervesHubWeb.Live.Product.Settings do
     components: {"Components", "What each device is connected to: microcontrollers, Zigbee and Z-Wave nodes, USB."}
   ]
 
+  # Extensions still in early release, which show the badge beside their switch.
+  @early_release [:components]
+
   defp extensions() do
     rank = @extension_copy |> Keyword.keys() |> Enum.with_index() |> Map.new()
 
@@ -551,7 +555,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
           {Extensions.display_name(key), String.trim(Extensions.module(extension).description())}
         end)
 
-      %{key: key, name: name, description: description}
+      %{key: key, name: name, description: description, early_release?: extension in @early_release}
     end)
   end
 
