@@ -55,7 +55,7 @@ product's Components page.
 | Key | Value |
 | --- | --- |
 | `image` | What a person reads: the image's `org.opencontainers.image.version` label when it has one, otherwise the tag it runs under (`beae951`). |
-| `image_digest` | The digest of the manifest the image was pulled by: the part after `@` in the `RepoDigests` entry (from `docker image inspect`) for the repository the container runs, such as `sha256:9f2c...`. An image can have several entries, and each starts with its repository, so never send one whole. Leave it out for an image loaded from a file or built on the device, which has none. |
+| `image_digest` | The digest of the manifest the image was pulled by: the part after `@` in the `RepoDigests` entry (from `docker image inspect`) for the repository the container runs, such as `sha256:9f2c...`. An image can have several entries, and each starts with its repository, so never send one whole. Podman lists two for a multi-platform image pulled by tag, the index's digest and its platform's manifest's; send either. Leave it out for an image loaded from a file or built on the device, which has none. |
 | `image_id` | The image's ID as the runtime reports it (`docker image inspect --format '{{.Id}}'`). Every image has one. Podman and Docker's classic image store report the digest of the image's config. Docker's containerd image store, the default on new installs, reports the digest of its manifest or index instead. Send whichever the runtime gives. |
 
 Send all three. `image` alone can't tell two images apart: a tag can be moved
@@ -123,6 +123,8 @@ the daemon is down or its socket doesn't answer. Every container then shows
 - **Commands**, such as restarting a container. The extension has no message
   from NervesHub to a component.
 - **Updating**, described below.
+- **Signed images**, so a device can refuse one NervesHub was told to send by
+  somebody who shouldn't have. See [On the device](#on-the-device).
 
 ## Updating containers
 
@@ -154,7 +156,7 @@ they have no credentials for. The whole image is downloaded every time.
 | | From its registry | From an uploaded archive |
 | --- | --- | --- |
 | Read from | The registry, once, when the version is added | The archive, when it is uploaded |
-| Version | The digest the reference points to | The config digest, and the digest `index.json` points to |
+| Version | The digest the reference points to, and each platform's manifest digest under it | The config digest, and the digest `index.json` points to |
 | Key it updates | `image_digest` | `image_id` |
 | Label | The tag in the reference | The tag saved in the archive |
 | Platforms | Every platform the image has | The one platform the archive holds |
@@ -169,6 +171,12 @@ the config digest, for Podman and Docker's classic store, and the digest its
 either one is up to date. That is why an archive must be an OCI image
 layout, which `docker save` writes from Docker 25 on. One without an
 `index.json` is turned away when it is uploaded.
+
+A registry image has more than one version for a similar reason. Docker
+reports the digest it pulled by, which for a multi-platform image is the
+index's, but a Podman client may send its platform's manifest digest instead.
+So a container reporting the index's digest, or the digest of any platform's
+manifest under it, is up to date.
 
 The version is what an update is checked against, compared exactly as
 written. The label (`2.6.1`) is what the web UI shows in its place, since a
@@ -185,7 +193,9 @@ Moving the tag afterwards changes nothing.
 
 NervesHub can only look up tags on a registry it can read, and a lookup is a
 request to an address someone typed, so it follows the rules webhooks follow
-(public addresses only, unless the instance allows others).
+(public addresses only, unless the instance allows others). The same goes for
+every further address the registry hands back during a lookup: the token
+server it names and any redirect.
 
 ### Architectures
 
@@ -220,3 +230,12 @@ the release is made.
 - **Integrity.** The runtime checks a pulled image against its digest. An
   archive is checked against the SHA-256 NervesHub records when it is
   uploaded.
+- **Not signed, unlike firmware.** A device only installs firmware signed by
+  a key it already holds, so nobody who controls NervesHub can run their own
+  code on it. A digest or SHA-256 only proves the image is the one NervesHub
+  named: anybody who can make a release, or who takes over the NervesHub
+  instance, can name any image and the device will run it. Closing that needs
+  a check on the device against a key NervesHub doesn't hold, such as a
+  cosign signature on a registry image, or an archive signed with the
+  product's firmware keys. Until then, containers are only as safe as
+  NervesHub's own access controls.
