@@ -1190,6 +1190,63 @@ defmodule NervesHub.Devices.Components do
   @spec max_models() :: 200
   def max_models(), do: @max_models
 
+  @doc """
+  One model in `product`, summed up as `models/1` sums up each: its names,
+  how many there are, on how many devices, and how many are missing. `nil`
+  when no device in the product reports it.
+  """
+  @spec model_summary(Product.t(), map()) :: map() | nil
+  def model_summary(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do
+    DeviceComponent
+    |> where(product_id: ^product_id, namespace: ^namespace, vendor: ^vendor, model: ^model)
+    |> select([c], %{
+      vendor_name: max(c.vendor_name),
+      model_name: max(c.model_name),
+      count: count(c.id),
+      devices: count(c.device_id, :distinct),
+      missing: filter(count(c.id), not (c.listed and c.reachable)),
+      missing_devices: filter(count(c.device_id, :distinct), not (c.listed and c.reachable))
+    })
+    |> Repo.one()
+    |> case do
+      %{count: 0} ->
+        nil
+
+      summary ->
+        summary
+        |> Map.merge(%{namespace: namespace, vendor: vendor, model: model})
+        |> Map.put(:working, summary.count - summary.missing)
+    end
+  end
+
+  @doc "Whether any device in `product` reports a component of `model`."
+  @spec model_reported?(Product.t(), map()) :: boolean()
+  def model_reported?(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do
+    DeviceComponent
+    |> where(product_id: ^product_id, namespace: ^namespace, vendor: ^vendor, model: ^model)
+    |> Repo.exists?()
+  end
+
+  @doc """
+  What `model`'s components in `product` run: for each `versions` key any of
+  them reports, its versions and how many report each, most common first.
+
+  At most `max_models/0` versions in all, the most common: like a model, a
+  version is the device's own words.
+  """
+  @spec model_versions(Product.t(), map()) :: %{String.t() => [{String.t(), pos_integer()}]}
+  def model_versions(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do
+    DeviceComponent
+    |> where(product_id: ^product_id, namespace: ^namespace, vendor: ^vendor, model: ^model)
+    |> join(:inner, [c], v in fragment("jsonb_each_text(?)", c.versions), on: true)
+    |> group_by([_c, v], [v.key, v.value])
+    |> select([_c, v], {v.key, v.value, count()})
+    |> order_by([_c, v], desc: count(), asc: v.key, asc: v.value)
+    |> limit(@max_models)
+    |> Repo.all()
+    |> Enum.group_by(&elem(&1, 0), &{elem(&1, 1), elem(&1, 2)})
+  end
+
   # ------------------------------------------------------------------ effects
 
   # Tells an open device page to re-read the device's components:

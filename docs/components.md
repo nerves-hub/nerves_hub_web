@@ -150,6 +150,10 @@ thing's version, as a string:
   a calibration table. Pick a name and keep it, since a change of name reads
   as one thing removed and another added.
 
+A Zigbee node's `firmware` is its OTA cluster's current file version, written
+`0x` and eight lower case hex digits: `0x00001006`. That is the file version a
+Zigbee OTA file's header carries, so an update to it can be confirmed.
+
 A version is stored as sent and compared exactly, never read as semver: plenty
 of component firmware isn't, and a configuration may have no version scheme at
 all. Report the version of everything a component holds, firmware or not.
