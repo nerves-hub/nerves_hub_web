@@ -55,8 +55,8 @@ product's Components page.
 | Key | Value |
 | --- | --- |
 | `image` | What a person reads: the image's `org.opencontainers.image.version` label when it has one, otherwise the tag it runs under (`beae951`). |
-| `image_digest` | The digest of the manifest the image was pulled by, from `RepoDigests` in `docker image inspect`. Leave it out for an image loaded from a file or built on the device, which has none. |
-| `image_id` | The image's ID, the digest of its config (`docker image inspect --format '{{.Id}}'`). Every image has one. |
+| `image_digest` | The digest of the manifest the image was pulled by: the part after `@` in the `RepoDigests` entry (from `docker image inspect`) for the repository the container runs, such as `sha256:9f2c...`. An image can have several entries, and each starts with its repository, so never send one whole. Leave it out for an image loaded from a file or built on the device, which has none. |
+| `image_id` | The image's ID as the runtime reports it (`docker image inspect --format '{{.Id}}'`). Every image has one. Podman and Docker's classic image store report the digest of the image's config. Docker's containerd image store, the default on new installs, reports the digest of its manifest or index instead. Send whichever the runtime gives. |
 
 Send all three. `image` alone can't tell two images apart: a tag can be moved
 to another image, and `latest` usually is. A new image changes `image_id`,
@@ -72,7 +72,7 @@ reports it (`docker events`, `podman events`).
 | State | Values | `detail` |
 | --- | --- | --- |
 | `status` | Docker's: `created`, `running`, `paused`, `restarting`, `exited`, `dead`. A Podman client maps its own to these (`stopped` is `exited`). | For `exited`, the exit code: `exit code 137`. |
-| `health` | `starting`, `healthy`, `unhealthy`. Leave it out for a container with no health check. | For `unhealthy`, the first line of the failing check's output. |
+| `health` | `starting`, `healthy`, `unhealthy`. Leave it out for a container with no health check. | For `unhealthy`, the first line of the failing check's output, cut to 255 characters. A longer `detail` gets the change dropped. |
 
 ## Readings
 
@@ -145,11 +145,11 @@ is added.
 image from the registry itself, and only the layers it doesn't already have
 are downloaded.
 
-**From an uploaded archive.** The output of `docker save` (or an OCI image
-layout), gzipped and uploaded. NervesHub hosts it as it does firmware, and the
-device downloads it and loads it (`docker load`). This is for devices that
-can't reach the registry, or images they have no credentials for. The whole
-image is downloaded every time.
+**From an uploaded archive.** An OCI image layout, gzipped and uploaded: the
+output of `docker save` or `podman save --format oci-archive`. NervesHub
+hosts it as it does firmware, and the device downloads it and loads it
+(`docker load`). This is for devices that can't reach the registry, or images
+they have no credentials for. The whole image is downloaded every time.
 
 On the wire, a version from its registry is an `image_reference` artifact,
 whose `reference` is always pinned by digest, and one from an archive is a
@@ -161,7 +161,7 @@ archive's platform reports the container as `not_applicable`.
 | | From its registry | From an uploaded archive |
 | --- | --- | --- |
 | Read from | The registry, once, when the version is added | The archive, when it is uploaded |
-| Version | The digest the reference points to | The image ID |
+| Version | The digest the reference points to | The config digest, and the digest `index.json` points to |
 | Key it updates | `image_digest` | `image_id` |
 | Label | The tag in the reference | The tag saved in the archive |
 | Platforms | Every platform the image has | The one platform the archive holds |
@@ -169,6 +169,13 @@ archive's platform reports the container as `not_applicable`.
 The key isn't picked by hand: it follows from where the image comes from. A
 loaded image has no `image_digest`, which is why an archive is checked by
 `image_id`.
+
+What `image_id` holds depends on the runtime, so an archive has two versions:
+the config digest, for Podman and Docker's classic store, and the digest its
+`index.json` points to, for Docker's containerd store. A container reporting
+either one is up to date. That is why an archive must be an OCI image
+layout, which `docker save` writes from Docker 25 on. One without an
+`index.json` is turned away when it is uploaded.
 
 The version is what an update is checked against, compared exactly as
 written. The label (`2.6.1`) is what the web UI shows in its place, since a
