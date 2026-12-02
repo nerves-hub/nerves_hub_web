@@ -54,6 +54,15 @@ defmodule NervesHubWeb.Live.Product.ComponentsTest do
     |> refute_has("nav a", text: "Components")
   end
 
+  test "is marked as an early release", %{conn: conn, org: org, product: product} do
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/components")
+    |> assert_has("#components-early-release a[href='https://github.com/nerves-hub/nerves_hub_web/issues']",
+      text: "Early release"
+    )
+    |> assert_has("#components-early-release [role=tooltip]", text: "Please leave all feedback in a GitHub issue.")
+  end
+
   test "before any device reports", %{conn: conn, org: org, product: product} do
     product = enable(product)
 
