@@ -557,7 +557,11 @@ defmodule NervesHub.ManagedDeployments.Workflows do
           deployment_group
           |> step_devices_query(step)
           |> exclude(:order_by)
-          |> Repo.update_all(set: [updates_blocked_until: nil, update_attempts: []])
+          # `update_attempts` is emptied for nodes still on the previous
+          # release, which count the penalty box from it.
+          |> Repo.update_all(
+            set: [updates_blocked_until: nil, update_attempts_reset_at: DateTime.utc_now(:second), update_attempts: []]
+          )
 
         notice = resolve_halt_notification(step, deployment_group)
 

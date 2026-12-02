@@ -5,10 +5,10 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Stats do
   It opens on the current release, and a select switches to another release or
   to all of them, held in the URL as `?release=` (a release number, or `all`).
 
-  Downloads come from PostgreSQL and are read as the selection changes. How
-  attempts ended, and how long they took, come from the update history in
-  ClickHouse, read in a task so a slow ClickHouse never holds the page up; until
-  it answers, or if it doesn't, those numbers show as a dash.
+  Downloads are read as the selection changes. How attempts ended, and how
+  long they took, come from the update history, read in a task so counting a
+  busy release never holds the page up; until it answers, or if it doesn't,
+  those numbers show as a dash.
   `NervesHub.ManagedDeployments.ReleaseStats` holds the queries and explains the
   windows each release is counted over.
 
@@ -110,7 +110,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Stats do
     |> assign(:steps, ReleaseStats.started_steps(window.release))
     |> start_history(fn ->
       detail = ReleaseStats.release_detail(group, window, delta_sources, now)
-      uuids = detail.sources |> Enum.map(& &1.uuid) |> Enum.reject(&(&1 == ""))
+      uuids = for %{uuid: uuid} <- detail.sources, uuid, do: uuid
 
       detail
       |> Map.put(:began, ReleaseStats.history_began(group))
@@ -121,15 +121,11 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Stats do
   # The selection travels with the result, so an answer for a release the
   # viewer has since left is dropped.
   defp start_history(socket, fun) do
-    if ReleaseStats.analytics_enabled?() do
-      key = socket.assigns.loaded
+    key = socket.assigns.loaded
 
-      socket
-      |> assign(:history, :loading)
-      |> start_async(:history, fn -> {key, fun.()} end)
-    else
-      assign(socket, :history, :disabled)
-    end
+    socket
+    |> assign(:history, :loading)
+    |> start_async(:history, fn -> {key, fun.()} end)
   end
 
   @impl Phoenix.LiveComponent
@@ -816,8 +812,6 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Stats do
       <%= case @history do %>
         <% :loading -> %>
           <span class="animate-pulse">Loading…</span>
-        <% :disabled -> %>
-          This server doesn’t keep update outcomes.
         <% _ -> %>
           The update history didn’t answer. Try again in a minute.
       <% end %>
@@ -851,7 +845,6 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Stats do
     do: percent(detail.attempts.succeeded, detail.attempts.succeeded + detail.attempts.failed)
 
   defp missing(:loading), do: "Loading…"
-  defp missing(:disabled), do: "This server doesn’t keep update outcomes."
   defp missing(:failed), do: "The update history didn’t answer."
   defp missing(_history), do: "#{Branding.friendly_platform_name()} wasn’t keeping this yet when the release went out."
 

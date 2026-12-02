@@ -14,7 +14,7 @@ defmodule NervesHub.Devices.Deployments do
   alias NervesHub.DeviceEvents
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Device
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.FirmwareMetadata
   alias NervesHub.ManagedDeployments
@@ -151,7 +151,8 @@ defmodule NervesHub.Devices.Deployments do
 
   @spec updating_count(DeploymentGroup.t()) :: term() | nil
   def updating_count(%DeploymentGroup{id: id}) do
-    InflightUpdate
+    DeviceUpdateAttempt
+    |> DeviceUpdateAttempt.active()
     |> where([ifu], ifu.deployment_id == ^id)
     |> Repo.aggregate(:count)
   end

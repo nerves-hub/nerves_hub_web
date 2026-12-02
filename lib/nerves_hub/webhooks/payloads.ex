@@ -134,12 +134,15 @@ defmodule NervesHub.Webhooks.Payloads do
   @doc """
   `device.firmware_update.finished`
 
-  `opts` are those of `NervesHub.Devices.UpdateHistory.record/3`.
+  `opts` are those of `NervesHub.Devices.UpdateHistory.record/3`. `update_id`
+  is `nil` when there was no attempt: the device took firmware it was never
+  sent.
   """
   @spec firmware_update_finished(map(), atom(), keyword()) :: map()
   def firmware_update_finished(device, outcome, opts) do
     %{
       device: device(device),
+      update_id: opts[:update_id],
       outcome: Atom.to_string(outcome),
       reason: opts[:reason],
       source_firmware: firmware(device.product_id, opts[:source_firmware_uuid]),

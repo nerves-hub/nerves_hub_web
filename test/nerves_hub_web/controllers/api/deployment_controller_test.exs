@@ -661,6 +661,28 @@ defmodule NervesHubWeb.API.DeploymentGroupControllerTest do
       conn = get(conn, path)
       assert json_response(conn, 200)["data"]["notes"] == "Created for the summer campaign hardware batch"
     end
+
+    test "can change the pause after an unanswered update", %{
+      conn: conn,
+      deployment_group: deployment_group,
+      org: org,
+      product: product
+    } do
+      path = Routes.api_deployment_group_path(conn, :update, org.name, product.name, deployment_group.name)
+
+      assert %{"unanswered_update_pause_minutes" => 15} =
+               conn
+               |> get(Routes.api_deployment_group_path(conn, :show, org.name, product.name, deployment_group.name))
+               |> json_response(200)
+               |> Map.fetch!("data")
+
+      conn = put(conn, path, deployment: %{"unanswered_update_pause_minutes" => 30})
+      assert %{"unanswered_update_pause_minutes" => 30} = json_response(conn, 200)["data"]
+      assert NervesHub.Repo.reload(deployment_group).unanswered_update_pause_minutes == 30
+
+      conn = put(conn, path, deployment: %{"unanswered_update_pause_minutes" => 61})
+      assert %{"unanswered_update_pause_minutes" => [_]} = json_response(conn, 422)["errors"]
+    end
   end
 
   describe "delete deployment group" do

@@ -96,10 +96,8 @@
                   <%= cond do %>
                     <% @failed_installs.loading -> %>
                       <span class="text-content-faint">…</span>
-                    <% @failed_installs.ok? && is_integer(@failed_installs.result) -> %>
-                      <span class={(@failed_installs.result > 0 && "text-alert-content") || "text-content-strong"}>{delimited(@failed_installs.result)}</span>
                     <% @failed_installs.ok? -> %>
-                      <span class="text-content-faint" title="Update history isn't recorded here">—</span>
+                      <span class={(@failed_installs.result > 0 && "text-alert-content") || "text-content-strong"}>{delimited(@failed_installs.result)}</span>
                     <% true -> %>
                       <span class="text-content-faint" title="Update history couldn't be loaded">—</span>
                   <% end %>

@@ -91,6 +91,13 @@ defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
         },
         conditions: Conditions,
         delta_updatable: %Schema{type: :boolean},
+        unanswered_update_pause_minutes: %Schema{
+          type: :integer,
+          minimum: 0,
+          maximum: 60,
+          description:
+            "Minutes the orchestrator sends no new update to a device whose update expired, or that came back without it, in case it's still working on that one. Updates sent by hand, or that the device asks for, still go out. Expired and abandoned outcomes are recorded once the pause passes."
+        },
         device_count: %Schema{type: :integer},
         releases_count: %Schema{type: :integer},
         notes: %Schema{
@@ -121,6 +128,7 @@ defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
           "tags" => ["beta"]
         },
         "delta_updatable" => false,
+        "unanswered_update_pause_minutes" => 15,
         "device_count" => 42,
         "releases_count" => 3,
         "notes" => "Rolled out for the summer campaign hardware batch"
@@ -194,6 +202,13 @@ defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
             conditions: Conditions,
             state: %Schema{type: :string, enum: ["on", "off"]},
             delta_updatable: %Schema{type: :boolean},
+            unanswered_update_pause_minutes: %Schema{
+              type: :integer,
+              minimum: 0,
+              maximum: 60,
+              description:
+                "Minutes the orchestrator sends no new update to a device whose update expired, or that came back without it, in case it's still working on that one. Updates sent by hand, or that the device asks for, still go out. Expired and abandoned outcomes are recorded once the pause passes."
+            },
             notes: %Schema{type: :string, description: "Free-text notes describing why this deployment group exists"}
           }
         }
