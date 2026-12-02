@@ -228,7 +228,9 @@ when adding or removing one.
   extension asks the device for its set. A component reports the version of
   everything it holds as a `versions` map (`"firmware"` plus any
   configuration or model), not one firmware version. The wire contract is
-  [docs/components.md](docs/components.md).
+  [docs/components.md](docs/components.md); how a Linux device reports its
+  containers as components, and how updating them is meant to work, is
+  [docs/containers.md](docs/containers.md).
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).

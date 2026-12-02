@@ -195,6 +195,7 @@ whenever a component fits one:
 | `zwave` | Manufacturer ID, 4 hex digits | Product type and product ID, `8002:0600` | The node's DSK, `34028-23669-...`, or the home ID and node ID, `e3a177c2:9`, for a node without one |
 | `ble` | Bluetooth SIG company identifier, 4 hex digits | Yours | The device address, `c4:5b:be:01:22:9f` |
 | `usb` | Vendor ID, 4 hex digits | Product ID, 4 hex digits | Vendor ID, product ID and serial number string, `0403:6001:A50285BI`, or the port path in place of the serial number when it has none, `1a86:7523@1-1.3` |
+| `container` | The image's registry host, `ghcr.io` | The image's repository, `nerves-hub/nerves-hub` | The Compose project and service, `shop/web`. See [containers.md](containers.md) |
 | `custom` | Yours | Yours | Yours |
 
 Hex is lower case with no `0x`, so the same component is written the same way
