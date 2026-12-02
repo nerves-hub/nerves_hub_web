@@ -12,6 +12,7 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Devices.DeviceComponentHistory
+  alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Extensions.PubSub
   alias NervesHub.Fixtures
   alias NervesHub.Products.Product
@@ -152,6 +153,29 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
     conn
     |> visit(components_path(org, product, device))
     |> assert_has("#components-list td", text: "Just now")
+  end
+
+  test "without a time from the device, a working component on a connected device is seen now", %{
+    conn: conn,
+    org: org,
+    product: product,
+    device: device
+  } do
+    {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id, "198.51.100.2")
+    :ok = Connections.device_connected(connection.id)
+
+    # A connection's last_seen_at only moves on a heartbeat.
+    {1, _} =
+      DeviceConnection
+      |> where(id: ^connection.id)
+      |> Repo.update_all(set: [last_seen_at: DateTime.add(DateTime.utc_now(), -10, :minute)])
+
+    sync(device, [@mcu])
+
+    conn
+    |> visit(components_path(org, product, device))
+    |> assert_has("#components-list td", text: "Now")
+    |> refute_has("#components-list td", text: "10 minutes ago")
   end
 
   test "Needs attention shows only what's missing", %{conn: conn, org: org, product: product, device: device} do
