@@ -281,8 +281,9 @@ until somebody forgets it there.
 [alarms.md](alarms.md#timestamps): a time more than **1 hour** ahead of the
 platform's clock, or more than **72 hours** behind it, isn't believed. When a
 snapshot has no believable time for a component, the platform keeps the last
-one it had. Where it has none, the web UI shows when the device itself was last
-seen for a working component, and when it went missing for a missing one.
+one it had. Where it has none, the web UI shows a working component as seen now
+while the device is connected, and when the device itself was last seen once it
+isn't. A missing one shows when it went missing.
 
 A client that has no clock should leave `last_seen_at` out.
 

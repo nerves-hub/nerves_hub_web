@@ -251,7 +251,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
       |> assign(:view, DisplayPreferences.component_view(assigns.current_scope.user.display_preferences))
       |> assign(:groups, groups(assigns.components, assigns.component_filter))
       |> assign(:base, ~p"/org/#{assigns.org}/#{assigns.product}/devices/#{assigns.device}/components")
-      |> assign(:device_seen, assigns[:device_connection] && assigns.device_connection.last_seen_at)
+      |> assign(:device_seen, device_seen(assigns[:device_connection]))
 
     ~H"""
     <div id="components-tab" class="tab-content flex w-full flex-col gap-4 p-4 sm:p-6">
@@ -689,15 +689,24 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     DateTimes.to_local_string(at, time_zone, format, false)
   end
 
+  # When the device was last seen, or `:now` while it's connected. A
+  # connection's `last_seen_at` only moves on a heartbeat, so a connected
+  # device's can be minutes old.
+  defp device_seen(%{status: :connected}), do: :now
+  defp device_seen(%{last_seen_at: at}), do: at
+  defp device_seen(nil), do: nil
+
   # The device's word where it gave a time. Otherwise, as docs/components.md
   # promises client authors, when it went missing for a missing component,
-  # and when the device itself was last seen for one still working: the
-  # device listed it reachable then.
+  # and for one still working, now while the device is connected and when
+  # the device itself was last seen otherwise: the device listed it
+  # reachable then.
   defp last_seen(%DeviceComponent{last_seen_at: %DateTime{} = at}, _device_seen), do: ago(at)
 
   defp last_seen(%DeviceComponent{} = component, device_seen) do
     case {DeviceComponent.status(component), component.missing_since, device_seen} do
       {:missing, %DateTime{} = at, _device_seen} -> ago(at)
+      {:working, _missing_since, :now} -> "Now"
       {:working, _missing_since, %DateTime{} = at} -> ago(at)
       _unknown -> "—"
     end
