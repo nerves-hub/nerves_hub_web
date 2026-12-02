@@ -720,8 +720,11 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   defp history_line(%{event: "missing"}), do: "Device stopped listing it"
   defp history_line(%{event: "returned"}), do: "Came back"
 
-  defp history_line(%{event: "version_changed", version_key: key, detail: from, versions: versions}),
-    do: "#{version_label(key)} #{from} → #{Map.get(versions, key, "?")}"
+  defp history_line(%{event: "version_changed", previous_versions: previous, versions: versions}) do
+    previous
+    |> Enum.sort()
+    |> Enum.map_join(", ", fn {key, from} -> "#{version_label(key)} #{from} → #{Map.get(versions, key, "?")}" end)
+  end
 
   defp history_line(%{event: "forgotten", detail: ""}), do: "Forgotten"
   defp history_line(%{event: "forgotten", detail: who}), do: "Forgotten by #{who}"

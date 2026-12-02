@@ -348,19 +348,22 @@ defmodule NervesHub.Devices.Components do
     status ++ version_changes(entry, previous, now)
   end
 
-  # One event per version that moved. A version the component stops reporting,
+  # One event however many versions moved, so a snapshot writes at most one
+  # per component: one per version let a snapshot of 500 components with 16
+  # versions each write 8,000 rows. A version the component stops reporting,
   # or reports for the first time, isn't a change: a node that can't be asked
   # for its firmware on one snapshot would otherwise record a change every
   # time it answered again.
   defp version_changes(entry, previous, now) do
-    entry.versions
-    |> Enum.filter(fn {key, version} -> Map.get(previous.versions, key, version) != version end)
-    |> Enum.sort()
-    |> Enum.map(fn {key, _version} ->
-      entry
-      |> event("version_changed", Map.fetch!(previous.versions, key), now)
-      |> Map.put(:version_key, key)
-    end)
+    moved =
+      for {key, version} <- entry.versions,
+          Map.get(previous.versions, key, version) != version,
+          into: %{},
+          do: {key, Map.fetch!(previous.versions, key)}
+
+    if moved == %{},
+      do: [],
+      else: [entry |> event("version_changed", "", now) |> Map.put(:previous_versions, moved)]
   end
 
   defp unlisted(entries, stored, now) do
@@ -386,8 +389,8 @@ defmodule NervesHub.Devices.Components do
       serial: component.serial,
       event: event,
       detail: detail,
-      version_key: "",
       versions: component.versions,
+      previous_versions: %{},
       timestamp: at
     }
   end
@@ -477,7 +480,9 @@ defmodule NervesHub.Devices.Components do
 
   @doc """
   Asks the device for a fresh snapshot, having checked on its components where
-  it can. Reaches the device only if it has the extension attached.
+  it can.
+
+  Reaches the device only if it has the extension attached.
   """
   @spec request_refresh(Device.t()) :: :ok
   def request_refresh(%Device{id: device_id}) do

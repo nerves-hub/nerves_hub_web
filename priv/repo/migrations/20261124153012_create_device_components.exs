@@ -4,7 +4,8 @@ defmodule NervesHub.Repo.Migrations.CreateDeviceComponents do
   def change() do
     # What each device is connected to, as its latest `components` snapshot
     # said. One row per component per device. A component the device stops
-    # listing keeps its row, marked unlisted, until somebody forgets it; the
+    # listing keeps its row, marked unlisted, until somebody forgets it or the
+    # device passes 1,000 stored and it is among those missing longest; the
     # transitions live in ClickHouse as `device_component_history`.
     create table(:device_components) do
       add(:device_id, references(:devices, on_delete: :delete_all), null: false)

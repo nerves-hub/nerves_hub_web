@@ -29,15 +29,16 @@ defmodule NervesHub.Devices.DeviceComponentHistory do
     # appeared, missing, returned, version_changed or forgotten.
     field(:event, Ch, type: "LowCardinality(String)")
 
-    # "unreachable" or "unlisted" for "missing"; the version moved from for
-    # "version_changed"; empty otherwise.
+    # "unreachable" or "unlisted" for "missing"; empty otherwise.
     field(:detail, Ch, type: "String", default: "")
-
-    # Which of `versions` moved, for "version_changed"; empty otherwise.
-    field(:version_key, Ch, type: "LowCardinality(String)", default: "")
 
     # Every version the component reported at the time.
     field(:versions, Ch, type: "Map(LowCardinality(String), String)", default: %{})
+
+    # For "version_changed", each of `versions` that moved and what it moved
+    # from, so one snapshot writes one row per component however many moved.
+    # Empty otherwise.
+    field(:previous_versions, Ch, type: "Map(LowCardinality(String), String)", default: %{})
   end
 
   @doc """

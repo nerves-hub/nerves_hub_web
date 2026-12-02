@@ -251,11 +251,26 @@ defmodule NervesHub.Devices.ComponentsTest do
       assert [component] = Components.list_for_device(device)
       assert component.versions == %{"firmware" => "2.1.0", "keypad_config" => "7"}
       assert DeviceComponent.firmware_version(component) == "2.1.0"
-      assert history(device) == [{"appeared", ""}, {"version_changed", "6"}]
+      assert history(device) == [{"appeared", ""}, {"version_changed", ""}]
 
       :ok = Buffer.flush(DeviceComponentHistory)
 
-      assert %{version_key: "keypad_config", versions: %{"keypad_config" => "7"}} =
+      assert %{
+               previous_versions: %{"keypad_config" => "6"},
+               versions: %{"firmware" => "2.1.0", "keypad_config" => "7"}
+             } =
+               DeviceComponentHistory
+               |> where(device_id: ^device.id, event: "version_changed")
+               |> AnalyticsRepo.one()
+    end
+
+    test "versions that move together are one change", %{device: device, device_info: info} do
+      sync(info, [probe(%{"versions" => %{"firmware" => "2.1.0", "keypad_config" => "6"}})])
+      sync(info, [probe(%{"versions" => %{"firmware" => "2.2.0", "keypad_config" => "7"}})], DateTime.add(@now, 60))
+
+      assert history(device) == [{"appeared", ""}, {"version_changed", ""}]
+
+      assert %{previous_versions: %{"firmware" => "2.1.0", "keypad_config" => "6"}} =
                DeviceComponentHistory
                |> where(device_id: ^device.id, event: "version_changed")
                |> AnalyticsRepo.one()

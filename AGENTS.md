@@ -217,8 +217,9 @@ when adding or removing one.
   `device_components` in Postgres in one transaction, and what changed
   (appeared, missing, returned, a version changed, forgotten) goes to
   `device_component_history` in ClickHouse. A component the device stops
-  listing or can't reach is kept as missing until it returns or someone
-  forgets it. A component reports the version of everything it holds as a
+  listing or can't reach is kept as missing until it returns, someone
+  forgets it, or the device passes 1,000 stored and it is among those missing
+  longest. A component reports the version of everything it holds as a
   `versions` map (`"firmware"` plus any configuration or model), not one
   firmware version. The wire contract is
   [docs/components.md](docs/components.md).

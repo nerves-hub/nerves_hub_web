@@ -224,21 +224,23 @@ defmodule NervesHubWeb.Live.Product.Components do
   defp firmware_segments(versions) do
     {named, unnamed} = Enum.split_with(versions, fn {version, _count} -> version end)
 
-    case named do
-      [] ->
-        []
+    segments =
+      case named do
+        [] ->
+          []
 
-      [{_, first}] ->
-        [{first, "bg-content-strong"}]
+        [{_, first}] ->
+          [{first, "bg-content-strong"}]
 
-      [{_, first}, {_, second} | rest] ->
-        [
-          {first, "bg-content-strong"},
-          {second, "bg-content-faint"},
-          {Enum.sum_by(rest, &elem(&1, 1)), "bg-line-strong"}
-        ]
-    end
-    |> Kernel.++([{Enum.sum_by(unnamed, &elem(&1, 1)), "bg-line-default"}])
+        [{_, first}, {_, second} | rest] ->
+          [
+            {first, "bg-content-strong"},
+            {second, "bg-content-faint"},
+            {Enum.sum_by(rest, &elem(&1, 1)), "bg-line-strong"}
+          ]
+      end
+
+    segments ++ [{Enum.sum_by(unnamed, &elem(&1, 1)), "bg-line-default"}]
   end
 
   defp spread(%{count: count, devices: devices}) when count == devices,
