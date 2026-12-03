@@ -39,6 +39,10 @@ defmodule NervesHub.ComponentArtifacts.UF2 do
   # table written to an absolute address, and data. Neither says which chip.
   @neutral_families [0xE48BFF57, 0xE48BFF58]
 
+  # A real file carries one to three families. Each block can name its own,
+  # so without a limit a crafted file would store a list of thousands.
+  @max_families 8
+
   @type info :: %{
           families: [String.t()],
           blocks: non_neg_integer(),
@@ -56,9 +60,11 @@ defmodule NervesHub.ComponentArtifacts.UF2 do
   Reads every block of the file at `path`.
 
   Fails with `:not_uf2` when the file isn't a whole number of UF2 blocks, or
-  any block's magic numbers are wrong, as they are for a file cut short.
+  any block's magic numbers are wrong, as they are for a file cut short, and
+  with `:too_many_families` when its blocks name more than #{@max_families}
+  families.
   """
-  @spec parse_file(Path.t()) :: {:ok, info()} | {:error, :not_uf2}
+  @spec parse_file(Path.t()) :: {:ok, info()} | {:error, :not_uf2 | :too_many_families}
   def parse_file(path) do
     path
     |> File.stream!(@block_size)
@@ -67,15 +73,19 @@ defmodule NervesHub.ComponentArtifacts.UF2 do
         _payload_size::little-32, _block_number::little-32, _total_blocks::little-32, family::little-32,
         _data::binary-size(476), @magic_end::little-32>>,
       acc ->
-        {:cont, add_block(acc, flags, address, family)}
+        acc = add_block(acc, flags, address, family)
+
+        if MapSet.size(acc.families) > @max_families,
+          do: {:halt, :too_many_families},
+          else: {:cont, acc}
 
       _block, _acc ->
         {:halt, :not_uf2}
     end)
     |> case do
-      :not_uf2 -> {:error, :not_uf2}
+      reason when is_atom(reason) -> {:error, reason}
       %{blocks: 0} -> {:error, :not_uf2}
-      acc -> {:ok, %{acc | families: acc.families |> MapSet.to_list() |> Enum.sort() |> Enum.map(&hex/1)}}
+      acc -> {:ok, %{acc | families: acc.families |> MapSet.to_list() |> Enum.sort() |> Enum.map(&format_address/1)}}
     end
   end
 
@@ -132,5 +142,11 @@ defmodule NervesHub.ComponentArtifacts.UF2 do
 
   defp family(_hex), do: nil
 
-  defp hex(id), do: "0x" <> (id |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(8, "0"))
+  @doc """
+  A 32-bit value as a UF2 file's family IDs and addresses are written:
+  `0x` and eight lower case hex digits, `0x10000000`.
+  """
+  @spec format_address(non_neg_integer()) :: String.t()
+  def format_address(value),
+    do: "0x" <> (value |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(8, "0"))
 end

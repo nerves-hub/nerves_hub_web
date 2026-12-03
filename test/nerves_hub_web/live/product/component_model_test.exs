@@ -90,6 +90,13 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     |> assert_has("#model-distribution", text: "1.4.2")
   end
 
+  test "counts the versions only once the page connects", %{conn: conn, org: org, product: product} do
+    html = conn |> get(model_path(org, product)) |> html_response(200)
+
+    assert html =~ ~s(id="model-working")
+    refute html =~ ~s(id="model-versions")
+  end
+
   test "is reached from its row on the Components page", %{conn: conn, org: org, product: product} do
     conn
     |> visit("/org/#{org.name}/#{product.name}/components")
@@ -351,6 +358,13 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> assert_has("#model-versions", text: "1 running · 0 added")
       |> assert_has("#model-versions", text: "ghcr.io/nerves-hub/nerves-hub:2.6.0")
       |> assert_has("#model-versions", text: "Not added")
+    end
+
+    test "counts its images only once the page connects", %{conn: conn, org: org, product: product} do
+      html = conn |> get(container_path(org, product)) |> html_response(200)
+
+      assert html =~ ~s(id="model-working")
+      refute html =~ ~s(id="model-versions")
     end
 
     test "adds an image from its registry by tag", %{conn: conn, org: org, product: product, user: user} do

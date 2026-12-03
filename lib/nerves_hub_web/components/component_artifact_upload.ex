@@ -354,21 +354,18 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   end
 
   defp form(file, params, action) do
-    params =
-      case file.format do
-        :zigbee_ota -> Map.put(params, "key", "firmware")
-        :docker_archive -> Map.merge(params, %{"key" => "image_id", "version" => file.suggested_version})
-        _other -> params
-      end
-
-    %ComponentArtifact{format: file.format}
-    |> ComponentArtifact.changeset(params)
+    file
+    |> ComponentArtifacts.change(params)
     |> Map.put(:action, action)
     |> to_form(as: :component_artifact)
   end
 
   defp read_error(:empty), do: "That file is empty."
   defp read_error(:not_uf2), do: "It starts as a UF2 file, but its blocks don't add up. It may have been cut short."
+
+  defp read_error(:too_many_families),
+    do: "It's a UF2 file whose blocks name more chip families than any real one does, so it can't be read."
+
   defp read_error(:truncated), do: "It starts as a Zigbee OTA file, but its header is cut short."
 
   defp read_error(:size_mismatch),
@@ -883,7 +880,8 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
         </span>
       </:row>
       <:row label="Blocks">
-        <span class="font-mono">{delimited(@file.details.blocks)}</span><span :if={@file.details.start_address}>, written from <span class="font-mono">{address(@file.details.start_address)}</span></span>
+        <span class="font-mono">{delimited(@file.details.blocks)}</span><span :if={@file.details.start_address}>, written from
+        <span class="font-mono">{UF2.format_address(@file.details.start_address)}</span></span>
       </:row>
       <:row label="Matches">
         <%= case UF2.check_model(@file.details.families, @model.model) do %>
@@ -937,9 +935,6 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   end
 
   defp friendly_platform_name(), do: NervesHub.Branding.friendly_platform_name()
-
-  defp address(address),
-    do: "0x" <> (address |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(8, "0"))
 
   defp saved_as(%{name: name, tag: tag}) when is_binary(name), do: "#{name}:#{tag}"
   defp saved_as(%{tag: tag}), do: tag
