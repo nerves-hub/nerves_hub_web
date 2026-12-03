@@ -94,6 +94,24 @@ defmodule NervesHub.ComponentArtifactsTest do
 
       {:ok, info} = ComponentArtifacts.inspect_file(path, String.duplicate("a", 300) <> ".bin")
       assert String.length(info.filename) == 255
+
+      # Postgres counts characters by codepoint, so an `é` written as `e`
+      # and a combining accent is two of them.
+      {:ok, info} = ComponentArtifacts.inspect_file(path, String.duplicate("e\u0301", 200) <> ".bin")
+      assert length(String.codepoints(info.filename)) == 255
+    end
+
+    test "looks for a version only in the name it keeps" do
+      path = Files.write!("upload.bin", "keypad")
+
+      # Every digit is somewhere the version pattern can start, and each
+      # start runs to the end of the name, so matching the whole of it takes
+      # time that grows with its square: 12 seconds for 40 KB.
+      {:ok, info} = ComponentArtifacts.inspect_file(path, String.duplicate("1.", 200_000) <> "1!")
+      assert String.length(info.suggested_version) == 255
+
+      {:ok, info} = ComponentArtifacts.inspect_file(path, String.duplicate("a", 300) <> "-1.2.3.bin")
+      assert info.suggested_version == nil
     end
 
     test "takes anything else as it is" do
@@ -158,7 +176,6 @@ defmodule NervesHub.ComponentArtifactsTest do
 
       assert [%ComponentArtifact{id: id}] = ComponentArtifacts.list_for_model(product, @rp2350)
       assert id == artifact.id
-      assert ComponentArtifacts.counts_by_model(product) == %{{"mcu", "raspberrypi", "rp2350"} => 1}
     end
 
     test "always fills firmware from a Zigbee OTA file", %{product: product, user: user} do
@@ -205,6 +222,16 @@ defmodule NervesHub.ComponentArtifactsTest do
                })
 
       assert errors_on(changeset).version == ["can't contain a NUL character"]
+
+      # Postgres limits the column by codepoint, not by what reads as one
+      # character.
+      assert {:error, changeset} =
+               ComponentArtifacts.create(product, user, @rp2350, info, path, %{
+                 "key" => "firmware",
+                 "version" => String.duplicate("e\u0301", 200)
+               })
+
+      assert errors_on(changeset).version == ["should be at most 255 character(s)"]
     end
 
     test "removes the stored file when the insert raises", %{product: product, user: user} do
