@@ -290,6 +290,10 @@ defmodule NervesHub.DevicesTest do
              ]
 
       assert {:error, {:invalid_manifest, [{"format", _}]}} =
+               BulkActions.async_bulk_create(org.id, product.id, json_import_data, "spreadsheet")
+
+      # The csv format reads the CSV's text, not decoded JSON.
+      assert {:error, {:invalid_manifest, [{"entries", _}]}} =
                BulkActions.async_bulk_create(org.id, product.id, json_import_data, "csv")
 
       assert {:error, {:invalid_manifest, [{"entries", _}]}} =

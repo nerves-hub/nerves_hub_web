@@ -11,6 +11,9 @@ defmodule NervesHubWeb.APISpecAssertions do
     * the body conforms to the documented schema, and
     * every field sent is documented, and every documented field is sent.
 
+  A body documented as something other than JSON, such as a CSV download, is
+  checked only for its content type.
+
   The last check is stricter than the schema alone, which lets undocumented
   fields through and doesn't notice documented ones that never arrive. A field
   that is only sent some of the time is named in `:absent` as a path, such as
@@ -67,6 +70,14 @@ defmodule NervesHubWeb.APISpecAssertions do
         assert conn.resp_body == "",
                "#{path} returned a body for #{conn.status}, but the spec documents none: #{conn.resp_body}"
 
+      {:not_json, media_types} ->
+        content_type = conn |> Plug.Conn.get_resp_header("content-type") |> List.first("")
+        media_type = content_type |> String.split(";") |> hd() |> String.trim()
+
+        assert media_type in media_types,
+               "#{path} sent #{inspect(content_type)} for #{conn.status}, but the spec documents " <>
+                 Enum.join(media_types, ", ")
+
       schema ->
         body = Jason.decode!(conn.resp_body)
         TestAssertions.assert_raw_schema(body, schema, spec)
@@ -95,8 +106,7 @@ defmodule NervesHubWeb.APISpecAssertions do
   defp response_schema(%{content: content}, _spec) when content in [nil, %{}], do: nil
   defp response_schema(%{content: %{"application/json" => %{schema: schema}}}, _spec), do: schema
 
-  defp response_schema(%{content: content}, _spec),
-    do: flunk("Only JSON responses are checked; this one is documented as #{content |> Map.keys() |> Enum.join(", ")}")
+  defp response_schema(%{content: content}, _spec), do: {:not_json, Map.keys(content)}
 
   defp assert_same_fields(nil, _schema, _spec, _path, _absent), do: :ok
 

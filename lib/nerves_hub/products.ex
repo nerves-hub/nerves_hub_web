@@ -20,8 +20,6 @@ defmodule NervesHub.Products do
   alias NervesHub.Products.SharedSecretAuth
   alias NervesHub.Repo
 
-  @export_certs_sep "\n\n"
-
   def get_by_name!(%Scope{} = current_scope, product_name) do
     Product
     |> join(:left, [p], o in assoc(p, :org))
@@ -323,65 +321,6 @@ defmodule NervesHub.Products do
     auth
     |> SharedSecretAuth.deactivate_changeset()
     |> Repo.update()
-  end
-
-  @spec devices_export_reducer(Ecto.Query.t(), Product.t(), any(), fun()) :: any()
-  def devices_export_reducer(%Ecto.Query{} = devices_query, %Product{} = product, acc, callback) do
-    product = Repo.preload(product, [:org])
-
-    Repo.transact(
-      fn ->
-        devices_query
-        |> select([d], [:id, :identifier, :description, :tags, :deleted_at, :product_id])
-        |> Repo.stream(max_rows: 500)
-        |> Stream.chunk_every(100)
-        |> Stream.flat_map(&Repo.preload(&1, :device_certificates))
-        |> Stream.map(&device_csv_line(&1, product))
-        |> Enum.reduce_while(acc, fn line, acc ->
-          callback.(acc, line)
-          |> case do
-            {:ok, acc} ->
-              {:cont, acc}
-
-            {:error, _} ->
-              {:halt, acc}
-          end
-        end)
-        |> then(fn res -> {:ok, res} end)
-      end,
-      timeout: 90_000
-    )
-  end
-
-  defp device_csv_line(device, product) do
-    [
-      device.identifier,
-      device.description,
-      "#{Enum.join(device.tags || [], ",")}",
-      product.name,
-      product.org.name,
-      format_device_certificates(device)
-    ]
-  end
-
-  defp format_device_certificates(device) do
-    for db_cert <- device.device_certificates, into: "" do
-      if db_cert.der do
-        db_cert.der
-        |> X509.Certificate.from_der!()
-        |> X509.Certificate.to_pem()
-      else
-        %{
-          serial: db_cert.serial,
-          aki: Base.encode16(db_cert.aki),
-          ski: if(db_cert.ski, do: Base.encode16(db_cert.ski)),
-          not_before: db_cert.not_before,
-          not_after: db_cert.not_after
-        }
-        |> Jason.encode!()
-        |> Kernel.<>(@export_certs_sep)
-      end
-    end
   end
 
   def enable_extension_setting(%Product{} = product, extension_string) do

@@ -20,10 +20,12 @@ defmodule NervesHubWeb.API.DeviceController do
   alias NervesHubWeb.API.PaginationHelpers
   alias NervesHubWeb.API.Plugs.RefuseDeletedDevice
   alias NervesHubWeb.Helpers.Authorization
+  alias NervesHubWeb.Helpers.DeviceCSVDownload
+  alias Plug.Conn.Utils
 
   require Logger
 
-  plug(:require_membership when action in [:index, :show, :auth])
+  plug(:require_membership when action in [:index, :show, :auth, :export])
   plug(:require_permission, :"device:create" when action in [:create, :bulk_import])
   plug(:require_permission, :"device:update" when action in [:update, :move])
   plug(:require_tags_permission when action in [:update])
@@ -61,6 +63,31 @@ defmodule NervesHubWeb.API.DeviceController do
     |> assign(:devices, devices)
     |> assign(:pagination, PaginationHelpers.format_pagination_meta(page))
     |> render(:index)
+  end
+
+  # The devices CSV the web UI's export button downloads, from the same query,
+  # filtered and sorted as `index/2` is but not paged. See
+  # `NervesHub.Devices.DeviceCSV` for the columns, and `bulk_import/2` for
+  # reading it back.
+  def export(%{assigns: %{current_scope: scope, product: product}} = conn, params) do
+    with {:ok, filters} <- cast_filters(params["filters"]),
+         :ok <- validate_advanced_query(filters, product.id),
+         {:ok, sort} <- cast_sort(params["sort"], params["sort_direction"]),
+         {:ok, include_certificates?} <- cast_include_certificates(params["include_certificates"]) do
+      query = Devices.export_query(product, Scope.actor(scope), %{filters: filters, sort: sort})
+
+      DeviceCSVDownload.send_download(conn, query, product, include_certificates: include_certificates?)
+    end
+  end
+
+  defp cast_include_certificates(value) do
+    case Ecto.Type.cast(:boolean, value) do
+      {:ok, include?} ->
+        {:ok, include? == true}
+
+      :error ->
+        {:error, {:invalid_query_param, "include_certificates must be true or false, got #{inspect(value)}."}}
+    end
   end
 
   # Filters are cast as the web UI casts them, so a filter means the same on
@@ -175,15 +202,50 @@ defmodule NervesHubWeb.API.DeviceController do
     format = get_req_header(conn, "format") |> List.first()
     tags = get_req_header(conn, "tags") |> List.first()
 
-    with {:ok, _task_pid} <-
-           BulkActions.async_bulk_create(
-             org.id,
-             product.id,
-             params["_json"],
-             format || BulkImport.default_format(),
-             tags
-           ) do
+    with {:ok, format, manifest, conn} <- read_manifest(conn, format, params),
+         {:ok, _task_pid} <- BulkActions.async_bulk_create(org.id, product.id, manifest, format, tags) do
       send_resp(conn, 201, "")
+    end
+  end
+
+  # The devices CSV an export downloads is sent as it is, as `text/csv`, which
+  # means the `csv` format unless the `format` header names another.
+  # `Plug.Parsers` passes a body it has no parser for, so it is read here.
+  # Anything else is JSON, already decoded into `_json`.
+  defp read_manifest(conn, format, params) do
+    if csv_body?(conn) do
+      with {:ok, csv, conn} <- read_csv_body(conn) do
+        {:ok, format || BulkImport.csv_format(), csv, conn}
+      end
+    else
+      {:ok, format || BulkImport.default_format(), params["_json"], conn}
+    end
+  end
+
+  defp csv_body?(conn) do
+    conn
+    |> get_req_header("content-type")
+    |> List.first()
+    |> case do
+      nil -> false
+      content_type -> match?({:ok, "text", "csv", _params}, Utils.content_type(content_type))
+    end
+  end
+
+  @csv_import_max_bytes 32_000_000
+
+  defp read_csv_body(conn) do
+    case read_body(conn, length: @csv_import_max_bytes) do
+      {:ok, csv, conn} ->
+        {:ok, csv, conn}
+
+      {:more, _partial, _conn} ->
+        {:error,
+         {:payload_too_large,
+          "A devices CSV can be at most #{div(@csv_import_max_bytes, 1_000_000)} MB. Split it into smaller files and import each."}}
+
+      {:error, reason} ->
+        {:error, {:invalid_manifest, [{"entries", "could not be read: #{inspect(reason)}"}]}}
     end
   end
 

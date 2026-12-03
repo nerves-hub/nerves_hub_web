@@ -32,6 +32,12 @@ defmodule NervesHubWeb.API.ErrorJSON do
     %{errors: %{detail: reason}}
   end
 
+  # Phoenix renders a request too large for `Plug.Parsers` with the exception
+  # as `reason`, which falls through to the status message below.
+  def render("413.json", %{reason: reason}) when is_binary(reason) do
+    %{errors: %{detail: reason}}
+  end
+
   def render("422.json", %{reason: reason}) do
     %{errors: %{detail: reason}}
   end

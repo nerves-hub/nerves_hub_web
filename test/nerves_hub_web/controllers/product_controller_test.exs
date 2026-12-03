@@ -10,7 +10,32 @@ defmodule NervesHubWeb.ProductControllerTest do
     [product: Fixtures.product_fixture(user, org)]
   end
 
-  test "download device list csv", %{
+  test "download device list csv, without certificates unless asked", %{
+    conn: conn,
+    org: org,
+    product: product,
+    user: user,
+    tmp_dir: tmp_dir
+  } do
+    Repo.delete_all(Device)
+
+    org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+    firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+    device = Fixtures.device_fixture(org, product, firmware, %{description: "Kitchen"})
+    _ = Fixtures.device_certificate_fixture(device)
+
+    conn = get(conn, ~p"/org/#{org}/#{product}/devices/export")
+
+    assert [content_type] = Plug.Conn.get_resp_header(conn, "content-type")
+    assert content_type =~ "text/csv"
+
+    assert NimbleCSV.RFC4180.parse_string(conn.resp_body, skip_headers: false) == [
+             ["identifier", "description", "tags", "product", "org"],
+             [device.identifier, "Kitchen", Enum.join(device.tags, ","), product.name, org.name]
+           ]
+  end
+
+  test "download device list csv with certificates", %{
     conn: conn,
     org: org,
     product: product,
@@ -39,7 +64,7 @@ defmodule NervesHubWeb.ProductControllerTest do
     %{db_cert: db_cert_no_der} =
       Fixtures.device_certificate_fixture_without_der(device, otp_cert)
 
-    conn = get(conn, ~p"/org/#{org}/#{product}/devices/export")
+    conn = get(conn, ~p"/org/#{org}/#{product}/devices/export?include_certificates=true")
 
     [str] = Plug.Conn.get_resp_header(conn, "content-disposition")
 
