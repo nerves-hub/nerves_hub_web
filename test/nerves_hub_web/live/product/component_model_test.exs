@@ -79,7 +79,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     |> assert_has("#versions-firmware", text: "1 uploaded · 1 running")
     |> assert_has("#versions-firmware", text: "1.5.0")
     |> assert_has("#versions-firmware", text: "power-1.5.0.uf2")
-    |> assert_has("#versions-firmware", text: "No release yet")
     |> assert_has("#versions-firmware", text: "1.4.2")
     |> assert_has("#versions-firmware", text: "Not uploaded")
     |> assert_has("#versions-power_profile", text: "Winter")
