@@ -3,6 +3,7 @@ defmodule NervesHub.ComponentArtifactsTest do
 
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.ComponentArtifacts.Registry
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
   alias NervesHub.Fixtures
@@ -12,6 +13,7 @@ defmodule NervesHub.ComponentArtifactsTest do
 
   @rp2350 %{namespace: "mcu", vendor: "raspberrypi", model: "rp2350"}
   @probe %{namespace: "zigbee", vendor: "1286", model: "SNZB-02D"}
+  @web %{namespace: "container", vendor: "ghcr.io", model: "nerves-hub/nerves-hub"}
 
   setup %{tmp_dir: tmp_dir} do
     user = Fixtures.user_fixture()
@@ -55,6 +57,8 @@ defmodule NervesHub.ComponentArtifactsTest do
     {:ok, entries} = Components.parse(components, now)
     :ok = Components.sync_snapshot(info, entries, now)
   end
+
+  defp sha256(data), do: "sha256:" <> Base.encode16(:crypto.hash(:sha256, data), case: :lower)
 
   defp inspect!(name, contents) do
     path = Files.write!(name, contents)
@@ -266,6 +270,167 @@ defmodule NervesHub.ComponentArtifactsTest do
     assert Components.model_versions(product, @rp2350) == %{"firmware" => [{"1.4.2", 1}], "power_profile" => [{"3", 1}]}
     assert Components.model_summary(product, @rp2350).count == 1
     assert Components.model_summary(product, %{@rp2350 | model: "rp2040"}) == nil
+  end
+
+  describe "container images" do
+    setup %{tmp_dir: tmp_dir, user: user, product: product, device: device} do
+      org = NervesHub.Repo.preload(product, :org).org
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      arm64 = Fixtures.device_fixture(org, product, firmware)
+
+      # The fixture's firmware is built for x86_64; this one is a 64-bit Arm device.
+      NervesHub.Repo.query!(
+        "UPDATE devices SET firmware_metadata = jsonb_set(firmware_metadata, '{architecture}', to_jsonb($1::text)) WHERE id = $2",
+        ["aarch64", arm64.id]
+      )
+
+      for device <- [device, arm64] do
+        sync(device, [
+          %{
+            "namespace" => "container",
+            "vendor" => "ghcr.io",
+            "model" => "nerves-hub/nerves-hub",
+            "serial" => "web",
+            "versions" => %{"image_id" => "sha256:" <> String.duplicate("0", 64)}
+          }
+        ])
+      end
+
+      :ok
+    end
+
+    test "inspect_file/2 reads an image archive, and suggests its config digest for image_id" do
+      {archive, digests} = Files.image_archive(store: :containerd)
+      {info, _path} = inspect!("web.tar.gz", archive)
+
+      assert info.format == :docker_archive
+      assert info.suggested_key == "image_id"
+      assert info.suggested_version == digests.config_digest
+      assert info.suggested_label == "2.6.1"
+      assert info.details.index_digest == digests.index_digest
+    end
+
+    test "inspect_file/2 refuses an image archive a device couldn't load" do
+      {archive, _digests} = Files.image_archive(layout: :legacy)
+      path = Files.write!("web.tar.gz", archive)
+      assert ComponentArtifacts.inspect_file(path, "web.tar.gz") == {:error, :not_oci_layout}
+    end
+
+    test "check_model/2 keeps image archives and container models to each other" do
+      {archive, _digests} = Files.image_archive()
+      {image, _path} = inspect!("web.tar.gz", archive)
+      {uf2, _path} = inspect!("power.uf2", Files.uf2())
+
+      assert ComponentArtifacts.check_model(image, @web) == :ok
+      assert ComponentArtifacts.check_model(image, @rp2350) == {:error, :image_not_container}
+      assert ComponentArtifacts.check_model(uf2, @web) == {:error, :container_needs_image}
+    end
+
+    test "create/6 fills image_id with the config digest, and counts the index digest too", context do
+      %{product: product, user: user} = context
+      {archive, digests} = Files.image_archive(store: :containerd)
+      {info, path} = inspect!("web.tar.gz", archive)
+
+      assert {:ok, artifact} =
+               ComponentArtifacts.create(product, user, @web, info, path, %{
+                 "key" => "firmware",
+                 "version" => "2.6.1",
+                 "label" => "2.6.1"
+               })
+
+      assert artifact.key == "image_id"
+      assert artifact.version == digests.config_digest
+      assert artifact.alternate_versions == [digests.index_digest]
+      assert ComponentArtifact.versions(artifact) == [digests.config_digest, digests.index_digest]
+      assert artifact.format == :docker_archive
+      assert artifact.label == "2.6.1"
+
+      assert artifact.details == %{
+               "platform" => "linux/arm64",
+               "index_digest" => digests.index_digest,
+               "tag" => "2.6.1",
+               "name" => "ghcr.io/nerves-hub/nerves-hub"
+             }
+
+      assert {:error, changeset} = ComponentArtifacts.create(product, user, @web, info, path, %{})
+      assert "is already added" in errors_on(changeset).version
+    end
+
+    test "device_architectures/2 names them as container platforms do", %{product: product} do
+      assert ComponentArtifacts.device_architectures(product, @web) == [
+               %{architecture: "amd64", devices: 1},
+               %{architecture: "arm64", devices: 1}
+             ]
+
+      assert ComponentArtifacts.device_architectures(product, %{@rp2350 | model: "rp2040"}) == []
+    end
+
+    test "look_up_image/4 finds an image, and the devices it can't run on", %{product: product} do
+      config = Jason.encode!(%{"os" => "linux", "architecture" => "arm64"})
+
+      manifest =
+        Jason.encode!(%{
+          "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+          "config" => %{"digest" => sha256(config), "size" => byte_size(config)},
+          "layers" => [%{"digest" => sha256("layer"), "size" => 1000}]
+        })
+
+      Req.Test.stub(Registry, fn conn ->
+        if String.contains?(conn.request_path, "/manifests/") do
+          conn
+          |> Plug.Conn.put_resp_content_type("application/vnd.oci.image.manifest.v1+json", nil)
+          |> Plug.Conn.send_resp(200, manifest)
+        else
+          Plug.Conn.send_resp(conn, 200, config)
+        end
+      end)
+
+      assert {:ok, image} = ComponentArtifacts.look_up_image(product, @web, "2.6.1")
+      assert image.digest == sha256(manifest)
+      assert image.platforms == ["linux/arm64"]
+      assert image.size == byte_size(config) + 1000
+      assert image.unsupported == [%{architecture: "amd64", devices: 1}]
+
+      assert ComponentArtifacts.look_up_image(product, @web, "ghcr.io/nerves-hub/other:1") ==
+               {:error, {:other_image, "ghcr.io/nerves-hub/other"}}
+    end
+
+    test "add_image/5 adds what a lookup found as a version of image_digest", context do
+      %{product: product, user: user} = context
+      index = "sha256:" <> String.duplicate("1", 64)
+      arm64 = "sha256:" <> String.duplicate("2", 64)
+
+      image = %{
+        digest: index,
+        reference: "ghcr.io/nerves-hub/nerves-hub@" <> index,
+        tag: "2.6.1",
+        manifest_digests: [arm64],
+        platforms: ["linux/arm64"],
+        size: 1234,
+        architectures: [],
+        unsupported: []
+      }
+
+      assert {:ok, artifact} = ComponentArtifacts.add_image(product, user, @web, image, %{"label" => "2.6.1"})
+
+      assert artifact.format == :image_reference
+      assert {artifact.key, artifact.version, artifact.alternate_versions} == {"image_digest", index, [arm64]}
+      assert {artifact.filename, artifact.sha256, artifact.storage_key, artifact.size} == {nil, nil, nil, 1234}
+      assert artifact.details["reference"] == image.reference
+
+      assert {:error, changeset} = ComponentArtifacts.add_image(product, user, @web, image, %{})
+      assert "is already added" in errors_on(changeset).version
+
+      assert ComponentArtifacts.add_image(product, user, @web, %{image | reference: "ghcr.io/other@" <> index}, %{}) ==
+               {:error, :other_image}
+
+      assert ComponentArtifacts.add_image(product, user, %{@web | model: "nerves-hub/other"}, image, %{}) ==
+               {:error, :other_image}
+
+      assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+      refute_enqueued(worker: DeleteComponentArtifact)
+    end
   end
 
   describe "sent_by/1" do

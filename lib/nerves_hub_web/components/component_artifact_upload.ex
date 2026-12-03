@@ -15,12 +15,19 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   Zigbee OTA file names its manufacturer, and a UF2 file its chip. When more
   than one is left, the person picks.
 
+  A container model's page offers two sources, as docs/containers.md lays
+  them out: an image in its registry, looked up as the reference is typed
+  (`ComponentArtifacts.look_up_image/4`, run off the LiveView's process) and
+  added with `ComponentArtifacts.add_image/5`, or an uploaded image archive,
+  read as any file is. Either way the version is the digest the image is
+  checked against, never typed, and the label starts as its tag.
+
   Once it's stored, it opens the model's page, where the new version is
   listed.
   """
   use NervesHubWeb, :live_component
 
-  import NervesHubWeb.Components.ComponentPages, only: [model_path: 2]
+  import NervesHubWeb.Components.ComponentPages, only: [model_path: 2, short_digest: 1]
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
   import NervesHubWeb.Components.ProductList, only: [format_megabytes: 1, short_uuid: 1]
 
@@ -49,8 +56,28 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     |> assign_new(:running, fn -> %{} end)
     |> assign_new(:form, fn -> nil end)
     |> assign_new(:save_error, fn -> nil end)
+    |> assign_new(:architectures, fn -> [] end)
+    |> assign_container()
     |> allow_artifact_upload()
     |> ok()
+  end
+
+  # A container model's own page adds an image from its registry, by
+  # default, or from an uploaded archive.
+  defp assign_container(socket) do
+    case socket.assigns do
+      %{source: _source} ->
+        socket
+
+      %{fixed_model: true, models: [%{namespace: "container"} = model]} ->
+        socket
+        |> assign(source: :registry, reference: "", looking_up: nil, image: nil, lookup_error: nil)
+        |> assign(:running, Components.model_versions(socket.assigns.current_scope.product, model))
+        |> assign(:image_form, image_form(nil, %{}, nil))
+
+      _other ->
+        assign(socket, :source, :file)
+    end
   end
 
   # Only a member who may upload gets an upload configured, so nobody else's
@@ -87,6 +114,61 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   def handle_event("validate-file", _params, socket), do: noreply(socket)
 
   @decorate requires_permission(:"component_artifact:upload")
+  def handle_event("source", %{"source" => source}, %{assigns: %{source: current}} = socket) when current != :file do
+    source = if source == "archive", do: :archive, else: :registry
+
+    socket
+    |> assign(:source, source)
+    |> noreply()
+  end
+
+  @decorate requires_permission(:"component_artifact:upload")
+  def handle_event("source", _params, socket), do: noreply(socket)
+
+  # The reference is looked up once it stops changing; the label and notes
+  # are only kept.
+  @decorate requires_permission(:"component_artifact:upload")
+  def handle_event("look-up", %{"image" => params}, %{assigns: %{source: :registry}} = socket) do
+    reference = params |> Map.get("reference", "") |> String.trim()
+
+    socket
+    |> assign(:image_form, image_form(socket.assigns.image, params, nil))
+    |> look_up(reference)
+    |> noreply()
+  end
+
+  @decorate requires_permission(:"component_artifact:upload")
+  def handle_event("look-up", _params, socket), do: noreply(socket)
+
+  @decorate requires_permission(:"component_artifact:upload")
+  def handle_event("add-image", %{"image" => params}, %{assigns: %{source: :registry, image: %{} = image}} = socket) do
+    %{current_scope: scope, models: [model]} = socket.assigns
+
+    case ComponentArtifacts.add_image(scope.product, scope.user, model, image, params) do
+      {:ok, artifact} ->
+        socket
+        |> put_flash(:info, "Version #{ComponentArtifact.display_version(artifact)} added.")
+        |> push_navigate(to: model_path(scope, artifact))
+        |> noreply()
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        socket
+        |> assign(:image_form, to_form(changeset, as: :image))
+        |> assign(:save_error, changeset_error(changeset))
+        |> noreply()
+
+      {:error, reason} ->
+        socket
+        |> assign(:image_form, image_form(image, params, :validate))
+        |> assign(:save_error, save_error(reason, model))
+        |> noreply()
+    end
+  end
+
+  @decorate requires_permission(:"component_artifact:upload")
+  def handle_event("add-image", _params, socket), do: noreply(socket)
+
+  @decorate requires_permission(:"component_artifact:upload")
   def handle_event("choose-another", _params, socket) do
     socket
     |> assign(file: nil, path: nil, file_error: nil, candidates: [], form: nil, save_error: nil)
@@ -109,8 +191,10 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
     case ComponentArtifacts.create(scope.product, scope.user, model, file, path, params) do
       {:ok, artifact} ->
+        done = if ComponentArtifact.image?(artifact), do: "added", else: "uploaded"
+
         socket
-        |> put_flash(:info, "Version #{ComponentArtifact.display_version(artifact)} uploaded.")
+        |> put_flash(:info, "Version #{ComponentArtifact.display_version(artifact)} #{done}.")
         |> push_navigate(to: model_path(scope, artifact))
         |> noreply()
 
@@ -140,6 +224,72 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     end
   end
 
+  @impl Phoenix.LiveComponent
+  def handle_async(:look_up_image, {:ok, {reference, result}}, %{assigns: %{looking_up: reference}} = socket) do
+    socket = assign(socket, :looking_up, nil)
+
+    case result do
+      {:ok, image} ->
+        params = socket.assigns.image_form.params
+        label = if blank?(params["label"]), do: image.tag, else: params["label"]
+
+        socket
+        |> assign(image: image, lookup_error: nil, save_error: nil)
+        |> assign(:image_form, image_form(image, Map.put(params, "label", label), nil))
+        |> noreply()
+
+      {:error, reason} ->
+        socket
+        |> assign(:lookup_error, lookup_error(reason, hd(socket.assigns.models)))
+        |> noreply()
+    end
+  end
+
+  def handle_async(:look_up_image, {:exit, _reason}, socket) do
+    socket
+    |> assign(looking_up: nil, lookup_error: "The lookup stopped before it finished. Try again.")
+    |> noreply()
+  end
+
+  # A lookup for a reference that has since changed.
+  def handle_async(:look_up_image, _result, socket), do: noreply(socket)
+
+  defp look_up(%{assigns: %{reference: reference}} = socket, reference), do: socket
+
+  defp look_up(socket, "") do
+    assign(socket, reference: "", looking_up: nil, image: nil, lookup_error: nil)
+  end
+
+  defp look_up(socket, reference) do
+    %{current_scope: scope, models: [model]} = socket.assigns
+    product = scope.product
+
+    socket
+    |> assign(reference: reference, looking_up: reference, image: nil, lookup_error: nil, save_error: nil)
+    |> start_async(:look_up_image, fn -> {reference, ComponentArtifacts.look_up_image(product, model, reference)} end)
+  end
+
+  defp image_form(image, params, action) do
+    %ComponentArtifact{
+      format: :image_reference,
+      key: "image_digest",
+      version: image && image.digest
+    }
+    |> ComponentArtifact.changeset(Map.take(params, ["label", "notes"]))
+    |> Map.put(:action, action)
+    |> to_form(as: :image)
+    |> Map.put(:params, params)
+  end
+
+  defp blank?(value), do: value in [nil, ""]
+
+  defp changeset_error(changeset) do
+    case Keyword.get(changeset.errors, :version) do
+      {"is already added", _opts} -> "This image is already added to this model."
+      _other -> nil
+    end
+  end
+
   defp read_file(socket, path, filename) do
     case ComponentArtifacts.inspect_file(path, filename) do
       {:ok, file} ->
@@ -152,6 +302,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
             |> assign(file: file, path: path, file_error: nil, save_error: nil, candidates: candidates, model_index: 0)
             |> load_model()
             |> then(&assign(&1, :form, form(file, initial_params(&1.assigns), nil)))
+            |> assign_architectures()
         end
 
       {:error, reason} ->
@@ -166,7 +317,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
       {index, ""} when index >= 0 and index < length(socket.assigns.candidates) ->
         if index == socket.assigns.model_index,
           do: socket,
-          else: socket |> assign(:model_index, index) |> load_model()
+          else: socket |> assign(:model_index, index) |> load_model() |> assign_architectures()
 
       _other ->
         socket
@@ -174,6 +325,16 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   end
 
   defp selected_model(%{candidates: candidates, model_index: index}), do: Enum.at(candidates, index)
+
+  # Which of the model's devices an archive's one platform leaves out.
+  defp assign_architectures(%{assigns: %{file: %{format: :docker_archive}}} = socket) do
+    architectures =
+      ComponentArtifacts.device_architectures(socket.assigns.current_scope.product, selected_model(socket.assigns))
+
+    assign(socket, :architectures, architectures)
+  end
+
+  defp assign_architectures(socket), do: socket
 
   # The keys the chosen model's components report, and the versions each
   # runs, for the key picker and the version's hint.
@@ -187,14 +348,20 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   defp initial_params(assigns) do
     %{
       "key" => assigns.file.suggested_key || "firmware",
-      "version" => assigns.file.suggested_version || ""
+      "version" => assigns.file.suggested_version || "",
+      "label" => assigns.file.suggested_label
     }
   end
 
   defp form(file, params, action) do
-    params = if file.format == :zigbee_ota, do: Map.put(params, "key", "firmware"), else: params
+    params =
+      case file.format do
+        :zigbee_ota -> Map.put(params, "key", "firmware")
+        :docker_archive -> Map.merge(params, %{"key" => "image_id", "version" => file.suggested_version})
+        _other -> params
+      end
 
-    %ComponentArtifact{}
+    %ComponentArtifact{format: file.format}
     |> ComponentArtifact.changeset(params)
     |> Map.put(:action, action)
     |> to_form(as: :component_artifact)
@@ -207,7 +374,42 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   defp read_error(:size_mismatch),
     do: "Its Zigbee OTA header gives a different size from the file's. It may have been cut short."
 
+  defp read_error(:not_oci_layout),
+    do:
+      "It's an image archive without an index.json, as Docker wrote them before 25. Save it again with Docker 25 or later, or with podman save --format oci-archive."
+
+  defp read_error(:not_gzipped), do: "It's an image archive, but it isn't gzipped. Gzip it first: docker save … | gzip."
+  defp read_error(:several_images), do: "It holds more than one image. Save one image to an archive."
+
+  defp read_error(:several_platforms),
+    do: "It holds more than one platform's image. Save one, such as with docker save --platform linux/arm64."
+
+  defp read_error(:malformed),
+    do: "It reads as an image archive, but something in it doesn't match what it says. It may have been cut short."
+
   defp read_error(_reason), do: "That file couldn't be read. Try again."
+
+  defp lookup_error(:bad_reference, _model), do: "That isn't an image reference, a tag or a digest."
+
+  defp lookup_error({:other_image, name}, model),
+    do: "That's #{name}, and this model is #{model.vendor}/#{model.model}. Give a tag or digest of it instead."
+
+  defp lookup_error(:local_image, _model),
+    do:
+      "This model's images are built on the device, so there's no registry to look one up in. Upload an archive instead."
+
+  defp lookup_error(:not_found, model), do: "#{model.vendor} has no such tag or digest of #{model.model}."
+
+  defp lookup_error(:needs_credentials, model),
+    do:
+      "#{model.vendor} wants credentials to read #{model.model}, and #{friendly_platform_name()} keeps none. Upload it as an archive instead."
+
+  defp lookup_error(:digest_mismatch, model), do: "What #{model.vendor} sent doesn't match that digest."
+
+  defp lookup_error(:not_an_image, model),
+    do: "What #{model.vendor} sent isn't an image #{friendly_platform_name()} can read."
+
+  defp lookup_error({:unreachable, message}, model), do: "Couldn't look it up in #{model.vendor}: #{message}."
 
   # Why no model can take the file. With one model, it's why that one can't.
   defp no_match_error(file, [model]) do
@@ -234,6 +436,14 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   defp save_error({:other_family, families}, model),
     do: "This file is for #{family_names(families)}, and #{DeviceComponent.model_label(model)} is #{model.model}."
 
+  defp save_error(:image_not_container, model),
+    do: "An image archive is for a container model, and #{DeviceComponent.model_label(model)} isn't one."
+
+  defp save_error(:container_needs_image, _model),
+    do: "A container is updated with an image, and this isn't an image archive. Gzip the output of docker save."
+
+  defp save_error(:other_image, model), do: "That image isn't #{model.vendor}/#{model.model}. Look it up again."
+
   defp save_error(:unknown_model, model),
     do: "No device reports #{DeviceComponent.model_label(model)} any more, so it can't be updated."
 
@@ -257,8 +467,17 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
         <%!-- Kept once a file is read, only hidden: the upload's input lives
               here, and removing it would drop the upload's entry. --%>
-        <form id="component-artifact-file-form" class={[@file != nil && "hidden"]} phx-change="validate-file" phx-submit="validate-file" phx-target={@myself}>
+        <form
+          id="component-artifact-file-form"
+          class={[(@file != nil or @source == :registry) && "hidden"]}
+          phx-change="validate-file"
+          phx-submit="validate-file"
+          phx-target={@myself}
+        >
           <Dialog.form_body>
+            <%!-- Only in the form that shows, as each has one: the hidden
+                  form's would repeat the ids. --%>
+            <.source_toggle :if={@source == :archive and @file == nil} source={@source} myself={@myself} />
             <label
               for={@uploads.artifact.ref}
               phx-drop-target={@uploads.artifact.ref}
@@ -286,15 +505,26 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
             </DeploymentGroups.field_error>
           </Dialog.form_body>
           <Dialog.form_footer dialog={@dialog}>
-            <.button style="primary" type="submit" disabled><span class="lucide-plus" aria-hidden="true"></span> Upload</.button>
+            <.button style="primary" type="submit" disabled>
+              <span class="lucide-plus" aria-hidden="true"></span> {if @source == :file, do: "Upload", else: "Add version"}
+            </.button>
           </Dialog.form_footer>
         </form>
 
-        <.form :let={f} :if={@file != nil} for={@form} id="component-artifact-form" phx-change="validate" phx-submit="save" phx-target={@myself}>
+        <.form
+          :let={f}
+          :if={@file != nil and @source != :registry}
+          for={@form}
+          id="component-artifact-form"
+          phx-change="validate"
+          phx-submit="save"
+          phx-target={@myself}
+        >
           <Dialog.form_body>
+            <.source_toggle :if={@source != :file} source={@source} myself={@myself} />
             <.file_card file={@file} myself={@myself} />
 
-            <.file_details file={@file} model={selected_model(assigns)} />
+            <.file_details file={@file} model={selected_model(assigns)} architectures={@architectures} />
 
             <div :if={length(@candidates) > 1 or @fixed_model == false} class="flex flex-col gap-2">
               <span class="text-ui/4 font-medium text-content-body">For</span>
@@ -309,7 +539,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
               </p>
             </div>
 
-            <.field :if={@file.format != :zigbee_ota} field={f[:key]} label="What it updates">
+            <.field :if={@file.format not in [:zigbee_ota, :docker_archive]} field={f[:key]} label="What it updates">
               <:help>
                 Which of the versions {DeviceComponent.model_label(selected_model(assigns))} reports this file sets.
                 <span :if={@file.format == :uf2}>A UF2 file doesn't say, so it's <span class="font-mono">firmware</span> unless you pick another.</span>
@@ -319,7 +549,12 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
               </DeploymentGroups.select_control>
             </.field>
 
-            <.field field={f[:version]} label="Version">
+            <.read_only_version :if={@file.format == :docker_archive} id={f[:version].id} version={@file.suggested_version}>
+              The image ID, which is what a device reports as <span class="font-mono">image_id</span>
+              once it loads this archive. A loaded image has no digest. <.running_now running={Map.get(@running, "image", [])} />
+            </.read_only_version>
+
+            <.field :if={@file.format != :docker_archive} field={f[:version]} label="Version">
               <:help>
                 <.version_hint file={@file} key={key_value(f)} running={Map.get(@running, key_value(f), [])} />
               </:help>
@@ -337,7 +572,12 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
             </.field>
 
             <.field field={f[:label]} label="Label" optional>
-              <:help>Shown in place of the version wherever this file is listed. An update is still checked against the version.</:help>
+              <:help :if={@file.format == :docker_archive}>
+                <span :if={@file.suggested_label}>From the tag saved in the archive.</span> Shown in place of the image ID wherever this version is listed. An update is still checked against the image ID.
+              </:help>
+              <:help :if={@file.format != :docker_archive}>
+                Shown in place of the version wherever this file is listed. An update is still checked against the version.
+              </:help>
               <input
                 type="text"
                 id={f[:label].id}
@@ -366,14 +606,210 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
             </DeploymentGroups.field_error>
           </Dialog.form_body>
           <Dialog.form_footer dialog={@dialog}>
-            <.button style="primary" type="submit" phx-disable-with="Uploading…">
+            <.button :if={@source == :file} style="primary" type="submit" phx-disable-with="Uploading…">
               <span class="lucide-plus" aria-hidden="true"></span> Upload
+            </.button>
+            <.button :if={@source != :file} style="primary" type="submit" phx-disable-with="Adding…">
+              <span class="lucide-plus" aria-hidden="true"></span> Add version
+            </.button>
+          </Dialog.form_footer>
+        </.form>
+
+        <.form
+          :let={f}
+          :if={@source == :registry}
+          for={@image_form}
+          id="component-artifact-image-form"
+          phx-change="look-up"
+          phx-submit="add-image"
+          phx-target={@myself}
+        >
+          <Dialog.form_body>
+            <.source_toggle source={@source} myself={@myself} />
+
+            <div class="flex flex-col gap-2">
+              <label for="image_reference" class="text-ui/4 font-medium text-content-body">Image reference</label>
+              <input
+                type="text"
+                id="image_reference"
+                name="image[reference]"
+                value={@reference}
+                placeholder={"#{hd(@models).vendor}/#{hd(@models).model}:latest"}
+                autocomplete="off"
+                spellcheck="false"
+                phx-debounce="600"
+                aria-describedby="image_reference-hint"
+                class={DeploymentGroups.field_class(@lookup_error != nil, "font-mono")}
+              />
+              <DeploymentGroups.field_error :if={@lookup_error}>
+                <span id="component-artifact-lookup-error">{@lookup_error}</span>
+              </DeploymentGroups.field_error>
+              <p id="image_reference-hint" class="text-xs/4 text-content-muted">
+                A tag or a digest. A tag is looked up once, now, and the release keeps the digest it points to, so moving the tag later changes nothing. Devices pull with their own registry credentials.
+              </p>
+            </div>
+
+            <p :if={@looking_up} id="component-artifact-looking-up" class="flex items-center gap-2 text-ui/4 text-content-muted">
+              <span class="lucide-loader-circle size-4 animate-spin" aria-hidden="true"></span> Looking it up in {hd(@models).vendor}…
+            </p>
+
+            <.image_details :if={@image} image={@image} />
+
+            <.read_only_version :if={@image} id="image_version" version={@image.digest}>
+              The digest, which is what a device reports as <span class="font-mono">image_digest</span>
+              once it runs this image, compared as written. <.running_now running={Map.get(@running, "image", [])} />
+            </.read_only_version>
+
+            <.field :if={@image} field={f[:label]} label="Label" optional>
+              <:help>
+                <span :if={@image.tag}>From the tag.</span> Shown in place of the digest wherever this version is listed. An update is still checked against the digest.
+              </:help>
+              <input
+                type="text"
+                id={f[:label].id}
+                name={f[:label].name}
+                value={f[:label].value}
+                maxlength={ComponentArtifact.max_label_length()}
+                autocomplete="off"
+                aria-describedby={"#{f[:label].id}-hint"}
+                class={DeploymentGroups.field_class(error?(f[:label]), "font-mono")}
+              />
+            </.field>
+
+            <.field :if={@image} field={f[:notes]} label="Notes" optional>
+              <textarea
+                id={f[:notes].id}
+                name={f[:notes].name}
+                rows="2"
+                maxlength={ComponentArtifact.max_notes_length()}
+                class={DeploymentGroups.textarea_class(error?(f[:notes]))}
+              >{Phoenix.HTML.Form.normalize_value("textarea", f[:notes].value)}</textarea>
+            </.field>
+
+            <DeploymentGroups.field_error :if={@save_error}>
+              <span id="component-artifact-save-error">{@save_error}</span>
+            </DeploymentGroups.field_error>
+          </Dialog.form_body>
+          <Dialog.form_footer dialog={@dialog}>
+            <.button style="primary" type="submit" disabled={@image == nil} phx-disable-with="Adding…">
+              <span class="lucide-plus" aria-hidden="true"></span> Add version
             </.button>
           </Dialog.form_footer>
         </.form>
       </Dialog.form_dialog>
     </div>
     """
+  end
+
+  attr(:source, :atom, required: true)
+  attr(:myself, :any, required: true)
+
+  # Where a container image comes from, picked before anything else.
+  defp source_toggle(assigns) do
+    ~H"""
+    <div class="flex flex-col gap-2">
+      <span id="component-artifact-source-label" class="text-ui/4 font-medium text-content-body">Where devices get it</span>
+      <div class="flex gap-0.5 rounded-md bg-surface-muted p-0.5" role="group" aria-labelledby="component-artifact-source-label">
+        <button
+          :for={
+            {source, title, text} <- [
+              {:registry, "From its registry", "Store a reference. Devices pull it."},
+              {:archive, "From an uploaded archive", "A docker save file, hosted here."}
+            ]
+          }
+          type="button"
+          id={"component-artifact-source-#{source}"}
+          phx-click="source"
+          phx-value-source={source}
+          phx-target={@myself}
+          aria-pressed={to_string(@source == source)}
+          class={[
+            "group flex flex-1 cursor-pointer flex-col gap-0.5 rounded px-2.5 py-2 text-left",
+            "aria-pressed:bg-surface-raised aria-pressed:shadow-control aria-pressed:ring-1 aria-pressed:ring-line-default",
+            "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+          ]}
+        >
+          <span class="text-ui/4 font-medium text-content-body group-aria-pressed:text-content-strong">{title}</span>
+          <span class="text-xs/4 text-content-muted group-aria-pressed:text-content-body">{text}</span>
+        </button>
+      </div>
+    </div>
+    """
+  end
+
+  attr(:id, :string, required: true)
+  attr(:version, :string, required: true)
+  slot(:inner_block, required: true)
+
+  # A container image's version is its digest, read rather than typed, so it
+  # is shown and never sent.
+  defp read_only_version(assigns) do
+    ~H"""
+    <div class="flex flex-col gap-2">
+      <span class="text-ui/4 font-medium text-content-body">Version</span>
+      <div
+        id={@id}
+        title={@version}
+        class="flex h-8 items-center rounded border border-line-default bg-surface-muted px-2.5 font-mono text-ui/4 text-content-strong"
+      >
+        {short_digest(@version)}
+      </div>
+      <p class="text-xs/4 text-content-muted">{render_slot(@inner_block)}</p>
+    </div>
+    """
+  end
+
+  attr(:image, :map, required: true)
+
+  defp image_details(assigns) do
+    ~H"""
+    <.details_table title="Read from the registry" id="component-artifact-image">
+      <:row label="Digest"><span class="font-mono" title={@image.digest}>{short_digest(@image.digest)}</span></:row>
+      <:row label="Platforms"><span class="font-mono">{Enum.join(@image.platforms, ", ")}</span></:row>
+      <:row label="Matches"><.matches platforms={@image.platforms} architectures={@image.architectures} unsupported={@image.unsupported} /></:row>
+      <:row label="Updates">
+        <span class="font-mono">image_digest</span> <span class="text-content-muted">always, for a reference</span>
+      </:row>
+    </.details_table>
+    """
+  end
+
+  attr(:platforms, :list, required: true)
+  attr(:architectures, :list, required: true)
+  attr(:unsupported, :list, required: true)
+
+  # Whether the image has a platform for every architecture the devices
+  # with this model run, and which devices it leaves out.
+  defp matches(%{architectures: []} = assigns) do
+    ~H"""
+    <span class="text-content-muted">Can't tell. No device with this model says which architecture it runs.</span>
+    """
+  end
+
+  defp matches(%{unsupported: []} = assigns) do
+    ~H"""
+    <span class="text-success-content">{every_architecture(length(@architectures))}</span>
+    """
+  end
+
+  defp matches(assigns) do
+    ~H"""
+    <span class="text-warning-content">{cant_run(@unsupported)}</span>
+    """
+  end
+
+  defp every_architecture(1), do: "The architecture this product's devices run"
+  defp every_architecture(2), do: "Both architectures this product's devices run"
+  defp every_architecture(count), do: "All #{count} architectures this product's devices run"
+
+  # "The 14 amd64 devices can't run it."
+  defp cant_run(unsupported) do
+    devices =
+      unsupported
+      |> Enum.map_join(" and ", &"#{delimited(&1.devices)} #{&1.architecture}")
+
+    total = Enum.sum_by(unsupported, & &1.devices)
+    "The #{devices} #{if total == 1, do: "device", else: "devices"} can't run it."
   end
 
   defp key_value(form), do: form[:key].value || "firmware"
@@ -411,9 +847,11 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   defp format_label(:zigbee_ota), do: "Zigbee OTA file"
   defp format_label(:uf2), do: "UF2 file"
   defp format_label(:binary), do: "File"
+  defp format_label(:docker_archive), do: "Image archive"
 
   attr(:file, :map, required: true)
   attr(:model, :map, required: true)
+  attr(:architectures, :list, default: [], doc: "`ComponentArtifacts.device_architectures/2`, for an image archive")
 
   defp file_details(%{file: %{format: :zigbee_ota}} = assigns) do
     ~H"""
@@ -460,6 +898,36 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     """
   end
 
+  defp file_details(%{file: %{format: :docker_archive}} = assigns) do
+    assigns =
+      assign(
+        assigns,
+        :unsupported,
+        ComponentArtifacts.unsupported([assigns.file.details.platform], assigns.architectures)
+      )
+
+    ~H"""
+    <.details_table title="Read from the archive" id="component-artifact-image">
+      <:row label="Image ID">
+        <span class="font-mono" title={@file.details.config_digest}>{short_digest(@file.details.config_digest)}</span>
+      </:row>
+      <:row label="Tag">
+        <span :if={@file.details.tag} class="font-mono">{saved_as(@file.details)}</span>
+        <span :if={!@file.details.tag} class="text-content-muted">Not saved in the archive</span>
+      </:row>
+      <:row label="Platform">
+        <span :if={@unsupported == []} class="font-mono">{@file.details.platform}</span>
+        <span :if={@unsupported != []} class="text-warning-content">
+          <span class="font-mono">{@file.details.platform}</span> only. {cant_run(@unsupported)}
+        </span>
+      </:row>
+      <:row label="Updates">
+        <span class="font-mono">image_id</span> <span class="text-content-muted">always, for an archive</span>
+      </:row>
+    </.details_table>
+    """
+  end
+
   defp file_details(assigns) do
     ~H"""
     <p class="text-xs/4 text-content-muted">
@@ -473,7 +941,11 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   defp address(address),
     do: "0x" <> (address |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(8, "0"))
 
+  defp saved_as(%{name: name, tag: tag}) when is_binary(name), do: "#{name}:#{tag}"
+  defp saved_as(%{tag: tag}), do: tag
+
   attr(:title, :string, required: true)
+  attr(:id, :string, default: nil)
 
   slot :row, required: true do
     attr(:label, :string, required: true)
@@ -481,7 +953,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
   defp details_table(assigns) do
     ~H"""
-    <div class="flex flex-col gap-2">
+    <div id={@id} class="flex flex-col gap-2">
       <span class="text-ui/4 font-medium text-content-body">{@title}</span>
       <dl class="flex flex-col rounded-card border border-line-default">
         <div :for={row <- @row} class="flex items-baseline gap-4 border-b border-line-subtle px-3 py-2 text-ui/4 last:border-b-0">

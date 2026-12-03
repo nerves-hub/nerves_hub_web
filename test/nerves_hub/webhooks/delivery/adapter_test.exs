@@ -83,6 +83,24 @@ defmodule NervesHub.Webhooks.Delivery.AdapterTest do
     assert Req.Response.get_header(response, "link") == []
   end
 
+  defp get(url, max_body) do
+    [method: :get, url: url, adapter: Adapter, retry: false, raw: true]
+    |> Req.new()
+    |> Req.Request.put_private(:webhook_address, {127, 0, 0, 1})
+    |> Req.Request.put_private(:max_body, max_body)
+    |> Req.request()
+  end
+
+  test "reads a body only when asked to, and no more of it than asked", %{port: port} do
+    assert {:ok, %Req.Response{body: ""}} = post("http://localhost:#{port}/", {127, 0, 0, 1})
+
+    assert {:ok, %Req.Response{status: 202, body: body}} = get("http://localhost:#{port}/", 20_000)
+    assert body == String.duplicate("a body nobody reads ", 1000)
+
+    assert {:error, %RuntimeError{message: "the response is over 19999 bytes"}} =
+             get("http://localhost:#{port}/", 19_999)
+  end
+
   test "connects by name when no address was checked", %{port: port} do
     assert {:ok, %Req.Response{status: 202}} = post("http://localhost:#{port}/", nil)
     assert_receive {:received, "POST", "/", "", _headers, "{}"}

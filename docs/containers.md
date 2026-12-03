@@ -7,10 +7,9 @@ containers, `versions` says which image each one runs, `state` says whether it
 is running and healthy, and readings carry what it uses.
 
 This is a convention on top of [components.md](components.md), not a separate
-protocol. NervesHub can't send a container image yet, since neither
-container format can be uploaded;
-[Updating containers](#updating-containers) describes how it will apply to
-containers, since it decides what a device should report today.
+protocol. A release can send a container a new image;
+[Updating containers](#updating-containers) says how, and what a device
+should report so NervesHub can tell it took.
 
 ## Which containers to list
 
@@ -123,16 +122,13 @@ the daemon is down or its socket doesn't answer. Every container then shows
   today.
 - **Commands**, such as restarting a container. The extension has no message
   from NervesHub to a component.
-- **Updating**, below: the frames are built, but a container image can't be
-  uploaded yet.
 - **Signed images**, so a device can refuse one NervesHub was told to send by
   somebody who shouldn't have. See [On the device](#on-the-device).
 
 ## Updating containers
 
-Not built yet: the frames in [Updates](components.md#updates) are, but a
-container image can't be uploaded as an artifact. Once it can, it goes out
-as every component artifact does.
+A container image goes out as every component artifact does, in the frames
+under [Updates](components.md#updates).
 
 Versions are added on the model's page, under the product's Components. A
 deployment release carries the device's firmware plus one artifact per model
@@ -200,7 +196,10 @@ its own: either the reference is given with `@sha256:...`, or NervesHub looks
 the tag up once, when the version is added, and keeps the digest it found.
 Moving the tag afterwards changes nothing.
 
-NervesHub can only look up tags on a registry it can read, and a lookup is a
+NervesHub only looks a tag up as anybody may: it asks the registry for a
+token without credentials, as `docker pull` does for a public image. An
+image the registry only shows to a signed in client is uploaded as an
+archive instead. A lookup is a
 request to an address someone typed, so it follows the rules webhooks follow
 (public addresses only, unless the instance allows others). The same goes for
 every further address the registry hands back during a lookup: the token
@@ -209,12 +208,15 @@ server it names and any redirect.
 ### Architectures
 
 A reference to a multi-platform image works on every device, which pulls its
-own platform. NervesHub checks, when the version is added, that the image has
-a platform for each architecture the product's devices run.
+own platform. When the version is added, NervesHub says whether the image has
+a platform for each architecture the devices with the model's containers run,
+as their firmware names it (`aarch64` is `arm64`). A device whose firmware
+doesn't say is left out.
 
 An archive holds one platform. NervesHub reads it on upload and says which of
-the product's devices can't run it. Those devices report the container as
-`not_applicable` and keep the version they have.
+those devices can't run it. Neither stops the version being added: a device
+that can't run it reports the container as `not_applicable` and keeps the
+version it has.
 
 ### Components that never reported the key
 

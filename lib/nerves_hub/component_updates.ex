@@ -132,13 +132,37 @@ defmodule NervesHub.ComponentUpdates do
       "key" => artifact.key,
       "version" => artifact.version,
       "label" => artifact.label,
-      "format" => Atom.to_string(artifact.format),
+      "format" => Atom.to_string(artifact.format)
+    }
+    |> Map.merge(format_payload(artifact, expires_at))
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  # A registry image names the image, pinned by digest, and every other
+  # format is a file to download.
+  defp format_payload(%ComponentArtifact{format: :image_reference, details: details}, _expires_at) do
+    %{
+      "reference" => details["reference"],
+      "tag" => details["tag"],
+      "manifest_digests" => if(details["manifest_digests"] != [], do: details["manifest_digests"])
+    }
+  end
+
+  defp format_payload(%ComponentArtifact{} = artifact, expires_at) do
+    file = %{
       "url" => Uploads.url(artifact.storage_key, signed: [expires_in: @url_lifetime_seconds]),
       "size" => artifact.size,
       "sha256" => artifact.sha256,
       "expires_at" => DateTime.to_iso8601(DateTime.truncate(expires_at, :second))
     }
-    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+
+    if artifact.format == :docker_archive,
+      do:
+        Map.merge(file, %{
+          "platform" => artifact.details["platform"],
+          "index_digest" => artifact.details["index_digest"]
+        }),
+      else: file
   end
 
   @doc """
@@ -319,9 +343,9 @@ defmodule NervesHub.ComponentUpdates do
   @doc """
   Settles each of the device's `installed` updates that `entries`, a parsed
   snapshot, lists as reachable: done when the component reports the
-  artifact's version under its key, can't confirm when it has never reported
-  the key, failed otherwise. One the snapshot leaves out, or lists as
-  unreachable, waits for the next.
+  artifact's version, or one of its alternate versions, under its key, can't
+  confirm when it has never reported the key, failed otherwise. One the
+  snapshot leaves out, or lists as unreachable, waits for the next.
   """
   @spec settle(DeviceInfo.t(), [Components.entry()]) :: :ok
   def settle(%DeviceInfo{device_id: device_id}, entries) when is_list(entries) do
@@ -331,7 +355,7 @@ defmodule NervesHub.ComponentUpdates do
     |> join(:inner, [s], c in assoc(s, :device_component))
     |> join(:inner, [s], u in assoc(s, :device_component_update))
     |> join(:inner, [_s, _c, u], a in assoc(u, :component_artifact))
-    |> select([s, c, _u, a], {s.id, c.namespace, c.serial, a.key, a.version})
+    |> select([s, c, _u, a], {s.id, c.namespace, c.serial, a.key, a.version, a.alternate_versions})
     |> Repo.all()
     |> settle_each(Map.new(entries, &{{&1.namespace, &1.serial}, &1}))
   end
@@ -341,10 +365,10 @@ defmodule NervesHub.ComponentUpdates do
   defp settle_each(undecided, entries) do
     now = DateTime.utc_now()
 
-    Enum.each(undecided, fn {id, namespace, serial, key, version} ->
+    Enum.each(undecided, fn {id, namespace, serial, key, version, alternates} ->
       case Map.get(entries, {namespace, serial}) do
         %{reachable: true, versions: versions} ->
-          {outcome, reported} = outcome(Map.get(versions, key), version)
+          {outcome, reported} = outcome(Map.get(versions, key), [version | alternates])
 
           ComponentStatus
           |> where(id: ^id, status: :installed)
@@ -357,9 +381,11 @@ defmodule NervesHub.ComponentUpdates do
     end)
   end
 
-  defp outcome(version, version), do: {:done, nil}
-  defp outcome(nil, _version), do: {:unconfirmed, nil}
-  defp outcome(reported, _version), do: {:failed, reported}
+  defp outcome(nil, _versions), do: {:unconfirmed, nil}
+
+  defp outcome(reported, versions) do
+    if reported in versions, do: {:done, nil}, else: {:failed, reported}
+  end
 
   @type failure() :: %{
           device: %{id: pos_integer(), identifier: String.t()},
@@ -464,7 +490,8 @@ defmodule NervesHub.ComponentUpdates do
 
   # Failed statuses on `model`'s components whose update is the latest retry
   # of its artifact on the device, from the current release of the device's
-  # group, and whose component doesn't report the artifact's version now.
+  # group, and whose component doesn't report the artifact's version, or one
+  # of its alternate versions, now.
   defp failures_query(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do
     newer =
       DeviceUpdate
@@ -491,6 +518,15 @@ defmodule NervesHub.ComponentUpdates do
       as: :group
     )
     |> join(:inner, [status: s], c in DeviceComponent, on: c.id == s.device_component_id, as: :component)
-    |> where([component: c, artifact: a], fragment("? ->> ? IS DISTINCT FROM ?", c.versions, a.key, a.version))
+    |> where(
+      [component: c, artifact: a],
+      not fragment(
+        "coalesce(? ->> ? = ANY(array_prepend(?, ?)), false)",
+        c.versions,
+        a.key,
+        a.version,
+        a.alternate_versions
+      )
+    )
   end
 end

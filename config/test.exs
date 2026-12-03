@@ -20,6 +20,9 @@ config :nerves_hub, Encrypted, key: Base.decode64!("dGVzdC1rZXktdGVzdC1rZXktdGVz
 config :nerves_hub, NervesHub.AnalyticsRepo,
   url: System.get_env("CLICKHOUSE_URL", "http://default:@localhost:8123/default_test")
 
+config :nerves_hub, NervesHub.ComponentArtifacts.Registry,
+  req_options: [plug: {Req.Test, NervesHub.ComponentArtifacts.Registry}]
+
 config :nerves_hub, NervesHub.Firmwares.Upload.File,
   local_path: System.tmp_dir(),
   public_path: "/firmware"

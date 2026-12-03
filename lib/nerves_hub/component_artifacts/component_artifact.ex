@@ -1,13 +1,20 @@
 defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
   @moduledoc """
-  A file a product's components can be updated to: one version of one thing
+  What a product's components can be updated to: one version of one thing
   a component model holds, its `firmware` or another `versions` key such as a
   `keypad_config`.
 
-  `version` is what a component reports under `key` once it runs the file,
-  compared exactly as written, and `label` what the web UI shows in its place
-  (`1.0.6` for `0x00001006`). `details` keeps what was read from the file:
-  a Zigbee OTA file's header, a UF2 file's families and blocks.
+  Every format but `image_reference` is a file NervesHub hosts. An
+  `image_reference` is a container image the device pulls from its registry,
+  pinned by digest, and has no file.
+
+  `version` is what a component reports under `key` once it runs the
+  artifact, compared exactly as written, and `label` what the web UI shows in
+  its place (`1.0.6` for `0x00001006`, a tag for a digest). A container image
+  can be reported by more than one digest, so `alternate_versions` are the
+  others that count too (`versions/1`). `details` keeps what was read from
+  the file or the registry: a Zigbee OTA file's header, a UF2 file's
+  families and blocks, an image's platform or platforms.
   """
   use Ecto.Schema
 
@@ -18,7 +25,7 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
 
   @type t :: %__MODULE__{}
 
-  @formats [:uf2, :zigbee_ota, :binary]
+  @formats [:uf2, :zigbee_ota, :binary, :docker_archive, :image_reference]
 
   # A `versions` key is written as a namespace is.
   @key_pattern ~r/\A[a-z][a-z0-9_]{0,31}\z/
@@ -41,6 +48,7 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
     field(:key, :string)
 
     field(:version, :string)
+    field(:alternate_versions, {:array, :string}, default: [])
     field(:label, :string)
     field(:notes, :string)
 
@@ -96,7 +104,7 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
     |> unique_constraint([:product_id, :namespace, :vendor, :model, :key, :version],
       name: :component_artifacts_model_key_version_index,
       error_key: :version,
-      message: "is already uploaded"
+      message: if(image?(artifact), do: "is already added", else: "is already uploaded")
     )
   end
 
@@ -107,6 +115,17 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
       end)
     end)
   end
+
+  @doc """
+  Every version a component may report under the artifact's `key` that
+  counts as running it: `version` first, then `alternate_versions`.
+  """
+  @spec versions(t()) :: [String.t()]
+  def versions(%__MODULE__{version: version, alternate_versions: alternates}), do: [version | alternates || []]
+
+  @doc "Whether the artifact is a container image, from its registry or an archive."
+  @spec image?(t()) :: boolean()
+  def image?(%__MODULE__{format: format}), do: format in [:docker_archive, :image_reference]
 
   @doc "What the web UI calls the version: its label when it has one."
   @spec display_version(t()) :: String.t()

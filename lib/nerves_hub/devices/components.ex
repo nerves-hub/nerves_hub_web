@@ -1281,6 +1281,42 @@ defmodule NervesHub.Devices.Components do
     |> Enum.group_by(&elem(&1, 0), &{elem(&1, 1), elem(&1, 2)})
   end
 
+  @typedoc "How many of a container model's components run one image, as they report it."
+  @type container_image :: %{
+          image: String.t() | nil,
+          image_digest: String.t() | nil,
+          image_id: String.t() | nil,
+          count: pos_integer()
+        }
+
+  @doc """
+  What a container model's components in `product` run, by the three
+  versions a container reports together (docs/containers.md): `image` for a
+  person, and `image_digest` and `image_id`, either of which a version added
+  for the model is checked against. Most common first.
+
+  At most `max_models/0` of them, as `model_versions/2` keeps.
+  """
+  @spec container_images(Product.t(), map()) :: [container_image()]
+  def container_images(%Product{id: product_id}, %{namespace: "container", vendor: vendor, model: model}) do
+    images =
+      DeviceComponent
+      |> where(product_id: ^product_id, namespace: "container", vendor: ^vendor, model: ^model)
+      |> select([c], %{
+        image: fragment("?->>'image'", c.versions),
+        image_digest: fragment("?->>'image_digest'", c.versions),
+        image_id: fragment("?->>'image_id'", c.versions)
+      })
+
+    images
+    |> subquery()
+    |> group_by([i], [i.image, i.image_digest, i.image_id])
+    |> select([i], %{image: i.image, image_digest: i.image_digest, image_id: i.image_id, count: count()})
+    |> order_by([i], desc: count(), asc: i.image, asc: i.image_digest, asc: i.image_id)
+    |> limit(@max_models)
+    |> Repo.all()
+  end
+
   # ------------------------------------------------------------------ effects
 
   # Tells an open device page to re-read the device's components:

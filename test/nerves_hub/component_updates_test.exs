@@ -4,6 +4,7 @@ defmodule NervesHub.ComponentUpdatesTest do
 
   alias NervesHub.AnalyticsRepo
   alias NervesHub.AuditLogs
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentUpdates
   alias NervesHub.ComponentUpdates.ComponentStatus
   alias NervesHub.DeviceLink.DeviceInfo
@@ -11,8 +12,10 @@ defmodule NervesHub.ComponentUpdatesTest do
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
   alias NervesHub.Repo
+  alias NervesHub.Support.ComponentArtifactFiles, as: Files
 
   @lock %{namespace: "zwave", vendor: "0129", model: "lock"}
+  @web %{namespace: "container", vendor: "ghcr.io", model: "nerves-hub/nerves-hub"}
 
   setup %{tmp_dir: tmp_dir} do
     AnalyticsRepo.query!("TRUNCATE TABLE device_component_history")
@@ -52,6 +55,16 @@ defmodule NervesHub.ComponentUpdatesTest do
 
   defp door_lock(serial, versions) do
     %{"namespace" => "zwave", "vendor" => "0129", "model" => "lock", "serial" => serial, "versions" => versions}
+  end
+
+  defp container(serial, versions) do
+    %{
+      "namespace" => "container",
+      "vendor" => "ghcr.io",
+      "model" => "nerves-hub/nerves-hub",
+      "serial" => serial,
+      "versions" => versions
+    }
   end
 
   defp update_id(device) do
@@ -395,6 +408,125 @@ defmodule NervesHub.ComponentUpdatesTest do
       snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.2"}), door_lock("b", %{})])
 
       assert {:ok, 0} = ComponentUpdates.retry_failures(product, @lock, user)
+    end
+  end
+
+  describe "container images" do
+    setup context do
+      %{device: device, product: product, user: user} = context
+
+      Fixtures.device_components_fixture(device, [
+        door_lock("a", %{"firmware" => "2.2.2"}),
+        container("web", %{"image_id" => "sha256:" <> String.duplicate("0", 64)})
+      ])
+
+      {archive, digests} = Files.image_archive(store: :containerd)
+      path = Files.write!("web.tar.gz", archive)
+      {:ok, info} = ComponentArtifacts.inspect_file(path, "web.tar.gz")
+      {:ok, archive} = ComponentArtifacts.create(product, user, @web, info, path, %{})
+
+      index = "sha256:" <> String.duplicate("1", 64)
+      arm64 = "sha256:" <> String.duplicate("2", 64)
+
+      {:ok, reference} =
+        ComponentArtifacts.add_image(
+          product,
+          user,
+          @web,
+          %{
+            digest: index,
+            reference: "ghcr.io/nerves-hub/nerves-hub@" <> index,
+            tag: "2.6.1",
+            manifest_digests: [arm64],
+            platforms: ["linux/arm64"],
+            size: 1234
+          },
+          %{"label" => "2.6.1"}
+        )
+
+      {:ok, _} =
+        ManagedDeployments.create_deployment_release(context.deployment_group, context.firmware, nil, user, %{},
+          component_artifacts: [archive, reference]
+        )
+
+      {:ok, sent} = ComponentUpdates.target_versions(device.id, ~U[2026-12-03 10:00:00.000000Z])
+      sent = Map.new(sent, &{&1["key"], &1})
+
+      %{archive: archive, reference: reference, digests: digests, index: index, arm64: arm64, sent: sent}
+    end
+
+    test "sends an archive as a file, and a reference as what to pull", context do
+      %{sent: sent, archive: archive, digests: digests, index: index, arm64: arm64} = context
+
+      assert %{
+               "format" => "docker_archive",
+               "version" => config_digest,
+               "url" => url,
+               "size" => size,
+               "sha256" => sha256,
+               "expires_at" => "2026-12-04T10:00:00Z",
+               "platform" => "linux/arm64",
+               "index_digest" => index_digest
+             } = sent["image_id"]
+
+      assert config_digest == digests.config_digest
+      assert index_digest == digests.index_digest
+      assert is_binary(url)
+      assert {size, sha256} == {archive.size, archive.sha256}
+
+      assert sent["image_digest"] |> Map.delete("update_id") == %{
+               "namespace" => "container",
+               "vendor" => "ghcr.io",
+               "model" => "nerves-hub/nerves-hub",
+               "key" => "image_digest",
+               "version" => index,
+               "label" => "2.6.1",
+               "format" => "image_reference",
+               "reference" => "ghcr.io/nerves-hub/nerves-hub@" <> index,
+               "tag" => "2.6.1",
+               "manifest_digests" => [arm64]
+             }
+    end
+
+    test "a component reporting another digest the image goes by is done", context do
+      %{device_info: device_info, sent: sent} = context
+
+      for {_key, %{"update_id" => update_id}} <- sent do
+        :ok =
+          ComponentUpdates.record_status(device_info, %{
+            "update_id" => update_id,
+            "serial" => "web",
+            "status" => "installed"
+          })
+      end
+
+      snapshot(device_info, [
+        door_lock("a", %{"firmware" => "2.2.2"}),
+        container("web", %{"image_id" => context.digests.index_digest, "image_digest" => context.arm64})
+      ])
+
+      assert [:done, :done] = ComponentStatus |> Repo.all() |> Enum.map(& &1.outcome)
+    end
+
+    test "a failure isn't listed once the component reports another digest the image goes by", context do
+      %{device_info: device_info, sent: sent, product: product} = context
+
+      :ok =
+        ComponentUpdates.record_status(device_info, %{
+          "update_id" => sent["image_id"]["update_id"],
+          "serial" => "web",
+          "status" => "failed",
+          "reason" => "install_failed"
+        })
+
+      assert {[_failure], 1} = ComponentUpdates.failures(product, @web, 10)
+
+      snapshot(device_info, [
+        door_lock("a", %{"firmware" => "2.2.2"}),
+        container("web", %{"image_id" => context.digests.index_digest})
+      ])
+
+      assert {[], 0} = ComponentUpdates.failures(product, @web, 10)
     end
   end
 end

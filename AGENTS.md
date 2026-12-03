@@ -236,8 +236,16 @@ when adding or removing one.
   model (`ComponentArtifact`), stored like archives. A file is read before
   it's stored (`inspect_file/2`): a Zigbee OTA file's header gives the
   manufacturer and version (`ZigbeeOTA`), a UF2 file's blocks give the chip
-  family (`UF2`), and anything else is a `binary`. `check_model/2` keeps
-  each to the models it can be for. A deployment release carries them
+  family (`UF2`), a gzipped OCI image layout gives a container image's
+  digests and platform (`DockerArchive`), and anything else is a `binary`.
+  `check_model/2` keeps each to the models it can be for. A container model
+  can also add an image from its registry (`image_reference`), which is a
+  row with no file: `look_up_image/4` reads it from the registry once
+  (`Registry`, each request checked as a webhook's is) and `add_image/5`
+  pins its digest. An image goes by more than one digest, so a component
+  reporting any of `ComponentArtifact.versions/1` (`version` plus
+  `alternate_versions`) runs it, wherever done is counted. A deployment
+  release carries them
   (`ManagedDeployments.ReleaseComponentArtifact`), at most one for each key
   of each model, picked from `release_choices/2` in the New release dialog
   or by UUID in the releases API. An artifact a release carries can't be
@@ -499,10 +507,17 @@ when adding or removing one.
   them and which groups' current releases send them
   (`ComponentArtifacts.sent_by/1`), then the versions reported that nobody
   uploaded, then a Didn't update card of the components whose update failed,
-  with Retry all for a member with `deployment_group:release:manage`. Both pages upload
+  with Retry all for a member with `deployment_group:release:manage`. A
+  container model's page lists its images in one list instead, newest
+  first, then the images running that nobody added. Its columns narrow
+  when the page is under 72rem wide, and under 62.5rem each row stacks
+  onto three lines, by restyling the same cells; the Didn't update card's
+  rows follow it on both kinds of model page. Both pages upload
   a version through `components/component_artifact_upload.ex`, which reads
   the file as soon as it's picked; from the Components page it keeps the
-  models the file can be for and asks which when more than one is left.
+  models the file can be for and asks which when more than one is left. On
+  a container model's page it adds an image from its registry, looked up in
+  a task as the reference is typed, or from an uploaded archive.
   `components/product_list.ex` holds what the firmware and archive lists
   share: the footer pager, the sort arrow, and how a UUID, a size and an
   upload time are written.
