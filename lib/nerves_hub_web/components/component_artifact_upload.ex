@@ -497,7 +497,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   defp file_details(assigns) do
     ~H"""
     <p class="text-xs/4 text-content-muted">
-      Not a format {friendly_platform_name()} reads, so it's handed to the device as it is.
+      Not a format {friendly_platform_name()} reads, so it's stored as it is.
     </p>
     """
   end
