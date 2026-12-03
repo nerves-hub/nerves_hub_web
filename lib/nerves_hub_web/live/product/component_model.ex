@@ -92,6 +92,13 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         |> put_flash(:info, "Version #{ComponentArtifact.display_version(artifact)} deleted.")
         |> noreply()
 
+      {:error, :already_deleted} ->
+        socket
+        |> assign(:deleting, nil)
+        |> load_versions()
+        |> put_flash(:info, "Version #{ComponentArtifact.display_version(artifact)} was already deleted.")
+        |> noreply()
+
       {:error, _reason} ->
         socket
         |> assign(:deleting, nil)
