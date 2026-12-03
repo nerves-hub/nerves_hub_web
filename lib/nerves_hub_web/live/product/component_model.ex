@@ -217,7 +217,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
               <span class="w-40 shrink-0">Version</span>
               <span class="grow">File</span>
               <span class="w-48 shrink-0">Running on</span>
-              <span class="w-36 shrink-0">Sent by</span>
               <span class="w-18 shrink-0">Size</span>
               <span class="w-24 shrink-0">Uploaded</span>
               <span class="w-7 shrink-0"></span>
@@ -248,7 +247,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
                   <span class="truncate font-mono text-2xs text-content-muted">sha256 {short_uuid(artifact.sha256)}</span>
                 </div>
                 <.running_on count={count} total={@model.count} />
-                <span class="w-36 shrink-0 text-xs text-content-muted">No release yet</span>
                 <span class="w-18 shrink-0 font-mono text-xs text-content-body">{format_megabytes(artifact.size)}</span>
                 <span class="w-24 shrink-0 text-xs text-content-body">{uploaded_label(DateTime.to_naive(artifact.inserted_at), @time_zone)}</span>
                 <span class="flex w-7 shrink-0 justify-end">
@@ -275,7 +273,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
                   <span class="font-mono text-ui/4 text-content-body">{delimited(count)}</span>
                   <span class="text-xs">as reported</span>
                 </span>
-                <span class="w-36 shrink-0"></span>
                 <span class="w-18 shrink-0"></span>
                 <span class="w-24 shrink-0"></span>
                 <span class="w-7 shrink-0"></span>
