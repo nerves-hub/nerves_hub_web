@@ -12,7 +12,9 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   (`ComponentArtifacts.matching_models/2`, by a Zigbee OTA file's
   manufacturer or a UF2 file's chip), asking which when more than one is
   left. Saving stores it with `ComponentArtifacts.create/6` and opens the
-  model's page, where the new version is listed.
+  model's page, where the new version is listed. A file it refuses or lets
+  go of is removed at once, and a page that shows the dialog calls
+  `discard_closed_uploads/0` as it closes.
 
   A container model's page offers two sources, as docs/containers.md lays
   them out: an image in its registry, looked up as the reference is typed
@@ -38,6 +40,22 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   alias Phoenix.HTML.FormField
 
   @dialog "upload-component-artifact"
+
+  @doc """
+  Removes the files picked in a dialog that has just closed.
+
+  A picked file is a temporary file the page's process holds until the page
+  exits, and closing the dialog doesn't end the page, so a page calls this
+  as the dialog closes. It removes every temporary file the process holds,
+  which on a page with this dialog are only the dialog's. Never call it
+  while rendering the page before it connects: that runs in the request's
+  process, and in a test that's the test's own.
+  """
+  @spec discard_closed_uploads() :: :ok
+  def discard_closed_uploads() do
+    _ = Briefly.cleanup()
+    :ok
+  end
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
@@ -167,7 +185,8 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("choose-another", _params, socket) do
     socket
-    |> assign(file: nil, path: nil, file_error: nil, candidates: [], form: nil, save_error: nil)
+    |> drop_file()
+    |> assign(:file_error, nil)
     |> noreply()
   end
 
@@ -212,7 +231,10 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     if entry.done? do
       [path] = consume_uploaded_entries(socket, :artifact, fn %{path: path}, _entry -> {:ok, path} end)
 
+      # The picker is only hidden while a file is held, so a browser can
+      # still send another over it.
       socket
+      |> drop_file()
       |> read_file(path, entry.client_name)
       |> noreply()
     else
@@ -286,11 +308,13 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     end
   end
 
+  # A file it can't use is removed at once, like one it lets go of.
   defp read_file(socket, path, filename) do
     case ComponentArtifacts.inspect_file(path, filename) do
       {:ok, file} ->
         case ComponentArtifacts.matching_models(file, socket.assigns.models) do
           [] ->
+            _ = File.rm(path)
             assign(socket, :file_error, no_match_error(file, socket.assigns.models))
 
           candidates ->
@@ -302,8 +326,19 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
         end
 
       {:error, reason} ->
+        _ = File.rm(path)
         assign(socket, :file_error, read_error(reason))
     end
+  end
+
+  # Lets go of the file the dialog holds. Briefly would remove it only when
+  # the page's process exits, so a member picking file after file in one
+  # visit would fill the node's disk.
+  defp drop_file(%{assigns: %{path: nil}} = socket), do: socket
+
+  defp drop_file(socket) do
+    _ = File.rm(socket.assigns.path)
+    assign(socket, file: nil, path: nil, candidates: [], form: nil, save_error: nil)
   end
 
   defp pick_model(socket, nil), do: socket

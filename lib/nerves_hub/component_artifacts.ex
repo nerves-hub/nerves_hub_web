@@ -113,15 +113,17 @@ defmodule NervesHub.ComponentArtifacts do
     with {:ok, %File.Stat{size: size}} when size > 0 <- File.stat(path),
          {:ok, prefix} <- read_prefix(path),
          {:ok, format, details} <- read_format(path, prefix, size) do
+      filename = clean_filename(filename)
+
       {:ok,
        %{
-         filename: clean_filename(filename),
+         filename: filename,
          size: size,
          sha256: sha256(path),
          format: format,
          details: details,
          suggested_key: suggested_key(format),
-         suggested_version: suggested_version(format, details, clean_filename(filename)),
+         suggested_version: suggested_version(format, details, filename),
          suggested_label: if(format == :docker_archive, do: details.tag)
        }}
     else

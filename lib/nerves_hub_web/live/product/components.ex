@@ -64,6 +64,7 @@ defmodule NervesHubWeb.Live.Product.Components do
   def handle_params(params, _uri, socket) do
     %{current_scope: scope, models: models} = socket.assigns
     uploading? = params["upload"] == "artifact" and models != [] and authorized?(:"component_artifact:upload", scope)
+    if Map.get(socket.assigns, :uploading?, false) and !uploading?, do: ComponentArtifactUpload.discard_closed_uploads()
 
     socket
     |> assign(:uploading?, uploading?)

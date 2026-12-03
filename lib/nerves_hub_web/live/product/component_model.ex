@@ -1,31 +1,28 @@
 defmodule NervesHubWeb.Live.Product.ComponentModel do
   @moduledoc """
-  One component model in a product, opened from the product's Components
-  page: how many there are and how many are missing, then its versions.
+  One component model in a product, opened from its Components page: how
+  many there are and how many are missing, then its versions.
 
-  The versions are listed by the `versions` key they fill. Under each key
-  come the files uploaded for it (`NervesHub.ComponentArtifacts`), newest
-  first, with how many of the model's components run each, then any version
-  components report that nobody uploaded. Each upload says which deployment
-  groups' current releases send it. `?upload=version` opens the upload
-  dialog (`NervesHubWeb.Components.ComponentArtifactUpload`).
+  The model is in the path as its components report it, namespace, vendor
+  and model, so a model with a `/` in it (a container's repository) is one
+  encoded segment; a model no device in the product reports, or any model
+  while the product's components are off, is not found. Versions are listed
+  by the `versions` key they fill: under each, the files uploaded for it
+  (`NervesHub.ComponentArtifacts`), newest first, each with how many of the
+  model's components run it and which deployment groups' current releases
+  send it, then any version components report that nobody uploaded. Under
+  the versions come the components whose update failed on their group's
+  current release (`NervesHub.ComponentUpdates.failures/3`), which a member
+  who can manage releases can send again, all at once. `?upload=version`
+  opens the upload dialog (`NervesHubWeb.Components.ComponentArtifactUpload`).
+  Built from every device in the product, as the Components page is, so a
+  member who sees only some devices doesn't get it (`RequireEveryDevice`).
 
   A container model's versions are images (docs/containers.md), listed
   together rather than by key, each with where devices get it and the digest
   it's checked against. Its components count as running a version when they
   report either digest it carries (`Components.container_images/2`), and
   they split by `image`, the version a person reads.
-
-  Under the versions, the components whose update failed on their group's
-  current release (`NervesHub.ComponentUpdates.failures/3`), which a member
-  who can manage releases can send again, all at once.
-
-  The model is in the path as its components report it, namespace, vendor
-  and model, so a model with a `/` in it (a container's repository) is one
-  encoded segment. A model no device in the product reports is not found.
-
-  Built from every device in the product, as the Components page is, so a
-  member who sees only some devices doesn't get it (`RequireEveryDevice`).
   """
 
   use NervesHubWeb, :live_view
@@ -76,6 +73,8 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   def handle_params(params, _uri, socket) do
     uploading? =
       params["upload"] == "version" and authorized?(:"component_artifact:upload", socket.assigns.current_scope)
+
+    if Map.get(socket.assigns, :uploading?, false) and !uploading?, do: ComponentArtifactUpload.discard_closed_uploads()
 
     socket
     |> assign(:uploading?, uploading?)

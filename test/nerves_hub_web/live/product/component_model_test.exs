@@ -144,6 +144,48 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     |> assert_has("#component-artifact-file-error", text: "This file is for RP2040, and Raspberry Pi RP2350 is rp2350.")
   end
 
+  test "removes the files it refuses or lets go of", %{conn: conn, org: org, product: product} do
+    refused = Files.write!("rp2040.uf2", Files.uf2(family: 0xE48BFF56))
+    path = Files.write!("power-controller-1.5.1.uf2", Files.uf2())
+
+    session =
+      conn
+      |> visit(model_path(org, product) <> "?upload=version")
+      |> upload("Choose a file", refused, exact: false)
+      |> assert_has("#component-artifact-file-error")
+
+    assert held_files(session) == []
+
+    session =
+      session
+      |> upload("Choose a file", path, exact: false)
+      |> assert_has("#component-artifact-file")
+
+    assert [_held] = held_files(session)
+
+    session =
+      session
+      |> click_button("Change")
+      |> upload("Choose a file", path, exact: false)
+      |> assert_has("#component-artifact-file")
+
+    assert [_held] = held_files(session)
+
+    session = unwrap(session, &render_patch(&1, model_path(org, product)))
+    assert held_files(session) == []
+  end
+
+  # The temporary files the page's process holds that are still on disk.
+  defp held_files(session) do
+    unwrap(session, fn view ->
+      send(self(), {:page, view.pid})
+      render(view)
+    end)
+
+    assert_received {:page, pid}
+    for {_pid, %{path: path}} <- :ets.lookup(Briefly.Entry.Path, pid), File.exists?(path), do: path
+  end
+
   test "uploads a Zigbee OTA file from the Components page, matched by its manufacturer",
        %{conn: conn, org: org, product: product} do
     path = Files.write!("SNZB-02D_v1006.ota", Files.zigbee_ota())

@@ -99,7 +99,7 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
     |> validate_format(:key, @key_pattern, message: "isn't a key a component reports")
     |> validate_length(:version, max: @max_version_length, count: :codepoints)
     |> validate_length(:label, max: @max_label_length, count: :codepoints)
-    |> validate_length(:notes, max: @max_notes_length)
+    |> validate_length(:notes, max: @max_notes_length, count: :codepoints)
     |> validate_no_nul([:version, :label, :notes])
     |> unique_constraint([:product_id, :namespace, :vendor, :model, :key, :version],
       name: :component_artifacts_model_key_version_index,
