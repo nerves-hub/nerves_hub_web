@@ -3,17 +3,16 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   The dialog a component artifact is uploaded in: a version of one thing a
   component model holds.
 
-  It opens on a file picker. The file goes up as soon as it's picked, and
-  `NervesHub.ComponentArtifacts.inspect_file/2` reads it, so the dialog can
-  show what's in it (a Zigbee OTA file's header, a UF2 file's family) and
-  suggest the version before anything is stored. Saving stores it with
-  `ComponentArtifacts.create/6`.
-
-  `models` are the models it can be for. A model's page passes just its own.
-  The product's Components page passes every model, and the dialog keeps
-  those the file can be for (`ComponentArtifacts.matching_models/2`): a
-  Zigbee OTA file names its manufacturer, and a UF2 file its chip. When more
-  than one is left, the person picks.
+  It opens on a file picker. The file goes up as soon as it's picked and
+  `NervesHub.ComponentArtifacts.inspect_file/2` reads it, so the dialog shows
+  what's in it (a Zigbee OTA file's header, a UF2 file's family) and suggests
+  the version before anything is stored. `models` are the models it can be
+  for: a model's page passes just its own, and the Components page passes
+  every model, which the dialog narrows to those the file can be for
+  (`ComponentArtifacts.matching_models/2`, by a Zigbee OTA file's
+  manufacturer or a UF2 file's chip), asking which when more than one is
+  left. Saving stores it with `ComponentArtifacts.create/6` and opens the
+  model's page, where the new version is listed.
 
   A container model's page offers two sources, as docs/containers.md lays
   them out: an image in its registry, looked up as the reference is typed
@@ -21,9 +20,6 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   added with `ComponentArtifacts.add_image/5`, or an uploaded image archive,
   read as any file is. Either way the version is the digest the image is
   checked against, never typed, and the label starts as its tag.
-
-  Once it's stored, it opens the model's page, where the new version is
-  listed.
   """
   use NervesHubWeb, :live_component
 

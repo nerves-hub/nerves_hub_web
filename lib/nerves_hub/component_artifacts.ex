@@ -102,7 +102,8 @@ defmodule NervesHub.ComponentArtifacts do
   number in the file name.
 
   `filename` is the name the browser sent, so it's kept as a base name
-  without control characters, cut to the 255 characters a row stores.
+  without control characters, cut to the 255 characters a row stores, and
+  the version is looked for in what's kept.
   """
   @spec inspect_file(Path.t(), String.t()) ::
           {:ok, file_info()}
@@ -120,7 +121,7 @@ defmodule NervesHub.ComponentArtifacts do
          format: format,
          details: details,
          suggested_key: suggested_key(format),
-         suggested_version: suggested_version(format, details, filename),
+         suggested_version: suggested_version(format, details, clean_filename(filename)),
          suggested_label: if(format == :docker_archive, do: details.tag)
        }}
     else
@@ -135,7 +136,9 @@ defmodule NervesHub.ComponentArtifacts do
     name
     |> Path.basename()
     |> String.replace(~r/[\x00-\x1f\x7f]/u, "")
-    |> String.slice(0, ComponentArtifact.max_filename_length())
+    |> String.codepoints()
+    |> Enum.take(ComponentArtifact.max_filename_length())
+    |> Enum.join()
   end
 
   # Long enough for a Zigbee OTA header and a tar file's first header.
@@ -188,7 +191,7 @@ defmodule NervesHub.ComponentArtifacts do
   defp suggested_version(:docker_archive, %{config_digest: config_digest}, _filename), do: config_digest
 
   defp suggested_version(_format, _details, filename) do
-    case Regex.run(@version_in_filename, Path.basename(filename), capture: :all_but_first) do
+    case Regex.run(@version_in_filename, filename, capture: :all_but_first) do
       [version] -> version
       nil -> nil
     end
@@ -236,13 +239,12 @@ defmodule NervesHub.ComponentArtifacts do
 
   @doc """
   A changeset for what `params` choose about a file `inspect_file/2` read
-  (`ComponentArtifact.changeset/2`), on `artifact`, for the upload form and
-  `create/6` alike.
+  (`ComponentArtifact.changeset/2`), on `artifact`.
 
-  Some formats decide more than the person does, whatever `params` say. A
-  Zigbee OTA file always fills `firmware`. An image archive always fills
-  `image_id` with its config digest, and the digest its `index.json` points
-  to counts too.
+  The upload form and `create/6` both use it. Some formats decide more than
+  the person does, whatever `params` say. A Zigbee OTA file always fills
+  `firmware`. An image archive always fills `image_id` with its config
+  digest, and the digest its `index.json` points to counts too.
   """
   @spec change(file_info(), map(), ComponentArtifact.t()) :: Ecto.Changeset.t()
   def change(file_info, params, artifact \\ %ComponentArtifact{}) do
@@ -520,20 +522,6 @@ defmodule NervesHub.ComponentArtifacts do
 
       {id, %{groups: groups, released?: found != []}}
     end)
-  end
-
-  @doc """
-  How many versions are uploaded for each model in `product`, keyed by
-  `{namespace, vendor, model}`.
-  """
-  @spec counts_by_model(Product.t()) :: %{{String.t(), String.t(), String.t()} => non_neg_integer()}
-  def counts_by_model(%Product{id: product_id}) do
-    ComponentArtifact
-    |> where(product_id: ^product_id)
-    |> group_by([a], [a.namespace, a.vendor, a.model])
-    |> select([a], {{a.namespace, a.vendor, a.model}, count(a.id)})
-    |> Repo.all()
-    |> Map.new()
   end
 
   @doc "The version of `product` with the UUID `uuid`, or `nil`."
