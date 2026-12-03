@@ -7,16 +7,15 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   release when the group sent it, it was moving the device to the release's
   firmware, and it ended inside the window.
 
-  Two stores answer different questions:
+  Two tables answer different questions:
 
-    * `update_stats` (PostgreSQL) has a row for each successful update, with
-      what it downloaded and what a delta saved. It was kept before the history
+    * `update_stats` has a row for each successful update, with what it
+      downloaded and what a delta saved. It was kept before the history
       below, so every release has these numbers.
-    * `device_update_history` (ClickHouse) has how every attempt ended, and for
-      successes since the column was added, how long it took. It is only written
-      where `:analytics_enabled` is set, keeps a year, and began after some
-      releases went out. `history_began/1` says from when, and `kept?/2` whether
-      a release's numbers are whole.
+    * `device_update_attempts` has how every attempt ended and how long it
+      took. It keeps a year, and began after some releases went out:
+      `history_began/1` says from when, and `kept?/2` whether a release's
+      numbers are whole.
 
   A duration runs from the update being sent to the device rejoining on the new
   firmware. Delta and full updates are told apart the way `update_stats` tells
@@ -26,8 +25,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
 
   import Ecto.Query
 
-  alias NervesHub.AnalyticsRepo
-  alias NervesHub.Devices.DeviceUpdateHistory
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Devices.UpdateStat
   alias NervesHub.Firmwares.Firmware
@@ -78,10 +76,12 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
             full_median: non_neg_integer() | nil,
             buckets: %{duration_bucket() => %{delta: non_neg_integer(), full: non_neg_integer()}}
           },
-          reasons: [%{status: UpdateHistory.failure_status(), reason: String.t() | nil, count: pos_integer()}],
+          reasons: [
+            %{status: UpdateHistory.failure_status(), reason: String.t() | nil, count: pos_integer()}
+          ],
           sources: [
             %{
-              uuid: String.t(),
+              uuid: String.t() | nil,
               succeeded: non_neg_integer(),
               failed: non_neg_integer(),
               median: non_neg_integer() | nil
@@ -113,6 +113,17 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   @kept_slack_seconds 60
 
   @timeout to_timeout(second: 15)
+
+  # Later than any attempt ends.
+  @far_future ~N[9999-01-01 00:00:00]
+
+  # Seconds from the update being sent to the attempt ending. An attempt the
+  # server sent is a row from that moment, so `inserted_at` is when.
+  defmacrop duration(attempt) do
+    quote do
+      fragment("EXTRACT(EPOCH FROM (? - ?))::integer", unquote(attempt).ended_at, unquote(attempt).inserted_at)
+    end
+  end
 
   @doc """
   Each release with its window, newest first.
@@ -256,31 +267,30 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   end
 
   @doc """
-  When the update history began for the group's product: the first outcome it
-  holds, and the first with a duration. Both are nil where `:analytics_enabled`
-  is not set.
+  When the update history began for the group's product: when the first
+  attempt it keeps ended, and the first success with a duration, since only
+  a success's duration is counted. Both are nil for a product with no ended
+  attempts.
+
+  An attempt the `CopyUpdateHistoryFromClickhouse` migration copied without a
+  duration doesn't count toward `durations`.
   """
   @spec history_began(DeploymentGroup.t()) :: %{outcomes: DateTime.t() | nil, durations: DateTime.t() | nil}
-  def history_began(%DeploymentGroup{} = deployment_group) do
-    if analytics_enabled?() do
-      from(h in DeviceUpdateHistory,
-        where: h.org_id == ^deployment_group.org_id and h.product_id == ^deployment_group.product_id,
-        select: {
-          fragment("count()"),
-          fragment("min(?)", h.timestamp),
-          fragment("countIf(? > 0)", h.duration_seconds),
-          fragment("minIf(?, ? > 0)", h.timestamp, h.duration_seconds)
-        }
+  def history_began(%DeploymentGroup{product_id: product_id}) do
+    first = fn query ->
+      from(a in query,
+        where: a.product_id == ^product_id and not is_nil(a.ended_at),
+        order_by: [asc: a.ended_at],
+        limit: 1,
+        select: a.ended_at
       )
-      |> AnalyticsRepo.one(timeout: @timeout)
-      |> case do
-        {0, _first, _timed, _first_timed} -> %{outcomes: nil, durations: nil}
-        {_count, first, 0, _first_timed} -> %{outcomes: first, durations: nil}
-        {_count, first, _timed, first_timed} -> %{outcomes: first, durations: first_timed}
-      end
-    else
-      %{outcomes: nil, durations: nil}
+      |> Repo.one(timeout: @timeout)
     end
+
+    %{
+      outcomes: first.(DeviceUpdateAttempt),
+      durations: first.(from(a in DeviceUpdateAttempt, where: a.status == :succeeded and a.ended_at > a.inserted_at))
+    }
   end
 
   @doc """
@@ -308,40 +318,43 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   def outcomes_by_release(%DeploymentGroup{} = deployment_group, windows) do
     oldest_first = Enum.reverse(windows)
     uuids = oldest_first |> Enum.map(&release_firmware_uuid(&1.release)) |> Enum.uniq()
-    # The end of each window in microseconds, the newest's far in the future.
-    ends = Enum.map(oldest_first, &if(&1.to, do: DateTime.to_unix(&1.to, :microsecond), else: 9_000_000_000_000_000))
-    failures = failure_names()
+    # The end of every window but the newest, which runs until now, and then
+    # one past anything, so that `width_bucket` always has an edge to compare.
+    ends = for(%{to: %DateTime{} = to} <- oldest_first, do: DateTime.to_naive(to)) ++ [@far_future]
+    failures = DeviceUpdateAttempt.failures()
 
-    base =
-      from(h in DeviceUpdateHistory,
-        where: h.org_id == ^deployment_group.org_id and h.product_id == ^deployment_group.product_id,
-        where: h.deployment_id == ^deployment_group.id,
-        where: h.target_firmware_uuid in ^uuids,
-        where: h.timestamp >= ^hd(oldest_first).from
+    base = history(deployment_group, uuids, hd(oldest_first).from, nil)
+
+    # Which window each attempt ended in, 1-based from the oldest: one more
+    # than the number of windows that had ended by then.
+    windowed =
+      from(a in base,
+        select: %{
+          window: fragment("width_bucket(?, ?) + 1", a.ended_at, type(^ends, {:array, :naive_datetime})),
+          uuid: a.firmware_uuid,
+          status: a.status,
+          duration: duration(a)
+        }
       )
 
     rows =
-      from(h in base,
-        group_by: [
-          fragment("arrayFirstIndex(e -> toUnixTimestamp64Micro(?) < e, ?)", h.timestamp, ^ends),
-          h.target_firmware_uuid
-        ],
+      from(w in subquery(windowed),
+        group_by: [w.window, w.uuid],
         select: {
-          fragment("arrayFirstIndex(e -> toUnixTimestamp64Micro(?) < e, ?)", h.timestamp, ^ends),
-          h.target_firmware_uuid,
-          fragment("countIf(? = 'succeeded')", h.status),
-          fragment("countIf(has(?, ?))", ^failures, h.status),
-          fragment("countIf(? = 'rescheduled')", h.status),
-          fragment("countIf(? = 'succeeded' AND ? > 0)", h.status, h.duration_seconds),
+          w.window,
+          w.uuid,
+          filter(count(), w.status == :succeeded),
+          filter(count(), w.status in ^failures),
+          filter(count(), w.status == :rescheduled),
           fragment(
-            "quantileExactLowIf(0.5)(?, ? = 'succeeded' AND ? > 0)",
-            h.duration_seconds,
-            h.status,
-            h.duration_seconds
+            "percentile_disc(0.5) WITHIN GROUP (ORDER BY ?) FILTER (WHERE ? = 'succeeded' AND ? > 0)",
+            w.duration,
+            w.status,
+            w.duration
           )
         }
       )
-      |> AnalyticsRepo.all(timeout: @timeout)
+      |> Repo.all(timeout: @timeout)
 
     %{releases: by_release(rows, oldest_first), median: overall_median(base)}
   end
@@ -351,24 +364,20 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   defp by_release(rows, oldest_first) do
     by_window = oldest_first |> Enum.with_index(1) |> Map.new(fn {window, index} -> {index, window.release} end)
 
-    for {index, uuid, succeeded, failed, rescheduled, timed, median} <- rows,
+    for {index, uuid, succeeded, failed, rescheduled, median} <- rows,
         release = by_window[index],
         release && release_firmware_uuid(release) == uuid,
         into: %{} do
-      {release.id, %{succeeded: succeeded, failed: failed, rescheduled: rescheduled, median: if(timed > 0, do: median)}}
+      {release.id, %{succeeded: succeeded, failed: failed, rescheduled: rescheduled, median: median}}
     end
   end
 
   defp overall_median(base) do
-    from(h in base,
-      where: h.status == "succeeded" and h.duration_seconds > 0,
-      select: {fragment("count()"), fragment("quantileExactLow(0.5)(?)", h.duration_seconds)}
+    from(a in base,
+      where: a.status == :succeeded and duration(a) > 0,
+      select: fragment("percentile_disc(0.5) WITHIN GROUP (ORDER BY ?)", duration(a))
     )
-    |> AnalyticsRepo.one(timeout: @timeout)
-    |> case do
-      {0, _median} -> nil
-      {_count, median} -> median
-    end
+    |> Repo.one(timeout: @timeout)
   end
 
   @doc """
@@ -392,16 +401,8 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   """
   @spec release_detail(DeploymentGroup.t(), window(), [String.t()], DateTime.t()) :: detail()
   def release_detail(%DeploymentGroup{} = deployment_group, window, delta_sources, now \\ DateTime.utc_now()) do
-    failures = failure_names()
-
-    base =
-      from(h in DeviceUpdateHistory,
-        where: h.org_id == ^deployment_group.org_id and h.product_id == ^deployment_group.product_id,
-        where: h.deployment_id == ^deployment_group.id,
-        where: h.target_firmware_uuid == ^release_firmware_uuid(window.release),
-        where: h.timestamp >= ^window.from
-      )
-      |> history_before(window.to)
+    failures = DeviceUpdateAttempt.failures()
+    base = history(deployment_group, [release_firmware_uuid(window.release)], window.from, window.to)
 
     %{failed_devices: failed_devices, recovered_devices: recovered_devices} = devices(base, failures)
 
@@ -416,21 +417,33 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
     }
   end
 
-  defp history_before(query, nil), do: query
-  defp history_before(query, to), do: where(query, [h], h.timestamp < ^to)
+  # The group's attempts at `uuids` that ended from `from` until `to`. An
+  # attempt that ended `:expired` or `:abandoned` is counted as soon as it
+  # ends, though a late report may still reopen it, and is then counted as it
+  # ends the second time.
+  defp history(deployment_group, uuids, from, to) do
+    query =
+      from(a in DeviceUpdateAttempt,
+        where: a.deployment_id == ^deployment_group.id,
+        where: a.firmware_uuid in ^uuids,
+        where: a.ended_at >= ^from
+      )
+
+    if to, do: where(query, [a], a.ended_at < ^to), else: query
+  end
 
   defp attempts(base, failures) do
     counts =
-      from(h in base, group_by: h.status, select: {h.status, fragment("count()")})
-      |> AnalyticsRepo.all(timeout: @timeout)
+      from(a in base, group_by: a.status, select: {a.status, count()})
+      |> Repo.all(timeout: @timeout)
       |> Map.new()
 
     failed = Enum.sum(for status <- failures, do: Map.get(counts, status, 0))
 
     %{
-      succeeded: Map.get(counts, "succeeded", 0),
+      succeeded: Map.get(counts, :succeeded, 0),
       failed: failed,
-      rescheduled: Map.get(counts, "rescheduled", 0)
+      rescheduled: Map.get(counts, :rescheduled, 0)
     }
   end
 
@@ -438,98 +451,101 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   # the firmware.
   defp devices(base, failures) do
     per_device =
-      from(h in base,
-        group_by: h.device_id,
+      from(a in base,
+        group_by: a.device_id,
         select: %{
-          failed: fragment("countIf(has(?, ?))", ^failures, h.status),
-          first_failure: fragment("minIf(?, has(?, ?))", h.timestamp, ^failures, h.status),
-          last_success: fragment("maxIf(?, ? = 'succeeded')", h.timestamp, h.status),
-          succeeded: fragment("countIf(? = 'succeeded')", h.status)
+          failed: filter(count(), a.status in ^failures),
+          first_failure: filter(min(a.ended_at), a.status in ^failures),
+          last_success: filter(max(a.ended_at), a.status == :succeeded),
+          succeeded: filter(count(), a.status == :succeeded)
         }
       )
 
     {failed, recovered} =
       from(d in subquery(per_device),
         select: {
-          fragment("countIf(? > 0)", d.failed),
-          fragment("countIf(? > 0 AND ? > 0 AND ? > ?)", d.failed, d.succeeded, d.last_success, d.first_failure)
+          filter(count(), d.failed > 0),
+          filter(count(), d.failed > 0 and d.succeeded > 0 and d.last_success > d.first_failure)
         }
       )
-      |> AnalyticsRepo.one(timeout: @timeout)
+      |> Repo.one(timeout: @timeout)
 
     %{failed_devices: failed, recovered_devices: recovered}
   end
 
   defp timeline(base, failures, window, now) do
     bucket_seconds = timeline_bucket_seconds(window, now)
-    from_us = DateTime.to_unix(window.from, :microsecond)
-    bucket_us = bucket_seconds * 1_000_000
 
-    buckets =
-      from(h in base,
-        group_by: fragment("intDiv(toUnixTimestamp64Micro(?) - ?, ?)", h.timestamp, ^from_us, ^bucket_us),
-        order_by: fragment("intDiv(toUnixTimestamp64Micro(?) - ?, ?)", h.timestamp, ^from_us, ^bucket_us),
-        select: {
-          fragment("intDiv(toUnixTimestamp64Micro(?) - ?, ?)", h.timestamp, ^from_us, ^bucket_us),
-          fragment("countIf(? = 'succeeded')", h.status),
-          fragment("countIf(has(?, ?))", ^failures, h.status)
+    bucketed =
+      from(a in base,
+        select: %{
+          bucket:
+            fragment(
+              "floor(EXTRACT(EPOCH FROM (? - ?)) / ?)::integer",
+              a.ended_at,
+              type(^DateTime.to_naive(window.from), :naive_datetime),
+              ^bucket_seconds
+            ),
+          status: a.status
         }
       )
-      |> AnalyticsRepo.all(timeout: @timeout)
+
+    buckets =
+      from(b in subquery(bucketed),
+        group_by: b.bucket,
+        order_by: b.bucket,
+        select: {b.bucket, filter(count(), b.status == :succeeded), filter(count(), b.status in ^failures)}
+      )
+      |> Repo.all(timeout: @timeout)
 
     %{bucket_seconds: bucket_seconds, buckets: buckets}
   end
 
   defp durations(base, delta_sources) do
-    timed = from(h in base, where: h.status == "succeeded" and h.duration_seconds > 0)
-
-    buckets =
-      from(h in timed,
-        group_by: [
-          fragment("arrayFirstIndex(e -> ? < e, ?)", h.duration_seconds, ^@duration_edges),
-          fragment("has(?, ?)", ^delta_sources, h.source_firmware_uuid)
-        ],
-        select: {
-          fragment("arrayFirstIndex(e -> ? < e, ?)", h.duration_seconds, ^@duration_edges),
-          fragment("has(?, ?)", ^delta_sources, h.source_firmware_uuid),
-          fragment("count()")
+    # `width_bucket` counts the edges at or below the duration, which is the
+    # bucket's index: 0 under the first, and one past the last edge for 30
+    # minutes or more.
+    timed =
+      from(a in base,
+        where: a.status == :succeeded and duration(a) > 0,
+        select: %{
+          duration: duration(a),
+          bucket: fragment("width_bucket(?, ?)", duration(a), type(^@duration_edges, {:array, :integer})),
+          delta: coalesce(a.source_firmware_uuid in ^delta_sources, false)
         }
       )
-      |> AnalyticsRepo.all(timeout: @timeout)
-      |> Enum.reduce(%{}, fn {index, delta, count}, acc ->
-        # arrayFirstIndex is 0 past the last edge, which is the 30 minutes or more bucket
-        bucket = if index == 0, do: length(@duration_edges), else: index - 1
-        kind = if delta in [true, 1], do: :delta, else: :full
+
+    buckets =
+      from(t in subquery(timed), group_by: [t.bucket, t.delta], select: {t.bucket, t.delta, count()})
+      |> Repo.all(timeout: @timeout)
+      |> Enum.reduce(%{}, fn {bucket, delta?, count}, acc ->
+        kind = if delta?, do: :delta, else: :full
 
         acc
         |> Map.put_new(bucket, %{delta: 0, full: 0})
         |> update_in([bucket, kind], &(&1 + count))
       end)
 
-    [count, median, p90] =
-      from(h in timed,
-        select: [
-          fragment("count()"),
-          fragment("quantileExactLow(0.5)(?)", h.duration_seconds),
-          fragment("quantileExactLow(0.9)(?)", h.duration_seconds)
-        ]
-      )
-      |> AnalyticsRepo.one(timeout: @timeout)
-
-    by_kind =
-      from(h in timed,
-        group_by: fragment("has(?, ?)", ^delta_sources, h.source_firmware_uuid),
+    {median, p90} =
+      from(t in subquery(timed),
         select: {
-          fragment("has(?, ?)", ^delta_sources, h.source_firmware_uuid),
-          fragment("quantileExactLow(0.5)(?)", h.duration_seconds)
+          fragment("percentile_disc(0.5) WITHIN GROUP (ORDER BY ?)", t.duration),
+          fragment("percentile_disc(0.9) WITHIN GROUP (ORDER BY ?)", t.duration)
         }
       )
-      |> AnalyticsRepo.all(timeout: @timeout)
-      |> Map.new(fn {delta, median} -> {delta in [true, 1], median} end)
+      |> Repo.one(timeout: @timeout)
+
+    by_kind =
+      from(t in subquery(timed),
+        group_by: t.delta,
+        select: {t.delta, fragment("percentile_disc(0.5) WITHIN GROUP (ORDER BY ?)", t.duration)}
+      )
+      |> Repo.all(timeout: @timeout)
+      |> Map.new()
 
     %{
-      median: if(count > 0, do: median),
-      p90: if(count > 0, do: p90),
+      median: median,
+      p90: p90,
       delta_median: by_kind[true],
       full_median: by_kind[false],
       buckets: buckets
@@ -537,38 +553,32 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   end
 
   defp reasons(base, failures) do
-    from(h in base,
-      where: fragment("has(?, ?)", ^failures, h.status),
-      group_by: [h.status, h.reason],
-      order_by: [desc: fragment("count()")],
-      select: {h.status, h.reason, fragment("count()")}
+    from(a in base,
+      where: a.status in ^failures,
+      group_by: [a.status, a.reason],
+      order_by: [desc: count()],
+      select: %{status: a.status, reason: a.reason, count: count()}
     )
-    |> AnalyticsRepo.all(timeout: @timeout)
-    |> Enum.map(fn {status, reason, count} ->
-      %{status: String.to_existing_atom(status), reason: if(reason != "", do: reason), count: count}
-    end)
+    |> Repo.all(timeout: @timeout)
   end
 
   defp sources(base, failures) do
-    from(h in base,
-      group_by: h.source_firmware_uuid,
-      select: {
-        h.source_firmware_uuid,
-        fragment("countIf(? = 'succeeded')", h.status),
-        fragment("countIf(has(?, ?))", ^failures, h.status),
-        fragment("countIf(? = 'succeeded' AND ? > 0)", h.status, h.duration_seconds),
-        fragment(
-          "quantileExactLowIf(0.5)(?, ? = 'succeeded' AND ? > 0)",
-          h.duration_seconds,
-          h.status,
-          h.duration_seconds
-        )
+    from(a in base,
+      group_by: a.source_firmware_uuid,
+      select: %{
+        uuid: a.source_firmware_uuid,
+        succeeded: filter(count(), a.status == :succeeded),
+        failed: filter(count(), a.status in ^failures),
+        median:
+          fragment(
+            "percentile_disc(0.5) WITHIN GROUP (ORDER BY ?) FILTER (WHERE ? = 'succeeded' AND ? > 0)",
+            duration(a),
+            a.status,
+            duration(a)
+          )
       }
     )
-    |> AnalyticsRepo.all(timeout: @timeout)
-    |> Enum.map(fn {uuid, succeeded, failed, timed, median} ->
-      %{uuid: uuid, succeeded: succeeded, failed: failed, median: if(timed > 0, do: median)}
-    end)
+    |> Repo.all(timeout: @timeout)
   end
 
   @doc """
@@ -576,14 +586,6 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
   """
   @spec duration_bucket_starts() :: [duration_bucket_start(), ...]
   def duration_bucket_starts(), do: [0 | @duration_edges]
-
-  @doc """
-  Whether the update history is kept here at all.
-  """
-  @spec analytics_enabled?() :: boolean()
-  def analytics_enabled?(), do: Application.get_env(:nerves_hub, :analytics_enabled, false) == true
-
-  defp failure_names(), do: Enum.map(UpdateHistory.failure_statuses(), &Atom.to_string/1)
 
   defp release_firmware_uuid(%DeploymentRelease{firmware: %Firmware{uuid: uuid}}), do: uuid
 

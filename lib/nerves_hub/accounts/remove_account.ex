@@ -15,7 +15,7 @@ defmodule NervesHub.Accounts.RemoveAccount do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceCertificate
   alias NervesHub.Devices.DeviceFirmware
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.PinnedDevice
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.FirmwareDelta
@@ -46,10 +46,10 @@ defmodule NervesHub.Accounts.RemoveAccount do
     |> Multi.delete_all(:pinned_devices, &query_by_user_id(PinnedDevice, &1))
     |> Multi.delete_all(:user_totps, &query_by_user_id(UserTOTP, &1))
     # Devices are only soft deleted below, so nothing cascades their firmware
-    # history or in-flight updates away. Both reference `firmwares`, and the
+    # history or update attempts away. Both reference `firmwares`, and the
     # rows have to go before the firmware they name can.
     |> Multi.delete_all(:device_firmwares, &query_device_firmwares/1)
-    |> Multi.delete_all(:inflight_updates, &query_inflight_updates/1)
+    |> Multi.delete_all(:device_update_attempts, &query_device_update_attempts/1)
     |> Multi.merge(&delete_firmwares/1)
     |> Multi.delete_all(:org_keys, &query_by_org_id(OrgKey, &1))
     |> Multi.delete_all(:org_metrics, &query_by_org_id(OrgMetric, &1))
@@ -110,10 +110,10 @@ defmodule NervesHub.Accounts.RemoveAccount do
     )
   end
 
-  defp query_inflight_updates(%{org_ids: org_ids}) do
+  defp query_device_update_attempts(%{org_ids: org_ids}) do
     from(
-      inflight_update in InflightUpdate,
-      join: device in assoc(inflight_update, :device),
+      attempt in DeviceUpdateAttempt,
+      join: device in assoc(attempt, :device),
       where: device.org_id in ^org_ids
     )
   end

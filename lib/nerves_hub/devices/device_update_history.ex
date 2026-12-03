@@ -2,18 +2,22 @@ defmodule NervesHub.Devices.DeviceUpdateHistory do
   @moduledoc """
   One finished firmware update attempt on one device.
 
-  Rows are batched into ClickHouse by `NervesHub.Analytics.Buffer`. Where
-  `NervesHub.Devices.InflightUpdate` answers "what is this device doing right
-  now", this answers "what came of it" — an append-only record of attempts that
-  reached an outcome, which the inflight row cannot be, because reaching an
-  outcome is what deletes it.
+  Rows are batched into ClickHouse by `NervesHub.Analytics.Buffer`. The attempt
+  itself, outcome included, is a row of `NervesHub.Devices.DeviceUpdateAttempt`
+  in PostgreSQL, which is what every page reads; this is the same outcome as
+  an append-only analytics record. Nothing reads it but the
+  `CopyUpdateHistoryFromClickhouse` migration, which copies what it has from
+  before the attempts were kept, so no migration may drop the table: an
+  install that skips releases may run the copy after the ClickHouse
+  migrations. It is still written so the two can be compared on production,
+  and then it stops, leaving its TTL to empty it.
 
   Only outcomes are written, never progress. A device reports `downloading` and
   `updating` repeatedly through a single update; one row is written when that
   update ends, whichever way it ends.
 
-  See `NervesHub.Devices.UpdateHistory` for what each status means, which of
-  them count as a failure, and the queries that read this table.
+  See `NervesHub.Devices.UpdateHistory` for what each status means and which
+  of them count as a failure.
 
   ## What it does not record
 
@@ -52,6 +56,10 @@ defmodule NervesHub.Devices.DeviceUpdateHistory do
     # Seconds from the update being sent to the attempt ending, or 0 when
     # unknown. See the migration that added it.
     field(:duration_seconds, Ch, type: "UInt32", default: 0)
+
+    # The attempt's `uuid` in `device_update_attempts`, or "" when there was
+    # none. See the migration that added it.
+    field(:update_id, Ch, type: "String", default: "")
   end
 
   @doc """

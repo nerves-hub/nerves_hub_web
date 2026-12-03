@@ -31,6 +31,15 @@ defmodule NervesHub.StatsdMetricsReporter do
       counter("nerves_hub.devices.stale_connections", tags: [:env, :service]),
       counter("nerves_hub.devices.update.manual.count", tags: [:env, :service]),
       counter("nerves_hub.devices.update.automatic.count", tags: [:env, :service]),
+      counter("nerves_hub.devices.update.reopened.count",
+        tags: [:env, :service, :within_pause, :lib],
+        tag_values: &__MODULE__.client_library_tag/1
+      ),
+      distribution("nerves_hub.devices.update.reopened.seconds_since_ended", tags: [:env, :service, :within_pause]),
+      counter("nerves_hub.devices.update.report_ignored.count",
+        tags: [:env, :service, :another_in_progress, :lib],
+        tag_values: &__MODULE__.client_library_tag/1
+      ),
       counter("nerves_hub.devices.deployment.penalty_box.check.count",
         tags: [:env, :service]
       ),
@@ -91,5 +100,21 @@ defmodule NervesHub.StatsdMetricsReporter do
       summary("vm.total_run_queue_lengths.cpu", tags: [:env, :service]),
       summary("vm.total_run_queue_lengths.io", tags: [:env, :service])
     ]
+  end
+
+  @doc """
+  The metadata of an event tagged with the client library a device connected
+  with, `"unknown"` when there was none on record.
+
+  A `custom#` name is whatever the device chose, so they share one tag value.
+  The log line keeps the full name.
+  """
+  @spec client_library_tag(map()) :: map()
+  def client_library_tag(metadata) do
+    Map.update(metadata, :lib, "unknown", fn
+      nil -> "unknown"
+      "custom#" <> _name -> "custom"
+      lib -> lib
+    end)
   end
 end

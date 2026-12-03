@@ -1,15 +1,9 @@
 defmodule NervesHubWeb.Live.DeploymentGroups.Show.StatsTabTest do
-  # Not async: the tab reads the AnalyticsRepo (ClickHouse), which does not
-  # support concurrent writes.
+  # Not async: one test turns analytics off, which is global.
   use NervesHubWeb.ConnCase.Browser, async: false
-  use AssertEventually, timeout: 2000, interval: 50
 
   import Ecto.Query, only: [where: 2]
 
-  alias NervesHub.Analytics.Buffer
-  alias NervesHub.AnalyticsRepo
-  alias NervesHub.Devices.DeviceUpdateHistory
-  alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Devices.UpdateStat
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
@@ -25,9 +19,6 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StatsTabTest do
     DeploymentRelease
     |> where(deployment_group_id: ^context.deployment_group.id)
     |> Repo.update_all(set: [inserted_at: a_day_ago])
-
-    AnalyticsRepo.query!("TRUNCATE TABLE device_update_history")
-    on_exit(fn -> AnalyticsRepo.query!("TRUNCATE TABLE device_update_history") end)
 
     path =
       "/org/#{context.org.name}/#{context.product.name}/deployment_groups/#{context.deployment_group.name}/stats"
@@ -53,18 +44,8 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StatsTabTest do
     |> Repo.insert!()
   end
 
-  defp record!(device, deployment_group, firmware, status, opts) do
-    :ok =
-      UpdateHistory.record(
-        device,
-        status,
-        Keyword.merge([deployment_id: deployment_group.id, target_firmware_uuid: firmware.uuid], opts)
-      )
-  end
-
-  defp flushed!(count) do
-    :ok = Buffer.flush(DeviceUpdateHistory)
-    assert_eventually(AnalyticsRepo.aggregate(DeviceUpdateHistory, :count) == count)
+  defp attempt!(device, deployment_group, firmware, status, opts) do
+    Fixtures.update_attempt(device, status, [deployment_group: deployment_group, firmware: firmware] ++ opts)
   end
 
   test "opens on the current release, with how its updates ended and what they downloaded", context do
@@ -72,9 +53,8 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StatsTabTest do
     now = DateTime.utc_now()
 
     stat!(device, deployment_group, firmware)
-    record!(device, deployment_group, firmware, :failed, reason: "fwup error", timestamp: DateTime.add(now, -600))
-    record!(device, deployment_group, firmware, :succeeded, started_at: DateTime.add(now, -250), timestamp: now)
-    flushed!(2)
+    attempt!(device, deployment_group, firmware, :failed, reason: "fwup error", ended_at: DateTime.add(now, -600))
+    attempt!(device, deployment_group, firmware, :succeeded, started_at: DateTime.add(now, -250), ended_at: now)
 
     conn
     |> visit(path)
@@ -132,10 +112,9 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StatsTabTest do
     Application.put_env(:nerves_hub, :friendly_platform_name, "NervesCloud")
     on_exit(fn -> Application.put_env(:nerves_hub, :friendly_platform_name, previous) end)
 
-    # An update in PostgreSQL from before ClickHouse kept any, and one after.
+    # A download from before the attempts were kept, and an attempt after.
     stat!(device, deployment_group, firmware, %{at: DateTime.add(now, -1, :hour)})
-    record!(device, deployment_group, firmware, :succeeded, timestamp: now)
-    flushed!(1)
+    attempt!(device, deployment_group, firmware, :succeeded, ended_at: now)
 
     conn
     |> visit(path)
@@ -155,15 +134,19 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StatsTabTest do
     |> assert_has("#stats-sources-empty", text: "No updates have ended yet.")
   end
 
-  test "says so where the server doesn't keep update outcomes", %{conn: conn, path: path} do
+  test "shows how updates ended where the server doesn't run analytics", context do
+    %{conn: conn, path: path, device: device, deployment_group: deployment_group, firmware: firmware} = context
+
     analytics_enabled = Application.get_env(:nerves_hub, :analytics_enabled)
     Application.put_env(:nerves_hub, :analytics_enabled, false)
     on_exit(fn -> Application.put_env(:nerves_hub, :analytics_enabled, analytics_enabled) end)
 
+    stat!(device, deployment_group, firmware)
+    attempt!(device, deployment_group, firmware, :succeeded, [])
+
     conn
     |> visit(path)
-    |> assert_has("[data-figure='Succeeded']", text: "This server doesn’t keep update outcomes.")
-    |> assert_has("#stats-durations", text: "This server doesn’t keep update outcomes.")
+    |> assert_has("[data-figure='Succeeded']", text: "100%", timeout: 2000)
   end
 
   describe "the numbers it writes" do

@@ -34,8 +34,10 @@ defmodule NervesHub.ManagedDeployments.Orchestrator.Coordinator do
       """
       @spec schedule_devices!([Device.t()], DeploymentGroup.t(), boolean()) :: non_neg_integer()
       def schedule_devices!(available, deployment_group, priority_queue \\ false) do
+        failures = Updates.failure_counts(available, deployment_group)
+
         Enum.count(available, fn device ->
-          case Updates.enforce_failure_limits(device, deployment_group) do
+          case Updates.enforce_failure_limits(device, deployment_group, failures) do
             {:ok, _device} -> tell_device_to_update(device.id, deployment_group, priority_queue)
             {:error, :updates_blocked, _device} -> false
           end

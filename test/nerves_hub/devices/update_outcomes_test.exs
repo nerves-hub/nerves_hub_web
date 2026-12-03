@@ -11,7 +11,7 @@ defmodule NervesHub.Devices.UpdateOutcomesTest do
   use NervesHub.DataCase, async: true
 
   alias NervesHub.Devices
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Firmwares
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
@@ -40,13 +40,16 @@ defmodule NervesHub.Devices.UpdateOutcomesTest do
   defp request_update(deployment_group, device) do
     {:ok, inflight_update} =
       deployment_group
-      |> InflightUpdate.deployment_requested_changeset(device.id, false)
+      |> DeviceUpdateAttempt.deployment_requested_changeset(device.id, false)
       |> Repo.insert()
 
     inflight_update
   end
 
   defp failure_count(device), do: Devices.get_device(device.id).consecutive_failed_updates
+
+  # Past the deployment group's default pause after an unanswered update.
+  defp after_the_pause(), do: DateTime.add(DateTime.utc_now(:second), 16, :minute)
 
   describe "a device that reports how its update went" do
     test "'failed' counts against it", %{device: device, deployment_group: deployment_group} do
@@ -106,12 +109,16 @@ defmodule NervesHub.Devices.UpdateOutcomesTest do
       # against the database's `NOW()`.
       stale = NaiveDateTime.add(NaiveDateTime.utc_now(:second), -31, :minute)
 
-      InflightUpdate
+      DeviceUpdateAttempt
       |> where(id: ^inflight_update.id)
       |> Repo.update_all(set: [updated_at: stale])
 
-      assert FirmwareUpdates.delete_expired_inflight_updates() == 1
+      assert FirmwareUpdates.expire_inflight_updates() == 1
 
+      # Not until the pause after it passes, when a late report can no longer
+      # reopen it.
+      assert failure_count(device) == 0
+      assert FirmwareUpdates.record_unanswered_outcomes(due_by: after_the_pause()) == 1
       assert failure_count(device) == 1
     end
 
@@ -123,8 +130,10 @@ defmodule NervesHub.Devices.UpdateOutcomesTest do
 
       assert :ok = FirmwareUpdates.abandon_inflight_update(device)
 
-      assert failure_count(device) == 1
       assert is_nil(FirmwareUpdates.inflight_update_for(device))
+      assert failure_count(device) == 0
+      assert FirmwareUpdates.record_unanswered_outcomes(due_by: after_the_pause()) == 1
+      assert failure_count(device) == 1
     end
 
     test "rejoining with nothing inflight is not a failure", %{device: device} do

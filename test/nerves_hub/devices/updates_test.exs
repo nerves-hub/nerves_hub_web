@@ -27,7 +27,7 @@ defmodule NervesHub.Devices.UpdatesTest do
     # Update firmware UUID so device isn't "up to date" by default
     {:ok, device} = set_different_firmware_uuid(device)
 
-    %{user: user, device: device, deployment_group: deployment_group}
+    %{user: user, org: org, product: product, firmware: firmware, device: device, deployment_group: deployment_group}
   end
 
   describe "verify_update_eligibility/3" do
@@ -91,45 +91,115 @@ defmodule NervesHub.Devices.UpdatesTest do
     end
 
     test "changes nothing", %{device: device, deployment_group: deployment_group} do
-      {:ok, device} = Devices.update_device(device, %{update_attempts: attempts_days_apart(3)})
+      fail_days_apart(device, 3)
 
       assert Updates.update_status(device, deployment_group) == :update_available
 
       device = Repo.reload(device)
       refute Updates.device_in_penalty_box?(device)
-      assert length(device.update_attempts) == 3
+      assert %{total: 3} = Updates.failure_counts([device], deployment_group)[device.id]
     end
   end
 
-  describe "enforce_failure_limits/2" do
+  describe "failure_counts/3" do
+    test "counts every way an attempt ends without the device taking the firmware, but a reschedule", %{
+      device: device,
+      deployment_group: deployment_group
+    } do
+      for outcome <- [:failed, :expired, :abandoned, :ignored, :rescheduled, :succeeded] do
+        Fixtures.ended_update_attempt(device, outcome)
+      end
+
+      {:ok, _in_progress} = Fixtures.inflight_update(device, deployment_group)
+
+      assert Updates.failure_counts([device], deployment_group) == %{device.id => %{total: 4, recent: 4}}
+    end
+
+    test "counts only what ended after the device's attempts were last reset", %{
+      device: device,
+      deployment_group: deployment_group
+    } do
+      now = DateTime.utc_now(:second)
+      Fixtures.failed_update_attempts(device, 2, DateTime.add(now, -2, :hour))
+      Fixtures.failed_update_attempts(device, 1, DateTime.add(now, -30, :minute))
+
+      {:ok, device} = Devices.update_device(device, %{update_attempts_reset_at: DateTime.add(now, -1, :hour)})
+
+      assert %{total: 1} = Updates.failure_counts([device], deployment_group)[device.id]
+    end
+
+    test "counts as recent what ended within the group's failure rate window", %{
+      device: device,
+      deployment_group: deployment_group
+    } do
+      now = DateTime.utc_now(:second)
+      deployment_group = %{deployment_group | device_failure_rate_seconds: 180}
+
+      for seconds_ago <- [10, 100, 1000] do
+        Fixtures.ended_update_attempt(device, :failed, DateTime.add(now, -seconds_ago, :second))
+      end
+
+      assert Updates.failure_counts([device], deployment_group, now) == %{device.id => %{total: 3, recent: 2}}
+    end
+
+    test "counts a batch of devices at once, leaving out those with none", context do
+      %{org: org, product: product, firmware: firmware, device: device, deployment_group: deployment_group} = context
+      failing = Fixtures.device_fixture(org, product, firmware)
+      Fixtures.failed_update_attempts(failing, 2)
+
+      assert Updates.failure_counts([device, failing], deployment_group) == %{failing.id => %{total: 2, recent: 2}}
+      assert Updates.failure_counts([], deployment_group) == %{}
+    end
+  end
+
+  describe "enforce_failure_limits/3" do
     test "lets a device under its limits through", %{device: device, deployment_group: deployment_group} do
       assert {:ok, ^device} = Updates.enforce_failure_limits(device, deployment_group)
     end
 
-    test "penalty boxes a device that has met its failure threshold and clears its attempts", %{
+    test "penalty boxes a device that has met its failure threshold and resets its attempts", %{
       device: device,
       deployment_group: deployment_group
     } do
-      {:ok, device} = Devices.update_device(device, %{update_attempts: attempts_days_apart(3)})
+      fail_days_apart(device, 3)
 
-      # Only now, so the broadcast from the update above is not the one seen
       topic = DeviceEvents.topic(device)
       :ok = Phoenix.PubSub.subscribe(NervesHub.PubSub, topic)
 
       assert {:error, :updates_blocked, device} = Updates.enforce_failure_limits(device, deployment_group)
 
       assert Updates.device_in_penalty_box?(device)
-      assert Repo.reload(device).update_attempts == []
+      assert Updates.failure_counts([device], deployment_group) == %{}
 
       assert Enum.any?(AuditLogs.logs_for(device), &(&1.description =~ "automatically blocked"))
       assert_receive %Broadcast{topic: ^topic, event: "updated"}, 500
+    end
+
+    test "penalty boxes a device that has met its failure rate", %{device: device, deployment_group: deployment_group} do
+      Fixtures.failed_update_attempts(device, deployment_group.device_failure_rate_amount)
+      deployment_group = %{deployment_group | device_failure_threshold: 100}
+
+      assert {:error, :updates_blocked, device} = Updates.enforce_failure_limits(device, deployment_group)
+      assert Updates.device_in_penalty_box?(device)
+    end
+
+    test "goes by the counts it's given for a batch rather than counting again", %{
+      device: device,
+      deployment_group: deployment_group
+    } do
+      fail_days_apart(device, 3)
+
+      assert {:ok, ^device} = Updates.enforce_failure_limits(device, deployment_group, %{})
+
+      assert {:error, :updates_blocked, _device} =
+               Updates.enforce_failure_limits(device, deployment_group, %{device.id => %{total: 3, recent: 0}})
     end
 
     test "doesn't let a device update when its penalty can't be recorded", %{
       device: device,
       deployment_group: deployment_group
     } do
-      {:ok, device} = Devices.update_device(device, %{update_attempts: attempts_days_apart(3)})
+      fail_days_apart(device, 3)
       {:ok, device} = Devices.delete_device(device)
 
       log =
@@ -142,6 +212,44 @@ defmodule NervesHub.Devices.UpdatesTest do
 
       # Nor is a penalty that was never recorded audited as one.
       refute Enum.any?(AuditLogs.logs_for(device), &(&1.description =~ "automatically blocked"))
+    end
+  end
+
+  # Nodes on the previous release count the penalty box from `update_attempts`,
+  # so a reset here has to empty it, even when the device in hand predates what
+  # they added to it.
+  describe "a reset, for nodes on the previous release" do
+    test "a penalty empties update_attempts", %{device: device, deployment_group: deployment_group} do
+      fail_days_apart(device, 3)
+      add_old_node_attempt(device)
+
+      assert {:error, :updates_blocked, _device} = Updates.enforce_failure_limits(device, deployment_group)
+
+      assert Repo.reload(device).update_attempts == []
+    end
+
+    test "clearing the penalty box empties update_attempts", %{device: device, user: user} do
+      add_old_node_attempt(device)
+
+      {:ok, _device} = Updates.clear_penalty_box(device, user)
+
+      assert Repo.reload(device).update_attempts == []
+    end
+
+    test "enabling updates empties update_attempts", %{device: device, user: user} do
+      add_old_node_attempt(device)
+
+      {:ok, _device} = Updates.enable_updates(device, user)
+
+      assert Repo.reload(device).update_attempts == []
+    end
+
+    test "a change that isn't a reset leaves update_attempts be", %{device: device, user: user} do
+      add_old_node_attempt(device)
+
+      {:ok, _device} = Updates.set_update_mode(device, :off, user)
+
+      assert [_attempt] = Repo.reload(device).update_attempts
     end
   end
 
@@ -206,12 +314,17 @@ defmodule NervesHub.Devices.UpdatesTest do
   end
 
   describe "enable_updates/2" do
-    test "enables updates and clears update attempts", %{device: device, user: user} do
-      {:ok, device} = Devices.update_device(device, %{updates_enabled: false, update_attempts: []})
+    test "enables updates and resets update attempts", %{
+      device: device,
+      deployment_group: deployment_group,
+      user: user
+    } do
+      {:ok, device} = Devices.update_device(device, %{updates_enabled: false})
+      fail_days_apart(device, 1)
 
       {:ok, updated_device} = Updates.enable_updates(device, user)
       assert updated_device.updates_enabled
-      assert updated_device.update_attempts == []
+      assert Updates.failure_counts([updated_device], deployment_group) == %{}
     end
 
     test "triggers DeploymentOrchestratorEvents when device has a deployment_id", %{
@@ -250,20 +363,20 @@ defmodule NervesHub.Devices.UpdatesTest do
   end
 
   describe "clear_penalty_box/2" do
-    test "resets updates_blocked_until, update_attempts, and enables updates", %{device: device, user: user} do
+    test "resets updates_blocked_until and update attempts", %{
+      device: device,
+      deployment_group: deployment_group,
+      user: user
+    } do
       future = DateTime.add(DateTime.utc_now(), 3600, :second)
 
-      {:ok, device} =
-        Devices.update_device(device, %{
-          updates_blocked_until: future,
-          updates_enabled: false,
-          update_attempts: [DateTime.utc_now()]
-        })
+      {:ok, device} = Devices.update_device(device, %{updates_blocked_until: future, updates_enabled: false})
+      fail_days_apart(device, 1)
 
       {:ok, cleared_device} = Updates.clear_penalty_box(device, user)
 
       assert is_nil(cleared_device.updates_blocked_until)
-      assert cleared_device.update_attempts == []
+      assert Updates.failure_counts([cleared_device], deployment_group) == %{}
       # The penalty box is a separate mechanism, so clearing it leaves the mode be.
       assert cleared_device.update_mode == device.update_mode
     end
@@ -292,11 +405,21 @@ defmodule NervesHub.Devices.UpdatesTest do
 
   # ---- helpers ----
 
-  # Far enough apart that only the failure threshold is met, never the rate
-  defp attempts_days_apart(count) do
+  # Failed attempts far enough apart that only the failure threshold is met,
+  # never the rate
+  defp fail_days_apart(device, count) do
     now = DateTime.utc_now(:second)
 
-    for days <- 1..count, do: DateTime.add(now, -days * 86_400, :second)
+    for days <- 1..count, do: Fixtures.ended_update_attempt(device, :failed, DateTime.add(now, -days, :day))
+  end
+
+  # An attempt as a node on the previous release records it, behind the back of
+  # the device struct in hand
+  defp add_old_node_attempt(device) do
+    {1, _} =
+      Devices.Device
+      |> where(id: ^device.id)
+      |> Repo.update_all(set: [update_attempts: [DateTime.utc_now(:second)]])
   end
 
   defp set_different_firmware_uuid(device) do

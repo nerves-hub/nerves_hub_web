@@ -1663,13 +1663,10 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
       assert AuditLogs.logs_for(device) == []
     end
 
-    test "moving to automatic clears the update attempts, audits the mode, and tells the orchestrator after the commit",
+    test "moving to automatic resets the update attempts, audits the mode, and tells the orchestrator after the commit",
          %{conn: conn, user: user, org: org, product: product, tmp_dir: tmp_dir} do
-      device =
-        deployed_device_fixture(user, org, product, tmp_dir, %{
-          update_mode: :off,
-          update_attempts: [DateTime.truncate(DateTime.utc_now(), :second)]
-        })
+      device = deployed_device_fixture(user, org, product, tmp_dir, %{update_mode: :off})
+      failure = Fixtures.ended_update_attempt(device, :failed, DateTime.add(DateTime.utc_now(), -60, :second))
 
       # The orchestrator reads the device from the database when it is told, so
       # telling it before the commit would have it find the device still off.
@@ -1692,7 +1689,7 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
 
       device = Repo.reload(device)
       assert device.update_mode == :automatic
-      assert device.update_attempts == []
+      assert DateTime.after?(device.update_attempts_reset_at, failure.ended_at)
 
       descriptions = device |> AuditLogs.logs_for() |> Enum.map(& &1.description)
       assert "User #{user.name} set the update mode for device #{device.identifier} to automatic" in descriptions
