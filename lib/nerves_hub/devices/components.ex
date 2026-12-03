@@ -1192,8 +1192,9 @@ defmodule NervesHub.Devices.Components do
 
   @doc """
   One model in `product`, summed up as `models/1` sums up each: its names,
-  how many there are, on how many devices, and how many are missing. `nil`
-  when no device in the product reports it.
+  how many there are, on how many devices, and how many are missing.
+
+  `nil` when no device in the product reports it.
   """
   @spec model_summary(Product.t(), map()) :: map() | nil
   def model_summary(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do
