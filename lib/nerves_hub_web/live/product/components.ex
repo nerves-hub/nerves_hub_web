@@ -64,6 +64,7 @@ defmodule NervesHubWeb.Live.Product.Components do
   def handle_params(params, _uri, socket) do
     %{current_scope: scope, models: models} = socket.assigns
     uploading? = params["upload"] == "artifact" and models != [] and authorized?(:"component_artifact:upload", scope)
+    if Map.get(socket.assigns, :uploading?, false) and !uploading?, do: ComponentArtifactUpload.discard_closed_uploads()
 
     socket
     |> assign(:uploading?, uploading?)
@@ -219,7 +220,7 @@ defmodule NervesHubWeb.Live.Product.Components do
         hint="A Zigbee OTA file, a .uf2 file, or any file a device installs on a component"
         on_cancel={JS.patch(~p"/org/#{@current_scope.org}/#{@product}/components")}
       >
-        <:subtitle>Nothing is sent to a device until a release includes it.</:subtitle>
+        <:subtitle>Uploading sends nothing to a device.</:subtitle>
       </.live_component>
     </NervesHubWeb.Layouts.sidebar>
     """

@@ -232,6 +232,17 @@ defmodule NervesHub.ComponentArtifactsTest do
                })
 
       assert errors_on(changeset).version == ["should be at most 255 character(s)"]
+
+      # Notes have no limit in the database, so 600 characters that each
+      # carry an accent are 1,200 codepoints, past the 1,000 allowed.
+      assert {:error, changeset} =
+               ComponentArtifacts.create(product, user, @rp2350, info, path, %{
+                 "key" => "firmware",
+                 "version" => "1.0",
+                 "notes" => String.duplicate("é", 600)
+               })
+
+      assert errors_on(changeset).notes == ["should be at most 1000 character(s)"]
     end
 
     test "removes the stored file when the insert raises", %{product: product, user: user} do
