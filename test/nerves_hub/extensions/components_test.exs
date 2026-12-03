@@ -10,11 +10,14 @@ defmodule NervesHub.Extensions.ComponentsTest do
   use NervesHub.DataCase, async: false
 
   alias NervesHub.AnalyticsRepo
+  alias NervesHub.ComponentUpdates.ComponentStatus
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components, as: Store
   alias NervesHub.Extensions.Components
   alias NervesHub.Extensions.State
   alias NervesHub.Fixtures
+  alias NervesHub.ManagedDeployments
+  alias NervesHub.Repo
 
   setup %{tmp_dir: tmp_dir} do
     user = Fixtures.user_fixture()
@@ -34,10 +37,19 @@ defmodule NervesHub.Extensions.ComponentsTest do
     AnalyticsRepo.query!("TRUNCATE TABLE device_component_history")
     on_exit(fn -> AnalyticsRepo.query!("TRUNCATE TABLE device_component_history") end)
 
-    %{device: device, state: State.new(device_info)}
+    %{
+      user: user,
+      org: org,
+      product: product,
+      firmware: firmware,
+      device: device,
+      device_info: device_info,
+      state: State.new(device_info)
+    }
   end
 
   @mcu %{"namespace" => "mcu", "vendor" => "raspberrypi", "model" => "rp2350", "serial" => "e6614c311b4a2c2f"}
+  @lock %{"namespace" => "zwave", "vendor" => "0129", "model" => "lock", "serial" => "a", "versions" => %{}}
 
   test "asks for the whole set as it attaches", %{state: state} do
     assert {_state, [{:push, "components:sync", %{}}]} = Components.attach(state)
@@ -149,6 +161,95 @@ defmodule NervesHub.Extensions.ComponentsTest do
 
     test "a malformed state change is logged and ignored", %{state: state} do
       assert {^state, []} = Components.handle_in("state", lock_change(@mcu["serial"], ""), state)
+    end
+  end
+
+  describe "updates" do
+    setup %{user: user, org: org, product: product, firmware: firmware} do
+      deployment_group = Fixtures.deployment_group_fixture(firmware, %{user: user, is_active: true})
+      device = Fixtures.device_fixture(org, product, firmware, %{deployment_id: deployment_group.id})
+      Fixtures.device_components_fixture(device, [@lock])
+
+      artifact =
+        Fixtures.component_artifact_fixture(product, user, %{namespace: "zwave", vendor: "0129", model: "lock"}, %{
+          "version" => "2.2.2"
+        })
+
+      {:ok, _} =
+        ManagedDeployments.create_deployment_release(deployment_group, firmware, nil, user, %{},
+          component_artifacts: [artifact]
+        )
+
+      device_info = %DeviceInfo{device_id: device.id, org_id: org.id, product_id: product.id}
+
+      %{device: device, device_info: device_info, state: State.new(device_info)}
+    end
+
+    test "sends the release's artifacts as it attaches", %{state: state} do
+      assert {_state,
+              [
+                {:push, "components:sync", %{}},
+                {:push, "components:target_versions", %{"artifacts" => [%{"version" => "2.2.2"}]}}
+              ]} = Components.attach(state)
+    end
+
+    test "sends nothing more to a device not in a group", %{device: device, state: state} do
+      {:ok, _} = device |> Ecto.Changeset.change(deployment_id: nil) |> Repo.update()
+
+      assert {_state, [{:push, "components:sync", %{}}]} = Components.attach(state)
+    end
+
+    test "answers a request for the list once a minute", %{state: state} do
+      assert {state, [{:push, "components:target_versions", _}]} =
+               Components.handle_in("request_target_versions", %{}, state)
+
+      assert {_state, []} = Components.handle_in("request_target_versions", %{}, state)
+    end
+
+    test "a release or a resume sends the list after a moment, once", %{state: state} do
+      window = Components.target_versions_window_ms()
+
+      {state, [{:send_after, :push_target_versions, delay}]} = Components.handle_info(:send_target_versions, state)
+      assert delay in 0..window
+
+      {state, []} = Components.handle_info(:send_target_versions, state)
+
+      assert {state, [{:push, "components:target_versions", _}]} = Components.handle_info(:push_target_versions, state)
+      assert {_state, [{:send_after, :push_target_versions, _}]} = Components.handle_info(:send_target_versions, state)
+    end
+
+    test "records how an update is going", %{state: state} do
+      {state, [_sync, {:push, _, %{"artifacts" => [%{"update_id" => update_id}]}}]} = Components.attach(state)
+
+      status = %{"update_id" => update_id, "serial" => @lock["serial"], "status" => "installing", "progress" => 10}
+      {_state, []} = Components.handle_in("update_status", status, state)
+
+      assert %{status: :installing, progress: 10} = Repo.one!(ComponentStatus)
+    end
+
+    test "over the limit, drops progress but keeps a final status", %{state: state} do
+      {state, [_sync, {:push, _, %{"artifacts" => [%{"update_id" => update_id}]}}]} = Components.attach(state)
+      status = %{"update_id" => update_id, "serial" => @lock["serial"]}
+
+      Stream.repeatedly(fn -> Components.allow_status?(state.device_info) end) |> Enum.find(&(not &1))
+      {_state, []} = Components.handle_in("update_status", Map.put(status, "status", "downloading"), state)
+      assert Repo.aggregate(ComponentStatus, :count) == 0
+
+      Stream.repeatedly(fn -> Components.allow_status?(state.device_info) end) |> Enum.find(&(not &1))
+      {_state, []} = Components.handle_in("update_status", Map.put(status, "status", "installed"), state)
+      assert %{status: :installed} = Repo.one!(ComponentStatus)
+    end
+
+    test "settles an installed update from the next snapshot", %{state: state} do
+      {state, [_sync, {:push, _, %{"artifacts" => [%{"update_id" => update_id}]}}]} = Components.attach(state)
+
+      status = %{"update_id" => update_id, "serial" => @lock["serial"], "status" => "installed"}
+      {state, []} = Components.handle_in("update_status", status, state)
+
+      lock = Map.put(@lock, "versions", %{"firmware" => "2.2.2"})
+      {_state, []} = Components.handle_in("snapshot", %{"components" => [lock]}, state)
+
+      assert %{outcome: :done} = Repo.one!(ComponentStatus)
     end
   end
 end

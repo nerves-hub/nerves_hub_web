@@ -13,6 +13,8 @@ defmodule NervesHub.DeviceLinkTest do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceUpdateAttempt
+  alias NervesHub.Extensions
+  alias NervesHub.Extensions.Components
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
@@ -722,6 +724,17 @@ defmodule NervesHub.DeviceLinkTest do
 
       assert [{:push, "scripts/run", %{"text" => ~s/dbg("boo")/}}] = effects
       refute_receive %Broadcast{event: "dn"}, 200
+    end
+  end
+
+  describe "device_notify/2 components/updated" do
+    test "hands the device's components extension the news", %{device: device} do
+      :ok = Extensions.PubSub.subscribe_device(device.id)
+      session = %Session{device_info: connected_device_info(device), device_api_version: "2.1.0"}
+
+      assert {_session, []} = DeviceLink.device_notify(session, %Broadcast{event: "components/updated", payload: %{}})
+
+      assert_receive {Components, :send_target_versions}
     end
   end
 

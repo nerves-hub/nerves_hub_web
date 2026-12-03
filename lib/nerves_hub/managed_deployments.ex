@@ -366,6 +366,9 @@ defmodule NervesHub.ManagedDeployments do
         if Map.has_key?(changeset.changes, :is_active) do
           if deployment_group.is_active do
             :ok = deployment_activated_event(deployment_group)
+            # A paused group sent its devices nothing, so resuming sends each
+            # the components its release carries.
+            :ok = broadcast(deployment_group, "components/updated")
           else
             :ok = deployment_deactivated_event(deployment_group)
           end
@@ -424,20 +427,21 @@ defmodule NervesHub.ManagedDeployments do
         DeploymentRelease.new_changeset(deployment_group, firmware, archive, params, actor, component_artifacts)
 
       previous_release_id = deployment_group.current_deployment_release_id
+      previous_firmware_id = get_in(deployment_group.current_release.firmware_id)
 
       with {:ok, release} <- Repo.insert(dr_changeset),
            :ok <- WorkflowEvents.release_replaced(previous_release_id, release),
            {:ok, deployment_group} = recalculate_current_release(deployment_group),
            deployment_group = load_current_release(deployment_group, force: true),
            :ok <- maybe_audit_new_deployment_release(actor, deployment_group, opts) do
-        {:ok, {release, deployment_group}}
+        {:ok, {release, deployment_group, previous_firmware_id}}
       else
         {:error, _} = error -> error
         {:update_deployment, _} -> {:error, "could not update deployment group current release information"}
       end
     end)
     |> case do
-      {:ok, {release, deployment_group}} ->
+      {:ok, {release, deployment_group, previous_firmware_id}} ->
         # Before the broadcast, so the orchestrator sees the release waiting on
         # the deltas that were queued. `queue_deltas_after_commit/3` says why
         # it's after the commit.
@@ -450,21 +454,32 @@ defmodule NervesHub.ManagedDeployments do
           end
 
         if Keyword.get(opts, :broadcast, true) do
-          :ok = broadcast(deployment_group, "deployments/update")
+          :ok = broadcast_new_release(deployment_group, release, previous_firmware_id)
         end
-
-        archive = get_in(deployment_group.current_release.archive)
-
-        _ =
-          if Keyword.get(opts, :broadcast, true) && archive do
-            broadcast(deployment_group, "archives/updated", %{archive_id: archive.id})
-          end
 
         {:ok, {release, deployment_group}}
 
       error ->
         error
     end
+  end
+
+  # Tells the group's devices and pages about its new release.
+  defp broadcast_new_release(deployment_group, release, previous_firmware_id) do
+    :ok = broadcast(deployment_group, "deployments/update")
+
+    # Devices already run a release's firmware when it doesn't change, so
+    # they're sent its components now. A release with new firmware sends them
+    # as each device joins on it.
+    if previous_firmware_id && release.firmware_id == previous_firmware_id do
+      :ok = broadcast(deployment_group, "components/updated")
+    end
+
+    if archive = get_in(deployment_group.current_release.archive) do
+      :ok = broadcast(deployment_group, "archives/updated", %{archive_id: archive.id})
+    end
+
+    :ok
   end
 
   # A new release is checked against the current one, which the caller's copy of
