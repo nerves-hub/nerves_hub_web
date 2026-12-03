@@ -484,10 +484,10 @@ snapshot has no time from the device, so any change replaces it.
 
 ## Updates
 
-NervesHub sends and records everything below. Two parts aren't built yet:
-the web UI doesn't show how a release's updates are going or let a person
-retry one, and container images (`docker_archive`, `image_reference`) can't
-be uploaded.
+NervesHub sends and records everything below. A deployment group's Overview
+shows how each artifact its release carries is going, and a component
+model's page lists the updates that failed, for a person to retry. Container
+images (`docker_archive`, `image_reference`) can't be uploaded yet.
 
 A deployment release can update what a component holds. A release carries the
 device's firmware plus at most one **artifact** per component model and

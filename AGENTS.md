@@ -254,7 +254,14 @@ when adding or removing one.
   component the device reports on a `ComponentStatus`; an `installed` one is
   settled as done, failed or can't confirm by the next snapshot listing it
   (`settle/2`). The device picks the components, the order and the retries.
-  Nothing in the web UI shows them yet.
+  A group's Overview counts how each artifact of its current release is
+  going (`ComponentUpdates.Rollout`), over the components on the group's
+  devices that run the release's firmware, a component in one state only:
+  done (it reports the version, sent or not), failed, can't confirm,
+  waiting, updating or not yet. Only the newest `retry` of an update
+  counts. A model's page lists the components whose update failed
+  (`failures/3`) and sends them all again (`retry_failures/3`), each as the
+  next `retry` with a new `update_id`.
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).
@@ -489,7 +496,10 @@ when adding or removing one.
   (`live/product/component_model.ex`, at
   `components/:namespace/:vendor/:model`), which lists its versions by
   `versions` key: the files uploaded for each, with how many components run
-  them, then the versions reported that nobody uploaded. Both pages upload
+  them and which groups' current releases send them
+  (`ComponentArtifacts.sent_by/1`), then the versions reported that nobody
+  uploaded, then a Didn't update card of the components whose update failed,
+  with Retry all for a member with `deployment_group:release:manage`. Both pages upload
   a version through `components/component_artifact_upload.ex`, which reads
   the file as soon as it's picked; from the Components page it keeps the
   models the file can be for and asks which when more than one is left.
@@ -502,8 +512,10 @@ when adding or removing one.
   by the user's `deployment_group_view` preference. A group's page
   (`live/deployment_groups/show.ex`) opens on its Overview
   (`components/deployment_group_page/overview.ex`): a callout for a held
-  step, the rollout and its steps, the devices the release didn't reach, and
-  the release and matching rules. What both share (status badges, step bars,
+  step, the rollout and its steps, how each component artifact the release
+  carries is going (`components/deployment_group_page/component_rollout.ex`,
+  only for a release that carries some), the devices the release didn't
+  reach, and the release and matching rules. What both share (status badges, step bars,
   the approve and skip dialogs, and `DeploymentGroups.act/3`, which acts
   through `Workflows.act_on_held_step/3` so a step somebody already dealt with
   is refused) is in `components/deployment_groups.ex`, along

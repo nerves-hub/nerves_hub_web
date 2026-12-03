@@ -4,8 +4,10 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
   alias NervesHub.Accounts
   alias NervesHub.AnalyticsRepo
   alias NervesHub.ComponentArtifacts
+  alias NervesHub.ComponentUpdates
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
+  alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
   alias NervesHub.Products.Product
   alias NervesHub.Repo
@@ -189,5 +191,85 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     |> visit(model_path(org, product) <> "?upload=version")
     |> refute_has("a", text: "Upload version")
     |> refute_has("#upload-component-artifact")
+  end
+
+  describe "updates sent by releases" do
+    setup context do
+      %{org: org, product: product, user: user, firmware: firmware, deployment_group: deployment_group} = context
+
+      deployment_group = deployment_group |> Ecto.Changeset.change(is_active: true) |> Repo.update!()
+      device = Fixtures.device_fixture(org, product, firmware, %{deployment_id: deployment_group.id})
+
+      sync(device, [
+        %{
+          "namespace" => "mcu",
+          "vendor" => "raspberrypi",
+          "model" => "rp2350",
+          "serial" => "f00d",
+          "versions" => %{"firmware" => "1.4.2"}
+        }
+      ])
+
+      artifact = upload!(product, user, "power-1.5.0.uf2", Files.uf2(), %{"key" => "firmware", "version" => "1.5.0"})
+
+      {:ok, _} =
+        deployment_group
+        |> ManagedDeployments.load_current_release()
+        |> ManagedDeployments.create_deployment_release(firmware, nil, user, %{}, component_artifacts: [artifact])
+
+      %{deployment_group: deployment_group, in_group: device, artifact: artifact}
+    end
+
+    defp fail!(device, detail) do
+      {:ok, [%{"update_id" => update_id}]} = ComponentUpdates.target_versions(device.id)
+
+      info = %DeviceInfo{device_id: device.id, org_id: device.org_id, product_id: device.product_id}
+
+      :ok =
+        ComponentUpdates.record_status(info, %{
+          "update_id" => update_id,
+          "serial" => "f00d",
+          "status" => "failed",
+          "reason" => "checksum_mismatch",
+          "detail" => detail
+        })
+    end
+
+    test "says which group's current release sends a version", context do
+      %{conn: conn, org: org, product: product, deployment_group: deployment_group, firmware: firmware} = context
+
+      conn
+      |> visit(model_path(org, product))
+      |> assert_has("#artifact-#{context.artifact.uuid}", text: deployment_group.name)
+      |> assert_has("#artifact-#{context.artifact.uuid}", text: "current release #{firmware.version}")
+    end
+
+    test "lists the components whose update failed, and retries them all", context do
+      %{conn: conn, org: org, product: product, in_group: device, deployment_group: deployment_group} = context
+      fail!(device, "bootloader refused the image")
+
+      conn
+      |> visit(model_path(org, product))
+      |> assert_has("#model-failures", text: "Didn’t update")
+      |> assert_has("#model-failures", text: device.identifier)
+      |> assert_has("#model-failures", text: "f00d")
+      |> assert_has("#model-failures", text: deployment_group.name)
+      |> assert_has("#model-failures", text: "1.4.2 → 1.5.0")
+      |> assert_has("#model-failures", text: "Checksum mismatch: bootloader refused the image")
+      |> click_button("Retry all 1")
+      |> assert_has("[role=alert], p", text: "Sent again to 1 device.")
+      |> refute_has("#model-failures")
+    end
+
+    test "a member who can't manage releases can't retry", context do
+      %{conn: conn, org: org, product: product, user: user, in_group: device} = context
+      fail!(device, nil)
+      {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)
+
+      conn
+      |> visit(model_path(org, product))
+      |> assert_has("#model-failures", text: "Checksum mismatch")
+      |> refute_has("button", text: "Retry all")
+    end
   end
 end

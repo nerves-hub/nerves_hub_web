@@ -16,6 +16,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
 
   alias NervesHub.Accounts.User
   alias NervesHub.AuditLogs.DeploymentGroupTemplates
+  alias NervesHub.ComponentUpdates.Rollout, as: ComponentRollout
   alias NervesHub.Devices.BulkActions
   alias NervesHub.Devices.Deployments
   alias NervesHub.Firmwares
@@ -522,6 +523,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
     |> assign(:unmatched_inside, max(socket.assigns.entry.counts.total - matched, 0))
     |> assign(:deltas, Firmwares.get_deltas_by_target_firmware(release.firmware))
     |> assign(:released_by, released_by(release))
+    |> assign(:components, ComponentRollout.for_group(deployment_group))
   end
 
   defp released_by(release) do

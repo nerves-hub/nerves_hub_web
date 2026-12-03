@@ -3,6 +3,7 @@ defmodule NervesHub.ComponentUpdatesTest do
   use NervesHub.DataCase, async: false
 
   alias NervesHub.AnalyticsRepo
+  alias NervesHub.AuditLogs
   alias NervesHub.ComponentUpdates
   alias NervesHub.ComponentUpdates.ComponentStatus
   alias NervesHub.DeviceLink.DeviceInfo
@@ -311,6 +312,89 @@ defmodule NervesHub.ComponentUpdatesTest do
         })
 
       assert %{outcome: nil} = status!("a")
+    end
+  end
+
+  describe "failures/3 and retry_failures/3" do
+    setup %{device: device, device_info: device_info} do
+      update_id = update_id(device)
+
+      :ok =
+        ComponentUpdates.record_status(device_info, %{
+          "update_id" => update_id,
+          "serial" => "a",
+          "status" => "failed",
+          "reason" => "rejected",
+          "detail" => "bootloader refused the image"
+        })
+
+      %{update_id: update_id}
+    end
+
+    test "lists a component whose update failed on its group's current release", context do
+      assert {[failure], 1} = ComponentUpdates.failures(context.product, @lock, 10)
+
+      assert failure.device.identifier == context.device.identifier
+      assert failure.deployment_group.name == context.deployment_group.name
+      assert failure.component.serial == "a"
+      assert failure.artifact.id == context.artifact.id
+      assert %{reason: :rejected, detail: "bootloader refused the image"} = failure.status
+    end
+
+    test "leaves out a component that reports the version now", %{device_info: device_info, product: product} do
+      snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.2"}), door_lock("b", %{})])
+
+      assert {[], 0} = ComponentUpdates.failures(product, @lock, 10)
+    end
+
+    test "leaves out a failure once the group has a newer release", context do
+      %{deployment_group: deployment_group, firmware: firmware, user: user, product: product} = context
+      newer = Fixtures.component_artifact_fixture(product, user, @lock, %{"version" => "2.2.3"})
+
+      {:ok, _} =
+        ManagedDeployments.create_deployment_release(deployment_group, firmware, nil, user, %{},
+          component_artifacts: [newer]
+        )
+
+      assert {[], 0} = ComponentUpdates.failures(product, @lock, 10)
+    end
+
+    test "retrying sends the artifact under a new update_id and tells the device", context do
+      %{device: device, product: product, user: user, update_id: before} = context
+      :ok = Phoenix.PubSub.subscribe(NervesHub.PubSub, "device:#{device.id}:extensions")
+
+      assert {:ok, 1} = ComponentUpdates.retry_failures(product, Map.put(@lock, :model_name, "Lock"), user)
+
+      assert_receive {NervesHub.Extensions.Components, :send_target_versions}
+      refute update_id(device) == before
+      assert {[], 0} = ComponentUpdates.failures(product, @lock, 10)
+
+      assert [%{description: description}] =
+               context.deployment_group |> AuditLogs.logs_for() |> Enum.filter(&(&1.description =~ "retried"))
+
+      assert description ==
+               "User #{user.name} retried 1 failed 0129 Lock update for deployment group #{context.deployment_group.name}"
+    end
+
+    test "a retry that fails again is listed again", context do
+      %{device: device, device_info: device_info, product: product, user: user} = context
+      {:ok, 1} = ComponentUpdates.retry_failures(product, @lock, user)
+
+      :ok =
+        ComponentUpdates.record_status(device_info, %{
+          "update_id" => update_id(device),
+          "serial" => "a",
+          "status" => "failed",
+          "reason" => "install_failed"
+        })
+
+      assert {[%{status: %{reason: :install_failed}}], 1} = ComponentUpdates.failures(product, @lock, 10)
+    end
+
+    test "nothing to retry sends nothing", %{product: product, user: user, device_info: device_info} do
+      snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.2"}), door_lock("b", %{})])
+
+      assert {:ok, 0} = ComponentUpdates.retry_failures(product, @lock, user)
     end
   end
 end
