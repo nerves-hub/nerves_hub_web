@@ -73,13 +73,13 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
 
   @doc """
   A changeset for what a person chooses about an upload: the `versions` key,
-  the version, a label and notes. The model, the file and what was read from
-  it are put on the struct by `NervesHub.ComponentArtifacts`, never taken
-  from params.
+  the version, a label and notes.
 
-  A label or notes sent blank are left out, and a version is trimmed, since
-  a stray space would make it a version no component reports. None of them
-  may hold a NUL character, which Postgres won't store.
+  The model, the file and what was read from it are put on the struct by
+  `NervesHub.ComponentArtifacts`, never taken from params. A label or notes
+  sent blank are left out, and a version is trimmed, since a stray space
+  would make it a version no component reports. None of them may hold a NUL
+  character, which Postgres won't store.
   """
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(%__MODULE__{} = artifact, params) do
