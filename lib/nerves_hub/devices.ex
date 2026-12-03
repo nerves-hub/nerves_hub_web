@@ -18,6 +18,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.Devices.Certificates
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceCertificate
+  alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Devices.DeviceFiltering
   alias NervesHub.Devices.DeviceFirmwares
   alias NervesHub.Devices.NetworkIdentity
@@ -1099,6 +1100,11 @@ defmodule NervesHub.Devices do
     # the same hardware collides with the identity of the device just deleted.
     network_identities_query = from(ei in NetworkIdentity, where: ei.device_id == ^device.id)
 
+    # Counted on the product's Components page and in its sidebar until they go,
+    # and a deleted device never sends the snapshot that would mark them
+    # missing. Restored, it lists them again with its next snapshot.
+    components_query = from(c in DeviceComponent, where: c.device_id == ^device.id)
+
     changeset =
       device
       |> Device.clear_deployment_group()
@@ -1108,6 +1114,7 @@ defmodule NervesHub.Devices do
     |> Multi.delete_all(:device_certificates, device_certificates_query)
     |> Multi.delete_all(:pinned_devices, pinned_devices_query)
     |> Multi.delete_all(:network_identities, network_identities_query)
+    |> Multi.delete_all(:components, components_query)
     |> Multi.update(:device, changeset)
     |> Repo.transact()
     |> case do
@@ -1343,6 +1350,15 @@ defmodule NervesHub.Devices do
       :network_identities,
       from(ei in NetworkIdentity, where: ei.device_id == ^device.id),
       set: [org_id: product.org_id, updated_at: DateTime.utc_now(:second)]
+    )
+    # Components carry their product for the product's Components page and
+    # sidebar count, so they go with the device. Their ClickHouse history keeps
+    # the product it was written under and is read under the current one, so
+    # a component's Recent list starts again from the move, as metrics do.
+    |> Multi.update_all(
+      :components,
+      from(c in DeviceComponent, where: c.device_id == ^device.id),
+      set: [product_id: product.id, updated_at: DateTime.utc_now()]
     )
     # From the device as it was before the move, whose org the keys come from.
     # Committed before `DeviceEvents.moved_product/1` below disconnects the

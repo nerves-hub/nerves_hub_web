@@ -92,6 +92,7 @@
     "getstat",
     "guint",
     "haspopup",
+    "hcho",
     "healthcheck",
     "healthz",
     "heatshrink",
@@ -184,6 +185,10 @@
     "unmute",
     "unmuted",
     "unmuting",
-    "referer"
+    "referer",
+    "zigbee",
+    "raspberrypi",
+    "Sonoff",
+    "SNZB"
   ]
 }
