@@ -1219,6 +1219,40 @@ defmodule NervesHub.Devices.Components do
     end
   end
 
+  @doc """
+  The names devices in `product` give each of `models`, keyed by
+  `{namespace, vendor, model}`, for showing a model as `DeviceComponent.model_label/1`
+  does where only its identifiers are at hand. A model no device reports is
+  left out.
+  """
+  @spec model_names(Product.t(), [map()]) :: %{
+          {String.t(), String.t(), String.t()} => %{vendor_name: String.t() | nil, model_name: String.t() | nil}
+        }
+  def model_names(_product, []), do: %{}
+
+  def model_names(%Product{id: product_id}, models) do
+    wanted = Enum.uniq_by(models, &{&1.namespace, &1.vendor, &1.model})
+
+    matches =
+      Enum.reduce(wanted, dynamic(false), fn model, acc ->
+        dynamic(
+          [c],
+          ^acc or (c.namespace == ^model.namespace and c.vendor == ^model.vendor and c.model == ^model.model)
+        )
+      end)
+
+    DeviceComponent
+    |> where(product_id: ^product_id)
+    |> where(^matches)
+    |> group_by([c], [c.namespace, c.vendor, c.model])
+    |> select(
+      [c],
+      {{c.namespace, c.vendor, c.model}, %{vendor_name: max(c.vendor_name), model_name: max(c.model_name)}}
+    )
+    |> Repo.all()
+    |> Map.new()
+  end
+
   @doc "Whether any device in `product` reports a component of `model`."
   @spec model_reported?(Product.t(), map()) :: boolean()
   def model_reported?(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do

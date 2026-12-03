@@ -12,6 +12,7 @@ defmodule NervesHubWeb.API.DeploymentReleaseController do
   alias Ecto.Changeset
   alias NervesHub.Accounts.Scope
   alias NervesHub.Archives
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.Firmwares
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentRelease
@@ -65,11 +66,13 @@ defmodule NervesHubWeb.API.DeploymentReleaseController do
   operation(:create,
     summary: "Create a release, which becomes the Deployment Group's current release",
     description: """
-    The new release does not take the previous release's archive: leave `archive` out
-    and it has none.
+    The new release does not take the previous release's archive or component
+    artifacts: leave `archive` out and it has none, and the same for
+    `component_artifacts`.
 
-    Refused if the current release already has the same firmware and archive. Mark a
-    release required, or change its connecting code, with PATCH instead.
+    Refused if the current release already has the same firmware, archive and
+    component artifacts. Mark a release required, or change its connecting code, with
+    PATCH instead.
     """,
     parameters: @group_params,
     request_body: {
@@ -89,13 +92,15 @@ defmodule NervesHubWeb.API.DeploymentReleaseController do
   def create(%{assigns: %{current_scope: %{org: org, product: product} = scope}} = conn, %{"name" => name} = params) do
     with {:ok, deployment_group} <- ManagedDeployments.get_deployment_group_by_name(product, name),
          {:ok, firmware, archive} <- resolve_firmware_and_archive(product, params),
+         {:ok, artifacts} <- resolve_component_artifacts(product, params["component_artifacts"]),
          {:ok, {release, deployment_group}} <-
            ManagedDeployments.create_deployment_release(
              deployment_group,
              firmware,
              archive,
              Scope.actor(scope),
-             params
+             params,
+             component_artifacts: artifacts
            ),
          {:ok, release} <- ManagedDeployments.get_deployment_release_by_number(deployment_group, release.number) do
       conn
@@ -196,6 +201,24 @@ defmodule NervesHubWeb.API.DeploymentReleaseController do
 
         {:error, %{changeset | action: :insert}}
     end
+  end
+
+  # Component artifacts are named by UUID too, and one that names nothing in the
+  # product refuses the whole release.
+  defp resolve_component_artifacts(_product, nil), do: {:ok, []}
+
+  defp resolve_component_artifacts(product, uuids) when is_list(uuids) do
+    case ComponentArtifacts.get_all(product, uuids) do
+      {:ok, artifacts} -> {:ok, artifacts}
+      {:error, :not_found} -> component_artifacts_error("does not exist")
+    end
+  end
+
+  defp resolve_component_artifacts(_product, _uuids), do: component_artifacts_error("must be a list of UUIDs")
+
+  defp component_artifacts_error(message) do
+    changeset = Changeset.add_error(Changeset.change(%DeploymentRelease{}), :component_artifacts, message)
+    {:error, %{changeset | action: :insert}}
   end
 
   defp resolve(_field, uuid, _fetch) when uuid in [nil, ""], do: {:ok, nil}

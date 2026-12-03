@@ -237,8 +237,11 @@ when adding or removing one.
   it's stored (`inspect_file/2`): a Zigbee OTA file's header gives the
   manufacturer and version (`ZigbeeOTA`), a UF2 file's blocks give the chip
   family (`UF2`), and anything else is a `binary`. `check_model/2` keeps
-  each to the models it can be for. Nothing sends them to a device yet;
-  releases will carry them once that's built.
+  each to the models it can be for. A deployment release carries them
+  (`ManagedDeployments.ReleaseComponentArtifact`), at most one for each key
+  of each model, picked from `release_choices/2` in the New release dialog
+  or by UUID in the releases API. An artifact a release carries can't be
+  deleted. Nothing sends them to a device yet.
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).
@@ -501,7 +504,11 @@ when adding or removing one.
   Both pages reload their counts every few seconds while open. The group
   page's other tabs are LiveComponents in `components/deployment_group_page/`:
   Releases (the release history, and the New and Edit release dialogs, opened
-  from `?new=release`; deleting a delta asks first, since every group sending
+  from `?new=release`; with components on, New release has a select for
+  each key of each model on the group's devices that has a version uploaded,
+  starting at what the current release carries, and says when a release that
+  keeps the firmware sends its components past the workflow, since steps wait
+  for firmware only; deleting a delta asks first, since every group sending
   the release shares it, and Remove connecting code only empties the field
   until the dialog is saved), Stats (`?release=` picks a release or `all`; its
   update history numbers load in a task and only when the choice changes), Activity

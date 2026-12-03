@@ -7,9 +7,11 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
   alias __MODULE__
   alias NervesHub.Accounts.User
   alias NervesHub.Archives.Archive
+  alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.DeploymentWorkflowStep
+  alias NervesHub.ManagedDeployments.ReleaseComponentArtifact
   alias NervesHub.Products.ApiKey
   alias NervesHub.Repo
 
@@ -35,6 +37,11 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
 
     belongs_to(:firmware, Firmware)
     belongs_to(:archive, Archive)
+
+    # What it sends devices' components once they run its firmware, at most
+    # one artifact for each `versions` key of each model.
+    has_many(:release_component_artifacts, ReleaseComponentArtifact)
+    has_many(:component_artifacts, through: [:release_component_artifacts, :component_artifact])
     belongs_to(:created_by, User)
     # Set instead of `created_by` when a product API key made the release.
     belongs_to(:created_by_api_key, ApiKey)
@@ -52,9 +59,9 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
     timestamps()
   end
 
-  # What a release takes from params when it's made. Its firmware and archive
-  # are given to `new_changeset/5` already found, and with the description and
-  # notes they're fixed from then on.
+  # What a release takes from params when it's made. Its firmware, archive and
+  # component artifacts are given to `new_changeset/6` already found, and with
+  # the description and notes they're fixed from then on.
   @create_fields [:description, :notes, :required, :connecting_code, :connecting_code_mode]
 
   # What can still change once it's made, through `edit_changeset/2`.
@@ -63,10 +70,12 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
   @doc """
   A changeset for a new release of `deployment_group`, numbered after its last.
 
-  `firmware` and `archive` come already loaded. From `params` it takes the
-  description, notes, whether it's required, and the connecting code and where
-  that runs, and ignores anything else there. It's refused if the firmware and
-  archive are the same as the current release's.
+  `firmware`, `archive` and `component_artifacts` come already loaded. From
+  `params` it takes the description, notes, whether it's required, and the
+  connecting code and where that runs, and ignores anything else there. It's
+  refused if the firmware, archive and component artifacts are all the same
+  as the current release's, or if it carries two artifacts for the same key
+  of the same model.
 
   Inserting it doesn't make it the group's current release:
   `NervesHub.ManagedDeployments.create_deployment_release/6` does that. The
@@ -75,15 +84,29 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
   In a group that's on with delta updates on, it starts `:preparing`, as
   `hold_for_deltas/2` says.
   """
-  @spec new_changeset(DeploymentGroup.t(), Firmware.t() | nil, Archive.t() | nil, map(), User.t() | ApiKey.t() | nil) ::
-          Ecto.Changeset.t()
-  def new_changeset(deployment_group, firmware \\ nil, archive \\ nil, params \\ %{}, created_by \\ nil) do
+  @spec new_changeset(
+          DeploymentGroup.t(),
+          Firmware.t() | nil,
+          Archive.t() | nil,
+          map(),
+          User.t() | ApiKey.t() | nil,
+          [ComponentArtifact.t()]
+        ) :: Ecto.Changeset.t()
+  def new_changeset(
+        deployment_group,
+        firmware \\ nil,
+        archive \\ nil,
+        params \\ %{},
+        created_by \\ nil,
+        component_artifacts \\ []
+      ) do
     change(%__MODULE__{})
     |> cast(params, @create_fields)
     |> hold_for_deltas(deployment_group)
     |> put_assoc(:deployment_group, deployment_group)
     |> put_assoc(:firmware, firmware)
     |> put_assoc(:archive, archive)
+    |> put_assoc(:release_component_artifacts, Enum.map(component_artifacts, &ReleaseComponentArtifact.changeset/1))
     |> put_created_by(created_by)
     |> generate_workflow_steps(deployment_group.workflow_definition)
     |> put_change(:number, 1)
@@ -92,7 +115,8 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
     # A `null` in a request is cast over the defaults, and the columns refuse it.
     |> validate_required([:firmware, :required, :connecting_code_mode])
     |> validate_firmware(deployment_group)
-    |> validate_differs_from_current_release(deployment_group)
+    |> validate_component_artifacts(component_artifacts, deployment_group)
+    |> validate_differs_from_current_release(deployment_group, component_artifacts)
     |> validate_created_by_api_key(deployment_group.product_id)
     |> validate_change(:created_by, fn :created_by, created_by_assoc ->
       created_by = created_by_assoc.data
@@ -166,18 +190,65 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
     |> validate_required([:required, :connecting_code_mode])
   end
 
-  # A release with the same firmware and archive as the current one would send
-  # devices nothing new. Required and connecting code are changed on the
-  # release itself, so they're no reason to create another.
-  defp validate_differs_from_current_release(changeset, %DeploymentGroup{current_release: %__MODULE__{} = current}) do
-    if assoc_id(changeset, :firmware) == current.firmware_id and assoc_id(changeset, :archive) == current.archive_id do
-      add_error(changeset, :firmware, "The current release already has this firmware and archive")
-    else
-      changeset
+  # A release with the same firmware, archive and component artifacts as the
+  # current one would send devices nothing new. Required and connecting code
+  # are changed on the release itself, so they're no reason to create another.
+  defp validate_differs_from_current_release(
+         changeset,
+         %DeploymentGroup{current_release: %__MODULE__{} = current},
+         component_artifacts
+       ) do
+    same_firmware_and_archive? =
+      assoc_id(changeset, :firmware) == current.firmware_id and assoc_id(changeset, :archive) == current.archive_id
+
+    artifact_ids = MapSet.new(component_artifacts, & &1.id)
+
+    cond do
+      not same_firmware_and_archive? ->
+        changeset
+
+      MapSet.new(component_artifact_ids(current)) != artifact_ids ->
+        changeset
+
+      MapSet.size(artifact_ids) == 0 ->
+        add_error(changeset, :firmware, "The current release already has this firmware and archive")
+
+      true ->
+        add_error(changeset, :firmware, "The current release already has this firmware, archive and components")
     end
   end
 
-  defp validate_differs_from_current_release(changeset, _deployment_group), do: changeset
+  defp validate_differs_from_current_release(changeset, _deployment_group, _component_artifacts), do: changeset
+
+  @doc "The IDs of the component artifacts `release` carries."
+  @spec component_artifact_ids(t()) :: [pos_integer()]
+  def component_artifact_ids(%__MODULE__{release_component_artifacts: carried}) when is_list(carried),
+    do: Enum.map(carried, & &1.component_artifact_id)
+
+  def component_artifact_ids(%__MODULE__{id: id}) do
+    ReleaseComponentArtifact
+    |> where([c], c.deployment_release_id == ^id)
+    |> select([c], c.component_artifact_id)
+    |> Repo.all()
+  end
+
+  # Each artifact must be the group's product's, and a model's key can only be
+  # given one version. The unique index refuses a second too, but by then the
+  # whole insert has failed on it.
+  defp validate_component_artifacts(changeset, component_artifacts, deployment_group) do
+    cond do
+      Enum.any?(component_artifacts, &(&1.product_id != deployment_group.product_id)) ->
+        add_error(changeset, :component_artifacts, "must be uploaded to this product")
+
+      Enum.uniq_by(component_artifacts, &artifact_slot/1) != component_artifacts ->
+        add_error(changeset, :component_artifacts, "can only carry one version of each thing a model holds")
+
+      true ->
+        changeset
+    end
+  end
+
+  defp artifact_slot(artifact), do: {artifact.namespace, artifact.vendor, artifact.model, artifact.key}
 
   defp assoc_id(changeset, field) do
     case get_field(changeset, field) do
