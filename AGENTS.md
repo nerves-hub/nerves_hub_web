@@ -243,7 +243,20 @@ when adding or removing one.
   (`ManagedDeployments.ReleaseComponentArtifact`), at most one for each key
   of each model, picked from `release_choices/2` in the New release dialog
   or by UUID in the releases API. An artifact a release carries can't be
-  deleted. Nothing sends them to a device yet.
+  deleted.
+- `component_updates.ex` / `component_updates/` — sending a release's
+  component artifacts to a device and keeping how each update goes, over
+  the `components` extension. A device is sent the whole list
+  (`target_versions/2`) only while its group is active, its updates aren't
+  Off and it runs the release's firmware: as the extension attaches, when it
+  asks, and when its group gets a release that keeps the firmware or is
+  resumed (`components/updated` on the group's topic, which each device's
+  channel hands to its extension). The orchestrator plays no part. Each
+  artifact on each device has an `update_id` (`DeviceUpdate`), and each
+  component the device reports on a `ComponentStatus`; an `installed` one is
+  settled as done, failed or can't confirm by the next snapshot listing it
+  (`settle/2`). The device picks the components, the order and the retries.
+  Nothing in the web UI shows them yet.
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).

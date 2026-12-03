@@ -22,6 +22,7 @@ defmodule NervesHub.DeviceLink do
   alias NervesHub.Devices.Updates
   alias NervesHub.Extensions
   alias NervesHub.Extensions.Dispatch, as: ExtensionDispatch
+  alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Firmwares
   alias NervesHub.Firmwares.UpdateTool
   alias NervesHub.Firmwares.UpdateTool.Fwup
@@ -350,6 +351,14 @@ defmodule NervesHub.DeviceLink do
   # listen for notifications about archive updates for deployment groups
   defp do_device_notify(session, %Broadcast{event: "archives/updated"}) do
     :ok = maybe_send_archive(session.device_info, session.device_api_version, audit_log: true)
+    {session, []}
+  end
+
+  # The device's group got a release without new firmware, or was resumed. The
+  # components extension decides what the device is sent, and drops this if
+  # it isn't attached.
+  defp do_device_notify(session, %Broadcast{event: "components/updated"}) do
+    :ok = ExtensionsPubSub.send_to_extension(session.device_info.device_id, :components, :send_target_versions)
     {session, []}
   end
 

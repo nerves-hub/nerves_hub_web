@@ -21,8 +21,25 @@ defmodule NervesHub.Extensions.Components do
       device -> server   components:state     %{"namespace" => "zwave", "serial" => "..",
                                                 "state" => "lock", "value" => "unlocked", ..}
 
-  docs/components.md is the contract for client authors, and
-  `NervesHub.Devices.Components` is where a snapshot is read and stored.
+  and updates to what components hold:
+
+      server -> device   components:target_versions          %{"artifacts" => [..]}
+      device -> server   components:update_status            %{"update_id" => "..", "serial" => "..",
+                                                               "status" => "installing", ..}
+      device -> server   components:request_target_versions  %{}
+
+  docs/components.md is the contract for client authors,
+  `NervesHub.Devices.Components` is where a snapshot is read and stored, and
+  `NervesHub.ComponentUpdates` decides what a device is sent and keeps how
+  its updates are going.
+
+  ## When the list is sent
+
+  As the extension attaches, when the device asks (at most once a minute),
+  and when its deployment group gets a release without new firmware or is
+  resumed. That last one reaches every device in the group at once, so each
+  waits up to `target_versions_window_ms/0` first, as health checks after a
+  deploy do (`NervesHub.Extensions.Jitter`).
 
   ## Why only a set
 
@@ -49,6 +66,10 @@ defmodule NervesHub.Extensions.Components do
   shown, so it schedules the same `sync` a dropped snapshot does, and the
   snapshot carries the state.
 
+  `components:update_status` has a bucket of five a second, with a burst of
+  twenty. Over it, progress is dropped; `installed`, `retrying` and `failed`
+  are kept, since the device is told never to drop them either.
+
   ## Components the platform hasn't been told about
 
   A reading or state change for a component no snapshot has listed is
@@ -58,8 +79,10 @@ defmodule NervesHub.Extensions.Components do
 
   @behaviour NervesHub.Extensions
 
+  alias NervesHub.ComponentUpdates
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components, as: Store
+  alias NervesHub.Extensions.Jitter
   alias NervesHub.Extensions.State
   alias NervesHub.RateLimit.Components, as: RateLimit
 
@@ -77,6 +100,18 @@ defmodule NervesHub.Extensions.Components do
   @state_tokens_per_sec 5
   @state_max_capacity 20
 
+  @status_tokens_per_sec 5
+  @status_max_capacity 20
+
+  # One request for the list a minute: a token a second at sixty a request.
+  @request_tokens_per_sec 1
+  @request_max_capacity 60
+  @request_token_cost 60
+
+  # How far a group's devices spread out asking for their list after a
+  # release or a resume.
+  @target_versions_window_ms to_timeout(second: 30)
+
   # How often an unknown component may cost the device a sync.
   @unknown_sync_interval_ms to_timeout(second: 30)
 
@@ -85,6 +120,9 @@ defmodule NervesHub.Extensions.Components do
 
   @doc "How long after a denied snapshot the platform asks for the set again."
   def resync_delay_ms(), do: @resync_delay_ms
+
+  @doc "How long after a release or a resume a device may wait to be sent its list."
+  def target_versions_window_ms(), do: @target_versions_window_ms
 
   @impl NervesHub.Extensions
   def description() do
@@ -98,12 +136,22 @@ defmodule NervesHub.Extensions.Components do
 
   @impl NervesHub.Extensions
   def attach(state) do
-    {State.assign(state, :resync_pending, false), [{:push, "components:sync", %{}}]}
+    state =
+      state
+      |> State.assign(:resync_pending, false)
+      |> State.assign(:target_versions_pending, false)
+
+    {state, [{:push, "components:sync", %{}} | target_versions(state)]}
   end
 
   @impl NervesHub.Extensions
   def detach(state) do
-    {State.assign(state, :resync_pending, false), [{:cancel_timer, :resync}]}
+    state =
+      state
+      |> State.assign(:resync_pending, false)
+      |> State.assign(:target_versions_pending, false)
+
+    {state, [{:cancel_timer, :resync}, {:cancel_timer, :push_target_versions}]}
   end
 
   @impl NervesHub.Extensions
@@ -113,6 +161,7 @@ defmodule NervesHub.Extensions.Components do
     with {:ok, entries} <- Store.parse(components, now),
          true <- allow?(state.device_info) do
       :ok = Store.sync_snapshot(state.device_info, entries, now)
+      :ok = ComponentUpdates.settle(state.device_info, entries)
 
       # The device has just said everything a scheduled sync would ask for.
       cancel_resync(state)
@@ -158,6 +207,30 @@ defmodule NervesHub.Extensions.Components do
     end
   end
 
+  def handle_in("update_status", payload, state) when is_map(payload) do
+    if allow_status?(state.device_info) or ComponentUpdates.final_status?(payload) do
+      case ComponentUpdates.record_status(state.device_info, payload) do
+        {:error, reason} ->
+          Logger.warning(
+            "device #{state.device_info.device_id} sent a components update status that was rejected (#{reason}): #{inspect(payload, limit: 5)}"
+          )
+
+        _recorded_or_ignored ->
+          :ok
+      end
+    end
+
+    {state, []}
+  end
+
+  def handle_in("request_target_versions", _payload, state) do
+    if allow_request?(state.device_info) do
+      {state, target_versions(state)}
+    else
+      {state, []}
+    end
+  end
+
   # Something the contract doesn't have. Worth a log line and not worth a
   # crash, and not worth a token either: nothing was going to be written.
   def handle_in(event, payload, state) do
@@ -179,7 +252,30 @@ defmodule NervesHub.Extensions.Components do
     {state, [{:push, "components:sync", %{"refresh" => true}}]}
   end
 
+  # The device's deployment group got a release without new firmware, or was
+  # resumed. Every device in the group hears it at once, so each waits a
+  # moment, and one wait covers however many arrive meanwhile.
+  def handle_info(:send_target_versions, state) do
+    if State.get(state, :target_versions_pending) do
+      {state, []}
+    else
+      delay = Jitter.first_check_delay(@target_versions_window_ms)
+      {State.assign(state, :target_versions_pending, true), [{:send_after, :push_target_versions, delay}]}
+    end
+  end
+
+  def handle_info(:push_target_versions, state) do
+    {State.assign(state, :target_versions_pending, false), target_versions(state)}
+  end
+
   def handle_info(_msg, state), do: {state, []}
+
+  defp target_versions(state) do
+    case ComponentUpdates.target_versions(state.device_info.device_id) do
+      {:ok, artifacts} -> [{:push, "components:target_versions", %{"artifacts" => artifacts}}]
+      :none -> []
+    end
+  end
 
   @doc "Whether this device may send a snapshot now."
   @spec allow?(DeviceInfo.t()) :: boolean()
@@ -207,8 +303,25 @@ defmodule NervesHub.Extensions.Components do
     hit("components_state_device_#{device_info.device_id}", @state_tokens_per_sec, @state_max_capacity)
   end
 
-  defp hit(key, tokens_per_sec, max_capacity) do
-    case RateLimit.hit(key, tokens_per_sec, max_capacity, 1) do
+  @doc "Whether this device may send a `components:update_status` with progress now."
+  @spec allow_status?(DeviceInfo.t()) :: boolean()
+  def allow_status?(%DeviceInfo{} = device_info) do
+    hit("components_status_device_#{device_info.device_id}", @status_tokens_per_sec, @status_max_capacity)
+  end
+
+  @doc "Whether this device's `components:request_target_versions` is answered now."
+  @spec allow_request?(DeviceInfo.t()) :: boolean()
+  def allow_request?(%DeviceInfo{} = device_info) do
+    hit(
+      "components_request_device_#{device_info.device_id}",
+      @request_tokens_per_sec,
+      @request_max_capacity,
+      @request_token_cost
+    )
+  end
+
+  defp hit(key, tokens_per_sec, max_capacity, cost \\ 1) do
+    case RateLimit.hit(key, tokens_per_sec, max_capacity, cost) do
       {:allow, _count} -> true
       {:deny, _ms} -> false
     end
