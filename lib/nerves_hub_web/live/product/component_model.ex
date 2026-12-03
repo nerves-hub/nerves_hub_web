@@ -1,20 +1,19 @@
 defmodule NervesHubWeb.Live.Product.ComponentModel do
   @moduledoc """
-  One component model in a product, opened from the product's Components
-  page: how many there are and how many are missing, then its versions.
-
-  The versions are listed by the `versions` key they fill. Under each key
-  come the files uploaded for it (`NervesHub.ComponentArtifacts`), newest
-  first, with how many of the model's components run each, then any version
-  components report that nobody uploaded. `?upload=version` opens the upload
-  dialog (`NervesHubWeb.Components.ComponentArtifactUpload`).
+  One component model in a product, opened from its Components page: how
+  many there are and how many are missing, then its versions.
 
   The model is in the path as its components report it, namespace, vendor
   and model, so a model with a `/` in it (a container's repository) is one
-  encoded segment. A model no device in the product reports is not found.
-
-  Built from every device in the product, as the Components page is, so a
-  member who sees only some devices doesn't get it (`RequireEveryDevice`).
+  encoded segment; a model no device in the product reports, or any model
+  while the product's components are off, is not found. Versions are listed
+  by the `versions` key they fill: under each, the files uploaded for it
+  (`NervesHub.ComponentArtifacts`), newest first, with how many of the
+  model's components run each, then any version components report that
+  nobody uploaded. `?upload=version` opens the upload dialog
+  (`NervesHubWeb.Components.ComponentArtifactUpload`). Built from every
+  device in the product, as the Components page is, so a member who sees
+  only some devices doesn't get it (`RequireEveryDevice`).
   """
 
   use NervesHubWeb, :live_view
@@ -60,6 +59,8 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   def handle_params(params, _uri, socket) do
     uploading? =
       params["upload"] == "version" and authorized?(:"component_artifact:upload", socket.assigns.current_scope)
+
+    if Map.get(socket.assigns, :uploading?, false) and !uploading?, do: ComponentArtifactUpload.discard_closed_uploads()
 
     socket
     |> assign(:uploading?, uploading?)
@@ -296,7 +297,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         on_cancel={JS.patch(model_path(@current_scope, @model))}
       >
         <:subtitle>
-          <span class="font-mono">{@model.namespace} · {@model.vendor} · {@model.model}</span>. Nothing is sent to a device until a release includes it.
+          <span class="font-mono">{@model.namespace} · {@model.vendor} · {@model.model}</span>. Uploading sends nothing to a device.
         </:subtitle>
       </.live_component>
 
