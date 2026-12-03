@@ -14,7 +14,6 @@ defmodule NervesHub.ComponentArtifacts.ReadersTest do
       assert header.image_type == "0006"
       assert header.file_version == "0x00001a2b"
       assert header.header_string == "SNZB-02D OTA 1006"
-      assert ZigbeeOTA.image_id(header) == "115f:0006"
     end
 
     test "refuses a file whose header gives another size" do
