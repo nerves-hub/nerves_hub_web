@@ -485,7 +485,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
           <% :match -> %>
             <span class="text-success-content">The {@model.model} this model is</span>
           <% _unknown -> %>
-            <span class="text-content-muted">Can't tell from its family. The device checks it before flashing.</span>
+            <span class="text-content-muted">Can't tell from its family.</span>
         <% end %>
       </:row>
       <:row label="Version"><span class="text-content-muted">Not in the file. A UF2 file doesn't carry one.</span></:row>
