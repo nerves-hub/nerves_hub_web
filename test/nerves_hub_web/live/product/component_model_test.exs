@@ -89,6 +89,13 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     |> assert_has("#model-distribution", text: "1.4.2")
   end
 
+  test "counts the versions only once the page connects", %{conn: conn, org: org, product: product} do
+    html = conn |> get(model_path(org, product)) |> html_response(200)
+
+    assert html =~ ~s(id="model-working")
+    refute html =~ ~s(id="model-versions")
+  end
+
   test "is reached from its row on the Components page", %{conn: conn, org: org, product: product} do
     conn
     |> visit("/org/#{org.name}/#{product.name}/components")

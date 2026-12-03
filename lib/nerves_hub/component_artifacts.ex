@@ -67,7 +67,8 @@ defmodule NervesHub.ComponentArtifacts do
   without control characters, cut to the 255 characters a row stores.
   """
   @spec inspect_file(Path.t(), String.t()) ::
-          {:ok, file_info()} | {:error, :empty | :not_uf2 | :truncated | :size_mismatch | File.posix()}
+          {:ok, file_info()}
+          | {:error, :empty | :not_uf2 | :too_many_families | :truncated | :size_mismatch | File.posix()}
   def inspect_file(path, filename) do
     with {:ok, %File.Stat{size: size}} when size > 0 <- File.stat(path),
          {:ok, prefix} <- read_prefix(path),
@@ -174,22 +175,33 @@ defmodule NervesHub.ComponentArtifacts do
   def matching_models(file_info, models), do: Enum.filter(models, &(check_model(file_info, &1) == :ok))
 
   @doc """
+  A changeset for what `params` choose about a file `inspect_file/2` read
+  (`ComponentArtifact.changeset/2`), on `artifact`, for the upload form and
+  `create/6` alike. A Zigbee OTA file always fills `firmware`, whatever
+  `params` say.
+  """
+  @spec change(file_info(), map(), ComponentArtifact.t()) :: Ecto.Changeset.t()
+  def change(file_info, params, artifact \\ %ComponentArtifact{}) do
+    params = if file_info.format == :zigbee_ota, do: Map.put(params, "key", "firmware"), else: params
+
+    ComponentArtifact.changeset(artifact, params)
+  end
+
+  @doc """
   Stores the file at `path` as a version of `model` in `product`, uploaded by
   `user`, with what `params` chose: the `key`, `version`, `label` and
-  `notes`.
+  `notes` (`change/3`).
 
-  A Zigbee OTA file always fills `firmware`. The file is checked against the
-  model again (`check_model/2`), and the model must be one the product's
-  components report. The file is stored before the row is written, and
-  removed again if the row isn't, whether the insert fails or raises.
+  The file is checked against the model again (`check_model/2`), and the
+  model must be one the product's components report. The file is stored
+  before the row is written, and removed again if the row isn't, whether the
+  insert fails or raises.
   """
   @spec create(Product.t(), User.t(), model(), file_info(), Path.t(), map()) ::
           {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, mismatch() | :unknown_model | term()}
   def create(%Product{} = product, %User{} = user, model, file_info, path, params) do
-    params = if file_info.format == :zigbee_ota, do: Map.put(params, "key", "firmware"), else: params
-
     changeset =
-      %ComponentArtifact{
+      change(file_info, params, %ComponentArtifact{
         product_id: product.id,
         uploaded_by_id: user.id,
         uuid: Ecto.UUID.generate(),
@@ -201,8 +213,7 @@ defmodule NervesHub.ComponentArtifacts do
         filename: file_info.filename,
         size: file_info.size,
         sha256: file_info.sha256
-      }
-      |> ComponentArtifact.changeset(params)
+      })
 
     with :ok <- check_model(file_info, model),
          :ok <- check_known_model(product, model),

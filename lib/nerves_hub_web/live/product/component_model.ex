@@ -61,7 +61,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     |> assign(:page_title, "#{DeviceComponent.model_label(summary)} · #{product.name} Components")
     |> sidebar_tab(:components)
     |> assign(:deleting, nil)
-    |> load_versions()
+    |> load_versions_when_connected()
     |> ok()
   end
 
@@ -142,6 +142,12 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     |> noreply()
   end
 
+  # Counting what the model's components run reads every one of them, so
+  # the first render, before the page connects, leaves the versions out.
+  defp load_versions_when_connected(socket) do
+    if connected?(socket), do: load_versions(socket), else: assign(socket, :loaded?, false)
+  end
+
   defp load_versions(socket) do
     %{product: product, model: model} = socket.assigns
 
@@ -149,6 +155,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     artifacts = ComponentArtifacts.list_for_model(product, model)
 
     socket
+    |> assign(:loaded?, true)
     |> assign(:running, running)
     |> assign(:artifacts, artifacts)
     |> assign(:sent_by, ComponentArtifacts.sent_by(artifacts))
@@ -228,7 +235,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
             </div>
           </div>
 
-          <div id="model-versions" class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised">
+          <div :if={@loaded?} id="model-versions" class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised">
             <div class="flex flex-wrap items-start justify-between gap-x-8 gap-y-3 border-b border-line-default px-4 py-3.5">
               <div class="flex max-w-xl min-w-0 flex-col gap-1">
                 <div class="flex flex-wrap items-baseline gap-x-2">
@@ -313,7 +320,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
             </section>
           </div>
 
-          <.failures failures={@failures} model={@model} current_scope={@current_scope} />
+          <.failures :if={@loaded?} failures={@failures} model={@model} current_scope={@current_scope} />
         </div>
       </div>
 
