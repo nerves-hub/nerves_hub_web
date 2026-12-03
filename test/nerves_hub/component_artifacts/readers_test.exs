@@ -49,6 +49,15 @@ defmodule NervesHub.ComponentArtifacts.ReadersTest do
 
       assert UF2.parse_file(path) == {:error, :not_uf2}
     end
+
+    test "refuses a file whose blocks name more than 8 families" do
+      path = Files.write!("many.uf2", Enum.map_join(0..8, &Files.uf2(blocks: 1, family: 0x10000000 + &1)))
+      assert UF2.parse_file(path) == {:error, :too_many_families}
+
+      path = Files.write!("eight.uf2", Enum.map_join(0..7, &Files.uf2(blocks: 1, family: 0x10000000 + &1)))
+      assert {:ok, %{families: families}} = UF2.parse_file(path)
+      assert length(families) == 8
+    end
   end
 
   describe "UF2.check_model/2" do
