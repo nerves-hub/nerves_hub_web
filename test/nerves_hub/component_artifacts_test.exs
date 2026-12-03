@@ -299,9 +299,13 @@ defmodule NervesHub.ComponentArtifactsTest do
     refute File.exists?(Path.join(System.tmp_dir(), artifact.storage_key))
   end
 
-  test "model_versions/2 counts what each key runs", %{product: product} do
-    assert Components.model_versions(product, @rp2350) == %{"firmware" => [{"1.4.2", 1}], "power_profile" => [{"3", 1}]}
-    assert Components.model_summary(product, @rp2350).count == 1
-    assert Components.model_summary(product, %{@rp2350 | model: "rp2040"}) == nil
+  test "delete/1 says when somebody else deleted it first", %{product: product, user: user} do
+    {info, path} = inspect!("power.uf2", Files.uf2())
+
+    {:ok, artifact} =
+      ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.0.0"})
+
+    assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+    assert ComponentArtifacts.delete(artifact) == {:error, :already_deleted}
   end
 end

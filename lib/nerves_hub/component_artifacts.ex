@@ -267,14 +267,20 @@ defmodule NervesHub.ComponentArtifacts do
 
   @doc """
   Deletes `artifact`, and its file once the row is gone.
+
+  `{:error, :already_deleted}` when somebody else deleted it first.
   """
-  @spec delete(ComponentArtifact.t()) :: {:ok, ComponentArtifact.t()} | {:error, term()}
+  @spec delete(ComponentArtifact.t()) :: {:ok, ComponentArtifact.t()} | {:error, :already_deleted | term()}
   def delete(%ComponentArtifact{} = artifact) do
     Repo.transact(fn ->
-      with {:ok, artifact} <- Repo.delete(artifact),
+      with {:ok, artifact} <- Repo.delete(artifact, stale_error_field: :id),
            {:ok, _job} <- %{storage_key: artifact.storage_key} |> DeleteComponentArtifact.new() |> Oban.insert() do
         {:ok, artifact}
       end
     end)
+    |> case do
+      {:error, %Ecto.Changeset{errors: [id: {_message, [stale: true]}]}} -> {:error, :already_deleted}
+      result -> result
+    end
   end
 end

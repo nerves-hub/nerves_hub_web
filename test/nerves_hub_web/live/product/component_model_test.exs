@@ -209,6 +209,22 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     assert ComponentArtifacts.list_for_model(product, @rp2350) == []
   end
 
+  test "says when somebody else deleted the version first", %{conn: conn, org: org, product: product, user: user} do
+    artifact = upload!(product, user, "power-1.5.0.uf2", Files.uf2(), %{"key" => "firmware", "version" => "1.5.0"})
+
+    session =
+      conn
+      |> visit(model_path(org, product))
+      |> click_button("Delete 1.5.0")
+
+    {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+
+    session
+    |> within("#delete-artifact", &click_button(&1, "Delete"))
+    |> assert_has("#flash-info", text: "Version 1.5.0 was already deleted.")
+    |> refute_has("#versions-firmware", text: "power-1.5.0.uf2")
+  end
+
   test "a member who can't upload sees no way to", %{conn: conn, org: org, product: product, user: user} do
     {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)
 
