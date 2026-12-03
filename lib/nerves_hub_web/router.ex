@@ -426,9 +426,11 @@ defmodule NervesHubWeb.Router do
       session: {LiveViewTrace, :session, []},
       on_mount: [
         {NervesHubWeb.Auth, :mount_current_scope},
+        # Before the org and product, which need a signed in user: a session
+        # whose token has expired or been revoked is sent to log in.
+        {NervesHubWeb.Auth, :require_authenticated},
         {NervesHubWeb.Auth, :assign_org_to_scope},
         {NervesHubWeb.Auth, :assign_product_to_scope},
-        {NervesHubWeb.Auth, :require_authenticated},
         SetUsersTimezone,
         EnrichSentryContext,
         CurrentPath
