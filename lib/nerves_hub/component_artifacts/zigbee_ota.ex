@@ -76,9 +76,4 @@ defmodule NervesHub.ComponentArtifacts.ZigbeeOTA do
   defp printable(bytes) do
     for <<byte <- bytes>>, byte >= 0x20 and byte < 0x7F, into: "", do: <<byte>>
   end
-
-  @doc "The manufacturer code and image type as one string, `1286:0203`."
-  @spec image_id(header()) :: String.t()
-  def image_id(%{manufacturer_code: manufacturer_code, image_type: image_type}),
-    do: "#{manufacturer_code}:#{image_type}"
 end
