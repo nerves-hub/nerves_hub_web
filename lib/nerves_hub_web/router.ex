@@ -196,6 +196,12 @@ defmodule NervesHubWeb.Router do
         get("/:uuid/download", FirmwareController, :download)
       end
 
+      scope "/errors" do
+        get("/", ErrorGroupController, :index)
+        get("/:id", ErrorGroupController, :show)
+        get("/:id/occurrences", ErrorGroupController, :occurrences)
+      end
+
       scope "/archives" do
         get("/", ArchiveController, :index)
         get("/:uuid", ArchiveController, :show)
