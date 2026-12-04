@@ -79,8 +79,8 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
   deleted, or fills a key of a model another one already fills.
 
   It gets the group's workflow steps unless it keeps the current release's
-  firmware: steps stage firmware, so one that keeps it goes to every device
-  at once, as in a group without a workflow.
+  firmware: steps stage firmware, so one that keeps it is sent as in a group
+  without a workflow, paced by the group's `concurrent_updates`.
 
   Inserting it doesn't make it the group's current release:
   `NervesHub.ManagedDeployments.create_deployment_release/6` does that. The
@@ -323,8 +323,8 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
 
   # Workflow steps stage firmware, so a release that keeps the current
   # release's firmware gets none. It's scheduled as in a group without a
-  # workflow: its components go to every device at once, and so does the
-  # firmware to any device that doesn't have it yet.
+  # workflow: its components go to every device at once, and the firmware
+  # goes to any device that doesn't have it yet at the group's own pace.
   defp generate_workflow_steps(
          changeset,
          %DeploymentGroup{current_release: %__MODULE__{firmware_id: firmware_id}},
