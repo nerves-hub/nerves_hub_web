@@ -77,6 +77,26 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.ReleasesTabComponentsTest do
              Enum.sort([context.firmware_artifact.id, context.keypad_artifact.id])
   end
 
+  test "carries only an artifact the select it's posted under offers", context do
+    %{conn: conn, org: org, product: product, deployment_group: deployment_group} = context
+    new_firmware = Fixtures.firmware_fixture(context.org_key, product, %{version: "2.0.0", dir: context.tmp_dir})
+
+    # The keypad configuration posted under the firmware's select.
+    params = %{
+      "deployment_release" => %{
+        "firmware" => to_string(new_firmware.id),
+        "component_artifacts" => %{"0" => to_string(context.keypad_artifact.id)}
+      }
+    }
+
+    conn
+    |> visit(new_release_path(org, product, deployment_group))
+    |> unwrap(&(&1 |> element("#release-form") |> render_submit(params)))
+
+    {:ok, release} = ManagedDeployments.get_deployment_release_by_number(deployment_group, 2)
+    assert DeploymentRelease.component_artifact_ids(release) == []
+  end
+
   test "says a release that keeps the firmware skips the workflow", context do
     %{conn: conn, org: org, product: product, deployment_group: deployment_group, user: user} = context
 

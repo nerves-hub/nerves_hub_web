@@ -303,14 +303,6 @@ defmodule NervesHub.ComponentArtifacts do
     end
   end
 
-  @doc "The versions of `product` with these IDs. An ID that names nothing in it is left out."
-  @spec get_by_ids(Product.t(), [pos_integer()]) :: [ComponentArtifact.t()]
-  def get_by_ids(%Product{id: product_id}, ids) do
-    ComponentArtifact
-    |> where([a], a.product_id == ^product_id and a.id in ^ids)
-    |> Repo.all()
-  end
-
   @doc "Every version uploaded in `product`, by model and key, newest first."
   @spec list(Product.t()) :: [ComponentArtifact.t()]
   def list(%Product{id: product_id}) do
@@ -423,8 +415,7 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   @doc """
-  The model and key an artifact fills, which a release carries one artifact
-  for at most. Takes a release's carried artifact too.
+  The model and key an artifact fills, of which a release carries at most one.
   """
   @spec slot(ComponentArtifact.t() | ReleaseComponentArtifact.t()) :: {String.t(), String.t(), String.t(), String.t()}
   def slot(%{namespace: namespace, vendor: vendor, model: model, key: key}), do: {namespace, vendor, model, key}

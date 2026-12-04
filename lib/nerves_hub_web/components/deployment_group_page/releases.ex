@@ -1035,7 +1035,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
 
     firmware = Firmwares.get_by_id(scope.product, params["firmware"])
     archive = Archives.get_by_id(scope.product, params["archive"])
-    artifacts = selected_artifacts(scope.product, params) ++ socket.assigns.kept_artifacts
+    artifacts = release_artifacts(socket, params)
 
     case ManagedDeployments.create_deployment_release(deployment_group, firmware, archive, scope.user, params,
            component_artifacts: artifacts
@@ -1269,7 +1269,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
 
     firmware = Firmwares.get_by_id(scope.product, params["firmware"])
     archive = Archives.get_by_id(scope.product, params["archive"])
-    artifacts = selected_artifacts(scope.product, params) ++ socket.assigns.kept_artifacts
+    artifacts = release_artifacts(socket, params)
 
     deployment_group
     |> DeploymentRelease.new_changeset(firmware, archive, params, scope.user, artifacts)
@@ -1283,16 +1283,12 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
     end
   end
 
-  # The artifacts the form's selects name, found in the product.
-  defp selected_artifacts(product, params) do
-    ids =
-      params
-      |> selected_params()
-      |> Map.values()
-      |> Enum.map(&parse_id(to_string(&1)))
-      |> Enum.reject(&is_nil/1)
-
-    if ids == [], do: [], else: ComponentArtifacts.get_by_ids(product, ids)
+  # What the release being made carries: the artifact each select has chosen
+  # from those it offers, and what the current release carries for a key with
+  # no select.
+  defp release_artifacts(socket, params) do
+    chosen = chosen_artifacts(socket.assigns.component_choices, selected_params(params))
+    Enum.map(chosen, & &1.artifact) ++ socket.assigns.kept_artifacts
   end
 
   # What each key's select has chosen, in the order the rows show them.
@@ -1462,12 +1458,14 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
     end
   end
 
-  defp parse_id(value) do
+  defp parse_id(value) when is_binary(value) do
     case Integer.parse(value) do
       {id, ""} -> id
       _ -> nil
     end
   end
+
+  defp parse_id(_value), do: nil
 
   defp firmware_options(firmwares, current) do
     firmwares
