@@ -23,7 +23,6 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
   # A `versions` key is written as a namespace is.
   @key_pattern ~r/\A[a-z][a-z0-9_]{0,31}\z/
 
-  # A component's version is at most this long, as a snapshot takes it.
   @max_version_length 255
   @max_label_length 64
   @max_notes_length 1000
