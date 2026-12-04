@@ -48,6 +48,8 @@ defmodule NervesHub.ComponentUpdates.Rollout do
   @type row() :: %{
           required(:artifact) => ComponentArtifact.t(),
           required(:previous) => ComponentArtifact.t() | nil,
+          required(:vendor) => String.t(),
+          required(:model) => String.t(),
           required(:vendor_name) => String.t() | nil,
           required(:model_name) => String.t() | nil,
           required(:total) => non_neg_integer(),
@@ -77,10 +79,11 @@ defmodule NervesHub.ComponentUpdates.Rollout do
   How each artifact the group's current release carries is going, one row
   each, by model and key; `nil` when the release carries none.
 
-  Each row has the names devices give the model, and names the artifact the
-  release before carried for the same model and key (`previous`), if it
-  carried one, so the Overview can say what changed. `previous_release` is
-  that release.
+  Each row has the model's vendor and model and the names devices give them,
+  so `NervesHub.Devices.DeviceComponent.model_label/1` can label it. It also
+  names the artifact the release before carried for the same model and key
+  (`previous`), if it carried one, so the Overview can say what changed.
+  `previous_release` is that release.
 
   `left_out` lists the models on the group's devices that have a version
   uploaded but that the release carries nothing for, with how many of the
@@ -114,7 +117,14 @@ defmodule NervesHub.ComponentUpdates.Rollout do
 
             counts
             |> Map.get(artifact.id, empty_counts())
-            |> Map.merge(%{artifact: artifact, previous: previous_artifact, vendor_name: nil, model_name: nil})
+            |> Map.merge(%{
+              artifact: artifact,
+              previous: previous_artifact,
+              vendor: artifact.vendor,
+              model: artifact.model,
+              vendor_name: nil,
+              model_name: nil
+            })
             |> Map.merge(Map.get(names, {item.namespace, item.vendor, item.model}, %{}))
           end)
 

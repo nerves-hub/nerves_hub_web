@@ -408,7 +408,7 @@ defmodule NervesHub.ComponentUpdates do
   Sends every update `failures/3` lists for `model` again, each as a new
   update with a new `update_id` (the next `retry`), and tells each device to
   ask for its list. A device on the same release sends its new update's
-  status from then on; one that has failed it again shows here again.
+  status from then on; one that fails it again is listed by `failures/3` again.
 
   A component that shares a failed update with others on its device is
   retried along with them. `{:ok, devices}` says how many devices were
@@ -458,14 +458,18 @@ defmodule NervesHub.ComponentUpdates do
 
   defp audit_retries(actor, model, updates) do
     label = DeviceComponent.model_label(Map.merge(%{vendor_name: nil, model_name: nil}, model))
-    by_group = Enum.group_by(updates, & &1.deployment_group_id)
+    counts = Enum.frequencies_by(updates, & &1.deployment_group_id)
 
     DeploymentGroup
-    |> where([dg], dg.id in ^Map.keys(by_group))
+    |> where([dg], dg.id in ^Map.keys(counts))
     |> Repo.all()
     |> Enum.each(fn deployment_group ->
-      count = length(Map.fetch!(by_group, deployment_group.id))
-      DeploymentGroupTemplates.audit_component_updates_retried(actor, deployment_group, label, count)
+      DeploymentGroupTemplates.audit_component_updates_retried(
+        actor,
+        deployment_group,
+        label,
+        counts[deployment_group.id]
+      )
     end)
   end
 

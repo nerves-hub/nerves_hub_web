@@ -379,7 +379,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
           <.rail_item :if={@components} label="Components">
             <ul class="flex flex-col gap-0.5">
               <li :for={row <- @components.rows} class="flex flex-wrap items-baseline gap-x-1.5">
-                <span class="text-content-strong">{DeviceComponent.model_label(Map.merge(row, Map.take(row.artifact, [:vendor, :model])))}</span>
+                <span class="text-content-strong">{DeviceComponent.model_label(row)}</span>
                 <span :if={row.artifact.key != "firmware"} class="font-mono text-xs text-content-muted">{row.artifact.key}</span>
                 <.link navigate={model_path(@current_scope, row.artifact)} class="font-mono text-notice-content hover:underline">
                   {ComponentArtifact.display_version(row.artifact)}

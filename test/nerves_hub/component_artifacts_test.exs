@@ -311,13 +311,12 @@ defmodule NervesHub.ComponentArtifactsTest do
   end
 
   describe "sent_by/1" do
-    setup %{tmp_dir: tmp_dir, user: user, product: product, device: device} do
+    setup %{tmp_dir: tmp_dir, user: user, product: product} do
       org = NervesHub.Repo.preload(product, :org).org
       org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
       firmware = Fixtures.firmware_fixture(org_key, product, %{version: "2.4.1", dir: tmp_dir})
       field_trial = Fixtures.deployment_group_fixture(firmware, %{user: user, name: "Field Trial"})
       lab_bench = Fixtures.deployment_group_fixture(firmware, %{user: user, name: "Lab Bench"})
-      _ = device
 
       %{firmware: firmware, field_trial: field_trial, lab_bench: lab_bench}
     end

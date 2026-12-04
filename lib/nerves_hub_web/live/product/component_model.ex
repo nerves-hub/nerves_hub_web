@@ -138,7 +138,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
 
     message =
       case devices do
-        0 -> "Nothing to retry. Every failed update was already sent again."
+        0 -> "Nothing to retry. Each failed update was already sent again or no longer applies."
         devices -> "Sent again to #{count_noun(devices, "device", "devices")}."
       end
 

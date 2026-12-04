@@ -370,6 +370,25 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> refute_has("#model-failures")
     end
 
+    test "says when nothing is left to retry by the time it's asked", context do
+      %{conn: conn, org: org, product: product, user: user, in_group: device} = context
+      fail!(device, nil)
+
+      session =
+        conn
+        |> visit(model_path(org, product))
+        |> assert_has("#model-failures", text: "Checksum mismatch")
+
+      {:ok, 1} =
+        ComponentUpdates.retry_failures(product, %{namespace: "mcu", vendor: "raspberrypi", model: "rp2350"}, user)
+
+      session
+      |> click_button("Retry all 1")
+      |> assert_has("[role=alert], p",
+        text: "Nothing to retry. Each failed update was already sent again or no longer applies."
+      )
+    end
+
     test "a member who can't manage releases can't retry", context do
       %{conn: conn, org: org, product: product, user: user, in_group: device} = context
       fail!(device, nil)
