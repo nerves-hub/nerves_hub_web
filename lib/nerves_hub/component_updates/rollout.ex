@@ -28,6 +28,7 @@ defmodule NervesHub.ComponentUpdates.Rollout do
 
   import Ecto.Query
 
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentUpdates.ComponentStatus
   alias NervesHub.ComponentUpdates.DeviceUpdate
@@ -96,13 +97,20 @@ defmodule NervesHub.ComponentUpdates.Rollout do
 
       carried ->
         previous_release = previous_release(release)
-        previous = Map.new((previous_release && previous_release.release_component_artifacts) || [], &{slot(&1), &1})
+
+        previous =
+          Map.new(
+            (previous_release && previous_release.release_component_artifacts) || [],
+            &{ComponentArtifacts.slot(&1), &1}
+          )
+
         counts = counts(deployment_group, release)
         names = Components.model_names(%Product{id: deployment_group.product_id}, carried)
 
         rows =
           Enum.map(carried, fn %{component_artifact: artifact} = item ->
-            previous_artifact = previous |> Map.get(slot(item)) |> then(&(&1 && &1.component_artifact))
+            previous_artifact =
+              previous |> Map.get(ComponentArtifacts.slot(item)) |> then(&(&1 && &1.component_artifact))
 
             counts
             |> Map.get(artifact.id, empty_counts())
@@ -131,8 +139,6 @@ defmodule NervesHub.ComponentUpdates.Rollout do
     |> preload([:firmware, release_component_artifacts: :component_artifact])
     |> Repo.one()
   end
-
-  defp slot(%{namespace: namespace, vendor: vendor, model: model, key: key}), do: {namespace, vendor, model, key}
 
   defp empty_counts(), do: Map.new([{:total, 0} | Enum.map(@states, &{&1, 0})])
 
