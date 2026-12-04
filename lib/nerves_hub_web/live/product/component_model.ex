@@ -364,7 +364,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
 
   attr(:sent_by, :map, required: true)
 
-  # The groups whose current release sends this version.
   defp sent_by(%{sent_by: %{groups: [group]}} = assigns) do
     assigns = assign(assigns, :group, group)
 

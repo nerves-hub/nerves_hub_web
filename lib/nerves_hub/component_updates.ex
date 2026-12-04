@@ -377,12 +377,12 @@ defmodule NervesHub.ComponentUpdates do
         }
 
   @doc """
-  The components of `model` in `product` whose update failed and stays
-  failed: its latest update, from the current release of its device's
-  group, ended failed, and it doesn't report the artifact's version now.
-  These are what `retry_failures/3` sends again.
+  The newest `limit` components of `model` in `product` whose update failed
+  and stays failed, with how many there are in all.
 
-  The newest `limit`, with how many there are in all.
+  A component stays failed while its latest update, from the current release
+  of its device's group, ended failed and it doesn't report the artifact's
+  version. These are what `retry_failures/3` sends again.
   """
   @spec failures(Product.t(), map(), pos_integer()) :: {[failure()], non_neg_integer()}
   def failures(%Product{} = product, model, limit) do
