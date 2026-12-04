@@ -508,11 +508,9 @@ when adding or removing one.
   Releases (the release history, and the New and Edit release dialogs, opened
   from `?new=release`; with components on, New release has a select for
   each key of each model on the group's devices that has a version uploaded,
-  starting at what the current release carries (what it carries for a key
-  with no select is kept as it is), and says when a release that
-  keeps the firmware skips the workflow: steps stage firmware, so such a
-  release gets none (`DeploymentRelease.new_changeset/6`); deleting a delta
-  asks first, since every group sending
+  starting at what the current release carries, keeps what it carries for a
+  key with no select, and warns when a release that keeps the firmware skips
+  the workflow; deleting a delta asks first, since every group sending
   the release shares it, and Remove connecting code only empties the field
   until the dialog is saved), Stats (`?release=` picks a release or `all`; its
   update history numbers load in a task and only when the choice changes), Activity

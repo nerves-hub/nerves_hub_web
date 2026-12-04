@@ -75,8 +75,8 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
   `params` it takes the description, notes, whether it's required, and the
   connecting code and where that runs, and ignores anything else there. It's
   refused if the firmware, archive and component artifacts are all the same
-  as the current release's, or if it carries two artifacts for the same key
-  of the same model.
+  as the current release's, or if an artifact is another product's, was
+  deleted, or fills a key of a model another one already fills.
 
   It gets the group's workflow steps unless it keeps the current release's
   firmware: steps stage firmware, so one that keeps it goes to every device
