@@ -24,6 +24,7 @@ defmodule NervesHub.ComponentArtifacts do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.ManagedDeployments.DeploymentGroup
+  alias NervesHub.ManagedDeployments.ReleaseComponentArtifact
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Uploads
@@ -59,12 +60,10 @@ defmodule NervesHub.ComponentArtifacts do
 
   A file that starts as a Zigbee OTA file or a UF2 file is read as one, and
   fails if it's cut short or malformed, since a device would refuse it too.
-  Anything else is a `:binary`. The version is suggested from a Zigbee OTA
-  header's file version, or else from a version number in the file name.
-
-  `filename` is the name the browser sent, so it's kept as a base name
-  without control characters, cut to the 255 characters a row stores, and
-  the version is looked for in what's kept.
+  Anything else is a `:binary`. `filename` is the name the browser sent, so
+  it's kept as a base name without control characters and cut to the 255
+  characters a row stores. The version is suggested from a Zigbee OTA
+  header's file version, or else from a version number in that kept name.
   """
   @spec inspect_file(Path.t(), String.t()) ::
           {:ok, file_info()}
@@ -275,8 +274,9 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   @doc """
-  The versions of `product` with these UUIDs, each found once, or
-  `{:error, :not_found}` if any of them names nothing in it.
+  The versions of `product` with these UUIDs, each found once.
+
+  `{:error, :not_found}` if any UUID is malformed or names nothing in it.
   """
   @spec get_all(Product.t(), [String.t()]) :: {:ok, [ComponentArtifact.t()]} | {:error, :not_found}
   def get_all(%Product{id: product_id}, uuids) when is_list(uuids) do
@@ -301,14 +301,6 @@ defmodule NervesHub.ComponentArtifacts do
       {:ok, cast} -> {:ok, Enum.uniq(cast)}
       error -> error
     end
-  end
-
-  @doc "The versions of `product` with these IDs. An ID that names nothing in it is left out."
-  @spec get_by_ids(Product.t(), [pos_integer()]) :: [ComponentArtifact.t()]
-  def get_by_ids(%Product{id: product_id}, ids) do
-    ComponentArtifact
-    |> where([a], a.product_id == ^product_id and a.id in ^ids)
-    |> Repo.all()
   end
 
   @doc "Every version uploaded in `product`, by model and key, newest first."
@@ -380,6 +372,7 @@ defmodule NervesHub.ComponentArtifacts do
       |> limit(^Components.max_models())
       |> Repo.all()
 
+    # Newest first within each slot, as `list/1` orders them.
     artifacts = Enum.group_by(list(product), &slot/1)
     reported = reported_versions(base, artifacts)
 
@@ -393,9 +386,9 @@ defmodule NervesHub.ComponentArtifacts do
 
           %{
             key: key,
-            reporting: versions |> Enum.map(&elem(&1, 1)) |> Enum.sum(),
+            reporting: Enum.sum_by(versions, &elem(&1, 1)),
             version: versions |> List.first({nil, 0}) |> elem(0),
-            artifacts: artifacts |> Map.fetch!(slot) |> Enum.sort_by(&{&1.inserted_at, &1.id}, :desc)
+            artifacts: Map.fetch!(artifacts, slot)
           }
         end)
         |> Enum.sort_by(&{&1.key != "firmware", &1.key})
@@ -422,30 +415,23 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   @doc """
-  The model and key an artifact fills, which a release carries one artifact
-  for at most.
+  The model and key an artifact fills, of which a release carries at most one.
   """
-  @spec slot(ComponentArtifact.t()) :: {String.t(), String.t(), String.t(), String.t()}
+  @spec slot(ComponentArtifact.t() | ReleaseComponentArtifact.t()) :: {String.t(), String.t(), String.t(), String.t()}
   def slot(%{namespace: namespace, vendor: vendor, model: model, key: key}), do: {namespace, vendor, model, key}
 
   @doc """
   Deletes `artifact`, and its file once the row is gone.
 
   Refused with `{:error, :in_release}` while a deployment release carries
-  it: a release keeps naming what it carried.
+  it: a release keeps naming what it carried. `{:error, :already_deleted}`
+  when somebody else deleted it first.
   """
-  @spec delete(ComponentArtifact.t()) :: {:ok, ComponentArtifact.t()} | {:error, :in_release | term()}
+  @spec delete(ComponentArtifact.t()) ::
+          {:ok, ComponentArtifact.t()} | {:error, :in_release | :already_deleted | term()}
   def delete(%ComponentArtifact{} = artifact) do
-    changeset =
-      artifact
-      |> Ecto.Changeset.change()
-      |> Ecto.Changeset.foreign_key_constraint(:id,
-        name: :deployment_release_component_artifacts_artifact_fkey,
-        message: "is in a release"
-      )
-
     Repo.transact(fn ->
-      with {:ok, artifact} <- delete_unless_released(changeset),
+      with {:ok, artifact} <- delete_unless_released(ComponentArtifact.delete_changeset(artifact)),
            {:ok, _job} <- %{storage_key: artifact.storage_key} |> DeleteComponentArtifact.new() |> Oban.insert() do
         {:ok, artifact}
       end
@@ -453,10 +439,20 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   defp delete_unless_released(changeset) do
-    case Repo.delete(changeset) do
-      {:ok, artifact} -> {:ok, artifact}
-      {:error, %{errors: [id: {"is in a release", _}]}} -> {:error, :in_release}
-      error -> error
+    in_release_constraint = ComponentArtifact.in_release_constraint()
+
+    case Repo.delete(changeset, stale_error_field: :id) do
+      {:ok, artifact} ->
+        {:ok, artifact}
+
+      {:error, %{errors: [id: {_message, [constraint: :foreign, constraint_name: ^in_release_constraint]}]}} ->
+        {:error, :in_release}
+
+      {:error, %{errors: [id: {_message, [stale: true]}]}} ->
+        {:error, :already_deleted}
+
+      error ->
+        error
     end
   end
 end

@@ -1,7 +1,8 @@
 defmodule NervesHubWeb.API.ComponentArtifactController do
   @moduledoc """
-  The component artifacts uploaded to a product, which a deployment release
-  can carry by UUID. Uploading one is done on its model's page in the web UI.
+  The component artifacts uploaded to a product, which a deployment release can carry by UUID.
+
+  Read-only: uploading one is done on its model's page in the web UI.
   """
   use NervesHubWeb, :api_controller
   use OpenApiSpex.ControllerSpecs

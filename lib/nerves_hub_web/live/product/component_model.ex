@@ -101,6 +101,13 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         )
         |> noreply()
 
+      {:error, :already_deleted} ->
+        socket
+        |> assign(:deleting, nil)
+        |> load_versions()
+        |> put_flash(:info, "Version #{ComponentArtifact.display_version(artifact)} was already deleted.")
+        |> noreply()
+
       {:error, _reason} ->
         socket
         |> assign(:deleting, nil)
@@ -226,7 +233,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
               <span class="w-40 shrink-0">Version</span>
               <span class="grow">File</span>
               <span class="w-48 shrink-0">Running on</span>
-              <span class="w-36 shrink-0">Sent by</span>
               <span class="w-18 shrink-0">Size</span>
               <span class="w-24 shrink-0">Uploaded</span>
               <span class="w-7 shrink-0"></span>
@@ -257,7 +263,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
                   <span class="truncate font-mono text-2xs text-content-muted">sha256 {short_uuid(artifact.sha256)}</span>
                 </div>
                 <.running_on count={count} total={@model.count} />
-                <span class="w-36 shrink-0 text-xs text-content-muted">No release yet</span>
                 <span class="w-18 shrink-0 font-mono text-xs text-content-body">{format_megabytes(artifact.size)}</span>
                 <span class="w-24 shrink-0 text-xs text-content-body">{uploaded_label(DateTime.to_naive(artifact.inserted_at), @time_zone)}</span>
                 <span class="flex w-7 shrink-0 justify-end">
@@ -284,7 +289,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
                   <span class="font-mono text-ui/4 text-content-body">{delimited(count)}</span>
                   <span class="text-xs">as reported</span>
                 </span>
-                <span class="w-36 shrink-0"></span>
                 <span class="w-18 shrink-0"></span>
                 <span class="w-24 shrink-0"></span>
                 <span class="w-7 shrink-0"></span>
@@ -312,7 +316,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
 
       <Dialog.confirm :if={@deleting} id="delete-artifact" title={"Delete #{ComponentArtifact.display_version(@deleting)}?"} on_cancel={JS.push("cancel-delete")}>
         <p class="text-ui/5 text-content-body">
-          The file <span class="font-mono">{@deleting.filename}</span> is deleted, and no release can send it. Components already running it keep it.
+          The file <span class="font-mono">{@deleting.filename}</span> is deleted. Components already running it keep it.
         </p>
         <:actions>
           <.button style="danger-solid" phx-click="delete">Delete</.button>
