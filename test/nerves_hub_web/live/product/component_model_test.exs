@@ -360,6 +360,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       conn
       |> visit(model_path(org, product))
       |> assert_has("#model-failures", text: "Didn’t update")
+      |> assert_has("#model-failures", text: "Updates that failed. Other components on each device aren’t affected.")
       |> assert_has("#model-failures", text: device.identifier)
       |> assert_has("#model-failures", text: "f00d")
       |> assert_has("#model-failures", text: deployment_group.name)

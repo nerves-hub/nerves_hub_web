@@ -413,7 +413,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
       <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line-subtle px-4 py-3.5">
         <div class="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
           <h2 id="model-failures-title" class="text-card-title text-content-strong">Didn’t update</h2>
-          <p class="text-xs/4 text-content-muted">Updates that ended failed. The rest of each device carries on.</p>
+          <p class="text-xs/4 text-content-muted">Updates that failed. Other components on each device aren’t affected.</p>
         </div>
         <button
           :if={authorized?(:"deployment_group:release:manage", @current_scope)}
