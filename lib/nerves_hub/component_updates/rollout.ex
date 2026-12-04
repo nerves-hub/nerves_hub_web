@@ -100,7 +100,7 @@ defmodule NervesHub.ComponentUpdates.Rollout do
         previous =
           Map.new(
             (previous_release && previous_release.release_component_artifacts) || [],
-            &{ComponentArtifacts.slot(&1), &1}
+            &{ComponentArtifacts.slot(&1), &1.component_artifact}
           )
 
         counts = counts(deployment_group, release)
@@ -108,14 +108,11 @@ defmodule NervesHub.ComponentUpdates.Rollout do
 
         rows =
           Enum.map(carried, fn %{component_artifact: artifact} = item ->
-            previous_artifact =
-              previous |> Map.get(ComponentArtifacts.slot(item)) |> then(&(&1 && &1.component_artifact))
-
             counts
             |> Map.get(artifact.id, empty_counts())
             |> Map.merge(%{
               artifact: artifact,
-              previous: previous_artifact,
+              previous: Map.get(previous, ComponentArtifacts.slot(item)),
               vendor: artifact.vendor,
               model: artifact.model,
               vendor_name: nil,
