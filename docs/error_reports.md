@@ -228,6 +228,23 @@ The issue outlives its occurrences. Counts and first-seen survive the TTL, so
 "this has happened forty thousand times since March" stays answerable long
 after the March occurrences are gone.
 
+## Reading errors over the API
+
+A product's errors can be read, with a user token or a product API key, from
+`/api/orgs/:org_name/products/:product_name/errors`:
+
+- `GET /errors` lists the issues, filtered by `status`, `search` and
+  `firmware`, and sorted by `last_seen`, `first_seen` or `count`. It reads
+  PostgreSQL only.
+- `GET /errors/:id` adds the devices the issue was seen on and its latest
+  occurrence.
+- `GET /errors/:id/occurrences` pages back through the occurrences with
+  `limit` and `before`.
+
+The last two read the occurrences, so they answer 501 without an analytics
+database. `regressed_at` is what tells a release check that a resolved issue
+came back. Resolving and muting stay in the web interface.
+
 ## Writing a client
 
 **Attach and then wait.** There is nothing to set up on attach and nothing is
