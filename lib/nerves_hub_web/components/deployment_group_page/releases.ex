@@ -88,6 +88,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
     |> assign_new(:archives, fn -> [] end)
     |> assign_new(:component_choices, fn -> [] end)
     |> assign_new(:selected_artifacts, fn -> %{} end)
+    |> assign_new(:kept_artifacts, fn -> [] end)
     |> assign_new(:current_artifact_ids, fn -> MapSet.new() end)
     |> assign_new(:show_connecting_code, fn -> false end)
     |> assign_new(:editing_id, fn -> nil end)
@@ -161,6 +162,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
         archives={@archives}
         component_choices={@component_choices}
         selected_artifacts={@selected_artifacts}
+        kept_artifacts={@kept_artifacts}
         current_artifact_ids={@current_artifact_ids}
         show_connecting_code={@show_connecting_code}
         current_scope={@current_scope}
@@ -469,6 +471,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   attr(:archives, :list, required: true)
   attr(:component_choices, :list, required: true)
   attr(:selected_artifacts, :map, required: true)
+  attr(:kept_artifacts, :list, required: true)
   attr(:current_artifact_ids, :any, required: true)
   attr(:show_connecting_code, :boolean, required: true)
   attr(:current_scope, :map, required: true)
@@ -488,7 +491,8 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
         chosen: chosen,
         only_components?:
           firmware_id == current.firmware_id and archive_id == current.archive_id and
-            MapSet.new(chosen, & &1.artifact.id) != assigns.current_artifact_ids
+            MapSet.new(Enum.map(chosen, & &1.artifact.id) ++ Enum.map(assigns.kept_artifacts, & &1.id)) !=
+              assigns.current_artifact_ids
       )
 
     ~H"""
@@ -901,7 +905,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
         <span>
           {delimited(item.model.count - item.choice.reporting)} {DeviceComponent.model_label(item.model)}
           {if item.model.count - item.choice.reporting == 1, do: "component has", else: "components have"} never reported <span class="font-mono">{item.choice.key}</span>.
-          They’re sent <span class="font-mono">{ComponentArtifact.display_version(item.artifact)}</span> and show as sent, can’t confirm: never done, never failed.
+          They’re sent <span class="font-mono">{ComponentArtifact.display_version(item.artifact)}</span> anyway, though nothing will show whether it installed.
         </span>
       </li>
     </ul>
@@ -1031,7 +1035,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
 
     firmware = Firmwares.get_by_id(scope.product, params["firmware"])
     archive = Archives.get_by_id(scope.product, params["archive"])
-    artifacts = selected_artifacts(scope.product, params)
+    artifacts = selected_artifacts(scope.product, params) ++ socket.assigns.kept_artifacts
 
     case ManagedDeployments.create_deployment_release(deployment_group, firmware, archive, scope.user, params,
            component_artifacts: artifacts
@@ -1202,6 +1206,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
     |> assign(:firmwares, Firmwares.get_firmwares_for_deployment_group(deployment_group))
     |> assign(:archives, Archives.all_by_product(deployment_group.product))
     |> assign(:component_choices, choices)
+    |> assign(:kept_artifacts, kept_artifacts(socket.assigns.releases, current, choices))
     |> assign(:current_artifact_ids, current_artifact_ids)
     |> assign(:selected_artifacts, selected)
     |> assign(:show_connecting_code, false)
@@ -1211,6 +1216,26 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
       params = %{"archive" => current && current.archive_id, "component_artifacts" => selected}
       assign(socket, :new_form, new_release_form(socket, params))
     end)
+  end
+
+  # What the current release carries for a key the dialog has no select for:
+  # a model no device in the group reports, or every key while the product's
+  # components are off. A new release keeps them, as it keeps what each select
+  # starts at.
+  defp kept_artifacts(_releases, nil, _choices), do: []
+
+  defp kept_artifacts(releases, current, choices) do
+    offered =
+      for model <- choices,
+          choice <- model.keys,
+          into: MapSet.new(),
+          do: {model.namespace, model.vendor, model.model, choice.key}
+
+    releases
+    |> Enum.find(%{release_component_artifacts: []}, &(&1.id == current.id))
+    |> Map.fetch!(:release_component_artifacts)
+    |> Enum.reject(&MapSet.member?(offered, ComponentArtifacts.slot(&1)))
+    |> Enum.map(& &1.component_artifact)
   end
 
   # Every model on the group's devices, each of its keys numbered for its
@@ -1236,7 +1261,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
 
     firmware = Firmwares.get_by_id(scope.product, params["firmware"])
     archive = Archives.get_by_id(scope.product, params["archive"])
-    artifacts = selected_artifacts(scope.product, params)
+    artifacts = selected_artifacts(scope.product, params) ++ socket.assigns.kept_artifacts
 
     deployment_group
     |> DeploymentRelease.new_changeset(firmware, archive, params, scope.user, artifacts)
@@ -1309,14 +1334,25 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   end
 
   # The releases, and the names devices give the models they carry, so a
-  # release's details name a model as the New release dialog does.
+  # release's details name a model as the New release dialog does. The page
+  # refreshes every few seconds, and names hardly ever change, so they're
+  # only looked up again when the models carried do.
   defp assign_releases(socket) do
     releases = ManagedDeployments.list_deployment_releases(socket.assigns.deployment_group)
     carried = Enum.flat_map(releases, & &1.release_component_artifacts)
+    models = MapSet.new(carried, &{&1.namespace, &1.vendor, &1.model})
 
     socket
     |> assign(:releases, releases)
-    |> assign(:model_names, Components.model_names(socket.assigns.current_scope.product, carried))
+    |> then(fn socket ->
+      if socket.assigns[:named_models] == models do
+        socket
+      else
+        socket
+        |> assign(:named_models, models)
+        |> assign(:model_names, Components.model_names(socket.assigns.current_scope.product, carried))
+      end
+    end)
   end
 
   defp carried_model_label(carried, model_names) do

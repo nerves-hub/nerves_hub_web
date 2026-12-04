@@ -402,7 +402,8 @@ defmodule NervesHub.ManagedDeployments do
 
   `opts`:
     * `:component_artifacts` - the component artifacts it carries, already
-      found (none by default)
+      found (none by default), or `:current` for those the group's current
+      release carries
     * `:audit` - whether to write the audit log entry (default `true`)
     * `:broadcast` - whether to tell the group's devices and pages (default
       `true`)
@@ -418,7 +419,7 @@ defmodule NervesHub.ManagedDeployments do
   def create_deployment_release(deployment_group, firmware, archive, actor, params, opts \\ []) do
     Repo.transact(fn ->
       deployment_group = lock_current_release(deployment_group)
-      component_artifacts = Keyword.get(opts, :component_artifacts, [])
+      component_artifacts = release_component_artifacts(deployment_group, Keyword.get(opts, :component_artifacts, []))
 
       dr_changeset =
         DeploymentRelease.new_changeset(deployment_group, firmware, archive, params, actor, component_artifacts)
@@ -483,6 +484,18 @@ defmodule NervesHub.ManagedDeployments do
     |> Map.put(:current_deployment_release_id, current_deployment_release_id)
     |> load_current_release(force: true)
   end
+
+  # Read once the current release is locked, so they're what the release
+  # being made replaces.
+  defp release_component_artifacts(%DeploymentGroup{current_release: %DeploymentRelease{} = current}, :current) do
+    current
+    |> Repo.preload(release_component_artifacts: :component_artifact)
+    |> Map.fetch!(:release_component_artifacts)
+    |> Enum.map(& &1.component_artifact)
+  end
+
+  defp release_component_artifacts(_deployment_group, :current), do: []
+  defp release_component_artifacts(_deployment_group, component_artifacts), do: component_artifacts
 
   defp maybe_audit_new_deployment_release(actor, deployment_group, opts) do
     if Keyword.get(opts, :audit, true) do

@@ -7,6 +7,7 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
   alias __MODULE__
   alias NervesHub.Accounts.User
   alias NervesHub.Archives.Archive
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.ManagedDeployments.DeploymentGroup
@@ -240,15 +241,13 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
       Enum.any?(component_artifacts, &(&1.product_id != deployment_group.product_id)) ->
         add_error(changeset, :component_artifacts, "must be uploaded to this product")
 
-      Enum.uniq_by(component_artifacts, &artifact_slot/1) != component_artifacts ->
-        add_error(changeset, :component_artifacts, "can only carry one version of each thing a model holds")
+      Enum.uniq_by(component_artifacts, &ComponentArtifacts.slot/1) != component_artifacts ->
+        add_error(changeset, :component_artifacts, "can only carry one version of each key of a model")
 
       true ->
         changeset
     end
   end
-
-  defp artifact_slot(artifact), do: {artifact.namespace, artifact.vendor, artifact.model, artifact.key}
 
   defp assoc_id(changeset, field) do
     case get_field(changeset, field) do

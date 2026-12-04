@@ -1221,10 +1221,10 @@ defmodule NervesHub.Devices.Components do
   end
 
   @doc """
-  The names devices in `product` give each of `models`, keyed by
-  `{namespace, vendor, model}`, for showing a model as `DeviceComponent.model_label/1`
-  does where only its identifiers are at hand. A model no device reports is
-  left out.
+  The names devices in `product` give each of `models`, keyed by `{namespace, vendor, model}`.
+
+  For labelling a model as `DeviceComponent.model_label/1` does where only its
+  identifiers are at hand. A model no device reports is left out.
   """
   @spec model_names(Product.t(), [map()]) :: %{
           {String.t(), String.t(), String.t()} => %{vendor_name: String.t() | nil, model_name: String.t() | nil}

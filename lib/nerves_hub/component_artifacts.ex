@@ -24,6 +24,7 @@ defmodule NervesHub.ComponentArtifacts do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.ManagedDeployments.DeploymentGroup
+  alias NervesHub.ManagedDeployments.ReleaseComponentArtifact
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Uploads
@@ -421,9 +422,9 @@ defmodule NervesHub.ComponentArtifacts do
 
   @doc """
   The model and key an artifact fills, which a release carries one artifact
-  for at most.
+  for at most. Takes a release's carried artifact too.
   """
-  @spec slot(ComponentArtifact.t()) :: {String.t(), String.t(), String.t(), String.t()}
+  @spec slot(ComponentArtifact.t() | ReleaseComponentArtifact.t()) :: {String.t(), String.t(), String.t(), String.t()}
   def slot(%{namespace: namespace, vendor: vendor, model: model, key: key}), do: {namespace, vendor, model, key}
 
   @doc """
@@ -436,16 +437,8 @@ defmodule NervesHub.ComponentArtifacts do
   @spec delete(ComponentArtifact.t()) ::
           {:ok, ComponentArtifact.t()} | {:error, :in_release | :already_deleted | term()}
   def delete(%ComponentArtifact{} = artifact) do
-    changeset =
-      artifact
-      |> Ecto.Changeset.change()
-      |> Ecto.Changeset.foreign_key_constraint(:id,
-        name: :deployment_release_component_artifacts_artifact_fkey,
-        message: "is in a release"
-      )
-
     Repo.transact(fn ->
-      with {:ok, artifact} <- delete_unless_released(changeset),
+      with {:ok, artifact} <- delete_unless_released(ComponentArtifact.delete_changeset(artifact)),
            {:ok, _job} <- %{storage_key: artifact.storage_key} |> DeleteComponentArtifact.new() |> Oban.insert() do
         {:ok, artifact}
       end
@@ -453,11 +446,20 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   defp delete_unless_released(changeset) do
+    in_release_constraint = ComponentArtifact.in_release_constraint()
+
     case Repo.delete(changeset, stale_error_field: :id) do
-      {:ok, artifact} -> {:ok, artifact}
-      {:error, %{errors: [id: {"is in a release", _}]}} -> {:error, :in_release}
-      {:error, %{errors: [id: {_message, [stale: true]}]}} -> {:error, :already_deleted}
-      error -> error
+      {:ok, artifact} ->
+        {:ok, artifact}
+
+      {:error, %{errors: [id: {_message, [constraint: :foreign, constraint_name: ^in_release_constraint]}]}} ->
+        {:error, :in_release}
+
+      {:error, %{errors: [id: {_message, [stale: true]}]}} ->
+        {:error, :already_deleted}
+
+      error ->
+        error
     end
   end
 end

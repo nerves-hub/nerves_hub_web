@@ -117,4 +117,35 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.ReleasesTabComponentsTest do
     |> assert_has("#new-release-artifact-1 option[selected]", text: "8 · as now")
     |> assert_has("#deployment-group-releases [id$=-components]", text: "Yale Door lock keypad_config 8")
   end
+
+  test "keeps what the current release carries for a model no device in the group reports", context do
+    %{conn: conn, org: org, product: product, deployment_group: deployment_group, user: user} = context
+    meter = %{namespace: "zwave", vendor: "0129", model: "meter"}
+
+    elsewhere = Fixtures.device_fixture(org, product, context.firmware)
+    Fixtures.device_components_fixture(elsewhere, [component(meter, "d", %{"firmware" => "3.0"})])
+    meter_artifact = Fixtures.component_artifact_fixture(product, user, meter, %{"version" => "3.1"})
+
+    {:ok, _} =
+      deployment_group
+      |> ManagedDeployments.load_current_release()
+      |> ManagedDeployments.create_deployment_release(context.firmware, nil, user, %{},
+        component_artifacts: [meter_artifact, context.keypad_artifact]
+      )
+
+    new_firmware = Fixtures.firmware_fixture(context.org_key, product, %{version: "2.0.0", dir: context.tmp_dir})
+
+    conn
+    |> visit(new_release_path(org, product, deployment_group))
+    |> refute_has("#new-release-components", text: "meter")
+    |> select("Firmware", option: new_firmware.version, exact_option: false)
+    |> refute_has("#new-release", text: "Only components change in this one.")
+    |> submit()
+    |> assert_has("p", text: "Release 3 created with 2.0.0")
+
+    {:ok, release} = ManagedDeployments.get_deployment_release_by_number(deployment_group, 3)
+
+    assert Enum.sort(DeploymentRelease.component_artifact_ids(release)) ==
+             Enum.sort([meter_artifact.id, context.keypad_artifact.id])
+  end
 end

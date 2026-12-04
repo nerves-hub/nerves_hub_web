@@ -112,8 +112,41 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
         "component_artifacts" => [context.artifact.uuid, older.uuid]
       }
 
-      assert %{"errors" => %{"component_artifacts" => ["can only carry one version of each thing a model holds"]}} =
+      assert %{"errors" => %{"component_artifacts" => ["can only carry one version of each key of a model"]}} =
                json_response(post(conn, releases_path(context), body), 422)
+    end
+  end
+
+  describe "a release made by updating the deployment group" do
+    setup %{conn: conn} = context do
+      body = %{"firmware" => context.next_firmware.uuid, "component_artifacts" => [context.artifact.uuid]}
+      assert json_response(post(conn, releases_path(context), body), 201)
+      :ok
+    end
+
+    defp group_path(%{org: org, product: product, deployment_group: deployment_group}),
+      do: "/api/orgs/#{org.name}/products/#{product.name}/deployments/#{deployment_group.name}"
+
+    test "keeps carrying the current release's artifacts, which it can't name",
+         %{conn: conn, org: org, user: user, product: product, tmp_dir: tmp_dir} = context do
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{version: "1.0.2", dir: tmp_dir})
+
+      assert json_response(put(conn, group_path(context), deployment: %{"firmware" => firmware.uuid}), 200)
+
+      assert [%{"number" => 3, "component_artifacts" => [carried]} | _] =
+               json_response(get(conn, releases_path(context)), 200)["data"]
+
+      assert carried["uuid"] == context.artifact.uuid
+    end
+
+    test "is refused with the current release's firmware, as it was before releases carried artifacts",
+         %{conn: conn} = context do
+      body = %{deployment: %{"firmware" => context.next_firmware.uuid}}
+
+      assert json_response(put(conn, group_path(context), body), 422)["errors"]["firmware"] == [
+               "The current release already has this firmware, archive and components"
+             ]
     end
   end
 end

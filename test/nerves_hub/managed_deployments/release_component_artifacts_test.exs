@@ -93,7 +93,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
       newer = Fixtures.component_artifact_fixture(context.product, context.user, @lock, %{"version" => "2.2.2"})
 
       assert {:error, changeset} = release(context, [older, newer])
-      assert {"can only carry one version of each thing a model holds", _} = changeset.errors[:component_artifacts]
+      assert {"can only carry one version of each key of a model", _} = changeset.errors[:component_artifacts]
     end
 
     test "can't carry another product's artifact", context do

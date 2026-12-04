@@ -506,7 +506,8 @@ when adding or removing one.
   Releases (the release history, and the New and Edit release dialogs, opened
   from `?new=release`; with components on, New release has a select for
   each key of each model on the group's devices that has a version uploaded,
-  starting at what the current release carries, and says when a release that
+  starting at what the current release carries (what it carries for a key
+  with no select is kept as it is), and says when a release that
   keeps the firmware sends its components past the workflow, since steps wait
   for firmware only; deleting a delta asks first, since every group sending
   the release shares it, and Remove connecting code only empties the field
