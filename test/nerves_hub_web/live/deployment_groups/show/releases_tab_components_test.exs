@@ -2,6 +2,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.ReleasesTabComponentsTest do
   use NervesHubWeb.ConnCase.Browser, async: false
 
   alias NervesHub.AnalyticsRepo
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentRelease
@@ -57,8 +58,8 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.ReleasesTabComponentsTest do
     |> visit(new_release_path(org, product, deployment_group))
     |> assert_has("#new-release-components", text: "2 models on this group’s devices")
     |> assert_has("#new-release-components", text: "2 on 1 device · now 2.2.1")
-    |> assert_has("#new-release-components", text: "1 report it · now 7")
-    |> assert_has("#new-release-components", text: "1 never have, so they can’t confirm it")
+    |> assert_has("#new-release-components", text: "1 reports it · now 7")
+    |> assert_has("#new-release-components", text: "1 never has, so it can’t confirm it")
     |> assert_has("#new-release-components", text: "0129 probe has nothing uploaded")
     |> select("Firmware", option: new_firmware.version, exact_option: false)
     |> select("Yale Door lock firmware", option: "2.2.2 · newest")
@@ -95,6 +96,25 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.ReleasesTabComponentsTest do
 
     {:ok, release} = ManagedDeployments.get_deployment_release_by_number(deployment_group, 2)
     assert DeploymentRelease.component_artifact_ids(release) == []
+  end
+
+  test "says when a version picked was deleted before the release was saved", context do
+    %{conn: conn, org: org, product: product, deployment_group: deployment_group} = context
+    new_firmware = Fixtures.firmware_fixture(context.org_key, product, %{version: "2.0.0", dir: context.tmp_dir})
+
+    session =
+      conn
+      |> visit(new_release_path(org, product, deployment_group))
+      |> select("Firmware", option: new_firmware.version, exact_option: false)
+      |> select("Yale Door lock keypad_config", option: "8 · newest")
+
+    {:ok, _} = ComponentArtifacts.delete(context.keypad_artifact)
+
+    session
+    |> submit()
+    |> assert_has("#new-release", text: "includes a version that was deleted")
+
+    assert {:error, :not_found} = ManagedDeployments.get_deployment_release_by_number(deployment_group, 2)
   end
 
   test "says a release that keeps the firmware skips the workflow", context do

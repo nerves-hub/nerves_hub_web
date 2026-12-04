@@ -642,12 +642,16 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
               <span class="text-xs/4 text-content-muted">
                 <span class="font-mono text-content-body">{choice.key}</span>
                 ·
-                <span :if={choice.reporting == model.count}>{spread(model)}</span><span :if={choice.reporting < model.count}>{delimited(choice.reporting)} report it</span><span :if={choice.version}>
+                <span :if={choice.reporting == model.count}>{spread(model)}</span><span :if={choice.reporting < model.count}>{delimited(choice.reporting)} {if choice.reporting == 1,
+                  do: "reports",
+                  else: "report"} it</span><span :if={choice.version}>
                   · now <span class="font-mono">{choice.version}</span>
                 </span>
               </span>
               <span :if={choice.reporting < model.count} class="text-xs/4 text-content-faint">
-                {delimited(model.count - choice.reporting)} never have, so they can’t confirm it
+                {delimited(model.count - choice.reporting)} {if model.count - choice.reporting == 1,
+                  do: "never has, so it can’t confirm it",
+                  else: "never have, so they can’t confirm it"}
               </span>
             </div>
             <label for={"new-release-artifact-#{choice.index}"} class="sr-only">{DeviceComponent.model_label(model)} {choice.key}</label>

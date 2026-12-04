@@ -96,6 +96,14 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
       assert {"can only carry one version of each key of a model", _} = changeset.errors[:component_artifacts]
     end
 
+    test "can't carry an artifact deleted since it was picked", context do
+      artifact = Fixtures.component_artifact_fixture(context.product, context.user, @lock, %{"version" => "2.2.2"})
+      {:ok, _} = ComponentArtifacts.delete(artifact)
+
+      assert {:error, changeset} = release(context, [artifact])
+      assert {"includes a version that was deleted", _} = changeset.errors[:component_artifacts]
+    end
+
     test "can't carry another product's artifact", context do
       artifact = Fixtures.component_artifact_fixture(context.product, context.user, @lock, %{"version" => "2.2.2"})
 

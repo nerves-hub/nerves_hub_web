@@ -133,6 +133,7 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
         _user -> []
       end
     end)
+    |> prepare_changes(&hold_component_artifacts(&1, component_artifacts))
     |> prepare_changes(fn changeset ->
       dg = get_field(changeset, :deployment_group)
       query = from(DeploymentRelease, where: [deployment_group_id: ^dg.id])
@@ -220,6 +221,29 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
   end
 
   defp validate_differs_from_current_release(changeset, _deployment_group, _component_artifacts), do: changeset
+
+  # An artifact nothing carries yet can be deleted between being picked and
+  # the release being saved. Locking its row holds off a delete until the
+  # release commits, by when the release carries it, and one already gone is
+  # refused here rather than by the foreign key mid-insert.
+  defp hold_component_artifacts(changeset, []), do: changeset
+
+  defp hold_component_artifacts(changeset, component_artifacts) do
+    ids = component_artifacts |> Enum.map(& &1.id) |> Enum.uniq()
+
+    held =
+      ComponentArtifact
+      |> where([a], a.id in ^ids)
+      |> lock("FOR SHARE")
+      |> select([a], a.id)
+      |> changeset.repo.all()
+
+    if length(held) == length(ids) do
+      changeset
+    else
+      add_error(changeset, :component_artifacts, "includes a version that was deleted")
+    end
+  end
 
   @doc "The IDs of the component artifacts `release` carries."
   @spec component_artifact_ids(t()) :: [pos_integer()]
