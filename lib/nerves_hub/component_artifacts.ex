@@ -350,7 +350,7 @@ defmodule NervesHub.ComponentArtifacts do
 
   ## Options
 
-    * `:allow_private` — passed to `Registry.lookup/2`, for tests.
+    * `:allow_private` - passed to `Registry.lookup/2`, for tests.
   """
   @spec look_up_image(Product.t(), model(), String.t(), keyword()) :: {:ok, image_info()} | {:error, Registry.error()}
   def look_up_image(%Product{} = product, %{namespace: "container"} = model, input, opts \\ []) do
@@ -365,9 +365,13 @@ defmodule NervesHub.ComponentArtifacts do
 
   @doc """
   Adds `image`, which `look_up_image/4` found, as a version of the container
-  model `model`, with the label and notes in `params`. It updates
-  `image_digest` to the digest it was looked up as, and each platform's
-  manifest digest under it counts too.
+  model `model`, with the label and notes in `params`.
+
+  It updates `image_digest` to the digest it was looked up as, and each
+  platform's manifest digest under it counts too. `{:error, :other_image}`
+  when `image` isn't `model`'s repository pinned at that digest, and
+  `{:error, :unknown_model}` when no device in `product` reports a component
+  of `model`.
   """
   @spec add_image(Product.t(), User.t(), model(), image_info(), map()) ::
           {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, :unknown_model | :other_image}

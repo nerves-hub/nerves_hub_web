@@ -67,6 +67,10 @@ defmodule NervesHub.Support.ComponentArtifactFiles do
     * `:images` - how many entries `index.json` has, 1 unless given.
     * `:compressed` - false for a plain tar.
     * `:tamper` - true to store the manifest under a digest it doesn't have.
+    * `:layers` - the layers' contents, one random 512-byte layer unless
+      given.
+    * `:extra` - `{name, contents}` files to put after the layout's own
+      files and before the blobs.
   """
   @spec image_archive(keyword()) ::
           {binary(), %{config_digest: String.t(), manifest_digest: String.t(), index_digest: String.t()}}
@@ -77,7 +81,7 @@ defmodule NervesHub.Support.ComponentArtifactFiles do
         platform -> platform
       end
 
-    layer = :crypto.strong_rand_bytes(512)
+    layers = Keyword.get_lazy(opts, :layers, fn -> [:crypto.strong_rand_bytes(512)] end)
 
     config =
       Jason.encode!(%{
@@ -92,12 +96,12 @@ defmodule NervesHub.Support.ComponentArtifactFiles do
         "schemaVersion" => 2,
         "mediaType" => @oci_manifest,
         "config" => descriptor(@oci_config, config),
-        "layers" => [descriptor(@oci_layer, layer)]
+        "layers" => Enum.map(layers, &descriptor(@oci_layer, &1))
       })
 
     platform = Map.reject(%{"os" => os, "architecture" => architecture, "variant" => variant}, &is_nil(elem(&1, 1)))
     manifest_descriptor = Map.put(descriptor(@oci_manifest, manifest), "platform", platform)
-    blobs = [config, layer, manifest]
+    blobs = [config | layers] ++ [manifest]
 
     {top, blobs} = top_entry(Keyword.get(opts, :store, :classic), manifest_descriptor, platform, blobs)
 
@@ -118,7 +122,7 @@ defmodule NervesHub.Support.ComponentArtifactFiles do
         if opts[:tamper] && blob == manifest, do: {name, manifest <> " "}, else: {name, blob}
       end)
 
-    files = layout_files(Keyword.get(opts, :layout, :oci), index_json) ++ files
+    files = layout_files(Keyword.get(opts, :layout, :oci), index_json) ++ Keyword.get(opts, :extra, []) ++ files
 
     {tar(files, Keyword.get(opts, :compressed, true)),
      %{config_digest: "sha256:" <> hex(config), manifest_digest: top_digest(manifest), index_digest: top["digest"]}}
@@ -154,7 +158,11 @@ defmodule NervesHub.Support.ComponentArtifactFiles do
   defp layout_files(:oci, index_json),
     do: [{"oci-layout", ~s({"imageLayoutVersion":"1.0.0"})}, {"index.json", index_json}]
 
-  defp layout_files(:legacy, _index_json), do: [{"manifest.json", Jason.encode!([%{"RepoTags" => ["shop/web:2.5.0"]}])}]
+  defp layout_files(:legacy, _index_json),
+    do: [
+      {"manifest.json",
+       Jason.encode!([%{"Config" => "config.json", "RepoTags" => ["shop/web:2.5.0"], "Layers" => ["layer.tar"]}])}
+    ]
 
   defp other_platform(platform) do
     other = if platform["architecture"] == "amd64", do: "arm64", else: "amd64"

@@ -558,6 +558,65 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> assert_has("#component-artifact-image-form button[type=submit][disabled]")
     end
 
+    test "looks a reference up again once its lookup failed", %{conn: conn, org: org, product: product} do
+      test_pid = self()
+
+      Req.Test.stub(Registry, fn conn ->
+        send(test_pid, :looked_up)
+        Plug.Conn.send_resp(conn, 404, "")
+      end)
+
+      session =
+        conn
+        |> visit(container_path(org, product) <> "?upload=version")
+        |> fill_in("Image reference", with: "2.6.1")
+        |> assert_has("#component-artifact-lookup-error", timeout: 1_000)
+
+      assert flush_lookups() > 0
+
+      fill_in(session, "Image reference", with: "2.6.1 ")
+      assert_receive :looked_up, 1_000
+    end
+
+    test "cancels a lookup when the reference changes or is cleared, without an error", context do
+      %{conn: conn, org: org, product: product} = context
+      test_pid = self()
+
+      Req.Test.stub(Registry, fn conn ->
+        send(test_pid, {:looking_up, self()})
+
+        receive do
+          :answer -> Plug.Conn.send_resp(conn, 404, "")
+        end
+      end)
+
+      session =
+        conn
+        |> visit(container_path(org, product) <> "?upload=version")
+        |> fill_in("Image reference", with: "2.6.0")
+
+      assert_receive {:looking_up, first}, 1_000
+      first_ref = Process.monitor(first)
+
+      session = fill_in(session, "Image reference", with: "2.6.1")
+      assert_receive {:DOWN, ^first_ref, :process, _pid, {:shutdown, :cancel}}, 1_000
+      assert_receive {:looking_up, second}, 1_000
+      second_ref = Process.monitor(second)
+
+      session = fill_in(session, "Image reference", with: "")
+      assert_receive {:DOWN, ^second_ref, :process, _pid, {:shutdown, :cancel}}, 1_000
+
+      refute_has(session, "#component-artifact-lookup-error")
+    end
+
+    defp flush_lookups(count \\ 0) do
+      receive do
+        :looked_up -> flush_lookups(count + 1)
+      after
+        0 -> count
+      end
+    end
+
     test "adds an image from an uploaded archive", %{conn: conn, org: org, product: product} do
       {archive, digests} = Files.image_archive(store: :containerd)
       path = Files.write!("web-2.6.1.tar.gz", archive)

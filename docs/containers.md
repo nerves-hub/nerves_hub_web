@@ -177,6 +177,12 @@ either one is up to date. That is why an archive must be an OCI image
 layout, which `docker save` writes from Docker 25 on. One without an
 `index.json` is turned away when it is uploaded.
 
+A tar file is taken as an image archive by the layout's `oci-layout` file,
+or by Docker's older `manifest.json`; any other is a plain file, whatever
+its files are named. It is read once, without unpacking its layers, and one
+with more than 10,000 entries, more than 4 GiB unpacked, or more than 32 MiB
+of manifests and configs is turned away.
+
 A registry image has more than one version for a similar reason. Docker
 reports the digest it pulled by, which for a multi-platform image is the
 index's, but a Podman client may send its platform's manifest digest instead.

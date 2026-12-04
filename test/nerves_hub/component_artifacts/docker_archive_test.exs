@@ -59,12 +59,70 @@ defmodule NervesHub.ComponentArtifacts.DockerArchiveTest do
   end
 
   test "says a tar file or gzip that isn't an image archive isn't one" do
-    {:ok, dir} = Briefly.create(type: :directory)
-    tar = Path.join(dir, "notes.tar.gz")
-    :ok = :erl_tar.create(String.to_charlist(tar), [{~c"notes.txt", "hello"}], [:compressed])
-    assert DockerArchive.read(tar, File.read!(tar)) == {:error, :not_image_archive}
+    assert read_tar([{"notes.txt", "hello"}], [:compressed]) == {:error, :not_image_archive}
 
     gzip = Files.write!("firmware.bin.gz", :zlib.gzip(:crypto.strong_rand_bytes(100)))
     assert DockerArchive.read(gzip, File.read!(gzip)) == {:error, :not_image_archive}
+  end
+
+  test "says a tar file is somebody's files, whatever they're named, without oci-layout or Docker's manifest" do
+    assert read_tar([{"index.json", "{}"}], [:compressed]) == {:error, :not_image_archive}
+    assert read_tar([{"index.json", ~s({"manifests":[]})}], []) == {:error, :not_image_archive}
+
+    assert read_tar([{"manifest.json", ~s({"name":"Shop","start_url":"/"})}], [:compressed]) ==
+             {:error, :not_image_archive}
+  end
+
+  test "reads a long name from its PAX header, and a deep one with its ustar prefix" do
+    {{:ok, image}, digests} = read(extra: [{String.duplicate("a", 300), "notes"}])
+    assert image.config_digest == digests.config_digest
+
+    # oci-layout alone, its name made long with `./`, is a layout with no index.
+    long = String.duplicate("./", 130) <> "oci-layout"
+    assert read_tar([{long, "{}"}], [:compressed]) == {:error, :malformed}
+
+    # The prefix puts this one in a directory, so it isn't the layout's.
+    deep = String.duplicate("d/", 60) <> "oci-layout"
+    assert read_tar([{deep, "{}"}], [:compressed]) == {:error, :not_image_archive}
+  end
+
+  test "keeps only blobs that could be manifests and configs, so small layers don't count against it" do
+    layers = for i <- 1..40, do: <<i::32, 0::size((1_048_576 - 4) * 8)>>
+    {{:ok, image}, digests} = read(layers: layers)
+    assert image.config_digest == digests.config_digest
+  end
+
+  test "says an archive cut short after a header isn't one" do
+    {:ok, dir} = Briefly.create(type: :directory)
+    tar = Path.join(dir, "cut.tar")
+    :ok = :erl_tar.create(String.to_charlist(tar), [{~c"index.json", "{}"}], [])
+    gzip = Files.write!("cut.tar.gz", :zlib.gzip(binary_part(File.read!(tar), 0, 512)))
+
+    assert DockerArchive.read(gzip, File.read!(gzip)) == {:error, :not_image_archive}
+  end
+
+  test "refuses an image archive that names a file twice, as with and without ./" do
+    assert {{:error, :malformed}, _digests} = read(extra: [{"./oci-layout", "{}"}])
+  end
+
+  test "stops reading past 10,000 entries" do
+    entries = for i <- 1..10_000, do: {"f#{i}", ""}
+
+    assert {{:error, :too_large}, _digests} = read(extra: entries)
+    assert read_tar(entries ++ [{"notes.txt", "hello"}], [:compressed]) == {:error, :not_image_archive}
+  end
+
+  defp read_tar(files, opts) do
+    {:ok, dir} = Briefly.create(type: :directory)
+    path = Path.join(dir, "files.tar")
+
+    :ok =
+      :erl_tar.create(
+        String.to_charlist(path),
+        Enum.map(files, fn {name, data} -> {String.to_charlist(name), data} end),
+        opts
+      )
+
+    DockerArchive.read(path, File.read!(path))
   end
 end

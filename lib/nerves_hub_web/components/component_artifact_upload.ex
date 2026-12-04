@@ -263,6 +263,9 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     end
   end
 
+  # Cancelled for a newer lookup, or because the field was emptied.
+  def handle_async(:look_up_image, {:exit, {:shutdown, :cancel}}, socket), do: noreply(socket)
+
   def handle_async(:look_up_image, {:exit, _reason}, socket) do
     socket
     |> assign(looking_up: nil, lookup_error: "The lookup stopped before it finished. Try again.")
@@ -272,10 +275,15 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   # A lookup for a reference that has since changed.
   def handle_async(:look_up_image, _result, socket), do: noreply(socket)
 
-  defp look_up(%{assigns: %{reference: reference}} = socket, reference), do: socket
+  # The same reference again is only looked up again if its lookup failed.
+  # Starting one cancels the one in flight, so a socket runs one at a time
+  # however fast the events come.
+  defp look_up(%{assigns: %{reference: reference, lookup_error: nil}} = socket, reference), do: socket
 
   defp look_up(socket, "") do
-    assign(socket, reference: "", looking_up: nil, image: nil, lookup_error: nil)
+    socket
+    |> Phoenix.LiveView.cancel_async(:look_up_image)
+    |> assign(reference: "", looking_up: nil, image: nil, lookup_error: nil)
   end
 
   defp look_up(socket, reference) do
@@ -283,6 +291,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     product = scope.product
 
     socket
+    |> Phoenix.LiveView.cancel_async(:look_up_image)
     |> assign(reference: reference, looking_up: reference, image: nil, lookup_error: nil, save_error: nil)
     |> start_async(:look_up_image, fn -> {reference, ComponentArtifacts.look_up_image(product, model, reference)} end)
   end
@@ -410,6 +419,10 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
   defp read_error(:several_platforms),
     do: "It holds more than one platform's image. Save one, such as with docker save --platform linux/arm64."
+
+  defp read_error(:too_large),
+    do:
+      "It's an image archive too big to read: more than 10,000 files, 4 GB unpacked, or 32 MB of manifests and configs."
 
   defp read_error(:malformed),
     do: "It reads as an image archive, but something in it doesn't match what it says. It may have been cut short."

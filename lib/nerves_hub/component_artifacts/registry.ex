@@ -14,23 +14,17 @@ defmodule NervesHub.ComponentArtifacts.Registry do
   (`NervesHub.Webhooks.Destination`): the registry, the token server it
   names, and every redirect, each checked before it's sent. Only HTTPS is
   used, and no credentials follow a redirect to another host. Each response
-  is read up to `@max_body` bytes.
+  is read up to 4 MiB.
   """
 
+  alias NervesHub.ComponentArtifacts.OCI
   alias NervesHub.Webhooks.Delivery.Adapter
   alias NervesHub.Webhooks.Destination
 
   @user_agent "NervesHub-Registry/1.0"
 
-  @index_media_types [
-    "application/vnd.oci.image.index.v1+json",
-    "application/vnd.docker.distribution.manifest.list.v2+json"
-  ]
-
-  @manifest_media_types [
-    "application/vnd.oci.image.manifest.v1+json",
-    "application/vnd.docker.distribution.manifest.v2+json"
-  ]
+  @index_media_types OCI.index_media_types()
+  @manifest_media_types OCI.manifest_media_types()
 
   @accept Enum.join(@index_media_types ++ @manifest_media_types, ", ")
 
@@ -198,8 +192,8 @@ defmodule NervesHub.ComponentArtifacts.Registry do
 
   ## Options
 
-    * `:size_for` — architectures to read sizes for, `["arm64"]`.
-    * `:allow_private` — passed to `Destination`, for tests.
+    * `:size_for` - architectures to read sizes for, `["arm64"]`.
+    * `:allow_private` - passed to `Destination`, for tests.
   """
   @spec lookup(image_reference(), keyword()) :: {:ok, image()} | {:error, error()}
   def lookup(%{host: host, repository: repository} = reference, opts \\ []) do
@@ -230,9 +224,9 @@ defmodule NervesHub.ComponentArtifacts.Registry do
     entries =
       manifests
       |> Enum.filter(&(is_map(&1) and &1["mediaType"] in @manifest_media_types and is_map(&1["platform"])))
-      |> Enum.reject(&attestation?/1)
+      |> Enum.reject(&OCI.attestation?/1)
       |> Enum.filter(&(is_binary(&1["digest"]) and Regex.match?(@digest_pattern, &1["digest"])))
-      |> Enum.map(&{platform(&1["platform"]), &1["digest"]})
+      |> Enum.map(&{OCI.platform(&1["platform"]), &1["digest"]})
       |> Enum.reject(&is_nil(elem(&1, 0)))
 
     if entries == [] do
@@ -251,7 +245,7 @@ defmodule NervesHub.ComponentArtifacts.Registry do
          {:ok, _session, body, _media_type} <- get_blob(session, config_digest),
          :ok <- check_digest(config_digest, sha256(body)),
          {:ok, config} <- decode(body),
-         platform when is_binary(platform) <- platform(config) do
+         platform when is_binary(platform) <- OCI.platform(config) do
       {:ok, %{manifest_digests: [], platforms: [platform], size: manifest_size(manifest)}}
     else
       {:error, _reason} = error -> error
@@ -260,21 +254,6 @@ defmodule NervesHub.ComponentArtifacts.Registry do
   end
 
   defp read_image(_session, _media_type, _decoded, _opts), do: {:error, :not_an_image}
-
-  defp attestation?(entry) do
-    match?(%{"os" => "unknown"}, entry["platform"]) or
-      match?(%{"vnd.docker.reference.type" => "attestation-manifest"}, entry["annotations"])
-  end
-
-  defp platform(%{"os" => os, "architecture" => architecture} = platform)
-       when is_binary(os) and is_binary(architecture) do
-    case platform["variant"] do
-      variant when is_binary(variant) and variant != "" -> "#{os}/#{architecture}/#{variant}"
-      _none -> "#{os}/#{architecture}"
-    end
-  end
-
-  defp platform(_platform), do: nil
 
   # The most a device downloads, over the platforms asked for (or the
   # first), each read from its own manifest.
