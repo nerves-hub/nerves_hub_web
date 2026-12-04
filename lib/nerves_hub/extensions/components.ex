@@ -35,9 +35,9 @@ defmodule NervesHub.Extensions.Components do
 
   ## When the list is sent
 
-  As the extension attaches, when the device asks (at most once a minute),
-  and when its deployment group gets a release without new firmware or is
-  resumed. That last one reaches every device in the group at once, so each
+  As the extension first attaches on a connection, when the device asks or
+  attaches it again (at most once a minute, both counted together), and when
+  its deployment group gets a release without new firmware or is resumed. That last one reaches every device in the group at once, so each
   waits up to `target_versions_window_ms/0` first, as health checks after a
   deploy do (`NervesHub.Extensions.Jitter`).
 
@@ -66,9 +66,11 @@ defmodule NervesHub.Extensions.Components do
   shown, so it schedules the same `sync` a dropped snapshot does, and the
   snapshot carries the state.
 
-  `components:update_status` has a bucket of five a second, with a burst of
-  twenty. Over it, progress is dropped; `installed`, `retrying` and `failed`
-  are kept, since the device is told never to drop them either.
+  Progress in `components:update_status` has a bucket of five a second, with a
+  burst of twenty, and is dropped over it. `installed`, `retrying` and
+  `failed`, which the device is told never to drop, have a bucket of their
+  own, ten a second with a burst as big as the most components a device can
+  have stored, so a device sending each once never reaches it.
 
   ## Components the platform hasn't been told about
 
@@ -100,8 +102,11 @@ defmodule NervesHub.Extensions.Components do
   @state_tokens_per_sec 5
   @state_max_capacity 20
 
-  @status_tokens_per_sec 5
-  @status_max_capacity 20
+  @progress_tokens_per_sec 5
+  @progress_max_capacity 20
+
+  # Statuses a device never drops; the burst is `Store.max_stored/0`.
+  @kept_status_tokens_per_sec 10
 
   # One request for the list a minute: a token a second at sixty a request.
   @request_tokens_per_sec 1
@@ -136,12 +141,17 @@ defmodule NervesHub.Extensions.Components do
 
   @impl NervesHub.Extensions
   def attach(state) do
+    # The list goes out on the first attach of a connection. A device that
+    # attaches again is asking for it, and is limited as a request is.
+    send_list? = !State.get(state, :target_versions_sent, false) or allow_request?(state.device_info)
+
     state =
       state
       |> State.assign(:resync_pending, false)
       |> State.assign(:target_versions_pending, false)
+      |> State.assign(:target_versions_sent, true)
 
-    {state, [{:push, "components:sync", %{}} | target_versions(state)]}
+    {state, [{:push, "components:sync", %{}} | if(send_list?, do: target_versions(state), else: [])]}
   end
 
   @impl NervesHub.Extensions
@@ -208,7 +218,7 @@ defmodule NervesHub.Extensions.Components do
   end
 
   def handle_in("update_status", payload, state) when is_map(payload) do
-    if allow_status?(state.device_info) or ComponentUpdates.final_status?(payload) do
+    if allow_status?(state.device_info, payload) do
       case ComponentUpdates.record_status(state.device_info, payload) do
         {:error, reason} ->
           Logger.warning(
@@ -303,10 +313,17 @@ defmodule NervesHub.Extensions.Components do
     hit("components_state_device_#{device_info.device_id}", @state_tokens_per_sec, @state_max_capacity)
   end
 
-  @doc "Whether this device may send a `components:update_status` with progress now."
-  @spec allow_status?(DeviceInfo.t()) :: boolean()
-  def allow_status?(%DeviceInfo{} = device_info) do
-    hit("components_status_device_#{device_info.device_id}", @status_tokens_per_sec, @status_max_capacity)
+  @doc """
+  Whether this device's `components:update_status` is recorded now, from the
+  bucket for progress or the one for the statuses a device never drops.
+  """
+  @spec allow_status?(DeviceInfo.t(), map()) :: boolean()
+  def allow_status?(%DeviceInfo{} = device_info, payload) do
+    if ComponentUpdates.progress?(payload) do
+      hit("components_status_device_#{device_info.device_id}", @progress_tokens_per_sec, @progress_max_capacity)
+    else
+      hit("components_kept_status_device_#{device_info.device_id}", @kept_status_tokens_per_sec, Store.max_stored())
+    end
   end
 
   @doc "Whether this device's `components:request_target_versions` is answered now."

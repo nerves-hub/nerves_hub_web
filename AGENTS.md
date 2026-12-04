@@ -244,12 +244,13 @@ when adding or removing one.
   of each model, picked from `release_choices/2` in the New release dialog
   or by UUID in the releases API. An artifact a release carries can't be
   deleted.
-- `component_updates.ex` / `component_updates/` — sending a release's
+- `component_updates.ex` / `component_updates/` - sending a release's
   component artifacts to a device and keeping how each update goes, over
   the `components` extension. A device is sent the whole list
   (`target_versions/2`) only while its group is active, its updates aren't
-  Off and it runs the release's firmware: as the extension attaches, when it
-  asks, and when its group gets a release that keeps the firmware or is
+  Off and it runs the release's firmware: as the extension first attaches on
+  a connection, when it asks (attaching again counts as asking), and when
+  its group gets a release that keeps the firmware or is
   resumed (`components/updated` on the group's topic, which each device's
   channel hands to its extension). The orchestrator plays no part. Each
   artifact on each device has an `update_id` (`DeviceUpdate`), and each
