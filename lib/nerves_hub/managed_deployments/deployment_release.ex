@@ -78,6 +78,10 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
   as the current release's, or if it carries two artifacts for the same key
   of the same model.
 
+  It gets the group's workflow steps unless it keeps the current release's
+  firmware: steps stage firmware, so one that keeps it goes to every device
+  at once, as in a group without a workflow.
+
   Inserting it doesn't make it the group's current release:
   `NervesHub.ManagedDeployments.create_deployment_release/6` does that. The
   Releases tab also builds one only to check a form's input.
@@ -109,7 +113,7 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
     |> put_assoc(:archive, archive)
     |> put_assoc(:release_component_artifacts, Enum.map(component_artifacts, &ReleaseComponentArtifact.changeset/1))
     |> put_created_by(created_by)
-    |> generate_workflow_steps(deployment_group.workflow_definition)
+    |> generate_workflow_steps(deployment_group, firmware)
     |> put_change(:number, 1)
     |> validate_length(:description, max: 100)
     |> validate_length(:notes, max: 1_000)
@@ -317,10 +321,20 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
     end)
   end
 
-  defp generate_workflow_steps(changeset, nil), do: changeset
+  # Workflow steps stage firmware, so a release that keeps the current
+  # release's firmware gets none. It's scheduled as in a group without a
+  # workflow: its components go to every device at once, and so does the
+  # firmware to any device that doesn't have it yet.
+  defp generate_workflow_steps(
+         changeset,
+         %DeploymentGroup{current_release: %__MODULE__{firmware_id: firmware_id}},
+         %Firmware{id: firmware_id}
+       ), do: changeset
 
-  defp generate_workflow_steps(changeset, workflow_definition) do
-    put_assoc(changeset, :steps, workflow_step_changesets(workflow_definition))
+  defp generate_workflow_steps(changeset, %DeploymentGroup{workflow_definition: nil}, _firmware), do: changeset
+
+  defp generate_workflow_steps(changeset, deployment_group, _firmware) do
+    put_assoc(changeset, :steps, workflow_step_changesets(deployment_group.workflow_definition))
   end
 
   @doc """

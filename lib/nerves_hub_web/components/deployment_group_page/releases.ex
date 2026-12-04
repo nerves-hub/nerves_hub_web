@@ -34,6 +34,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentRelease
+  alias NervesHub.ManagedDeployments.Workflows
   alias NervesHubWeb.Components.ComponentPages
   alias NervesHubWeb.Components.DeploymentGroups
   alias NervesHubWeb.Components.Dialog
@@ -681,12 +682,12 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   attr(:entry, :map, required: true)
   attr(:deployment_group, :map, required: true)
 
-  # Workflow steps wait for firmware, so a release that keeps it sends its
-  # components to every device already running it at once.
+  # Workflow steps stage firmware, so a release that keeps it gets none, and
+  # its components go to every device already running it at once.
   defp skips_workflow(assigns) do
     assigns =
       assign(assigns,
-        first_step: List.first(assigns.entry.steps),
+        first_step: first_workflow_step(assigns.deployment_group),
         running: assigns.entry.counts.updated
       )
 
@@ -861,7 +862,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
         current: current,
         same_firmware?: same_firmware?,
         behind: max(assigns.entry.counts.total - assigns.entry.counts.updated, 0),
-        first_step: List.first(assigns.entry.steps),
+        first_step: first_workflow_step(assigns.deployment_group),
         changed: changed_artifacts(assigns.chosen, assigns.current_artifact_ids),
         never_reported: Enum.filter(assigns.chosen, &(&1.choice.reporting < &1.model.count))
       )
@@ -876,7 +877,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
             The firmware doesn’t change, so no device running it downloads it again or reboots.
           </span>
           <span :if={@behind > 0 && @same_firmware?}>
-            The {count_noun(@behind, "device", "devices")} that {if @behind == 1, do: "doesn’t", else: "don’t"} have it yet still get it.
+            The {count_noun(@behind, "device", "devices")} that {if @behind == 1, do: "doesn’t", else: "don’t"} have it yet still {if @behind == 1, do: "gets", else: "get"} it<span :if={@first_step}>, without the workflow’s steps</span>.
           </span>
           <span :if={@behind > 0 && !@same_firmware?}>
             The {count_noun(@behind, "device", "devices")} that {if @behind == 1, do: "doesn’t", else: "don’t"} have it will get <.new_version firmware={@firmware} /> instead.
@@ -1221,6 +1222,13 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
       params = %{"archive" => current && current.archive_id, "component_artifacts" => selected}
       assign(socket, :new_form, new_release_form(socket, params))
     end)
+  end
+
+  # The step a release made now starts at, from the group's workflow rather
+  # than the current release, which has no steps if it kept the firmware
+  # before it.
+  defp first_workflow_step(deployment_group) do
+    deployment_group.workflow_definition |> Workflows.definition_steps() |> List.first()
   end
 
   # What the current release carries, read from the releases the tab lists,

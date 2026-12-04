@@ -186,8 +186,10 @@ when adding or removing one.
   that never connected, keep their place from one page to the next.
 - `managed_deployments.ex` / `managed_deployments/` — deployment groups and the
   `Distributed.Orchestrator` (one per deployment). A release with a workflow
-  is walked a step at a time (`Workflows`, `WorkflowCoordinator`); each step
-  transition is announced to webhooks and Slack (`WorkflowEvents`).
+  is walked a step at a time (`Workflows`, `WorkflowCoordinator`), unless it
+  keeps the current release's firmware: steps stage firmware, so it gets
+  none. Each step transition is announced to webhooks and Slack
+  (`WorkflowEvents`).
   `Rollout` is how far a release has got, for the web UI: each group's and
   step's device counts from Postgres alone, the group's status (paused,
   stopped, awaiting approval, ...), and the devices it won't reach without
@@ -508,8 +510,9 @@ when adding or removing one.
   each key of each model on the group's devices that has a version uploaded,
   starting at what the current release carries (what it carries for a key
   with no select is kept as it is), and says when a release that
-  keeps the firmware sends its components past the workflow, since steps wait
-  for firmware only; deleting a delta asks first, since every group sending
+  keeps the firmware skips the workflow: steps stage firmware, so such a
+  release gets none (`DeploymentRelease.new_changeset/6`); deleting a delta
+  asks first, since every group sending
   the release shares it, and Remove connecting code only empties the field
   until the dialog is saved), Stats (`?release=` picks a release or `all`; its
   update history numbers load in a task and only when the choice changes), Activity

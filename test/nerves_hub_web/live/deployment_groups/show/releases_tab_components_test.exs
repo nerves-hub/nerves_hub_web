@@ -6,6 +6,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.ReleasesTabComponentsTest do
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentRelease
+  alias NervesHub.ManagedDeployments.Workflows
   alias NervesHub.Products.Product
   alias NervesHub.Repo
 
@@ -137,9 +138,22 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.ReleasesTabComponentsTest do
     |> assert_has("#new-release-skips-workflow", text: "Skips the workflow")
     |> assert_has("#new-release-component-changes", text: "Components go to Yale Door lock keypad_config 8.")
     |> assert_has("#new-release-component-changes", text: "Everything else stays as 2.0.0 sends it.")
+    |> assert_has("#new-release-what-happens", text: "The 1 device that doesn’t have it yet still gets it")
+    |> assert_has("#new-release-what-happens", text: "without the workflow’s steps")
     |> submit()
     |> assert_has("p", text: "Release 3 created with 2.0.0")
     |> assert_has("#deployment-group-releases", text: "1 component artifact")
+
+    {:ok, release} = ManagedDeployments.get_deployment_release_by_number(deployment_group, 3)
+    assert Workflows.release_steps(release.id) == []
+
+    # The next release that changes the firmware starts the workflow again.
+    next_firmware = Fixtures.firmware_fixture(context.org_key, product, %{version: "2.1.0", dir: context.tmp_dir})
+
+    conn
+    |> visit(new_release_path(org, product, deployment_group))
+    |> select("Firmware", option: next_firmware.version, exact_option: false)
+    |> assert_has("#new-release-what-happens", text: "Starts again at step 1, Sign-off.")
   end
 
   test "marks the latest upload newest, across the end of a month", context do

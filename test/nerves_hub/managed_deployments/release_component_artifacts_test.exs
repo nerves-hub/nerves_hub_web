@@ -6,6 +6,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentRelease
+  alias NervesHub.ManagedDeployments.Workflows
   alias NervesHub.Products.Product
   alias NervesHub.Repo
 
@@ -40,6 +41,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
     %{
       user: user,
       product: product,
+      org_key: org_key,
       firmware: firmware,
       deployment_group: ManagedDeployments.load_current_release(deployment_group)
     }
@@ -94,6 +96,28 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
 
       assert {:error, changeset} = release(context, [older, newer])
       assert {"can only carry one version of each key of a model", _} = changeset.errors[:component_artifacts]
+    end
+
+    test "gets the group's workflow steps only when it changes the firmware", %{tmp_dir: tmp_dir} = context do
+      definition = %{"version" => 1, "steps" => [%{"name" => "Sign-off", "type" => "approval_required"}]}
+
+      {:ok, group} =
+        ManagedDeployments.update_deployment_group(
+          context.deployment_group,
+          %{workflow_definition: definition},
+          context.user
+        )
+
+      context = %{context | deployment_group: ManagedDeployments.load_current_release(group)}
+      new_firmware = Fixtures.firmware_fixture(context.org_key, context.product, %{version: "1.0.1", dir: tmp_dir})
+      artifact = Fixtures.component_artifact_fixture(context.product, context.user, @lock, %{"version" => "2.2.2"})
+
+      assert {:ok, {with_firmware, group}} = release(context, [], new_firmware)
+      assert [%{name: "Sign-off"}, %{type: :catch_all}] = Workflows.release_steps(with_firmware.id)
+
+      context = %{context | deployment_group: group}
+      assert {:ok, {components_only, _group}} = release(context, [artifact], new_firmware)
+      assert Workflows.release_steps(components_only.id) == []
     end
 
     test "can't carry an artifact deleted since it was picked", context do
