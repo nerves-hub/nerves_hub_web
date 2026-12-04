@@ -71,10 +71,6 @@ defmodule NervesHub.ComponentUpdates.Rollout do
           previous_release: DeploymentRelease.t() | nil
         }
 
-  @doc "Every state a component can be in, in the order they are checked."
-  @spec states() :: [state(), ...]
-  def states(), do: @states
-
   @doc """
   How each artifact the group's current release carries is going, one row
   each, by model and key; `nil` when the release carries none.

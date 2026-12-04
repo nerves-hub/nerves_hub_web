@@ -390,6 +390,41 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       )
     end
 
+    test "past the first ten, says Retry all sends the rest only to a member who can use it", context do
+      %{conn: conn, org: org, product: product, user: user, firmware: firmware} = context
+      %{deployment_group: deployment_group, in_group: device} = context
+
+      for _i <- 1..10 do
+        other = Fixtures.device_fixture(org, product, firmware, %{deployment_id: deployment_group.id})
+
+        sync(other, [
+          %{
+            "namespace" => "mcu",
+            "vendor" => "raspberrypi",
+            "model" => "rp2350",
+            "serial" => "f00d",
+            "versions" => %{"firmware" => "1.4.2"}
+          }
+        ])
+
+        fail!(other, nil)
+      end
+
+      fail!(device, nil)
+
+      conn
+      |> visit(model_path(org, product))
+      |> assert_has("#model-failures p", text: "And 1 more")
+      |> assert_has("#model-failures p", text: "which Retry all sends again too")
+
+      {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)
+
+      conn
+      |> visit(model_path(org, product))
+      |> assert_has("#model-failures p", text: "And 1 more")
+      |> refute_has("#model-failures", text: "Retry all")
+    end
+
     test "a member who can't manage releases can't retry", context do
       %{conn: conn, org: org, product: product, user: user, in_group: device} = context
       fail!(device, nil)

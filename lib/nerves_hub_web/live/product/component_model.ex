@@ -453,7 +453,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
       </div>
 
       <p :if={@total > length(@rows)} class="px-4 py-3 text-xs text-content-muted">
-        And {delimited(@total - length(@rows))} more, which Retry all sends again too.
+        And {delimited(@total - length(@rows))} more<span :if={authorized?(:"deployment_group:release:manage", @current_scope)}>, which Retry all sends again too</span>.
       </p>
     </section>
     """
