@@ -270,10 +270,11 @@ defmodule NervesHub.ComponentArtifacts do
         }
 
   @doc """
-  Which deployment groups send each of `artifacts` now, keyed by artifact
-  id: the groups whose current release carries it, by name, each with its
-  release's firmware version. `released?` says whether any release, current
-  or not, has carried it.
+  Which deployment groups' current releases carry each of `artifacts`, keyed
+  by artifact id.
+
+  `groups` lists those groups sorted by name, each with its release's firmware
+  version. `released?` says whether any release, current or not, has carried it.
   """
   @spec sent_by([ComponentArtifact.t()]) :: %{pos_integer() => sent_by()}
   def sent_by([]), do: %{}
