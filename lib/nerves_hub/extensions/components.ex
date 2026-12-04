@@ -120,7 +120,7 @@ defmodule NervesHub.Extensions.Components do
   @request_max_capacity 60
   @request_token_cost 60
 
-  # How far a group's devices spread out asking for their list after a
+  # How far a group's devices are spread out being sent their list after a
   # release or a resume.
   @target_versions_window_ms to_timeout(second: 30)
 
@@ -153,7 +153,9 @@ defmodule NervesHub.Extensions.Components do
       |> State.assign(:resync_pending, false)
       |> State.assign(:target_versions_pending, false)
 
-    list = if allow_attach?(state.device_info), do: target_versions(state), else: []
+    # The list is read in `handle_info/2`, where a failure to read it is
+    # caught rather than taking the channel down as it attaches.
+    list = if allow_attach?(state.device_info), do: [{:tick, :push_target_versions}], else: []
 
     {state, [{:push, "components:sync", %{}} | list]}
   end

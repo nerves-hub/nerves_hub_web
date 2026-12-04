@@ -753,7 +753,8 @@ says). A component that isn't listed, or is unreachable, in that snapshot is
 decided by the next one that lists it reachable.
 
 A component that reports the artifact's version without any `installed`, for
-example because something else installed it, is done.
+example because something else installed it, is done. NervesHub reads that
+from the version it reports, whatever its update last said.
 
 ### `components:request_target_versions`
 
