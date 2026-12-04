@@ -498,7 +498,7 @@ component is up to date when it reports that version under that key.
 NervesHub tells the device what its release wants, and the device does the
 rest: it works out which of its components need an artifact, installs them in
 the order that suits it, retries what fails, and reports how each one is
-going. The deployment group's orchestrator plays no part in it.
+going.
 
 ```text
 server -> device   components:target_versions          {"artifacts": [{"update_id": "..", "namespace": "zigbee", ..}, ..]}
@@ -514,15 +514,15 @@ and nothing else, so it plays no part here.
 
 NervesHub sends `components:target_versions` only:
 
-- **When the device joins**, once the extension is attached.
+- **When the device joins**, once the extension is attached, at most three
+  times a minute however often it joins or attaches.
 - **When its group gets a release without new firmware**, such as one that only
   updates the door locks, or its paused group is resumed. A release with new
   firmware is sent when the device joins again on that firmware.
 - **When a person retries** one of its components from the web UI.
 
 A device can also ask for it with
-[`components:request_target_versions`](#componentsrequest_target_versions),
-and attaching the extension again on the same connection asks too.
+[`components:request_target_versions`](#componentsrequest_target_versions).
 
 A device in a paused group, or whose firmware updates are Off, is sent
 nothing, and keeps what it had. Automatic and Device managed devices are sent the same list, since the
@@ -763,6 +763,5 @@ example because something else installed it, is done.
 
 Asks for `components:target_versions` again, with fresh URLs: for a device
 that needs an artifact after its `expires_at`, such as a sleeping node that
-woke up a day later. NervesHub answers at most one a minute per device,
-counting each time the extension attaches again on a connection, and ignores
-the rest.
+woke up a day later. NervesHub answers at most one a minute per device and
+ignores the rest.

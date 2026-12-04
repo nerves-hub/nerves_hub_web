@@ -246,11 +246,17 @@ defmodule NervesHub.Extensions.ComponentsTest do
       assert %{status: :installed} = Repo.one!(ComponentStatus)
     end
 
-    test "attaching again on a connection is limited as a request is", %{state: state} do
-      {state, [_sync, {:push, "components:target_versions", _}]} = Components.attach(state)
-      {state, [_sync, {:push, "components:target_versions", _}]} = Components.attach(state)
+    test "sends the list as it attaches three times a minute, however the device joins", %{state: state} do
+      # Each join starts from fresh state, as `state` is here.
+      for _join <- 1..3 do
+        assert {_state, [_sync, {:push, "components:target_versions", _}]} = Components.attach(state)
+      end
+
       assert {state, [{:push, "components:sync", %{}}]} = Components.attach(state)
-      assert {_state, []} = Components.handle_in("request_target_versions", %{}, state)
+
+      # Asking has a bucket of its own.
+      assert {_state, [{:push, "components:target_versions", _}]} =
+               Components.handle_in("request_target_versions", %{}, state)
     end
 
     test "settles an installed update from the next snapshot", %{state: state} do

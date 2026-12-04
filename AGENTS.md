@@ -248,9 +248,9 @@ when adding or removing one.
   component artifacts to a device and keeping how each update goes, over
   the `components` extension. A device is sent the whole list
   (`target_versions/2`) only while its group is active, its updates aren't
-  Off and it runs the release's firmware: as the extension first attaches on
-  a connection, when it asks (attaching again counts as asking), and when
-  its group gets a release that keeps the firmware or is
+  Off and it runs the release's firmware: as the extension attaches (at most
+  three times a minute, however often the device joins), when it asks, and
+  when its group gets a release that keeps the firmware or is
   resumed (`components/updated` on the group's topic, which each device's
   channel hands to its extension). The orchestrator plays no part. Each
   artifact on each device has an `update_id` (`DeviceUpdate`), and each
