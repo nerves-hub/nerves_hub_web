@@ -304,10 +304,14 @@ defmodule NervesHub.ComponentArtifactsTest do
     refute File.exists?(Path.join(System.tmp_dir(), artifact.storage_key))
   end
 
-  test "model_versions/2 counts what each key runs", %{product: product} do
-    assert Components.model_versions(product, @rp2350) == %{"firmware" => [{"1.4.2", 1}], "power_profile" => [{"3", 1}]}
-    assert Components.model_summary(product, @rp2350).count == 1
-    assert Components.model_summary(product, %{@rp2350 | model: "rp2040"}) == nil
+  test "delete/1 says when somebody else deleted it first", %{product: product, user: user} do
+    {info, path} = inspect!("power.uf2", Files.uf2())
+
+    {:ok, artifact} =
+      ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.0.0"})
+
+    assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+    assert ComponentArtifacts.delete(artifact) == {:error, :already_deleted}
   end
 
   describe "container images" do
@@ -472,13 +476,12 @@ defmodule NervesHub.ComponentArtifactsTest do
   end
 
   describe "sent_by/1" do
-    setup %{tmp_dir: tmp_dir, user: user, product: product, device: device} do
+    setup %{tmp_dir: tmp_dir, user: user, product: product} do
       org = NervesHub.Repo.preload(product, :org).org
       org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
       firmware = Fixtures.firmware_fixture(org_key, product, %{version: "2.4.1", dir: tmp_dir})
       field_trial = Fixtures.deployment_group_fixture(firmware, %{user: user, name: "Field Trial"})
       lab_bench = Fixtures.deployment_group_fixture(firmware, %{user: user, name: "Lab Bench"})
-      _ = device
 
       %{firmware: firmware, field_trial: field_trial, lab_bench: lab_bench}
     end

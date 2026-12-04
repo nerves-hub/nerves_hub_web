@@ -186,8 +186,10 @@ when adding or removing one.
   that never connected, keep their place from one page to the next.
 - `managed_deployments.ex` / `managed_deployments/` — deployment groups and the
   `Distributed.Orchestrator` (one per deployment). A release with a workflow
-  is walked a step at a time (`Workflows`, `WorkflowCoordinator`); each step
-  transition is announced to webhooks and Slack (`WorkflowEvents`).
+  is walked a step at a time (`Workflows`, `WorkflowCoordinator`), unless it
+  keeps the current release's firmware: steps stage firmware, so it gets
+  none. Each step transition is announced to webhooks and Slack
+  (`WorkflowEvents`).
   `Rollout` is how far a release has got, for the web UI: each group's and
   step's device counts from Postgres alone, the group's status (paused,
   stopped, awaiting approval, ...), and the devices it won't reach without
@@ -231,7 +233,7 @@ when adding or removing one.
   [docs/components.md](docs/components.md); how a Linux device reports its
   containers as components, and how updating them is meant to work, is
   [docs/containers.md](docs/containers.md).
-- `component_artifacts.ex` / `component_artifacts/` — the files a product's
+- `component_artifacts.ex` / `component_artifacts/`: the files a product's
   components can be updated to: one version of one `versions` key of one
   model (`ComponentArtifact`), stored like archives. A file is read before
   it's stored (`inspect_file/2`): a Zigbee OTA file's header gives the
@@ -250,12 +252,13 @@ when adding or removing one.
   of each model, picked from `release_choices/2` in the New release dialog
   or by UUID in the releases API. An artifact a release carries can't be
   deleted.
-- `component_updates.ex` / `component_updates/` — sending a release's
+- `component_updates.ex` / `component_updates/` - sending a release's
   component artifacts to a device and keeping how each update goes, over
   the `components` extension. A device is sent the whole list
   (`target_versions/2`) only while its group is active, its updates aren't
-  Off and it runs the release's firmware: as the extension attaches, when it
-  asks, and when its group gets a release that keeps the firmware or is
+  Off and it runs the release's firmware: as the extension attaches (at most
+  three times a minute, however often the device joins), when it asks, and
+  when its group gets a release that keeps the firmware or is
   resumed (`components/updated` on the group's topic, which each device's
   channel hands to its extension). The orchestrator plays no part. Each
   artifact on each device has an `update_id` (`DeviceUpdate`), and each
@@ -264,9 +267,9 @@ when adding or removing one.
   (`settle/2`). The device picks the components, the order and the retries.
   A group's Overview counts how each artifact of its current release is
   going (`ComponentUpdates.Rollout`), over the components on the group's
-  devices that run the release's firmware, a component in one state only:
-  done (it reports the version, sent or not), failed, can't confirm,
-  waiting, updating or not yet. Only the newest `retry` of an update
+  devices that run the release's firmware. Each component counts in one
+  state only: done (it reports the version, sent or not), failed, can't
+  confirm, waiting, updating or not yet. Only the newest `retry` of an update
   counts. A model's page lists the components whose update failed
   (`failures/3`) and sends them all again (`retry_failures/3`), each as the
   next `retry` with a new `update_id`.
@@ -546,9 +549,9 @@ when adding or removing one.
   Releases (the release history, and the New and Edit release dialogs, opened
   from `?new=release`; with components on, New release has a select for
   each key of each model on the group's devices that has a version uploaded,
-  starting at what the current release carries, and says when a release that
-  keeps the firmware sends its components past the workflow, since steps wait
-  for firmware only; deleting a delta asks first, since every group sending
+  starting at what the current release carries, keeps what it carries for a
+  key with no select, and warns when a release that keeps the firmware skips
+  the workflow; deleting a delta asks first, since every group sending
   the release shares it, and Remove connecting code only empties the field
   until the dialog is saved), Stats (`?release=` picks a release or `all`; its
   update history numbers load in a task and only when the choice changes), Activity

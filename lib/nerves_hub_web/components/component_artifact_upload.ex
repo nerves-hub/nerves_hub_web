@@ -308,7 +308,6 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     end
   end
 
-  # A file it can't use is removed at once, like one it lets go of.
   defp read_file(socket, path, filename) do
     case ComponentArtifacts.inspect_file(path, filename) do
       {:ok, file} ->

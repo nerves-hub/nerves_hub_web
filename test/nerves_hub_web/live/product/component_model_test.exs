@@ -104,6 +104,34 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     |> assert_path(model_path(org, product))
   end
 
+  test "keeps a model with a slash in its name to one segment, as a container's repository has",
+       %{conn: conn, org: org, product: product, device: device} do
+    sync(device, [
+      %{
+        "namespace" => "custom",
+        "vendor" => "acme",
+        "model" => "acme/web",
+        "vendor_name" => "Acme",
+        "model_name" => "Web",
+        "serial" => "web",
+        "versions" => %{"firmware" => "1.0.0"}
+      }
+    ])
+
+    path = "/org/#{org.name}/#{product.name}/components/custom/acme/acme%2Fweb"
+
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/components")
+    |> click_link("Acme Web")
+    |> assert_path(path)
+    |> assert_has("#model-working", text: "1")
+    |> click_link("Upload version")
+    |> assert_has("#upload-component-artifact")
+    |> unwrap(&render_patch(&1, path))
+    |> refute_has("#upload-component-artifact")
+    |> assert_has("#versions-firmware", text: "1.0.0")
+  end
+
   test "a model no device reports isn't found", %{conn: conn, org: org, product: product} do
     assert_raise Ecto.NoResultsError, fn ->
       visit(conn, "/org/#{org.name}/#{product.name}/components/mcu/raspberrypi/rp2040")
@@ -133,6 +161,21 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
 
     assert [%{version: "1.5.1", label: "Brown-out fix", format: :uf2}] =
              ComponentArtifacts.list_for_model(product, @rp2350)
+  end
+
+  test "says the device checks what can't be read from a file", %{conn: conn, org: org, product: product} do
+    unknown_family = Files.write!("power-controller.uf2", Files.uf2(family: nil))
+    binary = Files.write!("power-profile-4.bin", "winter")
+
+    conn
+    |> visit(model_path(org, product) <> "?upload=version")
+    |> upload("Choose a file", unknown_family, exact: false)
+    |> assert_has("#upload-component-artifact",
+      text: "Can't tell from its family. The device checks it before flashing."
+    )
+    |> click_button("Change")
+    |> upload("Choose a file", binary, exact: false)
+    |> assert_has("#upload-component-artifact", text: "so it's handed to the device as it is.")
   end
 
   test "says why a file can't be for the model", %{conn: conn, org: org, product: product} do
@@ -208,6 +251,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     conn
     |> visit(model_path(org, product))
     |> click_button("Delete 1.5.0")
+    |> assert_has("#delete-artifact", text: "is deleted, and no release can send it.")
     |> within("#delete-artifact", &click_button(&1, "Delete"))
     |> refute_has("#versions-firmware", text: "power-1.5.0.uf2")
 
@@ -232,6 +276,22 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     |> within("#delete-artifact", &click_button(&1, "Delete"))
     |> assert_has("[role=alert], p", text: "Version 1.5.0 is in a release, so it can't be deleted.")
     |> assert_has("#versions-firmware", text: "1.5.0")
+  end
+
+  test "says when somebody else deleted the version first", %{conn: conn, org: org, product: product, user: user} do
+    artifact = upload!(product, user, "power-1.5.0.uf2", Files.uf2(), %{"key" => "firmware", "version" => "1.5.0"})
+
+    session =
+      conn
+      |> visit(model_path(org, product))
+      |> click_button("Delete 1.5.0")
+
+    {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+
+    session
+    |> within("#delete-artifact", &click_button(&1, "Delete"))
+    |> assert_has("#flash-info", text: "Version 1.5.0 was already deleted.")
+    |> refute_has("#versions-firmware", text: "power-1.5.0.uf2")
   end
 
   test "a member who can't upload sees no way to", %{conn: conn, org: org, product: product, user: user} do
@@ -301,6 +361,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       conn
       |> visit(model_path(org, product))
       |> assert_has("#model-failures", text: "Didn’t update")
+      |> assert_has("#model-failures", text: "Updates that failed. Other components on each device aren’t affected.")
       |> assert_has("#model-failures", text: device.identifier)
       |> assert_has("#model-failures", text: "f00d")
       |> assert_has("#model-failures", text: deployment_group.name)
@@ -309,6 +370,60 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> click_button("Retry all 1")
       |> assert_has("[role=alert], p", text: "Sent again to 1 device.")
       |> refute_has("#model-failures")
+    end
+
+    test "says when nothing is left to retry by the time it's asked", context do
+      %{conn: conn, org: org, product: product, user: user, in_group: device} = context
+      fail!(device, nil)
+
+      session =
+        conn
+        |> visit(model_path(org, product))
+        |> assert_has("#model-failures", text: "Checksum mismatch")
+
+      {:ok, 1} =
+        ComponentUpdates.retry_failures(product, %{namespace: "mcu", vendor: "raspberrypi", model: "rp2350"}, user)
+
+      session
+      |> click_button("Retry all 1")
+      |> assert_has("[role=alert], p",
+        text: "Nothing to retry. Each failed update was already sent again or no longer applies."
+      )
+    end
+
+    test "past the first ten, says Retry all sends the rest only to a member who can use it", context do
+      %{conn: conn, org: org, product: product, user: user, firmware: firmware} = context
+      %{deployment_group: deployment_group, in_group: device} = context
+
+      for _i <- 1..10 do
+        other = Fixtures.device_fixture(org, product, firmware, %{deployment_id: deployment_group.id})
+
+        sync(other, [
+          %{
+            "namespace" => "mcu",
+            "vendor" => "raspberrypi",
+            "model" => "rp2350",
+            "serial" => "f00d",
+            "versions" => %{"firmware" => "1.4.2"}
+          }
+        ])
+
+        fail!(other, nil)
+      end
+
+      fail!(device, nil)
+
+      conn
+      |> visit(model_path(org, product))
+      |> assert_has("#model-failures p", text: "And 1 more")
+      |> assert_has("#model-failures p", text: "which Retry all sends again too")
+
+      {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)
+
+      conn
+      |> visit(model_path(org, product))
+      |> assert_has("#model-failures p", text: "And 1 more")
+      |> refute_has("#model-failures", text: "Retry all")
     end
 
     test "a member who can't manage releases can't retry", context do

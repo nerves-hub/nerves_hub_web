@@ -115,6 +115,13 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         )
         |> noreply()
 
+      {:error, :already_deleted} ->
+        socket
+        |> assign(:deleting, nil)
+        |> load_versions()
+        |> put_flash(:info, "Version #{ComponentArtifact.display_version(artifact)} was already deleted.")
+        |> noreply()
+
       {:error, _reason} ->
         socket
         |> assign(:deleting, nil)
@@ -137,7 +144,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
 
     message =
       case devices do
-        0 -> "Nothing to retry. Every failed update was already sent again."
+        0 -> "Nothing to retry. Each failed update was already sent again or no longer applies."
         devices -> "Sent again to #{count_noun(devices, "device", "devices")}."
       end
 
@@ -557,7 +564,6 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     doc: "whether it goes onto one line when the container list stacks its rows"
   )
 
-  # The groups whose current release sends this version.
   defp sent_by(%{sent_by: %{groups: [group]}} = assigns) do
     assigns = assign(assigns, :group, group)
 
@@ -611,7 +617,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
       <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line-subtle px-4 py-3.5">
         <div class="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
           <h2 id="model-failures-title" class="text-card-title text-content-strong">Didn’t update</h2>
-          <p class="text-xs/4 text-content-muted">Updates that ended failed. The rest of each device carries on.</p>
+          <p class="text-xs/4 text-content-muted">Updates that failed. Other components on each device aren’t affected.</p>
         </div>
         <button
           :if={authorized?(:"deployment_group:release:manage", @current_scope)}
@@ -656,7 +662,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
       </div>
 
       <p :if={@total > length(@rows)} class="px-4 py-3 text-xs text-content-muted">
-        And {delimited(@total - length(@rows))} more, which Retry all sends again too.
+        And {delimited(@total - length(@rows))} more<span :if={authorized?(:"deployment_group:release:manage", @current_scope)}>, which Retry all sends again too</span>.
       </p>
     </section>
     """

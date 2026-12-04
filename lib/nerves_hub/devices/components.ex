@@ -1190,6 +1190,10 @@ defmodule NervesHub.Devices.Components do
   @spec max_models() :: 200
   def max_models(), do: @max_models
 
+  @doc "How many components a device keeps at most, listed or not."
+  @spec max_stored() :: 1000
+  def max_stored(), do: @max_stored
+
   @doc """
   One model in `product`, summed up as `models/1` sums up each: its names,
   how many there are, on how many devices, and how many are missing.
@@ -1221,10 +1225,10 @@ defmodule NervesHub.Devices.Components do
   end
 
   @doc """
-  The names devices in `product` give each of `models`, keyed by
-  `{namespace, vendor, model}`, for showing a model as `DeviceComponent.model_label/1`
-  does where only its identifiers are at hand. A model no device reports is
-  left out.
+  The names devices in `product` give each of `models`, keyed by `{namespace, vendor, model}`.
+
+  For labelling a model as `DeviceComponent.model_label/1` does where only its
+  identifiers are at hand. A model no device reports is left out.
   """
   @spec model_names(Product.t(), [map()]) :: %{
           {String.t(), String.t(), String.t()} => %{vendor_name: String.t() | nil, model_name: String.t() | nil}
@@ -1266,8 +1270,8 @@ defmodule NervesHub.Devices.Components do
   What `model`'s components in `product` run: for each `versions` key any of
   them reports, its versions and how many report each, most common first.
 
-  At most `max_models/0` versions in all, the most common: like a model, a
-  version is the device's own words.
+  At most `max_models/0` versions in all, the most common, since a version
+  is whatever a device sends.
   """
   @spec model_versions(Product.t(), map()) :: %{String.t() => [{String.t(), pos_integer()}]}
   def model_versions(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do

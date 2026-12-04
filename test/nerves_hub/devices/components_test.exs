@@ -370,6 +370,33 @@ defmodule NervesHub.Devices.ComponentsTest do
       assert Components.product_counts(product) == %{components: 3, devices: 2, working: 2, missing: 1}
       assert Components.product_missing_count(product) == 1
     end
+
+    test "reads one model: whether it's reported, its sum, and what each key runs", context do
+      %{device_info: info, product: product} = context
+      model = %{namespace: "zigbee", vendor: "1286", model: "SNZB-02D"}
+      other = %{model | model: "SNZB-03"}
+
+      sync(info, [
+        probe(%{"versions" => %{"firmware" => "2.1.0", "config" => "7"}}),
+        probe(%{"serial" => "b", "versions" => %{"firmware" => "2.1.0"}}),
+        probe(%{"serial" => "c", "reachable" => false, "versions" => %{"firmware" => "2.0.8"}})
+      ])
+
+      assert Components.model_reported?(product, model)
+      refute Components.model_reported?(product, other)
+
+      assert %{count: 3, devices: 1, missing: 1, working: 2, vendor_name: "Sonoff"} =
+               Components.model_summary(product, model)
+
+      assert Components.model_summary(product, other) == nil
+
+      assert Components.model_versions(product, model) == %{
+               "firmware" => [{"2.1.0", 2}, {"2.0.8", 1}],
+               "config" => [{"7", 1}]
+             }
+
+      assert Components.model_versions(product, other) == %{}
+    end
   end
 
   # ------------------------------------------------------- readings and state

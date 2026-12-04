@@ -45,7 +45,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.ComponentRollout do
         >
           <div class="flex w-60 min-w-0 shrink-0 flex-col gap-0.5 @max-3xl/rollout:w-auto">
             <.link navigate={model_path(@current_scope, row.artifact)} class="truncate text-ui/4.5 font-medium text-content-strong hover:underline">
-              {DeviceComponent.model_label(Map.merge(row, Map.take(row.artifact, [:vendor, :model])))}
+              {DeviceComponent.model_label(row)}
             </.link>
             <span class="truncate font-mono text-xs text-content-muted">
               <span class="text-content-faint">{row.artifact.key}</span> <.change row={row} previous_release={@rollout.previous_release} />

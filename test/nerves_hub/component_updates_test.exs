@@ -215,6 +215,22 @@ defmodule NervesHub.ComponentUpdatesTest do
       assert String.length(detail) == 255
     end
 
+    test "cuts a detail to as many code points as the column holds", %{device: device, device_info: device_info} do
+      # Each "é" here is two code points, so 200 of them fit in 255 graphemes
+      # but not in 255 code points.
+      report = %{
+        "update_id" => update_id(device),
+        "serial" => "a",
+        "status" => "failed",
+        "reason" => "other",
+        "detail" => String.duplicate("e\u0301", 200)
+      }
+
+      assert ComponentUpdates.record_status(device_info, report) == :ok
+      assert %{detail: detail} = status!("a")
+      assert length(String.codepoints(detail)) == 255
+    end
+
     test "ignores an update that isn't the device's", %{device_info: device_info} do
       report = %{"update_id" => Ecto.UUID.generate(), "serial" => "a", "status" => "queued"}
 
@@ -263,6 +279,26 @@ defmodule NervesHub.ComponentUpdatesTest do
                  "update_id" => "nope",
                  "serial" => "a",
                  "status" => "queued"
+               })
+
+      # Postgres won't take a NUL, or a string that isn't UTF-8.
+      for serial <- ["a\0", <<0xFF>>] do
+        assert {:error, :bad_serial} =
+                 ComponentUpdates.record_status(device_info, %{
+                   "update_id" => update_id,
+                   "serial" => serial,
+                   "status" => "failed",
+                   "reason" => "other"
+                 })
+      end
+
+      assert {:error, :bad_detail} =
+               ComponentUpdates.record_status(device_info, %{
+                 "update_id" => update_id,
+                 "serial" => "a",
+                 "status" => "failed",
+                 "reason" => "other",
+                 "detail" => "bad\0"
                })
     end
   end

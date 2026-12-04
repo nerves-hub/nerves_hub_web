@@ -29,6 +29,7 @@ defmodule NervesHub.ComponentUpdates.Rollout do
 
   import Ecto.Query
 
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentUpdates.ComponentStatus
   alias NervesHub.ComponentUpdates.DeviceUpdate
@@ -48,6 +49,8 @@ defmodule NervesHub.ComponentUpdates.Rollout do
   @type row() :: %{
           required(:artifact) => ComponentArtifact.t(),
           required(:previous) => ComponentArtifact.t() | nil,
+          required(:vendor) => String.t(),
+          required(:model) => String.t(),
           required(:vendor_name) => String.t() | nil,
           required(:model_name) => String.t() | nil,
           required(:total) => non_neg_integer(),
@@ -69,18 +72,15 @@ defmodule NervesHub.ComponentUpdates.Rollout do
           previous_release: DeploymentRelease.t() | nil
         }
 
-  @doc "Every state a component can be in, in the order they are checked."
-  @spec states() :: [state(), ...]
-  def states(), do: @states
-
   @doc """
   How each artifact the group's current release carries is going, one row
   each, by model and key; `nil` when the release carries none.
 
-  Each row has the names devices give the model, and names the artifact the
-  release before carried for the same model and key (`previous`), if it
-  carried one, so the Overview can say what changed. `previous_release` is
-  that release.
+  Each row has the model's vendor and model and the names devices give them,
+  so `NervesHub.Devices.DeviceComponent.model_label/1` can label it. It also
+  names the artifact the release before carried for the same model and key
+  (`previous`), if it carried one, so the Overview can say what changed.
+  `previous_release` is that release.
 
   `left_out` lists the models on the group's devices that have a version
   uploaded but that the release carries nothing for, with how many of the
@@ -97,17 +97,28 @@ defmodule NervesHub.ComponentUpdates.Rollout do
 
       carried ->
         previous_release = previous_release(release)
-        previous = Map.new((previous_release && previous_release.release_component_artifacts) || [], &{slot(&1), &1})
+
+        previous =
+          Map.new(
+            (previous_release && previous_release.release_component_artifacts) || [],
+            &{ComponentArtifacts.slot(&1), &1.component_artifact}
+          )
+
         counts = counts(deployment_group, release)
         names = Components.model_names(%Product{id: deployment_group.product_id}, carried)
 
         rows =
           Enum.map(carried, fn %{component_artifact: artifact} = item ->
-            previous_artifact = previous |> Map.get(slot(item)) |> then(&(&1 && &1.component_artifact))
-
             counts
             |> Map.get(artifact.id, empty_counts())
-            |> Map.merge(%{artifact: artifact, previous: previous_artifact, vendor_name: nil, model_name: nil})
+            |> Map.merge(%{
+              artifact: artifact,
+              previous: Map.get(previous, ComponentArtifacts.slot(item)),
+              vendor: artifact.vendor,
+              model: artifact.model,
+              vendor_name: nil,
+              model_name: nil
+            })
             |> Map.merge(Map.get(names, {item.namespace, item.vendor, item.model}, %{}))
           end)
 
@@ -132,8 +143,6 @@ defmodule NervesHub.ComponentUpdates.Rollout do
     |> preload([:firmware, release_component_artifacts: :component_artifact])
     |> Repo.one()
   end
-
-  defp slot(%{namespace: namespace, vendor: vendor, model: model, key: key}), do: {namespace, vendor, model, key}
 
   defp empty_counts(), do: Map.new([{:total, 0} | Enum.map(@states, &{&1, 0})])
 

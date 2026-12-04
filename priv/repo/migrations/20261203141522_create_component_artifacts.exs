@@ -4,7 +4,6 @@ defmodule NervesHub.Repo.Migrations.CreateComponentArtifacts do
   def change() do
     # The files a product's components can be updated to: one version of one
     # thing a component model holds (its `firmware`, a `keypad_config`).
-    # Nothing is sent to a device until a release includes one.
     create table(:component_artifacts) do
       add(:uuid, :uuid, null: false)
       add(:product_id, references(:products, on_delete: :delete_all), null: false)
