@@ -227,17 +227,30 @@ defmodule NervesHub.Extensions.ComponentsTest do
       assert %{status: :installing, progress: 10} = Repo.one!(ComponentStatus)
     end
 
-    test "over the limit, drops progress but keeps a final status", %{state: state} do
+    test "progress and the statuses a device never drops have buckets of their own", %{state: state} do
       {state, [_sync, {:push, _, %{"artifacts" => [%{"update_id" => update_id}]}}]} = Components.attach(state)
-      status = %{"update_id" => update_id, "serial" => @lock["serial"]}
+      downloading = %{"update_id" => update_id, "serial" => @lock["serial"], "status" => "downloading"}
+      installed = %{downloading | "status" => "installed"}
 
-      Stream.repeatedly(fn -> Components.allow_status?(state.device_info) end) |> Enum.find(&(not &1))
-      {_state, []} = Components.handle_in("update_status", Map.put(status, "status", "downloading"), state)
+      drain(fn -> Components.allow_status?(state.device_info, downloading) end)
+      {_state, []} = Components.handle_in("update_status", downloading, state)
       assert Repo.aggregate(ComponentStatus, :count) == 0
 
-      Stream.repeatedly(fn -> Components.allow_status?(state.device_info) end) |> Enum.find(&(not &1))
-      {_state, []} = Components.handle_in("update_status", Map.put(status, "status", "installed"), state)
+      {_state, []} = Components.handle_in("update_status", installed, state)
       assert %{status: :installed} = Repo.one!(ComponentStatus)
+
+      # A device sending them in a loop still runs out.
+      drain(fn -> Components.allow_status?(state.device_info, installed) end)
+      retrying = Map.merge(installed, %{"status" => "retrying", "reason" => "download_failed"})
+      {_state, []} = Components.handle_in("update_status", retrying, state)
+      assert %{status: :installed} = Repo.one!(ComponentStatus)
+    end
+
+    test "attaching again on a connection is limited as a request is", %{state: state} do
+      {state, [_sync, {:push, "components:target_versions", _}]} = Components.attach(state)
+      {state, [_sync, {:push, "components:target_versions", _}]} = Components.attach(state)
+      assert {state, [{:push, "components:sync", %{}}]} = Components.attach(state)
+      assert {_state, []} = Components.handle_in("request_target_versions", %{}, state)
     end
 
     test "settles an installed update from the next snapshot", %{state: state} do
@@ -252,4 +265,7 @@ defmodule NervesHub.Extensions.ComponentsTest do
       assert %{outcome: :done} = Repo.one!(ComponentStatus)
     end
   end
+
+  # Spends a bucket, giving up after more hits than any bucket holds.
+  defp drain(allow?), do: Enum.find(1..2_000, &(not allow?.() or &1 == 2_000))
 end

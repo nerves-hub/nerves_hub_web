@@ -521,7 +521,8 @@ NervesHub sends `components:target_versions` only:
 - **When a person retries** one of its components from the web UI.
 
 A device can also ask for it with
-[`components:request_target_versions`](#componentsrequest_target_versions).
+[`components:request_target_versions`](#componentsrequest_target_versions),
+and attaching the extension again on the same connection asks too.
 
 A device in a paused group, or whose firmware updates are Off, is sent
 nothing, and keeps what it had. Automatic and Device managed devices are sent the same list, since the
@@ -540,7 +541,7 @@ what it has until it next joins.
 
 ### Workflow steps
 
-Workflow steps wait for firmware only, for now.
+Workflow steps wait for firmware only.
 
 - **A release with new firmware** is staged by its steps, and its components
   with it, since a device is sent its list once it runs the new firmware. A
@@ -723,9 +724,11 @@ One message per component, as its update moves on:
 
 A status for an `update_id` NervesHub doesn't know, or for a component of
 another model, is ignored. Send progress at most once a second per component;
-`components:update_status` has a bucket of five a second, with a burst of
-twenty, per device, and a progress status over it is dropped. Never drop
-`installed`, `retrying` or `failed`: wait and send them.
+progress has a bucket of five a second, with a burst of twenty, per device,
+and a progress status over it is dropped. Never drop `installed`, `retrying`
+or `failed`: wait and send them. They have a bucket of their own, ten a second
+with a burst of 1,000, as many components as a device can have, so a device
+that sends each once never reaches it.
 
 A device that restarts is sent the list again when it joins. It reports where
 each update it hadn't finished stands, and retries one that can't carry on or
@@ -760,5 +763,6 @@ example because something else installed it, is done.
 
 Asks for `components:target_versions` again, with fresh URLs: for a device
 that needs an artifact after its `expires_at`, such as a sleeping node that
-woke up a day later. NervesHub answers at most one a minute per device and
-ignores the rest.
+woke up a day later. NervesHub answers at most one a minute per device,
+counting each time the extension attaches again on a connection, and ignores
+the rest.

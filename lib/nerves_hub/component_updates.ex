@@ -4,14 +4,12 @@ defmodule NervesHub.ComponentUpdates do
   out under Updates.
 
   NervesHub tells a device what its deployment group's current release carries
-  (`target_versions/2`), and the device does the rest: it picks the
-  components, the order and the retries, and reports how each one is going
-  (`record_status/2`). An `installed` component is settled by the next snapshot
-  that lists it (`settle/2`).
-
-  A device is only sent its list while its group is active, its updates aren't
-  Off, and it runs the release's firmware. The deployment group's orchestrator
-  plays no part: workflow steps wait for firmware only.
+  (`target_versions/2`) while its group is active, its updates aren't Off, and
+  it runs the release's firmware. The orchestrator plays no part, so workflow
+  steps wait for firmware only. The device picks the components, the order and
+  the retries, and reports how each one is going (`record_status/2`). An
+  `installed` component is settled by the next snapshot that lists it
+  (`settle/2`).
   """
 
   import Ecto.Query
@@ -33,21 +31,20 @@ defmodule NervesHub.ComponentUpdates do
   # The contract promises a URL works for at least 24 hours after it's sent.
   @url_lifetime_seconds 24 * 60 * 60
 
-  @final_statuses ~w(installed retrying failed)
+  @progress_statuses ~w(queued waiting downloading installing)
 
   @type artifact_payload() :: %{String.t() => term()}
 
   @doc """
-  What `components:target_versions` sends the device now: every artifact its
-  deployment group's current release carries, each under the `update_id` it
-  has on this device. An empty list for a release that carries none, so the
-  device drops what an earlier release asked for.
+  Every artifact the device's deployment group's current release carries, as
+  `components:target_versions` sends them now.
 
-  `:none` when the device is to be sent nothing: it isn't in an active group,
-  its updates are Off, or it doesn't run its release's firmware yet.
-
-  The first time an artifact is sent to a device, its `update_id` is made and
-  kept, so sending the list again names the same updates.
+  Each has the `update_id` it has on this device, made the first time it is
+  sent and kept, so sending the list again names the same updates. A release
+  that carries none gives an empty list, so the device drops what an earlier
+  release asked for. `:none` when the device is to be sent nothing: it isn't in
+  an active group, its updates are Off, or it doesn't run its release's
+  firmware yet.
   """
   @spec target_versions(pos_integer(), DateTime.t()) :: {:ok, [artifact_payload()]} | :none
   def target_versions(device_id, %DateTime{} = now \\ DateTime.utc_now()) do
@@ -138,14 +135,14 @@ defmodule NervesHub.ComponentUpdates do
   end
 
   @doc """
-  Whether a `components:update_status` with this status must be kept even when
-  the device is over its rate limit. The contract tells a device never to drop
-  `installed`, `retrying` or `failed`, so neither does NervesHub; only progress
-  is dropped.
+  Whether a `components:update_status` only says how far an update has got.
+
+  The contract lets a device drop progress over its rate limit, but never
+  `installed`, `retrying` or `failed`, so those are limited apart from it.
   """
-  @spec final_status?(map()) :: boolean()
-  def final_status?(%{"status" => status}) when status in @final_statuses, do: true
-  def final_status?(_payload), do: false
+  @spec progress?(map()) :: boolean()
+  def progress?(%{"status" => status}) when status in @progress_statuses, do: true
+  def progress?(_payload), do: false
 
   @doc """
   Records a `components:update_status` from the device.
@@ -265,7 +262,10 @@ defmodule NervesHub.ComponentUpdates do
 
   # A serial is checked against the stored components, which kept it at
   # most this long.
-  defp serial(value) when is_binary(value) and byte_size(value) in 1..255, do: {:ok, value}
+  defp serial(value) when is_binary(value) and byte_size(value) in 1..255 do
+    if String.valid?(value) and not String.contains?(value, <<0>>), do: {:ok, value}, else: {:error, :bad_serial}
+  end
+
   defp serial(_value), do: {:error, :bad_serial}
 
   defp enum(value, allowed) when is_binary(value) do
@@ -296,11 +296,15 @@ defmodule NervesHub.ComponentUpdates do
 
   defp detail(nil), do: {:ok, nil}
 
+  # Cut by code points, as the column counts them: a grapheme can be several.
+  # Postgres won't store a NUL.
   defp detail(value) when is_binary(value) do
-    if String.valid?(value) do
+    if String.valid?(value) and not String.contains?(value, <<0>>) do
       value
       |> String.trim()
-      |> String.slice(0, ComponentStatus.max_detail_length())
+      |> String.codepoints()
+      |> Enum.take(ComponentStatus.max_detail_length())
+      |> Enum.join()
       |> case do
         "" -> {:ok, nil}
         detail -> {:ok, detail}
@@ -314,10 +318,11 @@ defmodule NervesHub.ComponentUpdates do
 
   @doc """
   Settles each of the device's `installed` updates that `entries`, a parsed
-  snapshot, lists as reachable: done when the component reports the
-  artifact's version under its key, can't confirm when it has never reported
-  the key, failed otherwise. One the snapshot leaves out, or lists as
-  unreachable, waits for the next.
+  snapshot, lists as reachable.
+
+  Done when the component reports the artifact's version under its key, can't
+  confirm when it has never reported the key, failed otherwise. One the
+  snapshot leaves out, or lists as unreachable, waits for the next.
   """
   @spec settle(DeviceInfo.t(), [Components.entry()]) :: :ok
   def settle(%DeviceInfo{device_id: device_id}, entries) when is_list(entries) do
