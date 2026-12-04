@@ -322,7 +322,9 @@ defmodule NervesHub.ComponentUpdates do
 
   Done when the component reports the artifact's version under its key, can't
   confirm when it has never reported the key, failed otherwise. One the
-  snapshot leaves out, or lists as unreachable, waits for the next.
+  snapshot leaves out, or lists as unreachable, waits for the next. Only an
+  `installed` update gets an outcome here: a component that reports the
+  version without one is done by its versions, which the rollout reads.
   """
   @spec settle(DeviceInfo.t(), [Components.entry()]) :: :ok
   def settle(%DeviceInfo{device_id: device_id}, entries) when is_list(entries) do

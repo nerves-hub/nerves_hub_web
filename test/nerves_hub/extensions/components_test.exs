@@ -52,7 +52,7 @@ defmodule NervesHub.Extensions.ComponentsTest do
   @lock %{"namespace" => "zwave", "vendor" => "0129", "model" => "lock", "serial" => "a", "versions" => %{}}
 
   test "asks for the whole set as it attaches", %{state: state} do
-    assert {_state, [{:push, "components:sync", %{}}]} = Components.attach(state)
+    assert {_state, [{:push, "components:sync", %{}} | _list]} = Components.attach(state)
   end
 
   test "stores a snapshot", %{device: device, state: state} do
@@ -186,17 +186,14 @@ defmodule NervesHub.Extensions.ComponentsTest do
     end
 
     test "sends the release's artifacts as it attaches", %{state: state} do
-      assert {_state,
-              [
-                {:push, "components:sync", %{}},
-                {:push, "components:target_versions", %{"artifacts" => [%{"version" => "2.2.2"}]}}
-              ]} = Components.attach(state)
+      assert {_state, [{:push, "components:target_versions", %{"artifacts" => [%{"version" => "2.2.2"}]}}]} =
+               attach_and_send(state)
     end
 
     test "sends nothing more to a device not in a group", %{device: device, state: state} do
       {:ok, _} = device |> Ecto.Changeset.change(deployment_id: nil) |> Repo.update()
 
-      assert {_state, [{:push, "components:sync", %{}}]} = Components.attach(state)
+      assert {_state, []} = attach_and_send(state)
     end
 
     test "answers a request for the list once a minute", %{state: state} do
@@ -219,7 +216,7 @@ defmodule NervesHub.Extensions.ComponentsTest do
     end
 
     test "records how an update is going", %{state: state} do
-      {state, [_sync, {:push, _, %{"artifacts" => [%{"update_id" => update_id}]}}]} = Components.attach(state)
+      {state, [{:push, _, %{"artifacts" => [%{"update_id" => update_id}]}}]} = attach_and_send(state)
 
       status = %{"update_id" => update_id, "serial" => @lock["serial"], "status" => "installing", "progress" => 10}
       {_state, []} = Components.handle_in("update_status", status, state)
@@ -228,7 +225,7 @@ defmodule NervesHub.Extensions.ComponentsTest do
     end
 
     test "progress and the statuses a device never drops have buckets of their own", %{state: state} do
-      {state, [_sync, {:push, _, %{"artifacts" => [%{"update_id" => update_id}]}}]} = Components.attach(state)
+      {state, [{:push, _, %{"artifacts" => [%{"update_id" => update_id}]}}]} = attach_and_send(state)
       downloading = %{"update_id" => update_id, "serial" => @lock["serial"], "status" => "downloading"}
       installed = %{downloading | "status" => "installed"}
 
@@ -249,7 +246,7 @@ defmodule NervesHub.Extensions.ComponentsTest do
     test "sends the list as it attaches three times a minute, however the device joins", %{state: state} do
       # Each join starts from fresh state, as `state` is here.
       for _join <- 1..3 do
-        assert {_state, [_sync, {:push, "components:target_versions", _}]} = Components.attach(state)
+        assert {_state, [{:push, _, _}]} = attach_and_send(state)
       end
 
       assert {state, [{:push, "components:sync", %{}}]} = Components.attach(state)
@@ -260,7 +257,7 @@ defmodule NervesHub.Extensions.ComponentsTest do
     end
 
     test "settles an installed update from the next snapshot", %{state: state} do
-      {state, [_sync, {:push, _, %{"artifacts" => [%{"update_id" => update_id}]}}]} = Components.attach(state)
+      {state, [{:push, _, %{"artifacts" => [%{"update_id" => update_id}]}}]} = attach_and_send(state)
 
       status = %{"update_id" => update_id, "serial" => @lock["serial"], "status" => "installed"}
       {state, []} = Components.handle_in("update_status", status, state)
@@ -270,6 +267,13 @@ defmodule NervesHub.Extensions.ComponentsTest do
 
       assert %{outcome: :done} = Repo.one!(ComponentStatus)
     end
+  end
+
+  # Attaches, then runs the tick that sends the list. Attaching only asks for
+  # it, so a failure to read the list can't take the channel down.
+  defp attach_and_send(state) do
+    {state, [{:push, "components:sync", %{}}, {:tick, :push_target_versions}]} = Components.attach(state)
+    Components.handle_info(:push_target_versions, state)
   end
 
   # Spends a bucket, giving up after more hits than any bucket holds.
