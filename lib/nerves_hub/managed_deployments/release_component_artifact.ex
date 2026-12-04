@@ -39,7 +39,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifact do
     |> put_assoc(:component_artifact, artifact)
     |> unique_constraint([:deployment_release_id, :namespace, :vendor, :model, :key],
       name: :deployment_release_component_artifacts_model_key_index,
-      message: "can only carry one version of each thing a model holds"
+      message: "can only carry one version of each key of a model"
     )
   end
 end
