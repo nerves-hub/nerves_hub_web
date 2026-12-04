@@ -231,7 +231,7 @@ when adding or removing one.
   [docs/components.md](docs/components.md); how a Linux device reports its
   containers as components, and how updating them is meant to work, is
   [docs/containers.md](docs/containers.md).
-- `component_artifacts.ex` / `component_artifacts/` — the files a product's
+- `component_artifacts.ex` / `component_artifacts/`: the files a product's
   components can be updated to: one version of one `versions` key of one
   model (`ComponentArtifact`), stored like archives. A file is read before
   it's stored (`inspect_file/2`): a Zigbee OTA file's header gives the

@@ -59,12 +59,10 @@ defmodule NervesHub.ComponentArtifacts do
 
   A file that starts as a Zigbee OTA file or a UF2 file is read as one, and
   fails if it's cut short or malformed, since a device would refuse it too.
-  Anything else is a `:binary`. The version is suggested from a Zigbee OTA
-  header's file version, or else from a version number in the file name.
-
-  `filename` is the name the browser sent, so it's kept as a base name
-  without control characters, cut to the 255 characters a row stores, and
-  the version is looked for in what's kept.
+  Anything else is a `:binary`. `filename` is the name the browser sent, so
+  it's kept as a base name without control characters and cut to the 255
+  characters a row stores. The version is suggested from a Zigbee OTA
+  header's file version, or else from a version number in that kept name.
   """
   @spec inspect_file(Path.t(), String.t()) ::
           {:ok, file_info()}
@@ -432,9 +430,11 @@ defmodule NervesHub.ComponentArtifacts do
   Deletes `artifact`, and its file once the row is gone.
 
   Refused with `{:error, :in_release}` while a deployment release carries
-  it: a release keeps naming what it carried.
+  it: a release keeps naming what it carried. `{:error, :already_deleted}`
+  when somebody else deleted it first.
   """
-  @spec delete(ComponentArtifact.t()) :: {:ok, ComponentArtifact.t()} | {:error, :in_release | term()}
+  @spec delete(ComponentArtifact.t()) ::
+          {:ok, ComponentArtifact.t()} | {:error, :in_release | :already_deleted | term()}
   def delete(%ComponentArtifact{} = artifact) do
     changeset =
       artifact
@@ -453,9 +453,10 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   defp delete_unless_released(changeset) do
-    case Repo.delete(changeset) do
+    case Repo.delete(changeset, stale_error_field: :id) do
       {:ok, artifact} -> {:ok, artifact}
       {:error, %{errors: [id: {"is in a release", _}]}} -> {:error, :in_release}
+      {:error, %{errors: [id: {_message, [stale: true]}]}} -> {:error, :already_deleted}
       error -> error
     end
   end

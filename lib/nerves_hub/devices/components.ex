@@ -1266,8 +1266,8 @@ defmodule NervesHub.Devices.Components do
   What `model`'s components in `product` run: for each `versions` key any of
   them reports, its versions and how many report each, most common first.
 
-  At most `max_models/0` versions in all, the most common: like a model, a
-  version is the device's own words.
+  At most `max_models/0` versions in all, the most common, since a version
+  is whatever a device sends.
   """
   @spec model_versions(Product.t(), map()) :: %{String.t() => [{String.t(), pos_integer()}]}
   def model_versions(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do
