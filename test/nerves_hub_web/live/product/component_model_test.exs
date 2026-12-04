@@ -99,6 +99,34 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     |> assert_path(model_path(org, product))
   end
 
+  test "keeps a model with a slash in its name to one segment, as a container's repository has",
+       %{conn: conn, org: org, product: product, device: device} do
+    sync(device, [
+      %{
+        "namespace" => "custom",
+        "vendor" => "acme",
+        "model" => "acme/web",
+        "vendor_name" => "Acme",
+        "model_name" => "Web",
+        "serial" => "web",
+        "versions" => %{"firmware" => "1.0.0"}
+      }
+    ])
+
+    path = "/org/#{org.name}/#{product.name}/components/custom/acme/acme%2Fweb"
+
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/components")
+    |> click_link("Acme Web")
+    |> assert_path(path)
+    |> assert_has("#model-working", text: "1")
+    |> click_link("Upload version")
+    |> assert_has("#upload-component-artifact")
+    |> unwrap(&render_patch(&1, path))
+    |> refute_has("#upload-component-artifact")
+    |> assert_has("#versions-firmware", text: "1.0.0")
+  end
+
   test "a model no device reports isn't found", %{conn: conn, org: org, product: product} do
     assert_raise Ecto.NoResultsError, fn ->
       visit(conn, "/org/#{org.name}/#{product.name}/components/mcu/raspberrypi/rp2040")
