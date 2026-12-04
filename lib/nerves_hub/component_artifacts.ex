@@ -386,7 +386,7 @@ defmodule NervesHub.ComponentArtifacts do
 
           %{
             key: key,
-            reporting: versions |> Enum.map(&elem(&1, 1)) |> Enum.sum(),
+            reporting: Enum.sum_by(versions, &elem(&1, 1)),
             version: versions |> List.first({nil, 0}) |> elem(0),
             artifacts: Map.fetch!(artifacts, slot)
           }

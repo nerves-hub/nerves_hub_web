@@ -1203,8 +1203,8 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
     # release that only changes the firmware keeps sending the same versions.
     selected =
       for model <- choices, choice <- model.keys, into: %{} do
-        carried = Enum.find(choice.artifacts, &MapSet.member?(current_artifact_ids, &1.id))
-        {to_string(choice.index), (carried && to_string(carried.id)) || ""}
+        current_pick = Enum.find(choice.artifacts, &MapSet.member?(current_artifact_ids, &1.id))
+        {to_string(choice.index), (current_pick && to_string(current_pick.id)) || ""}
       end
 
     socket
