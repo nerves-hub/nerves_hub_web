@@ -102,6 +102,23 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.ReleasesTabComponentsTest do
     |> assert_has("#deployment-group-releases", text: "1 component artifact")
   end
 
+  test "marks the latest upload newest, across the end of a month", context do
+    %{conn: conn, org: org, product: product, deployment_group: deployment_group, user: user} = context
+    newer = Fixtures.component_artifact_fixture(product, user, @lock, %{"version" => "2.2.3"})
+
+    uploaded_on(context.firmware_artifact, ~U[2026-11-30 12:00:00.000000Z])
+    uploaded_on(newer, ~U[2026-12-01 12:00:00.000000Z])
+
+    conn
+    |> visit(new_release_path(org, product, deployment_group))
+    |> assert_has("#new-release-artifact-0 option", text: "2.2.3 · newest")
+    |> refute_has("#new-release-artifact-0 option", text: "2.2.2 · newest")
+  end
+
+  defp uploaded_on(artifact, inserted_at) do
+    artifact |> Ecto.Changeset.change(inserted_at: inserted_at) |> Repo.update!()
+  end
+
   test "starts each key at what the current release carries", context do
     %{conn: conn, org: org, product: product, deployment_group: deployment_group, user: user} = context
     deployment_group = ManagedDeployments.load_current_release(deployment_group)

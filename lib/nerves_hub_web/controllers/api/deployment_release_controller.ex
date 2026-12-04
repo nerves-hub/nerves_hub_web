@@ -67,8 +67,7 @@ defmodule NervesHubWeb.API.DeploymentReleaseController do
     summary: "Create a release, which becomes the Deployment Group's current release",
     description: """
     The new release does not take the previous release's archive or component
-    artifacts: leave `archive` out and it has none, and the same for
-    `component_artifacts`.
+    artifacts: leave `archive` or `component_artifacts` out and it has none.
 
     Refused if the current release already has the same firmware, archive and
     component artifacts. Mark a release required, or change its connecting code, with

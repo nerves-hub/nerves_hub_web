@@ -274,8 +274,9 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   @doc """
-  The versions of `product` with these UUIDs, each found once, or
-  `{:error, :not_found}` if any of them names nothing in it.
+  The versions of `product` with these UUIDs, each found once.
+
+  `{:error, :not_found}` if any UUID is malformed or names nothing in it.
   """
   @spec get_all(Product.t(), [String.t()]) :: {:ok, [ComponentArtifact.t()]} | {:error, :not_found}
   def get_all(%Product{id: product_id}, uuids) when is_list(uuids) do
@@ -379,6 +380,7 @@ defmodule NervesHub.ComponentArtifacts do
       |> limit(^Components.max_models())
       |> Repo.all()
 
+    # Newest first within each slot, as `list/1` orders them.
     artifacts = Enum.group_by(list(product), &slot/1)
     reported = reported_versions(base, artifacts)
 
@@ -394,7 +396,7 @@ defmodule NervesHub.ComponentArtifacts do
             key: key,
             reporting: versions |> Enum.map(&elem(&1, 1)) |> Enum.sum(),
             version: versions |> List.first({nil, 0}) |> elem(0),
-            artifacts: artifacts |> Map.fetch!(slot) |> Enum.sort_by(&{&1.inserted_at, &1.id}, :desc)
+            artifacts: Map.fetch!(artifacts, slot)
           }
         end)
         |> Enum.sort_by(&{&1.key != "firmware", &1.key})

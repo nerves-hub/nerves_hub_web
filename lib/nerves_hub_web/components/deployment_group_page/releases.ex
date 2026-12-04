@@ -657,7 +657,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
               error={false}
               class="w-50 shrink-0 max-sm:w-40"
             >
-              <option value="">Leave as it is</option>
+              <option value="">Send nothing</option>
               {Form.options_for_select(artifact_options(choice, @current_artifact_ids), Map.get(@selected, to_string(choice.index), ""))}
             </DeploymentGroups.select_control>
           </div>
@@ -668,7 +668,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
 
       <p class="text-xs/4 text-content-muted">
         Each device gets these once it runs this release’s firmware, and installs them in the order it chooses.
-        A model or version left as it is isn’t touched. <span :if={@without != []}>{names_list(@without)} {if length(@without) == 1, do: "has", else: "have"} nothing uploaded.</span>
+        Components keep what they run for a key set to Send nothing. <span :if={@without != []}>{names_list(@without)} {if length(@without) == 1, do: "has", else: "have"} nothing uploaded.</span>
       </p>
     </div>
     """
@@ -1191,7 +1191,8 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   defp start_new_release(socket) do
     %{deployment_group: deployment_group, current_scope: scope} = socket.assigns
     current = deployment_group.current_release
-    current_artifact_ids = MapSet.new((current && DeploymentRelease.component_artifact_ids(current)) || [])
+    carried = current_carried(socket.assigns.releases, current)
+    current_artifact_ids = MapSet.new(carried, & &1.component_artifact_id)
     choices = component_choices(scope.product, deployment_group)
 
     # Each key starts at what the current release carries for it, so a
@@ -1206,7 +1207,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
     |> assign(:firmwares, Firmwares.get_firmwares_for_deployment_group(deployment_group))
     |> assign(:archives, Archives.all_by_product(deployment_group.product))
     |> assign(:component_choices, choices)
-    |> assign(:kept_artifacts, kept_artifacts(socket.assigns.releases, current, choices))
+    |> assign(:kept_artifacts, kept_artifacts(carried, choices))
     |> assign(:current_artifact_ids, current_artifact_ids)
     |> assign(:selected_artifacts, selected)
     |> assign(:show_connecting_code, false)
@@ -1218,22 +1219,29 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
     end)
   end
 
+  # What the current release carries, read from the releases the tab lists,
+  # which have it loaded.
+  defp current_carried(_releases, nil), do: []
+
+  defp current_carried(releases, current) do
+    case Enum.find(releases, &(&1.id == current.id)) do
+      %DeploymentRelease{release_component_artifacts: carried} -> carried
+      nil -> []
+    end
+  end
+
   # What the current release carries for a key the dialog has no select for:
   # a model no device in the group reports, or every key while the product's
   # components are off. A new release keeps them, as it keeps what each select
   # starts at.
-  defp kept_artifacts(_releases, nil, _choices), do: []
-
-  defp kept_artifacts(releases, current, choices) do
+  defp kept_artifacts(carried, choices) do
     offered =
       for model <- choices,
           choice <- model.keys,
           into: MapSet.new(),
           do: {model.namespace, model.vendor, model.model, choice.key}
 
-    releases
-    |> Enum.find(%{release_component_artifacts: []}, &(&1.id == current.id))
-    |> Map.fetch!(:release_component_artifacts)
+    carried
     |> Enum.reject(&MapSet.member?(offered, ComponentArtifacts.slot(&1)))
     |> Enum.map(& &1.component_artifact)
   end

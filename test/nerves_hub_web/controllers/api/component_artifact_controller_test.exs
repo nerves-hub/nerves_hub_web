@@ -140,7 +140,7 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
       assert carried["uuid"] == context.artifact.uuid
     end
 
-    test "is refused with the current release's firmware, as it was before releases carried artifacts",
+    test "is refused when the current release has the same firmware and carries the same artifacts",
          %{conn: conn} = context do
       body = %{deployment: %{"firmware" => context.next_firmware.uuid}}
 
