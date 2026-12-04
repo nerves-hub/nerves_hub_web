@@ -259,9 +259,9 @@ when adding or removing one.
   (`settle/2`). The device picks the components, the order and the retries.
   A group's Overview counts how each artifact of its current release is
   going (`ComponentUpdates.Rollout`), over the components on the group's
-  devices that run the release's firmware, a component in one state only:
-  done (it reports the version, sent or not), failed, can't confirm,
-  waiting, updating or not yet. Only the newest `retry` of an update
+  devices that run the release's firmware. Each component counts in one
+  state only: done (it reports the version, sent or not), failed, can't
+  confirm, waiting, updating or not yet. Only the newest `retry` of an update
   counts. A model's page lists the components whose update failed
   (`failures/3`) and sends them all again (`retry_failures/3`), each as the
   next `retry` with a new `update_id`.
