@@ -221,6 +221,28 @@ defmodule NervesHub.Devices do
   end
 
   @doc """
+  The devices a product's devices CSV exports (`NervesHub.Devices.DeviceCSV`):
+  every device in the product that `actor` can see and `opts`' filters
+  match, sorted by `opts[:sort]` (identifier by default).
+
+  The web UI's export and `GET .../devices/export` both start from it, so a
+  filter exports the same devices from either, and the same ones the devices
+  list shows. `actor` is a user or a product API key. A user's pins are
+  joined, as in `filter_query/3`, so that the Pinned only filter works.
+  Soft-deleted devices are left out unless the `display_deleted` filter is
+  `"include"` or `"only"`, as in the API's devices list.
+  """
+  @spec export_query(Product.t(), User.t() | ApiKey.t(), map()) :: Ecto.Query.t()
+  def export_query(%Product{} = product, actor, opts) do
+    opts = Map.put(opts, :filters, display_deleted_by_default(opts[:filters] || %{}))
+
+    actor
+    |> list_query()
+    |> maybe_join_pinned(actor)
+    |> filter_list(product.id, opts)
+  end
+
+  @doc """
   How many of the devices `filter/3` would list fall in each of the devices
   list's tabs, keyed `"all"` and by `DeviceFiltering.states/0`, and in each
   of the Needs attention tab's reasons, keyed by `DeviceFiltering.reasons/0`.
@@ -589,6 +611,9 @@ defmodule NervesHub.Devices do
       as: :pinned
     )
   end
+
+  defp maybe_join_pinned(query, %User{} = user), do: join_pinned(query, user)
+  defp maybe_join_pinned(query, _actor), do: query
 
   # Keeps a `list_query/1` to one product, then applies a list's sort, by
   # identifier unless `opts` says otherwise, its filters and its advanced

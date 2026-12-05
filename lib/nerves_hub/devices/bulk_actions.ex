@@ -3,7 +3,6 @@ defmodule NervesHub.Devices.BulkActions do
 
   alias NervesHub.Accounts.User
   alias NervesHub.AuditLogs.ProductTemplates
-  alias NervesHub.Certificate
   alias NervesHub.DeploymentOrchestratorEvents
   alias NervesHub.DeviceEvents
   alias NervesHub.Devices
@@ -18,6 +17,7 @@ defmodule NervesHub.Devices.BulkActions do
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.TaskSupervisor, as: Tasks
+  alias NervesHub.Types.Tag
 
   # How often `set_managed_updates_allowed_for_product/4` reports progress.
   @progress_every 25
@@ -32,14 +32,20 @@ defmodule NervesHub.Devices.BulkActions do
   problems}}` and nothing is created. See `NervesHub.Devices.BulkImport` for
   the problems. An entry that is read but can't be created, such as a
   duplicate identifier or a certificate that isn't valid X.509, counts as
-  failed in the notification.
+  failed in the notification. Each device is created in a transaction with
+  its certificates, so a device whose certificate can't be saved isn't
+  created either.
 
-  `import_list` is the manifest as JSON, or already decoded from it.
+  `import_list` is the manifest as the file holds it (JSON, or CSV for the
+  `csv` format), or already decoded from JSON. `tags`, comma-separated or a
+  list, are added to every device's own tags. Tags that can't be tags are
+  refused like a manifest problem, under `"tags"`.
   """
   @spec async_bulk_create(pos_integer(), pos_integer(), binary() | term(), String.t() | nil, term()) ::
           {:ok, pid()} | {:error, {:invalid_manifest, [BulkImport.problem()]}} | {:error, term()}
   def async_bulk_create(org_id, product_id, import_list, format, tags \\ []) do
-    with {:ok, entries} <- validate_manifest(format, import_list) do
+    with {:ok, tags} <- cast_import_tags(tags),
+         {:ok, entries} <- validate_manifest(format, import_list) do
       Task.Supervisor.start_child(Tasks, fn ->
         {successful_count, unsuccessful_count} = create_entries(org_id, product_id, entries, tags)
 
@@ -60,6 +66,16 @@ defmodule NervesHub.Devices.BulkActions do
     end
   end
 
+  defp cast_import_tags(tags) when tags in [nil, []], do: {:ok, []}
+
+  defp cast_import_tags(tags) do
+    case Tag.cast(tags) do
+      {:ok, tags} -> {:ok, tags}
+      {:error, message: message} -> {:error, {:invalid_manifest, [{"tags", message}]}}
+      :error -> {:error, {:invalid_manifest, [{"tags", "must be comma-separated tags"}]}}
+    end
+  end
+
   defp validate_manifest(format, import_list) do
     case BulkImport.validate(format, import_list) do
       {:ok, entries} -> {:ok, entries}
@@ -75,28 +91,36 @@ defmodule NervesHub.Devices.BulkActions do
       |> Repo.one!()
 
     entries
-    |> Enum.map(fn details ->
-      changeset =
-        Device.changeset(%Device{}, %{
-          org_id: product.org_id,
-          product_id: product.id,
-          identifier: details.device_identifier,
-          tags: tags,
-          managed_updates_allowed: product.default_managed_updates_allowed
-        })
-
-      Repo.transact(fn ->
-        with {:ok, device} <- Repo.insert(changeset),
-             {:ok, pem} <- details.pem,
-             {:ok, otp_cert} <- Certificate.from_pem_or_der(pem),
-             {:ok, _db_cert} <- Certificates.create_device_certificate(device, otp_cert) do
-          {:ok, device}
-        end
-      end)
-    end)
+    |> Enum.map(&create_entry(product, &1, tags))
     |> Enum.frequencies_by(fn result -> elem(result, 0) end)
     |> then(fn res ->
       {Map.get(res, :ok, 0), Map.get(res, :error, 0)}
+    end)
+  end
+
+  defp create_entry(product, entry, tags) do
+    params = %{
+      identifier: entry.device_identifier,
+      description: entry.description,
+      tags: Enum.uniq(entry.tags ++ tags)
+    }
+
+    Repo.transact(fn ->
+      with {:ok, device} <- Devices.create_device(product, params),
+           :ok <- create_certificates(device, entry.certificates) do
+        {:ok, device}
+      end
+    end)
+  end
+
+  defp create_certificates(device, certificates) do
+    Enum.reduce_while(certificates, :ok, fn certificate, :ok ->
+      with {:ok, certificate} <- certificate,
+           {:ok, _db_cert} <- Certificates.create_device_certificate(device, certificate) do
+        {:cont, :ok}
+      else
+        {:error, _} = error -> {:halt, error}
+      end
     end)
   end
 

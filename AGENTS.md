@@ -184,6 +184,16 @@ when adding or removing one.
   whole product's lookups on every page. Every sort but identifier's (unique
   in an org) ends on the device id, so devices that tie, such as every one
   that never connected, keep their place from one page to the next.
+  The devices CSV (`devices/device_csv.ex`) is what the list's export
+  downloads, from the web UI and `GET .../devices/export`, both starting from
+  `Devices.export_query/3` and sent by `NervesHubWeb.Helpers.DeviceCSVDownload`.
+  It is also what `POST .../devices/import` and the list's Import devices
+  dialog (`components/import_devices.ex`) read back as the `csv` format
+  (`devices/bulk_import.ex`), so writing and reading it live in one module
+  and an export always imports as it was: identifier, description, tags and,
+  when asked for, certificates. Identifiers are unique across the instance,
+  soft-deleted devices included (`devices_identifier_index`), so an import
+  only creates devices the instance doesn't already have.
 - `managed_deployments.ex` / `managed_deployments/` — deployment groups and the
   `Distributed.Orchestrator` (one per deployment). A release with a workflow
   is walked a step at a time (`Workflows`, `WorkflowCoordinator`); each step

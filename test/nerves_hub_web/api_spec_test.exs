@@ -147,6 +147,37 @@ defmodule NervesHubWeb.ApiSpecTest do
       assert params.sort.schema.enum == Enum.map(DeviceFiltering.sort_fields(), &Atom.to_string/1)
     end
 
+    test "export, and with what it doesn't take", %{conn: conn, org: org, product: product} do
+      path = ~p"/api/orgs/#{org.name}/products/#{product.name}/devices/export"
+
+      csv =
+        conn
+        |> get(path, %{filters: %{tags: "prod"}, include_certificates: "true"})
+        |> assert_documented_response()
+        |> response(200)
+
+      assert [["identifier", "description", "tags", "product", "org", "certificates"], _device] =
+               NimbleCSV.RFC4180.parse_string(csv, skip_headers: false)
+
+      for params <- [%{include_certificates: "maybe"}, %{filters: %{tag: "prod"}}, %{sort: "inserted_at"}] do
+        conn
+        |> get(path, params)
+        |> assert_documented_response()
+        |> json_response(422)
+      end
+    end
+
+    test "export documents the list's filters and sort fields, and include_certificates" do
+      list = list_parameters("/api/orgs/{org_name}/products/{product_name}/devices")
+      export = list_parameters("/api/orgs/{org_name}/products/{product_name}/devices/export")
+
+      assert export.filters == list.filters
+      assert export.sort == list.sort
+      assert export.sort_direction == list.sort_direction
+      assert export.include_certificates.schema.type == :boolean
+      refute Map.has_key?(export, :pagination)
+    end
+
     test "show a connected device in a deployment group", %{conn: conn, connected: device} do
       data =
         conn
@@ -222,6 +253,27 @@ defmodule NervesHubWeb.ApiSpecTest do
       # The import carries on after the response; let it finish before the
       # sandbox is checked back in.
       eventually assert Repo.aggregate(Notification, :count) == 1
+    end
+
+    test "bulk import of a devices CSV answers 201 with no body, or 413 when too large", %{
+      conn: conn,
+      org: org,
+      product: product
+    } do
+      path = ~p"/api/orgs/#{org.name}/products/#{product.name}/devices/import"
+      conn = put_req_header(conn, "content-type", "text/csv")
+
+      conn
+      |> post(path, "identifier,description,tags\nspec-csv-1,From a CSV,prod\n")
+      |> assert_documented_response()
+      |> response(201)
+
+      eventually assert Repo.aggregate(Notification, :count) == 1
+
+      conn
+      |> post(path, "identifier\n" <> String.duplicate("a", 32_000_000))
+      |> assert_documented_response()
+      |> json_response(413)
     end
   end
 

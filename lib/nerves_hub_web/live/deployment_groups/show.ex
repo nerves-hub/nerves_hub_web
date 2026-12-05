@@ -237,7 +237,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
     socket =
       case result do
         {:error, :invalid_csv} ->
-          put_flash(socket, :error, "CSV must have a single 'identifier' column header")
+          put_flash(socket, :error, "CSV must have an 'identifier' column header")
 
         {:ok, []} ->
           put_flash(socket, :error, "CSV contained no identifier values")
@@ -630,24 +630,43 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
     end
   end
 
+  # What a spreadsheet may put before a CSV's header row, in UTF-8.
+  @byte_order_mark <<0xEF, 0xBB, 0xBF>>
+
+  # The identifiers in a CSV's `identifier` column, which may be its only
+  # column or one of several, as in the devices list's export.
   defp parse_identifiers_from_csv(path) do
     path
     |> File.stream!()
     |> CSV.parse_stream(skip_headers: false)
     |> Enum.reduce({nil, []}, fn
-      [header], {nil, []} ->
-        if String.trim(header) == "identifier", do: {:ok, []}, else: {:error, :bad_header}
+      header, {nil, []} ->
+        header
+        |> Enum.map(&(&1 |> String.trim_leading(@byte_order_mark) |> String.trim() |> String.downcase()))
+        |> Enum.find_index(&(&1 == "identifier"))
+        |> case do
+          nil -> {:error, :bad_header}
+          column -> {{:ok, column}, []}
+        end
 
-      [id], {:ok, acc} ->
-        {:ok, [String.trim(id) | acc]}
+      row, {{:ok, column}, acc} ->
+        row
+        |> Enum.at(column, "")
+        |> String.trim()
+        |> case do
+          "" -> {{:ok, column}, acc}
+          id -> {{:ok, column}, [id | acc]}
+        end
 
       _, {:error, _} = err ->
         err
     end)
     |> case do
-      {:ok, ids} -> {:ok, Enum.reverse(ids)}
+      {{:ok, _column}, ids} -> {:ok, Enum.reverse(ids)}
       _ -> {:error, :invalid_csv}
     end
+  rescue
+    NimbleCSV.ParseError -> {:error, :invalid_csv}
   end
 
   defp group_path(org, product, deployment_group, tab \\ nil)
