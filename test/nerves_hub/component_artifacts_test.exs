@@ -6,6 +6,7 @@ defmodule NervesHub.ComponentArtifactsTest do
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
   alias NervesHub.Fixtures
+  alias NervesHub.ManagedDeployments
   alias NervesHub.Support.ComponentArtifactFiles, as: Files
   alias NervesHub.Workers.DeleteComponentArtifact
 
@@ -307,5 +308,58 @@ defmodule NervesHub.ComponentArtifactsTest do
 
     assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
     assert ComponentArtifacts.delete(artifact) == {:error, :already_deleted}
+  end
+
+  describe "sent_by/1" do
+    setup %{tmp_dir: tmp_dir, user: user, product: product} do
+      org = NervesHub.Repo.preload(product, :org).org
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{version: "2.4.1", dir: tmp_dir})
+      field_trial = Fixtures.deployment_group_fixture(firmware, %{user: user, name: "Field Trial"})
+      lab_bench = Fixtures.deployment_group_fixture(firmware, %{user: user, name: "Lab Bench"})
+
+      %{firmware: firmware, field_trial: field_trial, lab_bench: lab_bench}
+    end
+
+    defp release!(deployment_group, firmware, user, artifacts) do
+      {:ok, {release, _group}} =
+        deployment_group
+        |> ManagedDeployments.load_current_release()
+        |> ManagedDeployments.create_deployment_release(firmware, nil, user, %{}, component_artifacts: artifacts)
+
+      release
+    end
+
+    test "names the groups whose current release carries each artifact", context do
+      %{user: user, product: product, firmware: firmware} = context
+      {info, path} = inspect!("power-1.5.0.uf2", Files.uf2())
+
+      {:ok, newer} =
+        ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.5.0"})
+
+      {info, path} = inspect!("power-1.4.0.uf2", Files.uf2())
+
+      {:ok, older} =
+        ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.4.0"})
+
+      {info, path} = inspect!("power-1.4.3.uf2", Files.uf2())
+
+      {:ok, unsent} =
+        ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.4.3"})
+
+      _ = release!(context.lab_bench, firmware, user, [older])
+      _ = release!(context.lab_bench, firmware, user, [newer])
+      _ = release!(context.field_trial, firmware, user, [newer])
+
+      sent_by = ComponentArtifacts.sent_by([newer, older, unsent])
+
+      assert sent_by[newer.id] == %{
+               groups: [%{name: "Field Trial", version: "2.4.1"}, %{name: "Lab Bench", version: "2.4.1"}],
+               released?: true
+             }
+
+      assert sent_by[older.id] == %{groups: [], released?: true}
+      assert sent_by[unsent.id] == %{groups: [], released?: false}
+    end
   end
 end

@@ -268,9 +268,10 @@ defmodule NervesHub.Extensions.Components do
     {state, [{:push, "components:sync", %{"refresh" => true}}]}
   end
 
-  # The device's deployment group got a release without new firmware, or was
-  # resumed. Every device in the group hears it at once, so each waits a
-  # moment, and one wait covers however many arrive meanwhile.
+  # The device's deployment group got a release without new firmware or was
+  # resumed, or a person retried its failed updates. Many devices hear it at
+  # once, so each waits a moment, and one wait covers however many arrive
+  # meanwhile.
   def handle_info(:send_target_versions, state) do
     if State.get(state, :target_versions_pending) do
       {state, []}

@@ -535,6 +535,16 @@ html:has(#product-sidebar[data-attention="waiting"]) .menu-attention {
   );
 }
 
+/* Components sent but that can't confirm the update, on a group's rollout:
+   success in diagonal stripes over the bar's track. */
+@utility success-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-success) 0 2px,
+    var(--color-line-subtle) 2px 4px
+  );
+}
+
 /* The error pages' backdrop: a 20px dot grid, like perfboard, that fades out
    behind the form so the dots never sit under text. */
 @utility perfboard {

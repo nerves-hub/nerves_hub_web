@@ -91,6 +91,20 @@ defmodule NervesHub.AuditLogs.DeploymentGroupTemplates do
   defp via(source), do: " from #{source}"
 
   @doc """
+  Someone sent the group's devices their failed component updates again,
+  `count` updates of the model `model_label` names.
+  """
+  @spec audit_component_updates_retried(AuditLogs.actor(), DeploymentGroup.t(), String.t(), pos_integer()) :: :ok
+  def audit_component_updates_retried(actor, deployment_group, model_label, count) do
+    updates = if count == 1, do: "1 failed #{model_label} update", else: "#{count} failed #{model_label} updates"
+
+    description =
+      "#{AuditLogs.actor_name(actor)} retried #{updates} for deployment group #{deployment_group.name}"
+
+    AuditLogs.audit!(actor, deployment_group, description)
+  end
+
+  @doc """
   A workflow reached a step that waits for someone to approve it.
   """
   def audit_workflow_awaiting_approval(deployment_group, step) do
