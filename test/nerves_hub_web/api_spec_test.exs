@@ -10,6 +10,7 @@ defmodule NervesHubWeb.ApiSpecTest do
   import NervesHubWeb.APISpecAssertions
 
   alias NervesHub.Accounts
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.Devices.CACertificates
   alias NervesHub.Devices.DeviceFiltering
   alias NervesHub.Fixtures
@@ -454,15 +455,43 @@ defmodule NervesHubWeb.ApiSpecTest do
       model = %{namespace: "zwave", vendor: "0129", model: "lock"}
 
       Fixtures.device_components_fixture(device, [
-        %{"namespace" => "zwave", "vendor" => "0129", "model" => "lock", "serial" => "a", "versions" => %{}}
+        %{"namespace" => "zwave", "vendor" => "0129", "model" => "lock", "serial" => "a", "versions" => %{}},
+        %{
+          "namespace" => "container",
+          "vendor" => "ghcr.io",
+          "model" => "acme/web",
+          "serial" => "web",
+          "versions" => %{}
+        }
       ])
 
       artifact =
         Fixtures.component_artifact_fixture(product, context.user, model, %{"version" => "2.2.2", "label" => "Fix"})
 
-      conn
-      |> get(~p"/api/orgs/#{org.name}/products/#{product.name}/component_artifacts")
-      |> assert_documented_response()
+      # A registry image has no file: its filename and checksum are null.
+      digest = "sha256:" <> String.duplicate("1", 64)
+
+      {:ok, _image} =
+        ComponentArtifacts.add_image(
+          product,
+          context.user,
+          %{namespace: "container", vendor: "ghcr.io", model: "acme/web"},
+          %{
+            digest: digest,
+            reference: "ghcr.io/acme/web@" <> digest,
+            tag: "1.0",
+            manifest_digests: [],
+            platforms: ["linux/arm64"],
+            size: nil
+          },
+          %{}
+        )
+
+      assert %{"data" => [%{"reference" => "ghcr.io/acme/web@" <> _, "filename" => nil}, _lock]} =
+               conn
+               |> get(~p"/api/orgs/#{org.name}/products/#{product.name}/component_artifacts")
+               |> assert_documented_response()
+               |> json_response(200)
 
       releases = ~p"/api/orgs/#{org.name}/products/#{product.name}/deployments/#{deployment_group.name}/releases"
 

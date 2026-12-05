@@ -3,12 +3,14 @@ defmodule NervesHub.ComponentUpdates.RolloutTest do
   use NervesHub.DataCase, async: false
 
   alias NervesHub.AnalyticsRepo
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentUpdates
   alias NervesHub.ComponentUpdates.Rollout
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
+  alias NervesHub.Support.ComponentArtifactFiles, as: Files
 
   @lock %{namespace: "zwave", vendor: "0129", model: "lock"}
   @sensor %{namespace: "ble", vendor: "acme", model: "door-sensor"}
@@ -75,6 +77,16 @@ defmodule NervesHub.ComponentUpdates.RolloutTest do
     :ok = ComponentUpdates.record_status(device_info, payload)
   end
 
+  defp container(versions) do
+    %{
+      "namespace" => "container",
+      "vendor" => "ghcr.io",
+      "model" => "nerves-hub/nerves-hub",
+      "serial" => "web",
+      "versions" => versions
+    }
+  end
+
   defp update_id(device) do
     {:ok, [%{"update_id" => update_id}]} = ComponentUpdates.target_versions(device.id)
     update_id
@@ -122,6 +134,25 @@ defmodule NervesHub.ComponentUpdates.RolloutTest do
     assert row.previous == nil
 
     assert %{total: 6, done: 1, updating: 1, unconfirmed: 1, failed: 1, waiting: 1, pending: 1} = row
+  end
+
+  test "a component reporting another digest the image goes by is done", context do
+    %{device: device, device_info: device_info} = context
+    web = %{namespace: "container", vendor: "ghcr.io", model: "nerves-hub/nerves-hub"}
+
+    Fixtures.device_components_fixture(device, [container(%{})])
+
+    {archive, digests} = Files.image_archive(store: :containerd)
+    path = Files.write!("web.tar.gz", archive)
+    {:ok, info} = ComponentArtifacts.inspect_file(path, "web.tar.gz")
+    {:ok, artifact} = ComponentArtifacts.create(context.product, context.user, web, info, path, %{})
+    _ = release(context, [artifact])
+
+    snapshot(device_info, [container(%{"image_id" => digests.index_digest})])
+    assert %{rows: [%{total: 1, done: 1}]} = rollout(context)
+
+    snapshot(device_info, [container(%{"image_id" => digests.config_digest})])
+    assert %{rows: [%{total: 1, done: 1}]} = rollout(context)
   end
 
   test "an installed component counts as updating until a snapshot settles it", context do

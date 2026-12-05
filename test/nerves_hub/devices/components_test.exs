@@ -352,7 +352,7 @@ defmodule NervesHub.Devices.ComponentsTest do
   end
 
   describe "product reads" do
-    test "counts by model, with firmware versions most common first", %{product: product} = context do
+    test "counts by model, with versions most common first", %{product: product} = context do
       %{device_info: info} = context
       other = Fixtures.device_fixture(context.org, context.product, context.firmware)
       other_info = %{info | device_id: other.id}
@@ -365,10 +365,31 @@ defmodule NervesHub.Devices.ComponentsTest do
       assert model.devices == 2
       assert model.missing == 1
       assert model.working == 2
-      assert model.firmware_versions == [{"2.1.0", 2}, {"2.0.8", 1}]
+      assert model.versions == [{"2.1.0", 2}, {"2.0.8", 1}]
 
       assert Components.product_counts(product) == %{components: 3, devices: 2, working: 2, missing: 1}
       assert Components.product_missing_count(product) == 1
+    end
+
+    test "counts a container model by its image, not its digests", %{product: product, device_info: info} do
+      container = fn serial, image ->
+        %{
+          "namespace" => "container",
+          "vendor" => "ghcr.io",
+          "model" => "nerves-hub/nerves-hub",
+          "serial" => serial,
+          "versions" => %{
+            "image" => image,
+            "image_digest" => "sha256:" <> String.duplicate(serial, 64),
+            "image_id" => "sha256:" <> String.duplicate(serial, 64)
+          }
+        }
+      end
+
+      sync(info, [container.("a", "2.6.0"), container.("b", "2.6.0"), container.("c", "2.5.3")])
+
+      assert [%{namespace: "container", versions: versions}] = Components.models(product)
+      assert versions == [{"2.6.0", 2}, {"2.5.3", 1}]
     end
 
     test "reads one model: whether it's reported, its sum, and what each key runs", context do

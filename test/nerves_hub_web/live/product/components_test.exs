@@ -98,6 +98,27 @@ defmodule NervesHubWeb.Live.Product.ComponentsTest do
     |> assert_has("#components-models", text: "1 don't say")
   end
 
+  test "a container model shows the images it runs", %{conn: conn, org: org, product: product, device: device} do
+    product = enable(product)
+
+    sync(device, [
+      %{
+        "namespace" => "container",
+        "vendor" => "ghcr.io",
+        "model" => "nerves-hub/nerves-hub",
+        "serial" => "shop/web",
+        "versions" => %{"image" => "2.6.0", "image_id" => "sha256:" <> String.duplicate("a", 64)}
+      }
+    ])
+
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/components")
+    |> assert_has("#components-models span", text: "Version")
+    |> assert_has("#components-models span", text: "Container")
+    |> assert_has("#components-models span", text: "2.6.0")
+    |> refute_has("#components-models", text: "don't say")
+  end
+
   test "the sidebar link carries what needs attention", %{conn: conn, org: org, product: product, device: device} do
     product = enable(product)
     sync(device, [probe("a", %{"reachable" => false})])

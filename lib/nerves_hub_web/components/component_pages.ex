@@ -1,14 +1,26 @@
 defmodule NervesHubWeb.Components.ComponentPages do
   @moduledoc """
   What the product's Components page, a component model's page and the
-  upload dialog share: the path to a model's page, and, to show how many
-  components are which, a thin bar split into segments and a share written
-  as a percentage.
+  upload dialog share: the path to a model's page, a container image's
+  digest written short, and, to show how many components are which, a thin
+  bar split into segments and a share written as a percentage.
   """
   use Phoenix.Component
   use NervesHubWeb, :verified_routes
 
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
+
+  @doc """
+  A digest cut to its first eight and last four characters,
+  `sha256:9f2c6e1d…4b07`, for where the whole of it won't fit.
+
+  Anything that isn't a digest is left as it is.
+  """
+  @spec short_digest(String.t() | nil) :: String.t() | nil
+  def short_digest(<<"sha256:", hex::binary-size(64)>>),
+    do: "sha256:" <> binary_part(hex, 0, 8) <> "…" <> binary_part(hex, 60, 4)
+
+  def short_digest(digest), do: digest
 
   @doc "The path to `model`'s page in `scope`'s product."
   @spec model_path(map(), NervesHub.ComponentArtifacts.model()) :: String.t()

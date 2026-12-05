@@ -9,8 +9,9 @@ defmodule NervesHub.ComponentUpdates.Rollout do
   component of an artifact's model is in exactly one of these, checked in
   this order:
 
-    * `:done` - it reports the artifact's version under the artifact's key,
-      whether or not NervesHub sent it there.
+    * `:done` - it reports the artifact's version, or one of its alternate
+      versions, under the artifact's key, whether or not NervesHub sent it
+      there.
     * `:failed` - its latest update ended failed.
     * `:unconfirmed` - it was installed, but the component has never
       reported the key, so nothing can say whether it took.
@@ -181,7 +182,7 @@ defmodule NervesHub.ComponentUpdates.Rollout do
           fragment(
             """
             CASE
-              WHEN ? ->> ? = ? THEN 'done'
+              WHEN ? ->> ? = ANY(array_prepend(?, ?)) THEN 'done'
               WHEN ? = 'failed' THEN 'failed'
               WHEN ? = 'unconfirmed' THEN 'unconfirmed'
               WHEN ? IS NOT NULL THEN 'pending'
@@ -193,6 +194,7 @@ defmodule NervesHub.ComponentUpdates.Rollout do
             c.versions,
             a.key,
             a.version,
+            a.alternate_versions,
             s.outcome,
             s.outcome,
             s.outcome,

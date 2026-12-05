@@ -15,13 +15,25 @@ defmodule NervesHub.Webhooks.Delivery.Adapter do
   means private destinations are allowed and the host is connected to by name,
   as any HTTP client would.
 
-  Only the status matters, so the response is read up to its headers and the
-  connection closed. A receiver cannot make a delivery buffer a body, or hold a
-  worker by streaming one.
+  A delivery only needs the status, so the response is read up to its headers
+  and the connection closed. A receiver cannot make a delivery buffer a body,
+  or hold a worker by streaming one.
+
+  A caller that needs the body, such as a container registry lookup
+  (`NervesHub.ComponentArtifacts.ImageRegistry`), sets the request's
+  `:max_body` private field to a byte limit. The body is then read to its
+  end, and one longer than the limit fails the request rather than being
+  buffered.
+
+  Whatever is read, a status line, a header section, a chunk-size line or a
+  chunked trailer section over 64 KiB fails the request too (Mint's
+  `:max_header_list_size`), so neither a receiver nor a registry can make a
+  request buffer headers instead of a body.
   """
 
   @connect_timeout to_timeout(second: 5)
   @receive_timeout to_timeout(second: 15)
+  @max_header_size 64 * 1024
 
   @doc false
   @spec run(Req.Request.t()) :: {Req.Request.t(), Req.Response.t() | Exception.t()}
@@ -29,12 +41,19 @@ defmodule NervesHub.Webhooks.Delivery.Adapter do
     deadline = System.monotonic_time(:millisecond) + @receive_timeout
     method = request.method |> Atom.to_string() |> String.upcase()
 
+    response = %{status: nil, headers: [], body: [], size: 0, max_body: Req.Request.get_private(request, :max_body)}
+
     with {:ok, conn} <- connect(uri, Req.Request.get_private(request, :webhook_address)),
          {:ok, conn, ref} <- Mint.HTTP.request(conn, method, path(uri), headers(request), request.body),
-         {:ok, conn, response} <- receive_response(conn, ref, %{status: nil, headers: []}, deadline) do
+         {:ok, conn, response} <- receive_response(conn, ref, response, deadline) do
       _ = Mint.HTTP.close(conn)
 
-      {request, Req.Response.new(status: response.status, headers: response.headers)}
+      {request,
+       Req.Response.new(
+         status: response.status,
+         headers: response.headers,
+         body: IO.iodata_to_binary(response.body)
+       )}
     else
       {:error, %Mint.TransportError{} = error} ->
         {request, error}
@@ -50,7 +69,7 @@ defmodule NervesHub.Webhooks.Delivery.Adapter do
 
   defp connect(uri, address) do
     scheme = if uri.scheme == "https", do: :https, else: :http
-    opts = [mode: :passive, protocols: [:http1]]
+    opts = [mode: :passive, protocols: [:http1], max_header_list_size: @max_header_size]
 
     case address do
       nil ->
@@ -97,14 +116,28 @@ defmodule NervesHub.Webhooks.Delivery.Adapter do
   defp collect({:status, ref, status}, ref, response) when status in 100..199 and status != 101,
     do: Map.put(response, :interim, true)
 
-  # The response is complete enough at its headers: the status is all a
-  # delivery is judged on, and `Location` is in them for a redirect.
+  # Without `:max_body` the response is complete enough at its headers: the
+  # status is all a delivery is judged on, and `Location` is in them for a
+  # redirect.
   defp collect({:status, ref, status}, ref, response), do: Map.merge(response, %{status: status, interim: false})
 
   defp collect({:headers, ref, _headers}, ref, %{interim: true} = response), do: %{response | interim: false}
 
   defp collect({:headers, ref, headers}, ref, response),
-    do: Map.merge(response, %{headers: response.headers ++ headers, done: true})
+    do: Map.merge(response, %{headers: response.headers ++ headers, done: is_nil(response.max_body)})
+
+  defp collect({:data, ref, data}, ref, %{max_body: max_body} = response) when is_integer(max_body) do
+    size = response.size + byte_size(data)
+
+    if size > max_body do
+      Map.put(response, :error, %RuntimeError{message: "the response is over #{max_body} bytes"})
+    else
+      %{response | body: [response.body, data], size: size}
+    end
+  end
+
+  defp collect({:done, ref}, ref, %{max_body: max_body} = response) when is_integer(max_body),
+    do: Map.put(response, :done, true)
 
   defp collect({:error, ref, error}, ref, response), do: Map.put(response, :error, error)
   defp collect(_data_or_done, _ref, response), do: response
