@@ -417,6 +417,14 @@ defmodule NervesHub.ComponentArtifactsTest do
       assert ComponentArtifacts.device_architectures(product, %{@rp2350 | model: "rp2040"}) == []
     end
 
+    test "parse_image_reference/2 reads only the model's image" do
+      assert ComponentArtifacts.parse_image_reference(@web, "2.6.1") ==
+               {:ok, %{host: "ghcr.io", repository: "nerves-hub/nerves-hub", tag: "2.6.1", digest: nil}}
+
+      assert ComponentArtifacts.parse_image_reference(@web, "ghcr.io/nerves-hub/other:1") ==
+               {:error, {:other_image, "ghcr.io/nerves-hub/other"}}
+    end
+
     test "look_up_image/4 finds an image, and the devices it can't run on", %{product: product} do
       config = Jason.encode!(%{"os" => "linux", "architecture" => "arm64"})
 
@@ -437,14 +445,13 @@ defmodule NervesHub.ComponentArtifactsTest do
         end
       end)
 
-      assert {:ok, image} = ComponentArtifacts.look_up_image(product, @web, "2.6.1")
+      {:ok, reference} = ComponentArtifacts.parse_image_reference(@web, "2.6.1")
+
+      assert {:ok, image} = ComponentArtifacts.look_up_image(product, @web, reference)
       assert image.digest == sha256(manifest)
       assert image.platforms == ["linux/arm64"]
       assert image.size == byte_size(config) + 1000
       assert image.unsupported == [%{architecture: "amd64", devices: 1}]
-
-      assert ComponentArtifacts.look_up_image(product, @web, "ghcr.io/nerves-hub/other:1") ==
-               {:error, {:other_image, "ghcr.io/nerves-hub/other"}}
     end
 
     test "add_image/5 adds what a lookup found as a version of image_digest", context do

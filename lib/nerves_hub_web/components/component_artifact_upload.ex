@@ -18,8 +18,9 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
   A container model's page offers two sources, as docs/containers.md lays
   them out: an image in its registry, looked up as the reference is typed
-  (`ComponentArtifacts.look_up_image/4`, run off the LiveView's process) and
-  added with `ComponentArtifacts.add_image/5`, or an uploaded image archive,
+  (`ComponentArtifacts.look_up_image/4`, run off the LiveView's process, once
+  `ComponentArtifacts.parse_image_reference/2` reads it as the model's image)
+  and added with `ComponentArtifacts.add_image/5`, or an uploaded image archive,
   read as any file is. Either way the version is the digest the image is
   checked against, never typed, and the label starts as its tag.
   """
@@ -290,27 +291,25 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     |> assign(reference: "", looking_up: nil, image: nil, lookup_error: nil)
   end
 
-  defp look_up(socket, reference) do
+  # A reference that isn't the model's image is turned away here, without
+  # counting against the member's lookups.
+  defp look_up(socket, input) do
     %{current_scope: scope, models: [model]} = socket.assigns
     product = scope.product
-    socket = Phoenix.LiveView.cancel_async(socket, :look_up_image)
 
-    case Attack.image_lookup_throttle(scope.user.id) do
-      {:allow, _data} ->
-        socket
-        |> assign(reference: reference, looking_up: reference, image: nil, lookup_error: nil, save_error: nil)
-        |> start_async(:look_up_image, fn ->
-          {reference, ComponentArtifacts.look_up_image(product, model, reference)}
-        end)
+    socket =
+      socket
+      |> Phoenix.LiveView.cancel_async(:look_up_image)
+      |> assign(reference: input, looking_up: nil, image: nil, save_error: nil)
 
-      {:block, _data} ->
-        assign(socket,
-          reference: reference,
-          looking_up: nil,
-          image: nil,
-          lookup_error: lookup_error(:too_many_lookups, model),
-          save_error: nil
-        )
+    with {:ok, reference} <- ComponentArtifacts.parse_image_reference(model, input),
+         {:allow, _data} <- Attack.image_lookup_throttle(scope.user.id) do
+      socket
+      |> assign(looking_up: input, lookup_error: nil)
+      |> start_async(:look_up_image, fn -> {input, ComponentArtifacts.look_up_image(product, model, reference)} end)
+    else
+      {:error, reason} -> assign(socket, :lookup_error, lookup_error(reason, model))
+      {:block, _data} -> assign(socket, :lookup_error, lookup_error(:too_many_lookups, model))
     end
   end
 

@@ -341,9 +341,21 @@ defmodule NervesHub.ComponentArtifacts do
   defp storage_key(product, artifact), do: "/component_artifacts/#{product.org_id}/#{product.id}/#{artifact.uuid}"
 
   @doc """
-  Looks up `input`, an image reference or a tag or digest of the container
-  model `model`'s repository, in its registry (`ImageRegistry`), with the
-  architectures the model's devices run that it has no platform for.
+  Reads `input`, what a person typed as an image of the container model
+  `model`: a whole reference, or a tag or digest of the model's repository
+  (`ImageRegistry.parse/2`).
+
+  It sends nothing, so a reference that isn't the model's image is turned
+  away before `look_up_image/4` reaches a registry.
+  """
+  @spec parse_image_reference(model(), String.t()) ::
+          {:ok, ImageRegistry.image_reference()} | {:error, ImageRegistry.error()}
+  def parse_image_reference(%{namespace: "container"} = model, input), do: ImageRegistry.parse(input, model)
+
+  @doc """
+  Looks `reference`, which `parse_image_reference/2` read for the container
+  model `model`, up in its registry (`ImageRegistry`), with the architectures
+  the model's devices run that it has no platform for.
 
   A missing platform is listed in `unsupported`, not an error. This sends
   requests to the registry the model names, so the caller runs it off the
@@ -353,14 +365,13 @@ defmodule NervesHub.ComponentArtifacts do
 
     * `:allow_private` - passed to `ImageRegistry.lookup/2`, for tests.
   """
-  @spec look_up_image(Product.t(), model(), String.t(), keyword()) ::
+  @spec look_up_image(Product.t(), model(), ImageRegistry.image_reference(), keyword()) ::
           {:ok, image_info()} | {:error, ImageRegistry.error()}
-  def look_up_image(%Product{} = product, %{namespace: "container"} = model, input, opts \\ []) do
+  def look_up_image(%Product{} = product, %{namespace: "container"} = model, reference, opts \\ []) do
     architectures = device_architectures(product, model)
     opts = Keyword.put(opts, :size_for, Enum.map(architectures, & &1.architecture))
 
-    with {:ok, reference} <- ImageRegistry.parse(input, model),
-         {:ok, image} <- ImageRegistry.lookup(reference, opts) do
+    with {:ok, image} <- ImageRegistry.lookup(reference, opts) do
       {:ok, Map.merge(image, %{architectures: architectures, unsupported: unsupported(image.platforms, architectures)})}
     end
   end

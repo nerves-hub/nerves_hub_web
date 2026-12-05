@@ -576,6 +576,21 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> refute_has("#component-artifact-image")
     end
 
+    test "doesn't count a reference that isn't the model's image as a lookup", context do
+      %{conn: conn, org: org, product: product, user: user} = context
+      stub_registry()
+      for _ <- 1..29, do: Attack.image_lookup_throttle(user.id)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> fill_in("Image reference", with: "ghcr.io/nerves-hub/other:1")
+      |> assert_has("#component-artifact-lookup-error", text: "ghcr.io/nerves-hub/other", timeout: 1_000)
+      |> fill_in("Image reference", with: "ghcr.io/")
+      |> assert_has("#component-artifact-lookup-error", text: "That isn't an image reference", timeout: 1_000)
+      |> fill_in("Image reference", with: "2.6.1")
+      |> assert_has("#component-artifact-image", text: "linux/amd64, linux/arm64", timeout: 1_000)
+    end
+
     test "says when a reference isn't the model's image", %{conn: conn, org: org, product: product} do
       conn
       |> visit(container_path(org, product) <> "?upload=version")

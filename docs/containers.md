@@ -207,8 +207,9 @@ NervesHub only looks a tag up as anybody may: it asks the registry for a
 token without credentials, as `docker pull` does for a public image. An
 image the registry only shows to a signed-in client is uploaded as an
 archive instead. Every lookup comes from the instance's own address, which a
-registry such as Docker Hub counts anonymous requests by, so each member can
-look up 30 references every ten minutes. A lookup is a
+registry such as Docker Hub counts anonymous pulls by, so each member can
+look up 30 references every ten minutes. A reference that isn't the model's
+image is turned away before anything is sent, and doesn't count. A lookup is a
 request to an address someone typed, so it follows the rules webhooks follow
 (public addresses only, unless the instance allows others). The same goes for
 every further address the registry hands back during a lookup: the token

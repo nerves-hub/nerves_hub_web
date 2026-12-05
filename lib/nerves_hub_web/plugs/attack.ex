@@ -172,8 +172,8 @@ defmodule NervesHubWeb.Plugs.Attack do
   Limits how many container images one user can look up in registries: 30
   every ten minutes.
 
-  A lookup is up to five requests from the instance's own address, and a
-  registry such as Docker Hub counts anonymous requests by address, so one
+  A lookup reads up to five manifests from the instance's own address, and a
+  registry such as Docker Hub counts anonymous pulls by address, so one
   member looking images up in a loop could use up what the registry allows
   every other product on the instance. Nobody types thirty references in ten
   minutes. Counted on this node only, like `cli_code_throttle/2`.

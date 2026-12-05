@@ -136,7 +136,8 @@ defmodule NervesHub.ComponentUpdates do
   end
 
   # A registry image names the image, pinned by digest, and every other
-  # format is a file to download.
+  # format is a file to download, which for an image archive also gives the
+  # platform it holds.
   defp format_payload(%ComponentArtifact{format: :image_reference, details: details}, _expires_at) do
     %{
       "reference" => details["reference"],
@@ -145,21 +146,21 @@ defmodule NervesHub.ComponentUpdates do
     }
   end
 
-  defp format_payload(%ComponentArtifact{} = artifact, expires_at) do
-    file = %{
+  defp format_payload(%ComponentArtifact{format: :docker_archive, details: details} = artifact, expires_at) do
+    artifact
+    |> file_payload(expires_at)
+    |> Map.merge(%{"platform" => details["platform"], "index_digest" => details["index_digest"]})
+  end
+
+  defp format_payload(%ComponentArtifact{} = artifact, expires_at), do: file_payload(artifact, expires_at)
+
+  defp file_payload(artifact, expires_at) do
+    %{
       "url" => Uploads.url(artifact.storage_key, signed: [expires_in: @url_lifetime_seconds]),
       "size" => artifact.size,
       "sha256" => artifact.sha256,
       "expires_at" => DateTime.to_iso8601(DateTime.truncate(expires_at, :second))
     }
-
-    if artifact.format == :docker_archive,
-      do:
-        Map.merge(file, %{
-          "platform" => artifact.details["platform"],
-          "index_digest" => artifact.details["index_digest"]
-        }),
-      else: file
   end
 
   @doc """
