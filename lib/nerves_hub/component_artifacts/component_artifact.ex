@@ -28,6 +28,10 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
   @max_notes_length 1000
   @max_filename_length 255
 
+  # The foreign key from a release's carried artifacts, which refuses deleting
+  # an artifact a release carries.
+  @in_release_constraint "deployment_release_component_artifacts_artifact_fkey"
+
   schema "component_artifacts" do
     belongs_to(:product, Product, where: [deleted_at: nil])
     belongs_to(:uploaded_by, User)
@@ -106,6 +110,21 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
       end)
     end)
   end
+
+  @doc """
+  A changeset for deleting `artifact`, refused while a deployment release
+  carries it.
+  """
+  @spec delete_changeset(t()) :: Ecto.Changeset.t()
+  def delete_changeset(%__MODULE__{} = artifact) do
+    artifact
+    |> change()
+    |> foreign_key_constraint(:id, name: @in_release_constraint, message: "is in a release")
+  end
+
+  @doc "The constraint that refuses deleting an artifact a release carries."
+  @spec in_release_constraint() :: String.t()
+  def in_release_constraint(), do: @in_release_constraint
 
   @doc "What the web UI calls the version: its label when it has one."
   @spec display_version(t()) :: String.t()

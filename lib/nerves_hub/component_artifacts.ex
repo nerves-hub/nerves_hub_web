@@ -7,7 +7,11 @@ defmodule NervesHub.ComponentArtifacts do
   picked, so the caller can show what's in it and suggest a version, then
   `create/6` stores it once the key and version are chosen. `check_model/2`
   says whether a file can be for a model before anything is stored, and
-  `create/6` checks it again. Nothing here sends anything to a device.
+  `create/6` checks it again.
+
+  A deployment release carries artifacts along with its firmware
+  (`NervesHub.ManagedDeployments.ReleaseComponentArtifact`), picked from
+  `release_choices/2`. Nothing here sends anything to a device.
   """
 
   import Ecto.Query
@@ -17,6 +21,10 @@ defmodule NervesHub.ComponentArtifacts do
   alias NervesHub.ComponentArtifacts.UF2
   alias NervesHub.ComponentArtifacts.ZigbeeOTA
   alias NervesHub.Devices.Components
+  alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceComponent
+  alias NervesHub.ManagedDeployments.DeploymentGroup
+  alias NervesHub.ManagedDeployments.ReleaseComponentArtifact
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Uploads
@@ -266,20 +274,185 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   @doc """
+  The versions of `product` with these UUIDs, each found once.
+
+  `{:error, :not_found}` if any UUID is malformed or names nothing in it.
+  """
+  @spec get_all(Product.t(), [String.t()]) :: {:ok, [ComponentArtifact.t()]} | {:error, :not_found}
+  def get_all(%Product{id: product_id}, uuids) when is_list(uuids) do
+    with {:ok, uuids} <- cast_uuids(uuids) do
+      artifacts =
+        ComponentArtifact
+        |> where([a], a.product_id == ^product_id and a.uuid in ^uuids)
+        |> Repo.all()
+
+      if length(artifacts) == length(uuids), do: {:ok, artifacts}, else: {:error, :not_found}
+    end
+  end
+
+  defp cast_uuids(uuids) do
+    Enum.reduce_while(uuids, {:ok, []}, fn uuid, {:ok, cast} ->
+      case is_binary(uuid) && Ecto.UUID.cast(uuid) do
+        {:ok, uuid} -> {:cont, {:ok, [uuid | cast]}}
+        _ -> {:halt, {:error, :not_found}}
+      end
+    end)
+    |> case do
+      {:ok, cast} -> {:ok, Enum.uniq(cast)}
+      error -> error
+    end
+  end
+
+  @doc "Every version uploaded in `product`, by model and key, newest first."
+  @spec list(Product.t()) :: [ComponentArtifact.t()]
+  def list(%Product{id: product_id}) do
+    ComponentArtifact
+    |> where(product_id: ^product_id)
+    |> order_by(asc: :namespace, asc: :vendor, asc: :model, asc: :key, desc: :inserted_at, desc: :id)
+    |> Repo.all()
+  end
+
+  @typedoc """
+  One `versions` key of a model a release can carry an artifact for: how
+  many of the model's components on the group's devices report it, the
+  version most of them report (`nil` when none do), and the versions
+  uploaded for it, newest first.
+  """
+  @type key_choice :: %{
+          key: String.t(),
+          reporting: non_neg_integer(),
+          version: String.t() | nil,
+          artifacts: [ComponentArtifact.t()]
+        }
+
+  @typedoc """
+  A model on a deployment group's devices: its names, how many of its
+  components there are and on how many devices, and the keys a release can
+  carry an artifact for (`[]` when nothing is uploaded for it).
+  """
+  @type model_choice :: %{
+          namespace: String.t(),
+          vendor: String.t(),
+          model: String.t(),
+          vendor_name: String.t() | nil,
+          model_name: String.t() | nil,
+          count: non_neg_integer(),
+          devices: non_neg_integer(),
+          keys: [key_choice()]
+        }
+
+  @doc """
+  What a new release of `deployment_group` can carry: every model its
+  devices' components report, most common first, each with the keys that
+  have versions uploaded and what the components run under them now.
+
+  At most `Components.max_models/0` models, as on the Components page.
+  """
+  @spec release_choices(Product.t(), DeploymentGroup.t()) :: [model_choice()]
+  def release_choices(%Product{id: product_id} = product, %DeploymentGroup{id: deployment_group_id}) do
+    base =
+      DeviceComponent
+      |> join(:inner, [c], d in Device, on: d.id == c.device_id)
+      |> where([c, d], c.product_id == ^product_id and d.deployment_id == ^deployment_group_id)
+      |> where([_c, d], is_nil(d.deleted_at))
+
+    models =
+      base
+      |> group_by([c], [c.namespace, c.vendor, c.model])
+      |> select([c], %{
+        namespace: c.namespace,
+        vendor: c.vendor,
+        model: c.model,
+        vendor_name: max(c.vendor_name),
+        model_name: max(c.model_name),
+        count: count(c.id),
+        devices: count(c.device_id, :distinct)
+      })
+      |> order_by([c], desc: count(c.id), asc: c.namespace, asc: c.vendor, asc: c.model)
+      |> limit(^Components.max_models())
+      |> Repo.all()
+
+    # Newest first within each slot, as `list/1` orders them.
+    artifacts = Enum.group_by(list(product), &slot/1)
+    reported = reported_versions(base, artifacts)
+
+    Enum.map(models, fn model ->
+      keys =
+        artifacts
+        |> Map.keys()
+        |> Enum.filter(&(Tuple.delete_at(&1, 3) == {model.namespace, model.vendor, model.model}))
+        |> Enum.map(fn {_namespace, _vendor, _model, key} = slot ->
+          versions = Map.get(reported, slot, [])
+
+          %{
+            key: key,
+            reporting: Enum.sum_by(versions, &elem(&1, 1)),
+            version: versions |> List.first({nil, 0}) |> elem(0),
+            artifacts: Map.fetch!(artifacts, slot)
+          }
+        end)
+        |> Enum.sort_by(&{&1.key != "firmware", &1.key})
+
+      Map.put(model, :keys, keys)
+    end)
+  end
+
+  # For each model and key some version is uploaded for, the versions the
+  # group's components report under it, most common first.
+  defp reported_versions(_base, artifacts) when map_size(artifacts) == 0, do: %{}
+
+  defp reported_versions(base, artifacts) do
+    keys = artifacts |> Map.keys() |> Enum.map(&elem(&1, 3)) |> Enum.uniq()
+
+    base
+    |> join(:inner, [c], v in fragment("jsonb_each_text(?)", c.versions), on: true)
+    |> where([_c, _d, v], v.key in ^keys)
+    |> group_by([c, _d, v], [c.namespace, c.vendor, c.model, v.key, v.value])
+    |> select([c, _d, v], {{c.namespace, c.vendor, c.model, v.key}, {v.value, count()}})
+    |> Repo.all()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Map.new(fn {slot, versions} -> {slot, Enum.sort_by(versions, &elem(&1, 1), :desc)} end)
+  end
+
+  @doc """
+  The model and key an artifact fills, of which a release carries at most one.
+  """
+  @spec slot(ComponentArtifact.t() | ReleaseComponentArtifact.t()) :: {String.t(), String.t(), String.t(), String.t()}
+  def slot(%{namespace: namespace, vendor: vendor, model: model, key: key}), do: {namespace, vendor, model, key}
+
+  @doc """
   Deletes `artifact`, and its file once the row is gone.
 
-  `{:error, :already_deleted}` when somebody else deleted it first.
+  Refused with `{:error, :in_release}` while a deployment release carries
+  it: a release keeps naming what it carried. `{:error, :already_deleted}`
+  when somebody else deleted it first.
   """
-  @spec delete(ComponentArtifact.t()) :: {:ok, ComponentArtifact.t()} | {:error, :already_deleted | term()}
+  @spec delete(ComponentArtifact.t()) ::
+          {:ok, ComponentArtifact.t()} | {:error, :in_release | :already_deleted | term()}
   def delete(%ComponentArtifact{} = artifact) do
-    case Repo.transact(fn ->
-           with {:ok, artifact} <- Repo.delete(artifact, stale_error_field: :id),
-                {:ok, _job} <- %{storage_key: artifact.storage_key} |> DeleteComponentArtifact.new() |> Oban.insert() do
-             {:ok, artifact}
-           end
-         end) do
-      {:error, %Ecto.Changeset{errors: [id: {_message, [stale: true]}]}} -> {:error, :already_deleted}
-      result -> result
+    Repo.transact(fn ->
+      with {:ok, artifact} <- delete_unless_released(ComponentArtifact.delete_changeset(artifact)),
+           {:ok, _job} <- %{storage_key: artifact.storage_key} |> DeleteComponentArtifact.new() |> Oban.insert() do
+        {:ok, artifact}
+      end
+    end)
+  end
+
+  defp delete_unless_released(changeset) do
+    in_release_constraint = ComponentArtifact.in_release_constraint()
+
+    case Repo.delete(changeset, stale_error_field: :id) do
+      {:ok, artifact} ->
+        {:ok, artifact}
+
+      {:error, %{errors: [id: {_message, [constraint: :foreign, constraint_name: ^in_release_constraint]}]}} ->
+        {:error, :in_release}
+
+      {:error, %{errors: [id: {_message, [stale: true]}]}} ->
+        {:error, :already_deleted}
+
+      error ->
+        error
     end
   end
 end

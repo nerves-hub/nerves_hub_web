@@ -6,6 +6,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
   alias NervesHub.ComponentArtifacts
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
+  alias NervesHub.ManagedDeployments
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Support.ComponentArtifactFiles, as: Files
@@ -235,6 +236,26 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     |> refute_has("#versions-firmware", text: "power-1.5.0.uf2")
 
     assert ComponentArtifacts.list_for_model(product, @rp2350) == []
+  end
+
+  test "won't delete a version a release carries", context do
+    %{conn: conn, org: org, product: product, user: user, deployment_group: deployment_group, firmware: firmware} =
+      context
+
+    artifact = upload!(product, user, "power-1.5.0.uf2", Files.uf2(), %{"key" => "firmware", "version" => "1.5.0"})
+    deployment_group = ManagedDeployments.load_current_release(deployment_group)
+
+    {:ok, _} =
+      ManagedDeployments.create_deployment_release(deployment_group, firmware, nil, user, %{},
+        component_artifacts: [artifact]
+      )
+
+    conn
+    |> visit(model_path(org, product))
+    |> click_button("Delete 1.5.0")
+    |> within("#delete-artifact", &click_button(&1, "Delete"))
+    |> assert_has("[role=alert], p", text: "Version 1.5.0 is in a release, so it can't be deleted.")
+    |> assert_has("#versions-firmware", text: "1.5.0")
   end
 
   test "says when somebody else deleted the version first", %{conn: conn, org: org, product: product, user: user} do

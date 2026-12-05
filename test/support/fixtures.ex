@@ -9,10 +9,12 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Archives
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Certificate
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices
   alias NervesHub.Devices.CACertificates
   alias NervesHub.Devices.Certificates
+  alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DeviceUpdateAttempt
@@ -399,6 +401,35 @@ defmodule NervesHub.Fixtures do
     filepath = archive_file_fixture(org_key, product, params)
     {:ok, archive} = Archives.create(product, filepath)
     archive
+  end
+
+  @doc """
+  Reports `components` from `device`, as its `components` snapshot would.
+  """
+  def device_components_fixture(device, components) do
+    info = %DeviceInfo{
+      device_id: device.id,
+      device_identifier: device.identifier,
+      org_id: device.org_id,
+      product_id: device.product_id
+    }
+
+    now = DateTime.utc_now()
+    {:ok, entries} = Components.parse(components, now)
+    :ok = Components.sync_snapshot(info, entries, now)
+  end
+
+  @doc """
+  Uploads a plain file as a component artifact for `model`, which some device
+  in `product` must report. `params` give the `"key"` (`"firmware"` by
+  default), `"version"` and `"label"`.
+  """
+  def component_artifact_fixture(%Product{} = product, user, model, params) do
+    params = Map.merge(%{"key" => "firmware"}, params)
+    path = Support.ComponentArtifactFiles.write!("artifact.bin", "#{model.model} #{params["version"]}")
+    {:ok, info} = ComponentArtifacts.inspect_file(path, "artifact.bin")
+    {:ok, artifact} = ComponentArtifacts.create(product, user, model, info, path, params)
+    artifact
   end
 
   def deployment_group_fixture(%Firmwares.Firmware{} = firmware, params \\ %{}) do
