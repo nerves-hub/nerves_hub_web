@@ -496,6 +496,21 @@ defmodule NervesHub.ErrorReports do
     end)
   end
 
+  @doc """
+  The identifiers of `device_ids` still in the product of `group`, as
+  `%{id => identifier}`.
+  """
+  @spec device_identifiers(ErrorGroup.t(), [non_neg_integer()]) :: %{non_neg_integer() => String.t()}
+  def device_identifiers(%ErrorGroup{}, []), do: %{}
+
+  def device_identifiers(%ErrorGroup{} = group, device_ids) do
+    Device
+    |> where([d], d.product_id == ^group.product_id and d.id in ^Enum.uniq(device_ids))
+    |> select([d], {d.id, d.identifier})
+    |> Repo.all()
+    |> Map.new()
+  end
+
   defp order_devices(query, :count), do: order_by(query, [r], desc: count(r.device_id), desc: max(r.timestamp))
   defp order_devices(query, _last_seen), do: order_by(query, [r], desc: max(r.timestamp))
 
