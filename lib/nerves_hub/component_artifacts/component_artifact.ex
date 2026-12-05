@@ -74,6 +74,17 @@ defmodule NervesHub.ComponentArtifacts.ComponentArtifact do
   @spec max_label_length() :: 64
   def max_label_length(), do: @max_label_length
 
+  @doc """
+  An image's tag as the label to suggest for it, or `nil` when it's too long
+  to be one: a tag can run to 128 characters.
+  """
+  @spec label_from_tag(String.t() | nil) :: String.t() | nil
+  def label_from_tag(tag) when is_binary(tag) do
+    if String.length(tag) <= @max_label_length, do: tag
+  end
+
+  def label_from_tag(nil), do: nil
+
   @doc "How long notes may be."
   @spec max_notes_length() :: 1000
   def max_notes_length(), do: @max_notes_length

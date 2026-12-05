@@ -315,6 +315,34 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistryTest do
       assert ImageRegistry.lookup(reference) == {:error, {:unreachable, "ghcr.io answered HTTP 500"}}
     end
 
+    test "won't read a challenge longer than any real one" do
+      test_pid = self()
+      {:ok, reference} = ImageRegistry.parse("2.6.1", @model)
+
+      challenge = fn size ->
+        start = ~s(Bearer realm="https://ghcr.io/token",pad=")
+        start <> String.duplicate("a", size - byte_size(start) - 1) <> ~s(")
+      end
+
+      for {size, asked?} <- [{4_096, true}, {4_097, false}] do
+        stub(fn conn ->
+          case conn.request_path do
+            "/token" ->
+              send(test_pid, :token_asked)
+              Req.Test.json(conn, %{"token" => "anonymous"})
+
+            _registry ->
+              conn
+              |> Plug.Conn.put_resp_header("www-authenticate", challenge.(size))
+              |> Plug.Conn.send_resp(401, "")
+          end
+        end)
+
+        assert ImageRegistry.lookup(reference) == {:error, :needs_credentials}
+        if asked?, do: assert_received(:token_asked), else: refute_received(:token_asked)
+      end
+    end
+
     test "refuses a token server or redirect at a private address, or one that isn't HTTPS" do
       model = %{vendor: "1.1.1.1", model: "web"}
       {:ok, reference} = ImageRegistry.parse("1", model)

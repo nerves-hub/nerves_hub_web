@@ -353,6 +353,15 @@ defmodule NervesHub.ComponentArtifactsTest do
       assert info.details.index_digest == digests.index_digest
     end
 
+    test "inspect_file/2 suggests an archive's tag as its label only when it fits one" do
+      for {tag, label} <- [{String.duplicate("a", 64), String.duplicate("a", 64)}, {String.duplicate("a", 65), nil}] do
+        {archive, _digests} = Files.image_archive(annotations: %{"org.opencontainers.image.ref.name" => tag})
+        {info, _path} = inspect!("web.tar.gz", archive)
+
+        assert {info.details.tag, info.suggested_label} == {tag, label}
+      end
+    end
+
     test "inspect_file/2 refuses an image archive a device couldn't load" do
       {archive, _digests} = Files.image_archive(layout: :legacy)
       path = Files.write!("web.tar.gz", archive)

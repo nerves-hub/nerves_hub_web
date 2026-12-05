@@ -39,6 +39,10 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
   # A registry can claim any size, and the column is a bigint.
   @max_size 9_223_372_036_854_775_807
 
+  # A real `WWW-Authenticate` challenge is a few hundred bytes. Reading its
+  # parameters takes time that grows with the square of its length.
+  @max_challenge_size 4_096
+
   # Far more platforms than any image is built for. Every one's digest is
   # kept and sent to each device the image goes to.
   @max_platforms 64
@@ -358,7 +362,8 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
   # The token a registry hands anybody, from the server its
   # `WWW-Authenticate` names.
   defp anonymous_token(session, response) do
-    with [challenge | _rest] <- Req.Response.get_header(response, "www-authenticate"),
+    with [challenge | _rest] when byte_size(challenge) <= @max_challenge_size <-
+           Req.Response.get_header(response, "www-authenticate"),
          %{"realm" => realm} = params <- bearer_params(challenge),
          query = %{
            "service" => params["service"],

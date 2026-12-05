@@ -252,7 +252,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     case result do
       {:ok, image} ->
         params = socket.assigns.image_form.params
-        label = if blank?(params["label"]), do: image.tag, else: params["label"]
+        label = if blank?(params["label"]), do: ComponentArtifact.label_from_tag(image.tag), else: params["label"]
 
         socket
         |> assign(image: image, lookup_error: nil, save_error: nil)

@@ -123,7 +123,7 @@ defmodule NervesHub.ComponentArtifacts do
          details: details,
          suggested_key: suggested_key(format),
          suggested_version: suggested_version(format, details, filename),
-         suggested_label: if(format == :docker_archive, do: details.tag)
+         suggested_label: if(format == :docker_archive, do: ComponentArtifact.label_from_tag(details.tag))
        }}
     else
       {:ok, %File.Stat{}} -> {:error, :empty}

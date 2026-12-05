@@ -463,8 +463,8 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
         URI.encode(@web.model, &URI.char_unreserved?/1)
     end
 
-    # A registry answering for 2.6.1: an index of amd64 and arm64 manifests.
-    defp stub_registry() do
+    # A registry answering for `tag`: an index of amd64 and arm64 manifests.
+    defp stub_registry(tag \\ "2.6.1") do
       config = Jason.encode!(%{"os" => "linux", "architecture" => "amd64"})
 
       manifest =
@@ -489,7 +489,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
 
       Req.Test.stub(ImageRegistry, fn conn ->
         case conn.request_path do
-          "/v2/nerves-hub/nerves-hub/manifests/2.6.1" ->
+          "/v2/nerves-hub/nerves-hub/manifests/" <> wanted when wanted == tag ->
             conn
             |> Plug.Conn.put_resp_content_type("application/vnd.oci.image.index.v1+json", nil)
             |> Plug.Conn.send_resp(200, index)
@@ -548,6 +548,18 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
 
       assert %{format: :image_reference, key: "image_digest", version: ^index, label: "2.6.1"} =
                product |> ComponentArtifacts.list_for_model(@web) |> Enum.find(&(&1.format == :image_reference))
+    end
+
+    test "doesn't suggest a tag too long to be a label", %{conn: conn, org: org, product: product} do
+      tag = String.duplicate("a", 65)
+      stub_registry(tag)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> fill_in("Image reference", with: tag)
+      |> assert_has("#component-artifact-image", text: "linux/amd64, linux/arm64", timeout: 1_000)
+      |> assert_has("input[name='image[label]']")
+      |> refute_has("input[name='image[label]'][value='#{tag}']")
     end
 
     test "says when a reference isn't the model's image", %{conn: conn, org: org, product: product} do
