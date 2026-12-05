@@ -137,7 +137,7 @@ defmodule NervesHub.ComponentUpdates do
 
   # A registry image names the image, pinned by digest, and every other
   # format is a file to download, which for an image archive also gives the
-  # platform it holds.
+  # platform it holds and the digest its `index.json` points to.
   defp format_payload(%ComponentArtifact{format: :image_reference, details: details}, _expires_at) do
     %{
       "reference" => details["reference"],

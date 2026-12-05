@@ -353,9 +353,9 @@ defmodule NervesHub.ComponentArtifacts do
   def parse_image_reference(%{namespace: "container"} = model, input), do: ImageRegistry.parse(input, model)
 
   @doc """
-  Looks `reference`, which `parse_image_reference/2` read for the container
-  model `model`, up in its registry (`ImageRegistry`), with the architectures
-  the model's devices run that it has no platform for.
+  Looks up `reference`, which `parse_image_reference/2` read for the
+  container model `model`, in its registry (`ImageRegistry`), with the
+  architectures the model's devices run that it has no platform for.
 
   A missing platform is listed in `unsupported`, not an error. This sends
   requests to the registry the model names, so the caller runs it off the

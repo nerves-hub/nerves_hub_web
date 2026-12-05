@@ -101,6 +101,44 @@ defmodule NervesHub.Webhooks.Delivery.AdapterTest do
              get("http://localhost:#{port}/", 19_999)
   end
 
+  # Answers one request with `response`, written as it is.
+  defp raw_server(response) do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: :loopback])
+    {:ok, port} = :inet.port(listener)
+
+    start_supervised!(
+      {Task,
+       fn ->
+         {:ok, socket} = :gen_tcp.accept(listener)
+         {:ok, _request} = :gen_tcp.recv(socket, 0)
+         :ok = :gen_tcp.send(socket, response)
+         # Open until the adapter closes it, so the answer is never cut short.
+         :gen_tcp.recv(socket, 0)
+       end},
+      id: make_ref()
+    )
+
+    port
+  end
+
+  test "refuses a header section or chunked trailers over 64 KiB, whether or not it reads the body" do
+    big = String.duplicate("a", 64 * 1024)
+    fits = String.duplicate("a", 60 * 1024)
+
+    port = raw_server("HTTP/1.1 200 OK\r\nx-big: #{fits}\r\ncontent-length: 0\r\n\r\n")
+    assert {:ok, %Req.Response{status: 200}} = post("http://localhost:#{port}/", {127, 0, 0, 1})
+
+    port = raw_server("HTTP/1.1 200 OK\r\nx-big: #{big}\r\ncontent-length: 0\r\n\r\n")
+
+    assert {:error, %Mint.HTTPError{reason: {:max_header_list_size_exceeded, _size, 65_536}}} =
+             post("http://localhost:#{port}/", {127, 0, 0, 1})
+
+    port = raw_server("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nx-big: #{big}\r\n\r\n")
+
+    assert {:error, %Mint.HTTPError{reason: {:max_header_list_size_exceeded, _size, 65_536}}} =
+             get("http://localhost:#{port}/", 1_000)
+  end
+
   test "connects by name when no address was checked", %{port: port} do
     assert {:ok, %Req.Response{status: 202}} = post("http://localhost:#{port}/", nil)
     assert_receive {:received, "POST", "/", "", _headers, "{}"}

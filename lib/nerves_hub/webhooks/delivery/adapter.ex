@@ -24,10 +24,16 @@ defmodule NervesHub.Webhooks.Delivery.Adapter do
   `:max_body` private field to a byte limit. The body is then read to its
   end, and one longer than the limit fails the request rather than being
   buffered.
+
+  Whatever is read, a status line, a header section, a chunk-size line or a
+  chunked trailer section over 64 KiB fails the request too (Mint's
+  `:max_header_list_size`), so neither a receiver nor a registry can make a
+  request buffer headers instead of a body.
   """
 
   @connect_timeout to_timeout(second: 5)
   @receive_timeout to_timeout(second: 15)
+  @max_header_size 64 * 1024
 
   @doc false
   @spec run(Req.Request.t()) :: {Req.Request.t(), Req.Response.t() | Exception.t()}
@@ -63,7 +69,7 @@ defmodule NervesHub.Webhooks.Delivery.Adapter do
 
   defp connect(uri, address) do
     scheme = if uri.scheme == "https", do: :https, else: :http
-    opts = [mode: :passive, protocols: [:http1]]
+    opts = [mode: :passive, protocols: [:http1], max_header_list_size: @max_header_size]
 
     case address do
       nil ->
