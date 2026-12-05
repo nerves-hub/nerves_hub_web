@@ -685,7 +685,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
                 <span id="component-artifact-lookup-error">{@lookup_error}</span>
               </DeploymentGroups.field_error>
               <p id="image_reference-hint" class="text-xs/4 text-content-muted">
-                A tag or a digest. A tag is looked up once, now, and the release keeps the digest it points to, so moving the tag later changes nothing. Devices pull with their own registry credentials.
+                A tag, a digest or a whole reference. A tag is looked up once, now, and the version keeps the digest it points to, so moving the tag later changes nothing. Devices pull with their own registry credentials.
               </p>
             </div>
 

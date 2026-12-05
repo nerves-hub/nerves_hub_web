@@ -58,6 +58,10 @@ defmodule NervesHub.ComponentArtifacts.DockerArchiveTest do
     assert {{:error, :malformed}, _digests} = read(tamper: true)
   end
 
+  test "refuses a platform longer than any real one" do
+    assert {{:error, :malformed}, _digests} = read(platform: {"linux", String.duplicate("a", 59)})
+  end
+
   test "says a tar file or gzip that isn't an image archive isn't one" do
     assert read_tar([{"notes.txt", "hello"}], [:compressed]) == {:error, :not_image_archive}
 

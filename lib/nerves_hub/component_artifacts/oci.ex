@@ -19,6 +19,10 @@ defmodule NervesHub.ComponentArtifacts.OCI do
     "application/vnd.docker.distribution.manifest.v2+json"
   ]
 
+  # A platform is kept and sent to devices, and the longest real one is
+  # around 20 bytes.
+  @max_platform_size 64
+
   @doc "The media types of an index, which lists a manifest for each platform."
   @spec index_media_types() :: [String.t(), ...]
   def index_media_types(), do: @index_media_types
@@ -28,8 +32,8 @@ defmodule NervesHub.ComponentArtifacts.OCI do
   def manifest_media_types(), do: @manifest_media_types
 
   @doc """
-  Whether `entry`, one of an index's `manifests`, is an attestation rather
-  than a platform's image. Docker lists one beside each platform.
+  Whether `entry`, one of an index's `manifests`, is an attestation, which
+  Docker lists beside each platform's image.
   """
   @spec attestation?(map()) :: boolean()
   def attestation?(entry) do
@@ -38,17 +42,20 @@ defmodule NervesHub.ComponentArtifacts.OCI do
   end
 
   @doc """
-  The platform `platform` describes, `linux/arm64` or `linux/arm/v7`: an
-  index entry's `platform`, or an image's config. `nil` without an OS and an
-  architecture.
+  The platform `platform` describes, `linux/arm64` or `linux/arm/v7`, from an
+  index entry's `platform` or an image's config, or `nil` without an OS and
+  an architecture, or past 64 bytes, longer than any real platform.
   """
   @spec platform(term()) :: String.t() | nil
   def platform(%{"os" => os, "architecture" => architecture} = platform)
       when is_binary(os) and is_binary(architecture) do
-    case platform["variant"] do
-      variant when is_binary(variant) and variant != "" -> "#{os}/#{architecture}/#{variant}"
-      _none -> "#{os}/#{architecture}"
-    end
+    written =
+      case platform["variant"] do
+        variant when is_binary(variant) and variant != "" -> "#{os}/#{architecture}/#{variant}"
+        _none -> "#{os}/#{architecture}"
+      end
+
+    if byte_size(written) <= @max_platform_size, do: written
   end
 
   def platform(_platform), do: nil

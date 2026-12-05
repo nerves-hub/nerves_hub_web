@@ -342,12 +342,12 @@ defmodule NervesHub.ComponentArtifacts do
 
   @doc """
   Looks up `input`, an image reference or a tag or digest of the container
-  model `model`'s repository, in its registry (`ImageRegistry`), and checks
-  it has a platform for each architecture the devices with the model's
-  components run.
+  model `model`'s repository, in its registry (`ImageRegistry`), with the
+  architectures the model's devices run that it has no platform for.
 
-  This sends requests to the registry the model names, so the caller runs it
-  off the process a person is waiting on.
+  A missing platform is listed in `unsupported`, not an error. This sends
+  requests to the registry the model names, so the caller runs it off the
+  process a person is waiting on.
 
   ## Options
 

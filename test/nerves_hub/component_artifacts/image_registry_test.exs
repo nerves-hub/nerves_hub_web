@@ -147,6 +147,39 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistryTest do
       assert size == byte_size(config("amd64")) + 5000
     end
 
+    test "takes at most 64 platforms from an index, leaving out one longer than any real one" do
+      arm64 = manifest(config("arm64"), [100])
+      long = %{"os" => "linux", "architecture" => String.duplicate("a", 59)}
+
+      serve = fn platforms ->
+        index =
+          Jason.encode!(%{
+            "schemaVersion" => 2,
+            "mediaType" => @index_type,
+            "manifests" =>
+              Enum.map(platforms, &%{"mediaType" => @manifest_type, "digest" => digest(arm64), "platform" => &1})
+          })
+
+        stub(fn conn ->
+          case conn.request_path do
+            "/v2/nerves-hub/nerves-hub/manifests/2.6.1" -> send_body(conn, 200, @index_type, index)
+            _manifest -> send_body(conn, 200, @manifest_type, arm64)
+          end
+        end)
+      end
+
+      platforms = for i <- 1..64, do: %{"os" => "linux", "architecture" => "arm64", "variant" => "v#{i}"}
+      {:ok, reference} = ImageRegistry.parse("2.6.1", @model)
+
+      serve.([long | platforms])
+      assert {:ok, image} = ImageRegistry.lookup(reference)
+      assert length(image.platforms) == 64
+      assert hd(image.platforms) == "linux/arm64/v1"
+
+      serve.([%{"os" => "linux", "architecture" => "arm64", "variant" => "v65"} | platforms])
+      assert ImageRegistry.lookup(reference) == {:error, :not_an_image}
+    end
+
     test "asks for an anonymous token when the registry wants one" do
       config = config("arm64")
       manifest = manifest(config, [100])

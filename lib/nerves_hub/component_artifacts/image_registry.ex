@@ -36,6 +36,10 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
   # How many platforms' manifests are read for their size.
   @max_sized_platforms 4
 
+  # Far more platforms than any image is built for. Every one's digest is
+  # kept and sent to each device the image goes to.
+  @max_platforms 64
+
   @tag_pattern ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z/
   @digest_pattern ~r/\Asha256:[0-9a-f]{64}\z/
   @component "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
@@ -183,12 +187,13 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
 
   @doc """
   Looks `reference` up: reads its manifest, and for an index each platform
-  listed, or for a single manifest its config. `size_for` names the
-  architectures worth reading the size of, such as those the product's
-  devices run; with none of them there, the first platform's is read.
+  listed, or for a single manifest its config.
 
-  A digest given in the reference must be the digest of what the registry
-  sends for it.
+  `size_for` names the architectures worth reading the size of, such as
+  those the model's devices run; at most four are read, and with none of
+  them there, the first platform's is. A digest given in the reference must
+  be the digest of what the registry sends for it. An index listing more
+  than 64 platforms isn't taken as an image.
 
   ## Options
 
@@ -229,7 +234,7 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
       |> Enum.map(&{OCI.platform(&1["platform"]), &1["digest"]})
       |> Enum.reject(&is_nil(elem(&1, 0)))
 
-    if entries == [] do
+    if entries == [] or length(entries) > @max_platforms do
       {:error, :not_an_image}
     else
       with {:ok, size} <- sizes(session, entries, Keyword.get(opts, :size_for, [])) do

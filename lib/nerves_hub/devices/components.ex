@@ -1296,11 +1296,12 @@ defmodule NervesHub.Devices.Components do
 
   @doc """
   What a container model's components in `product` run, by the three
-  versions a container reports together (docs/containers.md): `image` for a
-  person, and `image_digest` and `image_id`, either of which a version added
-  for the model is checked against. Most common first.
+  versions a container reports together (docs/containers.md), most common
+  first.
 
-  At most `max_models/0` of them, as `model_versions/2` keeps.
+  `image` is for a person, and `image_digest` and `image_id` are what a
+  version added for the model is checked against. At most `max_models/0`
+  of them, as `model_versions/2` keeps.
   """
   @spec container_images(Product.t(), map()) :: [container_image()]
   def container_images(%Product{id: product_id}, %{namespace: "container", vendor: vendor, model: model}) do
