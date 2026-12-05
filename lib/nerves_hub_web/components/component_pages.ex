@@ -1,0 +1,57 @@
+defmodule NervesHubWeb.Components.ComponentPages do
+  @moduledoc """
+  What the product's Components page, a component model's page and the
+  upload dialog share: the path to a model's page, and, to show how many
+  components are which, a thin bar split into segments and a share written
+  as a percentage.
+  """
+  use Phoenix.Component
+  use NervesHubWeb, :verified_routes
+
+  import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
+
+  @doc "The path to `model`'s page in `scope`'s product."
+  @spec model_path(map(), NervesHub.ComponentArtifacts.model()) :: String.t()
+  def model_path(scope, model),
+    do: ~p"/org/#{scope.org}/#{scope.product}/components/#{model.namespace}/#{model.vendor}/#{model.model}"
+
+  @doc """
+  A bar 6px tall, split into `segments` in order, each as wide as its share
+  of `total`. A segment with no count is left out.
+  """
+  attr(:segments, :list, required: true, doc: "`{count, class}`, in order")
+  attr(:total, :integer, required: true)
+
+  def bar(assigns) do
+    ~H"""
+    <div class="flex h-1.5 w-full gap-0.5 overflow-clip rounded-full bg-surface-muted" aria-hidden="true">
+      <div :for={{count, class} <- @segments} :if={count > 0} class={["h-full shrink-0", class]} style={"width: #{count / @total * 100}%"}></div>
+    </div>
+    """
+  end
+
+  @doc """
+  `part` as a percentage of `whole`, to one decimal place where it needs one,
+  and never 100% for a part short of the whole.
+  """
+  @spec percent(non_neg_integer(), non_neg_integer()) :: String.t()
+  def percent(_part, 0), do: "0%"
+
+  def percent(part, whole) do
+    case part / whole * 100 do
+      share when share >= 99.95 and part < whole -> "99.9%"
+      share when share == trunc(share) -> "#{trunc(share)}%"
+      share -> "#{:erlang.float_to_binary(share, decimals: 1) |> String.trim_trailing(".0")}%"
+    end
+  end
+
+  @doc """
+  How a model's components are spread over devices: one on each device, or
+  how many devices they're on.
+  """
+  @spec spread(%{:count => non_neg_integer(), :devices => non_neg_integer(), optional(atom()) => any()}) :: String.t()
+  def spread(%{count: count, devices: devices}) when count == devices,
+    do: "one on #{if devices == 1, do: "1 device", else: "each of #{delimited(devices)} devices"}"
+
+  def spread(%{devices: devices}), do: "on #{count_noun(devices, "device", "devices")}"
+end
