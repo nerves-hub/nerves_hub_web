@@ -12,8 +12,9 @@ defmodule NervesHubWeb.Components.ComponentPages do
 
   @doc """
   A digest cut to its first eight and last four characters,
-  `sha256:9f2c6e1d…4b07`, for where the whole of it won't fit. Anything that
-  isn't a digest is left as it is.
+  `sha256:9f2c6e1d…4b07`, for where the whole of it won't fit.
+
+  Anything that isn't a digest is left as it is.
   """
   @spec short_digest(String.t() | nil) :: String.t() | nil
   def short_digest(<<"sha256:", hex::binary-size(64)>>),

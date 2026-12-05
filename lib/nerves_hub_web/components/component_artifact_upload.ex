@@ -213,9 +213,12 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
         |> push_navigate(to: model_path(scope, artifact))
         |> noreply()
 
+      # An archive's version can't be edited, so its form shows no field
+      # for the error to sit under.
       {:error, %Ecto.Changeset{} = changeset} ->
         socket
         |> assign(:form, to_form(changeset, as: :component_artifact))
+        |> assign(:save_error, changeset_error(changeset))
         |> noreply()
 
       {:error, reason} ->

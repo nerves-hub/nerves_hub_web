@@ -16,6 +16,24 @@ defmodule NervesHub.ComponentArtifacts.OCITest do
     assert OCI.platform(%{"os" => "linux", "architecture" => String.duplicate("a", 59)}) == nil
   end
 
+  test "digest/1 names data by its SHA-256, as digest?/1 reads a digest" do
+    digest = OCI.digest("hello")
+    assert digest == "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    assert OCI.digest?(digest)
+    refute OCI.digest?(String.upcase(digest))
+    refute OCI.digest?(digest <> "0")
+    refute OCI.digest?(nil)
+  end
+
+  test "tag?/1 takes what a registry takes as a tag" do
+    assert OCI.tag?("2.6.1")
+    assert OCI.tag?(String.duplicate("a", 128))
+    refute OCI.tag?(String.duplicate("a", 129))
+    refute OCI.tag?(".hidden")
+    refute OCI.tag?("2.6.1/web")
+    refute OCI.tag?(nil)
+  end
+
   test "architecture/1 reads a Linux platform's architecture" do
     assert OCI.architecture("linux/arm64/v8") == "arm64"
     assert OCI.architecture("linux/amd64") == "amd64"

@@ -40,8 +40,6 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
   # kept and sent to each device the image goes to.
   @max_platforms 64
 
-  @tag_pattern ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z/
-  @digest_pattern ~r/\Asha256:[0-9a-f]{64}\z/
   @component "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
   @repository_pattern Regex.compile!("\\A#{@component}(?:/#{@component})*\\z")
   @host_pattern ~r/\A[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}[A-Za-z0-9])?(?::[0-9]{1,5})?\z/
@@ -106,10 +104,10 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
       not (Regex.match?(@host_pattern, vendor) and Regex.match?(@repository_pattern, model)) ->
         {:error, :bad_reference}
 
-      Regex.match?(@digest_pattern, String.trim_leading(input, "@")) ->
+      OCI.digest?(String.trim_leading(input, "@")) ->
         {:ok, %{host: vendor, repository: model, tag: nil, digest: String.trim_leading(input, "@")}}
 
-      Regex.match?(@tag_pattern, String.trim_leading(input, ":")) ->
+      OCI.tag?(String.trim_leading(input, ":")) ->
         {:ok, %{host: vendor, repository: model, tag: String.trim_leading(input, ":"), digest: nil}}
 
       true ->
@@ -140,7 +138,7 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
 
   defp valid_reference?(host, repository, tag, digest) do
     Regex.match?(@host_pattern, host) and Regex.match?(@repository_pattern, repository) and
-      (is_nil(tag) or Regex.match?(@tag_pattern, tag)) and (is_nil(digest) or Regex.match?(@digest_pattern, digest))
+      (is_nil(tag) or OCI.tag?(tag)) and (is_nil(digest) or OCI.digest?(digest))
   end
 
   # A reference with neither tag nor digest is `latest`, as Docker takes it.
@@ -206,7 +204,7 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
     wanted = reference.digest || reference.tag
 
     with {:ok, session, body, media_type} <- get_manifest(session, wanted, @accept),
-         digest = sha256(body),
+         digest = OCI.digest(body),
          :ok <- check_digest(reference.digest, digest),
          {:ok, decoded} <- decode(body),
          {:ok, image} <- read_image(session, media_type(media_type, decoded), decoded, opts) do
@@ -230,7 +228,7 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
       manifests
       |> Enum.filter(&(is_map(&1) and &1["mediaType"] in @manifest_media_types and is_map(&1["platform"])))
       |> Enum.reject(&OCI.attestation?/1)
-      |> Enum.filter(&(is_binary(&1["digest"]) and Regex.match?(@digest_pattern, &1["digest"])))
+      |> Enum.filter(&OCI.digest?(&1["digest"]))
       |> Enum.map(&{OCI.platform(&1["platform"]), &1["digest"]})
       |> Enum.reject(&is_nil(elem(&1, 0)))
 
@@ -246,9 +244,9 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
 
   defp read_image(session, media_type, %{"config" => %{"digest" => config_digest}} = manifest, _opts)
        when media_type in @manifest_media_types and is_binary(config_digest) do
-    with true <- Regex.match?(@digest_pattern, config_digest),
+    with true <- OCI.digest?(config_digest),
          {:ok, _session, body, _media_type} <- get_blob(session, config_digest),
-         :ok <- check_digest(config_digest, sha256(body)),
+         :ok <- check_digest(config_digest, OCI.digest(body)),
          {:ok, config} <- decode(body),
          platform when is_binary(platform) <- OCI.platform(config) do
       {:ok, %{manifest_digests: [], platforms: [platform], size: manifest_size(manifest)}}
@@ -271,7 +269,7 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
 
     Enum.reduce_while(sized, {:ok, nil}, fn {_platform, digest}, {:ok, largest} ->
       with {:ok, _session, body, _media_type} <- get_manifest(session, digest, Enum.join(@manifest_media_types, ", ")),
-           :ok <- check_digest(digest, sha256(body)),
+           :ok <- check_digest(digest, OCI.digest(body)),
            {:ok, manifest} <- decode(body) do
         {:cont, {:ok, larger(largest, manifest_size(manifest))}}
       else
@@ -301,8 +299,6 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
       _invalid -> {:error, :not_an_image}
     end
   end
-
-  defp sha256(body), do: "sha256:" <> Base.encode16(:crypto.hash(:sha256, body), case: :lower)
 
   defp get_manifest(session, reference, accept) do
     get(session, "/v2/#{session.repository}/manifests/#{reference}", accept)

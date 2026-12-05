@@ -12,7 +12,9 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
     * `index_digest`: the digest `index.json` points to, which Docker's
       containerd image store reports as the image's ID instead.
     * `platform`: the one platform the archive holds, `linux/arm64`.
-    * `tag` and `name`: what the image was saved as, when the archive says.
+    * `tag` and `name`: what the image was saved as, when the archive says
+      and Docker could have written it: a tag of up to 128 characters, and
+      a name of up to 255.
 
   Every manifest, index and config read is checked against its digest.
 
@@ -46,6 +48,10 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
   # name read is kept, so names count toward what's kept too.
   @max_name_size 4_096
   @max_meta_size 65_536
+
+  # Docker refuses a reference longer than this, so no image it saved has a
+  # longer name.
+  @max_reference_size 255
 
   @block_size 512
   @skip_chunk_size 65_536
@@ -371,6 +377,8 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
          {:ok, platform} <- platform(config) do
       annotations = Map.merge(annotations(manifest_descriptor), annotations(top))
       {tag, name} = saved_as(annotations, files)
+      tag = if OCI.tag?(tag), do: tag
+      name = if is_binary(name) and byte_size(name) <= @max_reference_size, do: name
 
       {:ok, %{config_digest: config_digest, index_digest: digest, platform: platform, tag: tag, name: name}}
     end
@@ -466,8 +474,8 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
   defp annotations(%{"annotations" => annotations}) when is_map(annotations), do: annotations
   defp annotations(_descriptor), do: %{}
 
-  defp digest(%{"digest" => "sha256:" <> hex = digest}) when byte_size(hex) == 64 do
-    if hex =~ ~r/\A[0-9a-f]{64}\z/, do: {:ok, digest}, else: {:error, :malformed}
+  defp digest(%{"digest" => digest}) do
+    if OCI.digest?(digest), do: {:ok, digest}, else: {:error, :malformed}
   end
 
   defp digest(_descriptor), do: {:error, :malformed}
@@ -475,9 +483,9 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
   defp blob_path("sha256:" <> hex), do: "blobs/sha256/" <> hex
 
   # A blob, checked against its digest and decoded.
-  defp blob(files, "sha256:" <> hex = digest) do
+  defp blob(files, digest) do
     with {:ok, data} <- Map.fetch(files, blob_path(digest)),
-         true <- :crypto.hash(:sha256, data) |> Base.encode16(case: :lower) == hex,
+         true <- OCI.digest(data) == digest,
          {:ok, decoded} <- Jason.decode(data) do
       {:ok, decoded}
     else

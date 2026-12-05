@@ -49,6 +49,17 @@ defmodule NervesHub.ComponentArtifacts.DockerArchiveTest do
     assert {image.tag, image.name} == {nil, nil}
   end
 
+  test "leaves out a tag or name Docker couldn't have written" do
+    tag = fn tag -> read(annotations: %{"org.opencontainers.image.ref.name" => tag}) end
+    assert {{:ok, %{tag: "2.6.1"}}, _digests} = tag.("2.6.1")
+    assert {{:ok, %{tag: nil}}, _digests} = tag.(String.duplicate("a", 129))
+
+    name = fn length -> "ghcr.io/" <> String.duplicate("a", length - 8) end
+    assert {{:ok, %{tag: "2.6.1", name: kept}}, _digests} = tag.(name.(255) <> ":2.6.1")
+    assert kept == name.(255)
+    assert {{:ok, %{tag: "2.6.1", name: nil}}, _digests} = tag.(name.(256) <> ":2.6.1")
+  end
+
   test "refuses Docker's older layout, and an image layout that isn't gzipped" do
     assert {{:error, :not_oci_layout}, _digests} = read(layout: :legacy)
     assert {{:error, :not_gzipped}, _digests} = read(compressed: false)

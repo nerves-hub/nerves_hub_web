@@ -638,6 +638,22 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
                ComponentArtifacts.list_for_model(product, @web)
     end
 
+    test "says when an archive's image is already added", %{conn: conn, org: org, product: product, user: user} do
+      {archive, _digests} = Files.image_archive(store: :containerd)
+      path = Files.write!("web.tar.gz", archive)
+      {:ok, info} = ComponentArtifacts.inspect_file(path, "web.tar.gz")
+      {:ok, _artifact} = ComponentArtifacts.create(product, user, @web, info, path, %{})
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> click_button("#component-artifact-source-archive", "From an uploaded archive")
+      |> upload("Choose a file", path, exact: false)
+      |> click_button("#component-artifact-form button[type=submit]", "Add version")
+      |> assert_has("#component-artifact-save-error", text: "This image is already added to this model.")
+
+      assert [_one] = ComponentArtifacts.list_for_model(product, @web)
+    end
+
     test "counts a container reporting either digest as running a version", context do
       %{conn: conn, org: org, product: product, user: user, device: device} = context
       {archive, digests} = Files.image_archive(store: :containerd)
