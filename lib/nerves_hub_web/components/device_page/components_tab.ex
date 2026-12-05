@@ -471,7 +471,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
             <th class="h-8 px-4 font-medium">Status</th>
             <th class="h-8 pr-4 font-medium">Component</th>
             <th class="h-8 pr-4 font-medium">Serial</th>
-            <th class="h-8 pr-4 font-medium">Firmware</th>
+            <th class="h-8 pr-4 font-medium">Version</th>
             <th class="h-8 pr-4 font-medium">Reading</th>
             <th class="h-8 pr-4 font-medium">Last seen</th>
             <th class="h-8"><span class="sr-only">Details</span></th>
@@ -510,7 +510,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
               {component.serial}
             </td>
             <td class={["truncate pr-4 font-mono text-xs max-sm:hidden", if(missing?(component), do: "text-content-faint", else: "text-content-strong")]}>
-              {DeviceComponent.firmware_version(component) || "—"}
+              {DeviceComponent.version(component) || "—"}
             </td>
             <td class="pr-4 max-sm:col-span-2 max-sm:p-0"><ComponentReadings.reading_cell component={component} /></td>
             <td class="pr-4 text-xs text-content-muted max-sm:hidden">{last_seen(component, @device_seen)}</td>
@@ -565,7 +565,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
               "flex min-w-0 items-center gap-2 border-t border-line-subtle pt-2.5 font-mono text-xs",
               if(missing?(component), do: "text-content-faint", else: "text-content-body")
             ]}>
-              <span>{DeviceComponent.firmware_version(component) || "—"}</span>
+              <span>{DeviceComponent.version(component) || "—"}</span>
               <span class="text-content-faint" aria-hidden="true">·</span>
               <span class={["truncate", !missing?(component) && "text-content-muted"]}>{component.serial}</span>
             </div>
@@ -651,9 +651,9 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
             <span>{DeviceComponent.model_label(@component)}</span>
             <span class="text-content-faint" aria-hidden="true">·</span>
             <span class="font-mono text-xs">{@component.namespace}</span>
-            <span :if={DeviceComponent.firmware_version(@component)} class="text-content-faint" aria-hidden="true">·</span>
-            <span :if={DeviceComponent.firmware_version(@component)} class="font-mono text-xs">
-              {DeviceComponent.firmware_version(@component)}
+            <span :if={DeviceComponent.version(@component)} class="text-content-faint" aria-hidden="true">·</span>
+            <span :if={DeviceComponent.version(@component)} class="font-mono text-xs">
+              {DeviceComponent.version(@component)}
             </span>
           </p>
         </header>
@@ -717,8 +717,8 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
               <dd class="font-mono text-xs text-content-strong">{@component.hardware_revision}</dd>
             </div>
             <div>
-              <dt class="w-36 shrink-0 text-content-muted">Firmware</dt>
-              <dd class="font-mono text-xs text-content-strong">{DeviceComponent.firmware_version(@component) || "—"}</dd>
+              <dt class="w-36 shrink-0 text-content-muted">{DeviceComponent.version_label(DeviceComponent.version_key(@component.namespace))}</dt>
+              <dd class="font-mono text-xs text-content-strong">{DeviceComponent.version(@component) || "—"}</dd>
             </div>
             <div :for={{key, version} <- DeviceComponent.other_versions(@component)} id={"component-version-#{key}"}>
               <dt class="w-36 shrink-0 truncate font-mono text-xs text-content-muted" title={key}>{key}</dt>
@@ -849,10 +849,17 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   defp history_line(%{event: "missing"}), do: "Device stopped listing it"
   defp history_line(%{event: "returned"}), do: "Came back"
 
-  defp history_line(%{event: "version_changed", previous_versions: previous, versions: versions}) do
-    previous
+  # When the version the component shows moved, the line tells that alone: a
+  # container's new image moves its digests too, which would crowd it out.
+  defp history_line(%{event: "version_changed", namespace: namespace, previous_versions: previous, versions: versions}) do
+    key = DeviceComponent.version_key(namespace)
+    moved = if Map.has_key?(previous, key), do: Map.take(previous, [key]), else: previous
+
+    moved
     |> Enum.sort()
-    |> Enum.map_join(", ", fn {key, from} -> "#{version_label(key)} #{from} → #{Map.get(versions, key, "?")}" end)
+    |> Enum.map_join(", ", fn {key, from} ->
+      "#{DeviceComponent.version_label(key)} #{from} → #{Map.get(versions, key, "?")}"
+    end)
   end
 
   defp history_line(%{event: "forgotten", detail: ""}), do: "Forgotten"
@@ -865,9 +872,6 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     do: "#{ComponentReadings.state_value(value)} #{detail}"
 
   defp history_line(%{event: event}), do: event
-
-  defp version_label("firmware"), do: "Firmware"
-  defp version_label(key), do: key
 
   defp history_dot("missing"), do: "border border-content-faint"
   defp history_dot("returned"), do: "bg-status-online"

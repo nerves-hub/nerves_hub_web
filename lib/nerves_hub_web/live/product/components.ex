@@ -3,7 +3,7 @@ defmodule NervesHubWeb.Live.Product.Components do
   What a product's devices are connected to, as each device last reported it:
   how many components are working and how many are missing, then every model
   by namespace, with how many there are, how many are missing, and the
-  firmware they run.
+  versions they run: a container's image, anything else's firmware.
 
   Read from Postgres alone (`NervesHub.Devices.Components`), once the page has
   connected and only while the extension is on, so the static render and a
@@ -164,7 +164,7 @@ defmodule NervesHubWeb.Live.Product.Components do
               <span class="grow">Model</span>
               <span class="w-37.5 shrink-0">On devices</span>
               <span class="w-55 shrink-0">Status</span>
-              <span class="w-65 shrink-0">Firmware</span>
+              <span class="w-65 shrink-0">Version</span>
               <span class="w-4 shrink-0"></span>
             </div>
             <section :for={{namespace, models} <- @groups}>
@@ -194,9 +194,9 @@ defmodule NervesHubWeb.Live.Product.Components do
                   </span>
                 </div>
                 <div class="flex w-65 shrink-0 flex-col gap-1.5">
-                  <.bar segments={firmware_segments(model.firmware_versions)} total={model.count} />
+                  <.bar segments={version_segments(model.versions)} total={model.count} />
                   <span class="truncate text-xs text-content-muted">
-                    <.firmware_line versions={model.firmware_versions} total={model.count} />
+                    <.version_line versions={model.versions} total={model.count} />
                   </span>
                 </div>
                 <span class="lucide-chevron-right size-4 text-content-faint @max-3xl:hidden" aria-hidden="true"></span>
@@ -230,7 +230,7 @@ defmodule NervesHubWeb.Live.Product.Components do
   attr(:total, :integer, required: true)
 
   # The two most common versions with their share, then how many don't say.
-  defp firmware_line(assigns) do
+  defp version_line(assigns) do
     {named, unnamed} = Enum.split_with(assigns.versions, fn {version, _count} -> version end)
 
     assigns =
@@ -253,7 +253,7 @@ defmodule NervesHubWeb.Live.Product.Components do
 
   # The most common version darkest, the next lighter, the rest and those
   # that don't say lightest.
-  defp firmware_segments(versions) do
+  defp version_segments(versions) do
     {named, unnamed} = Enum.split_with(versions, fn {version, _count} -> version end)
 
     segments =

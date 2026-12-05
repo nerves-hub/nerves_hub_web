@@ -54,7 +54,7 @@ product's Components page.
 
 | Key | Value |
 | --- | --- |
-| `image` | What a person reads: the image's `org.opencontainers.image.version` label when it has one, otherwise the tag it runs under (`beae951`). |
+| `image` | What a person reads, and what NervesHub's pages show as the container's version: the image's `org.opencontainers.image.version` label when it has one, otherwise the tag it runs under (`beae951`). |
 | `image_digest` | The digest of the manifest the image was pulled by: the part after `@` in the `RepoDigests` entry (from `docker image inspect`) for the repository the container runs, such as `sha256:9f2c...`. An image can have several entries, and each starts with its repository, so never send one whole. Podman lists two for a multi-platform image pulled by tag, the index's digest and its platform's manifest's; send either. Leave it out for an image loaded from a file or built on the device, which has none. |
 | `image_id` | The image's ID as the runtime reports it (`docker image inspect --format '{{.Id}}'`). Every image has one. Podman and Docker's classic image store report the digest of the image's config. Docker's containerd image store, the default on new installs, reports the digest of its manifest or index instead. Send whichever the runtime gives. |
 

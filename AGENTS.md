@@ -229,7 +229,9 @@ when adding or removing one.
   or state change for a component no snapshot listed is dropped, and the
   extension asks the device for its set. A component reports the version of
   everything it holds as a `versions` map (`"firmware"` plus any
-  configuration or model), not one firmware version. The wire contract is
+  configuration or model), not one firmware version. Pages show one of
+  them as its version (`DeviceComponent.version/1`): a container's
+  `image`, anything else's `firmware`. The wire contract is
   [docs/components.md](docs/components.md); how a Linux device reports its
   containers as components, and how updating them is meant to work, is
   [docs/containers.md](docs/containers.md).
