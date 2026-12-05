@@ -16,6 +16,7 @@ defmodule NervesHub.ComponentUpdatesTest do
 
   @lock %{namespace: "zwave", vendor: "0129", model: "lock"}
   @web %{namespace: "container", vendor: "ghcr.io", model: "nerves-hub/nerves-hub"}
+  @api %{namespace: "container", vendor: "ghcr.io", model: "nerves-hub/api"}
 
   setup %{tmp_dir: tmp_dir} do
     AnalyticsRepo.query!("TRUNCATE TABLE device_component_history")
@@ -57,11 +58,11 @@ defmodule NervesHub.ComponentUpdatesTest do
     %{"namespace" => "zwave", "vendor" => "0129", "model" => "lock", "serial" => serial, "versions" => versions}
   end
 
-  defp container(serial, versions) do
+  defp container(model, serial, versions) do
     %{
       "namespace" => "container",
-      "vendor" => "ghcr.io",
-      "model" => "nerves-hub/nerves-hub",
+      "vendor" => model.vendor,
+      "model" => model.model,
       "serial" => serial,
       "versions" => versions
     }
@@ -451,9 +452,12 @@ defmodule NervesHub.ComponentUpdatesTest do
     setup context do
       %{device: device, product: product, user: user} = context
 
+      # A container runs one image, so the archive is one container's and the
+      # registry image another's.
       Fixtures.device_components_fixture(device, [
         door_lock("a", %{"firmware" => "2.2.2"}),
-        container("web", %{"image_id" => "sha256:" <> String.duplicate("0", 64)})
+        container(@web, "web", %{"image_id" => "sha256:" <> String.duplicate("0", 64)}),
+        container(@api, "api", %{"image_digest" => "sha256:" <> String.duplicate("0", 64)})
       ])
 
       {archive, digests} = Files.image_archive(store: :containerd)
@@ -468,10 +472,10 @@ defmodule NervesHub.ComponentUpdatesTest do
         ComponentArtifacts.add_image(
           product,
           user,
-          @web,
+          @api,
           %{
             digest: index,
-            reference: "ghcr.io/nerves-hub/nerves-hub@" <> index,
+            reference: "ghcr.io/nerves-hub/api@" <> index,
             tag: "2.6.1",
             manifest_digests: [arm64],
             platforms: ["linux/arm64"],
@@ -513,12 +517,12 @@ defmodule NervesHub.ComponentUpdatesTest do
       assert sent["image_digest"] |> Map.delete("update_id") == %{
                "namespace" => "container",
                "vendor" => "ghcr.io",
-               "model" => "nerves-hub/nerves-hub",
+               "model" => "nerves-hub/api",
                "key" => "image_digest",
                "version" => index,
                "label" => "2.6.1",
                "format" => "image_reference",
-               "reference" => "ghcr.io/nerves-hub/nerves-hub@" <> index,
+               "reference" => "ghcr.io/nerves-hub/api@" <> index,
                "tag" => "2.6.1",
                "manifest_digests" => [arm64]
              }
@@ -527,18 +531,19 @@ defmodule NervesHub.ComponentUpdatesTest do
     test "a component reporting another digest the image goes by is done", context do
       %{device_info: device_info, sent: sent} = context
 
-      for {_key, %{"update_id" => update_id}} <- sent do
+      for {key, serial} <- [{"image_id", "web"}, {"image_digest", "api"}] do
         :ok =
           ComponentUpdates.record_status(device_info, %{
-            "update_id" => update_id,
-            "serial" => "web",
+            "update_id" => sent[key]["update_id"],
+            "serial" => serial,
             "status" => "installed"
           })
       end
 
       snapshot(device_info, [
         door_lock("a", %{"firmware" => "2.2.2"}),
-        container("web", %{"image_id" => context.digests.index_digest, "image_digest" => context.arm64})
+        container(@web, "web", %{"image_id" => context.digests.index_digest}),
+        container(@api, "api", %{"image_digest" => context.arm64})
       ])
 
       assert [:done, :done] = ComponentStatus |> Repo.all() |> Enum.map(& &1.outcome)
@@ -559,7 +564,8 @@ defmodule NervesHub.ComponentUpdatesTest do
 
       snapshot(device_info, [
         door_lock("a", %{"firmware" => "2.2.2"}),
-        container("web", %{"image_id" => context.digests.index_digest})
+        container(@web, "web", %{"image_id" => context.digests.index_digest}),
+        container(@api, "api", %{"image_digest" => "sha256:" <> String.duplicate("0", 64)})
       ])
 
       assert {[], 0} = ComponentUpdates.failures(product, @web, 10)

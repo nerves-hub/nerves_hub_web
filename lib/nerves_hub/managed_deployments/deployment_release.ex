@@ -76,7 +76,8 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
   connecting code and where that runs, and ignores anything else there. It's
   refused if the firmware, archive and component artifacts are all the same
   as the current release's, or if an artifact is another product's, was
-  deleted, or fills a key of a model another one already fills.
+  deleted, fills a key of a model another one already fills, or is a second
+  image for a container.
 
   It gets the group's workflow steps unless it keeps the current release's
   firmware: steps stage firmware, so one that keeps it is sent as in a group
@@ -263,14 +264,21 @@ defmodule NervesHub.ManagedDeployments.DeploymentRelease do
 
   # Each artifact must be the group's product's, and a model's key can only be
   # given one version. The unique index refuses a second too, but by then the
-  # whole insert has failed on it.
+  # whole insert has failed on it. A container runs one image, so it can't be
+  # given an archive by `image_id` and a registry image by `image_digest`:
+  # the one it doesn't run would never be done.
   defp validate_component_artifacts(changeset, component_artifacts, deployment_group) do
+    containers = Enum.filter(component_artifacts, &(&1.namespace == "container"))
+
     cond do
       Enum.any?(component_artifacts, &(&1.product_id != deployment_group.product_id)) ->
         add_error(changeset, :component_artifacts, "must be uploaded to this product")
 
       Enum.uniq_by(component_artifacts, &ComponentArtifacts.slot/1) != component_artifacts ->
         add_error(changeset, :component_artifacts, "can only carry one version of each key of a model")
+
+      Enum.uniq_by(containers, &{&1.vendor, &1.model}) != containers ->
+        add_error(changeset, :component_artifacts, "can only carry one image of each container")
 
       true ->
         changeset

@@ -4,7 +4,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
   alias NervesHub.Accounts
   alias NervesHub.AnalyticsRepo
   alias NervesHub.ComponentArtifacts
-  alias NervesHub.ComponentArtifacts.Registry
+  alias NervesHub.ComponentArtifacts.ImageRegistry
   alias NervesHub.ComponentUpdates
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
@@ -487,7 +487,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
             end
         })
 
-      Req.Test.stub(Registry, fn conn ->
+      Req.Test.stub(ImageRegistry, fn conn ->
         case conn.request_path do
           "/v2/nerves-hub/nerves-hub/manifests/2.6.1" ->
             conn
@@ -537,7 +537,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> assert_has("#component-artifact-source-registry[aria-pressed=true]")
       |> fill_in("Image reference", with: "2.6.1")
       |> assert_has("#component-artifact-image", text: "linux/amd64, linux/arm64", timeout: 1_000)
-      |> assert_has("#component-artifact-image", text: "The architecture this product's devices run")
+      |> assert_has("#component-artifact-image", text: "The architecture this model's devices run")
       |> assert_has("input[name='image[label]'][value='2.6.1']")
       |> click_button("#component-artifact-image-form button[type=submit]", "Add version")
       |> assert_has("#model-versions", text: "1 running · 2 added")
@@ -561,7 +561,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     test "looks a reference up again once its lookup failed", %{conn: conn, org: org, product: product} do
       test_pid = self()
 
-      Req.Test.stub(Registry, fn conn ->
+      Req.Test.stub(ImageRegistry, fn conn ->
         send(test_pid, :looked_up)
         Plug.Conn.send_resp(conn, 404, "")
       end)
@@ -582,7 +582,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       %{conn: conn, org: org, product: product} = context
       test_pid = self()
 
-      Req.Test.stub(Registry, fn conn ->
+      Req.Test.stub(ImageRegistry, fn conn ->
         send(test_pid, {:looking_up, self()})
 
         receive do

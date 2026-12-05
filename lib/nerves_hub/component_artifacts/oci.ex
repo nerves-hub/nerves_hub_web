@@ -1,8 +1,9 @@
 defmodule NervesHub.ComponentArtifacts.OCI do
   @moduledoc """
-  What an image archive (`DockerArchive`) and a registry (`Registry`) both
-  read the same way: the media types of an image's indexes and manifests,
-  which entries of an index are attestations, and how a platform is written.
+  What an image archive (`DockerArchive`) and a registry (`ImageRegistry`)
+  both read the same way: the media types of an image's indexes and
+  manifests, which entries of an index are attestations, and how a platform
+  is written and read.
 
   Both take Docker's media types beside OCI's, since Docker still writes
   them.
@@ -51,4 +52,16 @@ defmodule NervesHub.ComponentArtifacts.OCI do
   end
 
   def platform(_platform), do: nil
+
+  @doc """
+  The architecture in a Linux platform, `arm64` in `linux/arm64/v8`, or
+  `nil` for any other operating system.
+  """
+  @spec architecture(String.t()) :: String.t() | nil
+  def architecture(platform) do
+    case String.split(platform, "/") do
+      ["linux", architecture | _variant] -> architecture
+      _other -> nil
+    end
+  end
 end

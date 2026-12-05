@@ -92,6 +92,15 @@ defmodule NervesHub.ComponentArtifacts.DockerArchiveTest do
     assert image.config_digest == digests.config_digest
   end
 
+  test "refuses a PAX name or size longer than any real one" do
+    # oci-layout alone is a layout with no index, once its name is read.
+    long = String.duplicate("./", 2_100) <> "oci-layout"
+    assert read_tar([{long, "{}"}], [:compressed]) == {:error, :not_image_archive}
+
+    assert read_pax_sized(String.duplicate("0", 19) <> "2") == {:error, :malformed}
+    assert read_pax_sized(String.duplicate("0", 20) <> "2") == {:error, :not_image_archive}
+  end
+
   test "says an archive cut short after a header isn't one" do
     {:ok, dir} = Briefly.create(type: :directory)
     tar = Path.join(dir, "cut.tar")
@@ -99,6 +108,18 @@ defmodule NervesHub.ComponentArtifacts.DockerArchiveTest do
     gzip = Files.write!("cut.tar.gz", :zlib.gzip(binary_part(File.read!(tar), 0, 512)))
 
     assert DockerArchive.read(gzip, File.read!(gzip)) == {:error, :not_image_archive}
+  end
+
+  test "counts every name toward what's kept" do
+    blobs =
+      for i <- 1..31 do
+        {"blobs/sha256/" <> String.pad_leading(Integer.to_string(i), 64, "0"), "{" <> :binary.copy(<<0>>, 1_048_575)}
+      end
+
+    names = for i <- 1..1_000, do: {"#{i}/" <> String.duplicate("a", 4_000), ""}
+
+    assert {{:ok, _image}, _digests} = read(extra: blobs)
+    assert {{:error, :too_large}, _digests} = read(extra: blobs ++ names)
   end
 
   test "refuses an image archive that names a file twice, as with and without ./" do
@@ -111,6 +132,53 @@ defmodule NervesHub.ComponentArtifacts.DockerArchiveTest do
     assert {{:error, :too_large}, _digests} = read(extra: entries)
     assert read_tar(entries ++ [{"notes.txt", "hello"}], [:compressed]) == {:error, :not_image_archive}
   end
+
+  # oci-layout, whose size is in a PAX header written `digits`, and 0 in its
+  # own, so it's only read whole if the PAX size is taken.
+  defp read_pax_sized(digits) do
+    record = " size=#{digits}\n"
+    length = byte_size(record) + 2
+    record = "#{length}#{record}"
+    ^length = byte_size(record)
+
+    tar =
+      IO.iodata_to_binary([
+        tar_header("PaxHeaders/oci-layout", byte_size(record), ?x),
+        block(record),
+        tar_header("oci-layout", 0, ?0),
+        block("{}"),
+        :binary.copy(<<0>>, 1024)
+      ])
+
+    path = Files.write!("pax.tar.gz", :zlib.gzip(tar))
+    DockerArchive.read(path, File.read!(path))
+  end
+
+  defp tar_header(name, size, flag) do
+    octal = fn value, width -> String.pad_leading(Integer.to_string(value, 8), width - 1, "0") <> <<0>> end
+
+    header =
+      IO.iodata_to_binary([
+        block(name, 100),
+        octal.(0o644, 8),
+        octal.(0, 8),
+        octal.(0, 8),
+        octal.(size, 12),
+        octal.(0, 12),
+        "        ",
+        flag,
+        block("", 100),
+        "ustar\0",
+        "00",
+        block("", 247)
+      ])
+
+    checksum = for <<byte <- header>>, reduce: 0, do: (sum -> sum + byte)
+    <<before::binary-size(148), _spaces::binary-size(8), rest::binary>> = header
+    before <> octal.(checksum, 7) <> " " <> rest
+  end
+
+  defp block(data, size \\ 512), do: data <> :binary.copy(<<0>>, size - rem(byte_size(data), size))
 
   defp read_tar(files, opts) do
     {:ok, dir} = Briefly.create(type: :directory)

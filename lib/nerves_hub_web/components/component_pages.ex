@@ -1,9 +1,9 @@
 defmodule NervesHubWeb.Components.ComponentPages do
   @moduledoc """
   What the product's Components page, a component model's page and the
-  upload dialog share: the path to a model's page, to show how many
-  components are which, a thin bar split into segments and a share written
-  as a percentage, and a container image's digest written short.
+  upload dialog share: the path to a model's page, a container image's
+  digest written short, and, to show how many components are which, a thin
+  bar split into segments and a share written as a percentage.
   """
   use Phoenix.Component
   use NervesHubWeb, :verified_routes

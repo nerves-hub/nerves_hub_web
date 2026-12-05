@@ -1,7 +1,7 @@
-defmodule NervesHub.ComponentArtifacts.RegistryTest do
+defmodule NervesHub.ComponentArtifacts.ImageRegistryTest do
   use ExUnit.Case, async: true
 
-  alias NervesHub.ComponentArtifacts.Registry
+  alias NervesHub.ComponentArtifacts.ImageRegistry
 
   @model %{vendor: "ghcr.io", model: "nerves-hub/nerves-hub"}
 
@@ -36,29 +36,29 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
     |> Plug.Conn.send_resp(status, body)
   end
 
-  defp stub(fun), do: Req.Test.stub(Registry, fun)
+  defp stub(fun), do: Req.Test.stub(ImageRegistry, fun)
 
   describe "parse/2" do
     test "reads a tag or a digest as one of the model's images" do
-      assert Registry.parse(" 2.6.1 ", @model) ==
+      assert ImageRegistry.parse(" 2.6.1 ", @model) ==
                {:ok, %{host: "ghcr.io", repository: "nerves-hub/nerves-hub", tag: "2.6.1", digest: nil}}
 
       digest = "sha256:" <> String.duplicate("a", 64)
 
-      assert Registry.parse("@" <> digest, @model) ==
+      assert ImageRegistry.parse("@" <> digest, @model) ==
                {:ok, %{host: "ghcr.io", repository: "nerves-hub/nerves-hub", tag: nil, digest: digest}}
     end
 
     test "reads a whole reference, which must name the model" do
       digest = "sha256:" <> String.duplicate("b", 64)
 
-      assert {:ok, %{tag: "2.6.1", digest: nil}} = Registry.parse("ghcr.io/nerves-hub/nerves-hub:2.6.1", @model)
-      assert {:ok, %{tag: "latest", digest: nil}} = Registry.parse("ghcr.io/nerves-hub/nerves-hub", @model)
+      assert {:ok, %{tag: "2.6.1", digest: nil}} = ImageRegistry.parse("ghcr.io/nerves-hub/nerves-hub:2.6.1", @model)
+      assert {:ok, %{tag: "latest", digest: nil}} = ImageRegistry.parse("ghcr.io/nerves-hub/nerves-hub", @model)
 
       assert {:ok, %{tag: "2.6.1", digest: ^digest}} =
-               Registry.parse("ghcr.io/nerves-hub/nerves-hub:2.6.1@#{digest}", @model)
+               ImageRegistry.parse("ghcr.io/nerves-hub/nerves-hub:2.6.1@#{digest}", @model)
 
-      assert Registry.parse("ghcr.io/nerves-hub/other:1", @model) ==
+      assert ImageRegistry.parse("ghcr.io/nerves-hub/other:1", @model) ==
                {:error, {:other_image, "ghcr.io/nerves-hub/other"}}
     end
 
@@ -66,20 +66,23 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
       postgres = %{vendor: "docker.io", model: "library/postgres"}
 
       assert {:ok, %{host: "docker.io", repository: "library/postgres", tag: "16"}} =
-               Registry.parse("postgres:16", postgres)
+               ImageRegistry.parse("postgres:16", postgres)
 
       assert {:ok, %{repository: "library/postgres"}} =
-               Registry.parse("registry-1.docker.io/postgres:16", postgres)
+               ImageRegistry.parse("registry-1.docker.io/postgres:16", postgres)
 
       assert {:ok, %{host: "registry.example.com:5000", repository: "web", tag: "1"}} =
-               Registry.parse("registry.example.com:5000/web:1", %{vendor: "registry.example.com:5000", model: "web"})
+               ImageRegistry.parse("registry.example.com:5000/web:1", %{
+                 vendor: "registry.example.com:5000",
+                 model: "web"
+               })
     end
 
     test "refuses a local image, a model that isn't a repository, and anything else unreadable" do
-      assert Registry.parse("2.6.1", %{vendor: "local", model: "web"}) == {:error, :local_image}
-      assert Registry.parse("2.6.1", %{vendor: "ghcr.io", model: "Not A Repo"}) == {:error, :bad_reference}
-      assert Registry.parse("ghcr.io/nerves-hub/nerves-hub:bad tag", @model) == {:error, :bad_reference}
-      assert Registry.parse("ghcr.io/nerves-hub/nerves-hub@sha256:short", @model) == {:error, :bad_reference}
+      assert ImageRegistry.parse("2.6.1", %{vendor: "local", model: "web"}) == {:error, :local_image}
+      assert ImageRegistry.parse("2.6.1", %{vendor: "ghcr.io", model: "Not A Repo"}) == {:error, :bad_reference}
+      assert ImageRegistry.parse("ghcr.io/nerves-hub/nerves-hub:bad tag", @model) == {:error, :bad_reference}
+      assert ImageRegistry.parse("ghcr.io/nerves-hub/nerves-hub@sha256:short", @model) == {:error, :bad_reference}
     end
   end
 
@@ -122,9 +125,9 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
         send_body(conn, 200, if(wanted == "2.6.1", do: @index_type, else: @manifest_type), Map.fetch!(blobs, wanted))
       end)
 
-      {:ok, reference} = Registry.parse("2.6.1", @model)
+      {:ok, reference} = ImageRegistry.parse("2.6.1", @model)
 
-      assert {:ok, image} = Registry.lookup(reference, size_for: ["arm64"])
+      assert {:ok, image} = ImageRegistry.lookup(reference, size_for: ["arm64"])
 
       assert image == %{
                digest: digest(index),
@@ -140,7 +143,7 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
       assert_received {:manifest, ^arm64_digest}
       refute_received {:manifest, _amd64}
 
-      assert {:ok, %{size: size}} = Registry.lookup(reference, size_for: ["arm64", "amd64"])
+      assert {:ok, %{size: size}} = ImageRegistry.lookup(reference, size_for: ["arm64", "amd64"])
       assert size == byte_size(config("amd64")) + 5000
     end
 
@@ -171,9 +174,9 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
         end
       end)
 
-      {:ok, reference} = Registry.parse("2.6.1", @model)
+      {:ok, reference} = ImageRegistry.parse("2.6.1", @model)
 
-      assert {:ok, image} = Registry.lookup(reference)
+      assert {:ok, image} = ImageRegistry.lookup(reference)
       assert image.digest == digest(manifest)
       assert image.manifest_digests == []
       assert image.platforms == ["linux/arm64"]
@@ -213,28 +216,28 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
         end
       end)
 
-      {:ok, reference} = Registry.parse(digest(manifest), @model)
+      {:ok, reference} = ImageRegistry.parse(digest(manifest), @model)
 
-      assert {:ok, %{platforms: ["linux/arm64"], tag: nil}} = Registry.lookup(reference)
+      assert {:ok, %{platforms: ["linux/arm64"], tag: nil}} = ImageRegistry.lookup(reference)
       assert_received {:cdn, []}
     end
 
     test "refuses a manifest that isn't what its digest says" do
       stub(&send_body(&1, 200, @manifest_type, manifest(config("arm64"), [100])))
 
-      {:ok, reference} = Registry.parse("sha256:" <> String.duplicate("c", 64), @model)
+      {:ok, reference} = ImageRegistry.parse("sha256:" <> String.duplicate("c", 64), @model)
 
-      assert Registry.lookup(reference) == {:error, :digest_mismatch}
+      assert ImageRegistry.lookup(reference) == {:error, :digest_mismatch}
     end
 
     test "says when the image isn't there, or isn't public" do
-      {:ok, reference} = Registry.parse("2.6.1", @model)
+      {:ok, reference} = ImageRegistry.parse("2.6.1", @model)
 
       stub(&Plug.Conn.send_resp(&1, 404, ""))
-      assert Registry.lookup(reference) == {:error, :not_found}
+      assert ImageRegistry.lookup(reference) == {:error, :not_found}
 
       stub(&Plug.Conn.send_resp(&1, 401, ""))
-      assert Registry.lookup(reference) == {:error, :needs_credentials}
+      assert ImageRegistry.lookup(reference) == {:error, :needs_credentials}
 
       stub(fn conn ->
         case conn.request_path do
@@ -248,18 +251,18 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
         end
       end)
 
-      assert Registry.lookup(reference) == {:error, :needs_credentials}
+      assert ImageRegistry.lookup(reference) == {:error, :needs_credentials}
 
       stub(&send_body(&1, 200, "text/html", "<html></html>"))
-      assert Registry.lookup(reference) == {:error, :not_an_image}
+      assert ImageRegistry.lookup(reference) == {:error, :not_an_image}
 
       stub(&Plug.Conn.send_resp(&1, 500, ""))
-      assert Registry.lookup(reference) == {:error, {:unreachable, "ghcr.io answered HTTP 500"}}
+      assert ImageRegistry.lookup(reference) == {:error, {:unreachable, "ghcr.io answered HTTP 500"}}
     end
 
     test "refuses a token server or redirect at a private address, or one that isn't HTTPS" do
       model = %{vendor: "1.1.1.1", model: "web"}
-      {:ok, reference} = Registry.parse("1", model)
+      {:ok, reference} = ImageRegistry.parse("1", model)
 
       stub(fn conn ->
         conn
@@ -267,7 +270,7 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
         |> Plug.Conn.send_resp(401, "")
       end)
 
-      assert Registry.lookup(reference, allow_private: false) ==
+      assert ImageRegistry.lookup(reference, allow_private: false) ==
                {:error, {:unreachable, "10.0.0.1 resolves to a private or reserved address"}}
 
       stub(fn conn ->
@@ -276,7 +279,7 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
         |> Plug.Conn.send_resp(302, "")
       end)
 
-      assert Registry.lookup(reference, allow_private: false) ==
+      assert ImageRegistry.lookup(reference, allow_private: false) ==
                {:error, {:unreachable, "1.1.1.1 sent NervesHub to an address that isn't HTTPS"}}
     end
 
@@ -287,9 +290,9 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
         |> Plug.Conn.send_resp(302, "")
       end)
 
-      {:ok, reference} = Registry.parse("2.6.1", @model)
+      {:ok, reference} = ImageRegistry.parse("2.6.1", @model)
 
-      assert Registry.lookup(reference) == {:error, {:unreachable, "too many redirects"}}
+      assert ImageRegistry.lookup(reference) == {:error, {:unreachable, "too many redirects"}}
     end
 
     test "asks Docker Hub's registry host for a Docker Hub image" do
@@ -304,16 +307,10 @@ defmodule NervesHub.ComponentArtifacts.RegistryTest do
           else: send_body(conn, 200, "application/octet-stream", config("arm64"))
       end)
 
-      {:ok, reference} = Registry.parse("postgres:16", %{vendor: "docker.io", model: "library/postgres"})
+      {:ok, reference} = ImageRegistry.parse("postgres:16", %{vendor: "docker.io", model: "library/postgres"})
 
-      assert {:ok, %{reference: "docker.io/library/postgres@" <> _digest}} = Registry.lookup(reference)
+      assert {:ok, %{reference: "docker.io/library/postgres@" <> _digest}} = ImageRegistry.lookup(reference)
       assert_received {:host, "registry-1.docker.io", "/v2/library/postgres/manifests/16"}
     end
-  end
-
-  test "architecture/1 reads a Linux platform's architecture" do
-    assert Registry.architecture("linux/arm64/v8") == "arm64"
-    assert Registry.architecture("linux/amd64") == "amd64"
-    assert Registry.architecture("windows/amd64") == nil
   end
 end

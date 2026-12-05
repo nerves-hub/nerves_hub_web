@@ -9,10 +9,12 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
   alias NervesHub.ManagedDeployments.Workflows
   alias NervesHub.Products.Product
   alias NervesHub.Repo
+  alias NervesHub.Support.ComponentArtifactFiles, as: Files
   alias Phoenix.Socket.Broadcast
 
   @lock %{namespace: "zwave", vendor: "0129", model: "lock"}
   @probe %{namespace: "zwave", vendor: "0129", model: "probe"}
+  @web %{namespace: "container", vendor: "ghcr.io", model: "nerves-hub/nerves-hub"}
 
   setup %{tmp_dir: tmp_dir} do
     AnalyticsRepo.query!("TRUNCATE TABLE device_component_history")
@@ -41,6 +43,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
 
     %{
       user: user,
+      org: org,
       product: product,
       org_key: org_key,
       firmware: firmware,
@@ -97,6 +100,42 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
 
       assert {:error, changeset} = release(context, [older, newer])
       assert {"can only carry one version of each key of a model", _} = changeset.errors[:component_artifacts]
+    end
+
+    test "can only carry one image of each container, whichever key it fills", context do
+      device = Fixtures.device_fixture(context.org, context.product, context.firmware)
+
+      Fixtures.device_components_fixture(device, [
+        component(@web, "web", %{"image_id" => "sha256:" <> String.duplicate("0", 64)})
+      ])
+
+      {archive, _digests} = Files.image_archive(store: :containerd)
+      path = Files.write!("web.tar.gz", archive)
+      {:ok, info} = ComponentArtifacts.inspect_file(path, "web.tar.gz")
+      {:ok, archive} = ComponentArtifacts.create(context.product, context.user, @web, info, path, %{})
+
+      digest = "sha256:" <> String.duplicate("1", 64)
+
+      {:ok, reference} =
+        ComponentArtifacts.add_image(
+          context.product,
+          context.user,
+          @web,
+          %{
+            digest: digest,
+            reference: "ghcr.io/nerves-hub/nerves-hub@" <> digest,
+            tag: nil,
+            manifest_digests: [digest],
+            platforms: ["linux/arm64"],
+            size: 1234
+          },
+          %{}
+        )
+
+      assert {:error, changeset} = release(context, [archive, reference])
+      assert {"can only carry one image of each container", _} = changeset.errors[:component_artifacts]
+
+      assert {:ok, _} = release(context, [reference])
     end
 
     test "gets the group's workflow steps only when it changes the firmware", %{tmp_dir: tmp_dir} = context do

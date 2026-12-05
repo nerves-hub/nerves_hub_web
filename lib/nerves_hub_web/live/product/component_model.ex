@@ -21,7 +21,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   A container model's versions are images (docs/containers.md), listed
   together rather than by key, each with where devices get it and the digest
   it's checked against. Its components count as running a version when they
-  report either digest it carries (`Components.container_images/2`), and
+  report any digest it carries (`Components.container_images/2`), and
   they split by `image`, the version a person reads.
   """
 
@@ -194,7 +194,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   end
 
   # Each image added, newest first, with how many components run it by
-  # either digest; then what components run that nobody added, by `image`;
+  # any digest; then what components run that nobody added, by `image`;
   # and how the components split by `image`, most common first.
   defp image_rows(images, artifacts) do
     runs? = fn image, artifact -> Map.get(image, image_key(artifact)) in ComponentArtifact.versions(artifact) end
@@ -443,11 +443,11 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   # A container model's versions: every image added, from its registry or
   # an archive, in one list, then the images running that nobody added.
   #
-  # Its columns are CF-U3's while the page is 72rem wide or more, CF-U5's
-  # narrower ones below that, and below 62.5rem, where even those don't fit,
-  # each row stacks onto three lines (CF-U6): the version and how many run
-  # it, what sends it, then the image, its size and when it was added. The
-  # same elements are restyled for each, never rendered twice.
+  # Its columns are full width while the page is 72rem wide or more,
+  # narrower below that, and below 62.5rem, where even those don't fit,
+  # each row stacks onto three lines: the version and how many run it, what
+  # sends it, then the image, its size and when it was added. The same
+  # elements are restyled for each, never rendered twice.
   defp image_versions(assigns) do
     ~H"""
     <div id="model-versions" class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised">

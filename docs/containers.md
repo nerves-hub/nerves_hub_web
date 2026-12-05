@@ -132,10 +132,11 @@ under [Updates](components.md#updates).
 
 Versions are added on the model's page, under the product's Components. A
 deployment release carries the device's firmware plus one artifact per model
-and `versions` key. A device gets its firmware first, then the list of its
-release's artifacts, and updates its containers in the order it chooses. An
-update counts as done once the component reports, under that key, the version
-the artifact carries.
+and `versions` key, and one image per container: never an archive and a
+registry image for the same one, since the container runs only one of them. A
+device gets its firmware first, then the list of its release's artifacts, and
+updates its containers in the order it chooses. An update counts as done once
+the component reports, under that key, the version the artifact carries.
 
 A container image can come from either of two places, picked when the version
 is added.

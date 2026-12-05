@@ -1,4 +1,4 @@
-defmodule NervesHub.ComponentArtifacts.Registry do
+defmodule NervesHub.ComponentArtifacts.ImageRegistry do
   @moduledoc """
   Looks a container image up in its registry, once, when a version is added
   from its registry (docs/containers.md): the digest a tag points to, the
@@ -259,7 +259,7 @@ defmodule NervesHub.ComponentArtifacts.Registry do
   # first), each read from its own manifest.
   defp sizes(session, entries, size_for) do
     sized =
-      case Enum.filter(entries, &(architecture(elem(&1, 0)) in size_for)) do
+      case Enum.filter(entries, &(OCI.architecture(elem(&1, 0)) in size_for)) do
         [] -> Enum.take(entries, 1)
         wanted -> Enum.take(wanted, @max_sized_platforms)
       end
@@ -278,18 +278,6 @@ defmodule NervesHub.ComponentArtifacts.Registry do
   defp larger(nil, size), do: size
   defp larger(largest, nil), do: largest
   defp larger(largest, size), do: max(largest, size)
-
-  @doc """
-  The architecture in a Linux platform, `arm64` in `linux/arm64/v8`, or
-  `nil` for any other operating system.
-  """
-  @spec architecture(String.t()) :: String.t() | nil
-  def architecture(platform) do
-    case String.split(platform, "/") do
-      ["linux", architecture | _variant] -> architecture
-      _other -> nil
-    end
-  end
 
   defp manifest_size(%{"config" => %{"size" => config}, "layers" => layers})
        when is_integer(config) and is_list(layers) do
@@ -455,8 +443,9 @@ defmodule NervesHub.ComponentArtifacts.Registry do
   defp check_url(%URI{host: host}),
     do: {:error, "#{host || "a registry"} sent NervesHub to an address that isn't HTTPS"}
 
-  # Tests stub the registry with `plug: {Req.Test, NervesHub.ComponentArtifacts.Registry}`,
-  # which takes the place of the adapter.
+  # Tests stub the registry with
+  # `plug: {Req.Test, NervesHub.ComponentArtifacts.ImageRegistry}`, which
+  # takes the place of the adapter.
   defp req_options() do
     :nerves_hub
     |> Application.get_env(__MODULE__, [])

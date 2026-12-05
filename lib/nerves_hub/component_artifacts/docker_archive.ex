@@ -42,6 +42,11 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
   @max_entries 10_000
   @max_unpacked_size 4_294_967_296
 
+  # A name, and a PAX or GNU long name header, are never near these. Every
+  # name read is kept, so names count toward what's kept too.
+  @max_name_size 4_096
+  @max_meta_size 65_536
+
   @block_size 512
   @skip_chunk_size 65_536
 
@@ -81,7 +86,8 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
 
   @doc """
   Whether `prefix`, the first bytes of a file, could start an image archive:
-  gzip, or a tar file, which is caught so it can be refused as not gzipped.
+  gzip, or a tar file, caught so an image layout in it can be refused as not
+  gzipped.
   """
   @spec magic?(binary()) :: boolean()
   def magic?(<<@gzip_magic, _rest::binary>>), do: true
@@ -170,7 +176,9 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
           with {:ok, data} <- read_meta(io, size), {:ok, pax} <- pax(data, pending), do: {:next, acc, pax}
 
         type == :long_name ->
-          with {:ok, data} <- read_meta(io, size), do: {:next, acc, Map.put(pending, :path, cstring(data))}
+          with {:ok, data} <- read_meta(io, size),
+               {:ok, path} <- long_name(cstring(data)),
+               do: {:next, acc, Map.put(pending, :path, path)}
 
         type == :global ->
           with :ok <- skip(io, padded(size)), do: {:next, acc, pending}
@@ -184,20 +192,36 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
   # A regular file. The ones an image is read from are kept; a blob is only
   # kept if it starts like JSON, so a small layer isn't.
   defp scan_file(io, acc, name, size) do
-    name = String.trim_leading(name, "./")
-    acc = %{acc | names: MapSet.put(acc.names, name), repeated?: acc.repeated? or MapSet.member?(acc.names, name)}
+    name = name |> String.trim_leading("./") |> :binary.copy()
+
+    acc = %{
+      acc
+      | names: MapSet.put(acc.names, name),
+        repeated?: acc.repeated? or MapSet.member?(acc.names, name),
+        kept: acc.kept + byte_size(name)
+    }
+
     blob? = String.starts_with?(name, "blobs/sha256/")
 
-    if size <= @max_json_size and (blob? or name in ["index.json", "manifest.json"]) do
-      with {:ok, data} <- read_data(io, size) do
-        cond do
-          blob? and not json_like?(data) -> {:next, acc, %{}}
-          acc.kept + size > @max_kept_size -> {:stop, acc}
-          true -> {:next, %{acc | files: Map.put(acc.files, name, data), kept: acc.kept + size}, %{}}
-        end
+    cond do
+      acc.kept > @max_kept_size ->
+        {:stop, acc}
+
+      size <= @max_json_size and (blob? or name in ["index.json", "manifest.json"]) ->
+        keep_file(io, acc, name, blob?, size)
+
+      true ->
+        with :ok <- skip(io, padded(size)), do: {:next, acc, %{}}
+    end
+  end
+
+  defp keep_file(io, acc, name, blob?, size) do
+    with {:ok, data} <- read_data(io, size) do
+      cond do
+        blob? and not json_like?(data) -> {:next, acc, %{}}
+        acc.kept + size > @max_kept_size -> {:stop, acc}
+        true -> {:next, %{acc | files: Map.put(acc.files, name, data), kept: acc.kept + size}, %{}}
       end
-    else
-      with :ok <- skip(io, padded(size)), do: {:next, acc, %{}}
     end
   end
 
@@ -278,22 +302,32 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
     end
   end
 
-  defp put_pax(pending, "path", path), do: {:ok, Map.put(pending, :path, path)}
+  defp put_pax(pending, "path", path) do
+    with {:ok, path} <- long_name(path), do: {:ok, Map.put(pending, :path, path)}
+  end
 
-  defp put_pax(pending, "size", size) do
+  # A real size never needs more digits than this.
+  defp put_pax(pending, "size", size) when byte_size(size) <= 20 do
     case Integer.parse(size) do
       {size, ""} when size >= 0 -> {:ok, Map.put(pending, :size, size)}
       _invalid -> :error
     end
   end
 
+  defp put_pax(_pending, "size", _size), do: :error
+
   defp put_pax(pending, _key, _value), do: {:ok, pending}
+
+  # A name from a PAX or GNU long name header, copied off the header's data so
+  # the rest of it can go.
+  defp long_name(name) when byte_size(name) <= @max_name_size, do: {:ok, :binary.copy(name)}
+  defp long_name(_name), do: :error
 
   defp padded(size), do: div(size + @block_size - 1, @block_size) * @block_size
 
   # A PAX or GNU long name header's data, which no tool writes larger than a
   # file name or two.
-  defp read_meta(_io, size) when size > @max_json_size, do: :error
+  defp read_meta(_io, size) when size > @max_meta_size, do: :error
   defp read_meta(io, size), do: read_data(io, size)
 
   defp read_data(io, size) do

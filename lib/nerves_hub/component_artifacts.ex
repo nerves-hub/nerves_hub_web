@@ -26,7 +26,8 @@ defmodule NervesHub.ComponentArtifacts do
   alias NervesHub.Accounts.User
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentArtifacts.DockerArchive
-  alias NervesHub.ComponentArtifacts.Registry
+  alias NervesHub.ComponentArtifacts.ImageRegistry
+  alias NervesHub.ComponentArtifacts.OCI
   alias NervesHub.ComponentArtifacts.UF2
   alias NervesHub.ComponentArtifacts.ZigbeeOTA
   alias NervesHub.Devices.Components
@@ -73,9 +74,9 @@ defmodule NervesHub.ComponentArtifacts do
   @type architecture :: %{architecture: String.t(), devices: pos_integer()}
 
   @typedoc """
-  A registry image `look_up_image/4` found (`Registry.image/0`), with the
-  architectures of the devices with this model's components, and those of
-  them the image has no platform for.
+  A registry image `look_up_image/4` found (`ImageRegistry.image/0`), with
+  the architectures of the devices with this model's components, and those
+  of them the image has no platform for.
   """
   @type image_info :: %{
           digest: String.t(),
@@ -341,8 +342,8 @@ defmodule NervesHub.ComponentArtifacts do
 
   @doc """
   Looks up `input`, an image reference or a tag or digest of the container
-  model `model`'s repository, in its registry (`Registry`), and checks it
-  has a platform for each architecture the devices with the model's
+  model `model`'s repository, in its registry (`ImageRegistry`), and checks
+  it has a platform for each architecture the devices with the model's
   components run.
 
   This sends requests to the registry the model names, so the caller runs it
@@ -350,15 +351,16 @@ defmodule NervesHub.ComponentArtifacts do
 
   ## Options
 
-    * `:allow_private` - passed to `Registry.lookup/2`, for tests.
+    * `:allow_private` - passed to `ImageRegistry.lookup/2`, for tests.
   """
-  @spec look_up_image(Product.t(), model(), String.t(), keyword()) :: {:ok, image_info()} | {:error, Registry.error()}
+  @spec look_up_image(Product.t(), model(), String.t(), keyword()) ::
+          {:ok, image_info()} | {:error, ImageRegistry.error()}
   def look_up_image(%Product{} = product, %{namespace: "container"} = model, input, opts \\ []) do
     architectures = device_architectures(product, model)
     opts = Keyword.put(opts, :size_for, Enum.map(architectures, & &1.architecture))
 
-    with {:ok, reference} <- Registry.parse(input, model),
-         {:ok, image} <- Registry.lookup(reference, opts) do
+    with {:ok, reference} <- ImageRegistry.parse(input, model),
+         {:ok, image} <- ImageRegistry.lookup(reference, opts) do
       {:ok, Map.merge(image, %{architectures: architectures, unsupported: unsupported(image.platforms, architectures)})}
     end
   end
@@ -407,8 +409,10 @@ defmodule NervesHub.ComponentArtifacts do
 
   @doc """
   The architectures the devices with `model`'s components run, as container
-  platforms name them, most devices first. A device whose firmware doesn't
-  say, or names an architecture containers don't, is left out.
+  platforms name them, most devices first.
+
+  A device whose firmware doesn't say, or names an architecture containers
+  don't, is left out.
   """
   @spec device_architectures(Product.t(), model()) :: [architecture()]
   def device_architectures(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do
@@ -467,7 +471,7 @@ defmodule NervesHub.ComponentArtifacts do
   """
   @spec unsupported([String.t()], [architecture()]) :: [architecture()]
   def unsupported(platforms, architectures) do
-    supported = platforms |> MapSet.new(&Registry.architecture/1)
+    supported = MapSet.new(platforms, &OCI.architecture/1)
     Enum.reject(architectures, &MapSet.member?(supported, &1.architecture))
   end
 
@@ -686,8 +690,8 @@ defmodule NervesHub.ComponentArtifacts do
   def slot(%{namespace: namespace, vendor: vendor, model: model, key: key}), do: {namespace, vendor, model, key}
 
   @doc """
-  Deletes `artifact`, and its file once the row is gone. A registry image
-  has no file.
+  Deletes `artifact`, and its file once the row is gone (a registry image
+  has none).
 
   Refused with `{:error, :in_release}` while a deployment release carries
   it: a release keeps naming what it carried. `{:error, :already_deleted}`

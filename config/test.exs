@@ -1,5 +1,6 @@
 import Config
 
+alias NervesHub.ComponentArtifacts.ImageRegistry
 alias NervesHub.DeviceLink.Dispatcher
 alias NervesHub.DeviceLink.Dispatcher.Remote
 alias NervesHub.DeviceLink.PeerVerification
@@ -16,12 +17,10 @@ config :logger, level: :warning
 
 config :nerves_hub, ChatWebhooks, req_options: [plug: {Req.Test, ChatWebhooks}]
 config :nerves_hub, Encrypted, key: Base.decode64!("dGVzdC1rZXktdGVzdC1rZXktdGVzdC1rZXktdGVzdC0=")
+config :nerves_hub, ImageRegistry, req_options: [plug: {Req.Test, ImageRegistry}]
 
 config :nerves_hub, NervesHub.AnalyticsRepo,
   url: System.get_env("CLICKHOUSE_URL", "http://default:@localhost:8123/default_test")
-
-config :nerves_hub, NervesHub.ComponentArtifacts.Registry,
-  req_options: [plug: {Req.Test, NervesHub.ComponentArtifacts.Registry}]
 
 config :nerves_hub, NervesHub.Firmwares.Upload.File,
   local_path: System.tmp_dir(),

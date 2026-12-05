@@ -20,9 +20,9 @@ defmodule NervesHub.Webhooks.Delivery.Adapter do
   or hold a worker by streaming one.
 
   A caller that needs the body, such as a container registry lookup
-  (`NervesHub.ComponentArtifacts.Registry`), sets the request's `:max_body`
-  private field. The body is then read until it ends, and a longer one fails
-  the request rather than being buffered.
+  (`NervesHub.ComponentArtifacts.ImageRegistry`), sets the request's
+  `:max_body` private field. The body is then read until it ends, and a
+  longer one fails the request rather than being buffered.
   """
 
   @connect_timeout to_timeout(second: 5)

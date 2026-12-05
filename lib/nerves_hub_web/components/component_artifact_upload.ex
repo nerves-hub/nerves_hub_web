@@ -838,15 +838,13 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     """
   end
 
-  defp every_architecture(1), do: "The architecture this product's devices run"
-  defp every_architecture(2), do: "Both architectures this product's devices run"
-  defp every_architecture(count), do: "All #{count} architectures this product's devices run"
+  defp every_architecture(1), do: "The architecture this model's devices run"
+  defp every_architecture(2), do: "Both architectures this model's devices run"
+  defp every_architecture(count), do: "All #{count} architectures this model's devices run"
 
   # "The 14 amd64 devices can't run it."
   defp cant_run(unsupported) do
-    devices =
-      unsupported
-      |> Enum.map_join(" and ", &"#{delimited(&1.devices)} #{&1.architecture}")
+    devices = Enum.map_join(unsupported, " and ", &"#{delimited(&1.devices)} #{&1.architecture}")
 
     total = Enum.sum_by(unsupported, & &1.devices)
     "The #{devices} #{if total == 1, do: "device", else: "devices"} can't run it."

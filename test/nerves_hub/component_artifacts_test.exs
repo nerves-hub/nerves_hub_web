@@ -3,7 +3,7 @@ defmodule NervesHub.ComponentArtifactsTest do
 
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
-  alias NervesHub.ComponentArtifacts.Registry
+  alias NervesHub.ComponentArtifacts.ImageRegistry
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
   alias NervesHub.Fixtures
@@ -418,7 +418,7 @@ defmodule NervesHub.ComponentArtifactsTest do
           "layers" => [%{"digest" => sha256("layer"), "size" => 1000}]
         })
 
-      Req.Test.stub(Registry, fn conn ->
+      Req.Test.stub(ImageRegistry, fn conn ->
         if String.contains?(conn.request_path, "/manifests/") do
           conn
           |> Plug.Conn.put_resp_content_type("application/vnd.oci.image.manifest.v1+json", nil)

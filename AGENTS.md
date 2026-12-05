@@ -243,15 +243,15 @@ when adding or removing one.
   `check_model/2` keeps each to the models it can be for. A container model
   can also add an image from its registry (`image_reference`), which is a
   row with no file: `look_up_image/4` reads it from the registry once
-  (`Registry`, each request checked as a webhook's is) and `add_image/5`
-  pins its digest. An image goes by more than one digest, so a component
-  reporting any of `ComponentArtifact.versions/1` (`version` plus
-  `alternate_versions`) runs it, wherever done is counted. A deployment
-  release carries them
+  (`ImageRegistry`, each request checked as a webhook's is) and
+  `add_image/5` pins its digest. An image goes by more than one digest, so
+  a component reporting any of `ComponentArtifact.versions/1` (`version`
+  plus `alternate_versions`) runs it, wherever done is counted. A deployment
+  release carries artifacts
   (`ManagedDeployments.ReleaseComponentArtifact`), at most one for each key
-  of each model, picked from `release_choices/2` in the New release dialog
-  or by UUID in the releases API. An artifact a release carries can't be
-  deleted.
+  of each model and one image for each container, whichever key it fills,
+  picked from `release_choices/2` in the New release dialog or by UUID in
+  the releases API. An artifact a release carries can't be deleted.
 - `component_updates.ex` / `component_updates/` - sending a release's
   component artifacts to a device and keeping how each update goes, over
   the `components` extension. A device is sent the whole list
