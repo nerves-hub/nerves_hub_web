@@ -705,7 +705,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   attr(:responsive, :boolean,
     default: false,
     doc:
-      "whether it follows the container list's narrower columns, and its stacked rows, where it says what the count is"
+      "whether it follows the container list's narrower columns and stacked rows, where the count is labelled running"
   )
 
   defp running_on(assigns) do

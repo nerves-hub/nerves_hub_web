@@ -218,6 +218,28 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistryTest do
       assert_received {:token_asked, %{"service" => "ghcr.io", "scope" => "repository:nerves-hub/nerves-hub:pull"}}
     end
 
+    test "leaves out a size below zero or past what a bigint holds" do
+      config = config("arm64")
+
+      for {layers, size} <- [
+            {[100], byte_size(config) + 100},
+            {[-byte_size(config) - 1], nil},
+            {[9_223_372_036_854_775_807], nil}
+          ] do
+        manifest = manifest(config, layers)
+
+        stub(fn conn ->
+          case conn.request_path do
+            "/v2/nerves-hub/nerves-hub/manifests/" <> _wanted -> send_body(conn, 200, @manifest_type, manifest)
+            "/v2/nerves-hub/nerves-hub/blobs/" <> _digest -> send_body(conn, 200, "application/octet-stream", config)
+          end
+        end)
+
+        {:ok, reference} = ImageRegistry.parse(digest(manifest), @model)
+        assert {:ok, %{size: ^size}} = ImageRegistry.lookup(reference)
+      end
+    end
+
     test "follows a redirect for a blob, without the token when it leaves the registry" do
       config = config("arm64")
       manifest = manifest(config, [100])

@@ -96,8 +96,8 @@ defmodule NervesHub.ComponentArtifacts do
   A file that starts as a Zigbee OTA file or a UF2 file is read as one, and
   fails if it's cut short or malformed, since a device would refuse it too.
   A gzipped OCI image layout is a `:docker_archive`
-  (`DockerArchive.read/2`); an image archive that isn't one, from Docker
-  before 25 or not gzipped, fails, since a device couldn't load it as one.
+  (`DockerArchive.read/2`); any other image archive, from Docker before 25
+  or not gzipped, fails, since a device couldn't load it as one.
   Anything else is a `:binary`. `filename` is the name the browser sent, so
   it's kept as a base name without control characters and cut to the 255
   characters a row stores. The version is suggested from a Zigbee OTA

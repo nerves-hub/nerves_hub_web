@@ -36,6 +36,9 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
   # How many platforms' manifests are read for their size.
   @max_sized_platforms 4
 
+  # A registry can claim any size, and the column is a bigint.
+  @max_size 9_223_372_036_854_775_807
+
   # Far more platforms than any image is built for. Every one's digest is
   # kept and sent to each device the image goes to.
   @max_platforms 64
@@ -59,7 +62,8 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
       a single manifest, whose digest is `digest`.
     * `platforms`: every platform the image has, `linux/arm64`.
     * `size`: the most a device downloads, over the platforms read for it:
-      its config and layers, compressed.
+      its config and layers, compressed. `nil` when the registry claims a
+      size below zero or past what a bigint holds.
   """
   @type image :: %{
           digest: String.t(),
@@ -284,11 +288,14 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
 
   defp manifest_size(%{"config" => %{"size" => config}, "layers" => layers})
        when is_integer(config) and is_list(layers) do
-    layers
-    |> Enum.map(&(is_map(&1) && &1["size"]))
-    |> Enum.filter(&is_integer/1)
-    |> Enum.sum()
-    |> Kernel.+(config)
+    size =
+      layers
+      |> Enum.map(&(is_map(&1) && &1["size"]))
+      |> Enum.filter(&is_integer/1)
+      |> Enum.sum()
+      |> Kernel.+(config)
+
+    if size in 0..@max_size, do: size
   end
 
   defp manifest_size(_manifest), do: nil
