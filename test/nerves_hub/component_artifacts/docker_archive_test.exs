@@ -47,6 +47,10 @@ defmodule NervesHub.ComponentArtifacts.DockerArchiveTest do
 
     {{:ok, image}, _digests} = read(annotations: %{})
     assert {image.tag, image.name} == {nil, nil}
+
+    annotations = %{"org.opencontainers.image.ref.name" => "2.6.1", "io.containerd.image.name" => 5}
+    {{:ok, image}, _digests} = read(annotations: annotations)
+    assert {image.tag, image.name} == {"2.6.1", nil}
   end
 
   test "leaves out a tag or name Docker couldn't have written" do

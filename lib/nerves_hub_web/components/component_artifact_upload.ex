@@ -308,7 +308,6 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     |> ComponentArtifact.changeset(Map.take(params, ["label", "notes"]))
     |> Map.put(:action, action)
     |> to_form(as: :image)
-    |> Map.put(:params, params)
   end
 
   defp blank?(value), do: value in [nil, ""]

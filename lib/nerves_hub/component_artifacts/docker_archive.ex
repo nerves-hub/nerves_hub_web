@@ -436,7 +436,7 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
 
     cond do
       is_binary(ref_name) and String.contains?(ref_name, [":", "/"]) -> split_reference(ref_name)
-      is_binary(ref_name) and ref_name != "" -> {ref_name, name && elem(split_reference(name), 1)}
+      is_binary(ref_name) and ref_name != "" -> {ref_name, if(is_binary(name), do: elem(split_reference(name), 1))}
       is_binary(name) -> split_reference(name)
       true -> repo_tag(files)
     end
