@@ -27,7 +27,9 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
   and starting like JSON) are kept; anything else is skipped as it's read.
   Reading stops past 10,000 entries, 4 GiB unpacked or 32 MiB kept, so a
   small upload that unpacks to a great deal can't run the node out of
-  memory.
+  memory. `docker save` and `podman save` write `oci-layout` after the
+  blobs, so an archive stopped once it has shown an image's blobs is too
+  large rather than not an image archive.
   """
 
   alias NervesHub.ComponentArtifacts.OCI
@@ -114,9 +116,17 @@ defmodule NervesHub.ComponentArtifacts.DockerArchive do
 
   defp check_layout(contents, compressed?) do
     cond do
-      MapSet.member?(contents.names, "oci-layout") -> check_oci_layout(contents, compressed?)
-      docker_manifest?(contents.files) -> {:error, :not_oci_layout}
-      true -> {:error, :not_image_archive}
+      MapSet.member?(contents.names, "oci-layout") ->
+        check_oci_layout(contents, compressed?)
+
+      docker_manifest?(contents.files) ->
+        {:error, :not_oci_layout}
+
+      not contents.complete? and Enum.any?(contents.names, &String.starts_with?(&1, "blobs/sha256/")) ->
+        {:error, :too_large}
+
+      true ->
+        {:error, :not_image_archive}
     end
   end
 

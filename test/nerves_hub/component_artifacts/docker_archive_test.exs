@@ -145,6 +145,11 @@ defmodule NervesHub.ComponentArtifacts.DockerArchiveTest do
     assert {{:error, :malformed}, _digests} = read(extra: [{"./oci-layout", "{}"}])
   end
 
+  test "says an archive a limit stops before oci-layout, which comes after the blobs, is too large" do
+    blobs = for i <- 1..10_000, do: {"blobs/sha256/" <> String.pad_leading(Integer.to_string(i), 64, "0"), ""}
+    assert {{:error, :too_large}, _digests} = read(extra: blobs)
+  end
+
   test "stops reading past 10,000 entries" do
     entries = for i <- 1..10_000, do: {"f#{i}", ""}
 

@@ -37,6 +37,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   alias NervesHubWeb.Components.DeploymentGroups
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.CoreComponents
+  alias NervesHubWeb.Plugs.Attack
   alias Phoenix.HTML.FormField
 
   @dialog "upload-component-artifact"
@@ -292,11 +293,25 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   defp look_up(socket, reference) do
     %{current_scope: scope, models: [model]} = socket.assigns
     product = scope.product
+    socket = Phoenix.LiveView.cancel_async(socket, :look_up_image)
 
-    socket
-    |> Phoenix.LiveView.cancel_async(:look_up_image)
-    |> assign(reference: reference, looking_up: reference, image: nil, lookup_error: nil, save_error: nil)
-    |> start_async(:look_up_image, fn -> {reference, ComponentArtifacts.look_up_image(product, model, reference)} end)
+    case Attack.image_lookup_throttle(scope.user.id) do
+      {:allow, _data} ->
+        socket
+        |> assign(reference: reference, looking_up: reference, image: nil, lookup_error: nil, save_error: nil)
+        |> start_async(:look_up_image, fn ->
+          {reference, ComponentArtifacts.look_up_image(product, model, reference)}
+        end)
+
+      {:block, _data} ->
+        assign(socket,
+          reference: reference,
+          looking_up: nil,
+          image: nil,
+          lookup_error: lookup_error(:too_many_lookups, model),
+          save_error: nil
+        )
+    end
   end
 
   defp image_form(image, params, action) do
@@ -452,6 +467,8 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     do: "What #{model.vendor} sent isn't an image #{friendly_platform_name()} can read."
 
   defp lookup_error({:unreachable, message}, model), do: "Couldn't look it up in #{model.vendor}: #{message}."
+
+  defp lookup_error(:too_many_lookups, _model), do: "Too many lookups. Wait a few minutes, then try again."
 
   # Why no model can take the file. With one model, it's why that one can't.
   defp no_match_error(file, [model]) do

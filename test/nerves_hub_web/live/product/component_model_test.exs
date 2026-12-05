@@ -13,6 +13,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Support.ComponentArtifactFiles, as: Files
+  alias NervesHubWeb.Plugs.Attack
 
   @rp2350 %{namespace: "mcu", vendor: "raspberrypi", model: "rp2350"}
 
@@ -560,6 +561,19 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> assert_has("#component-artifact-image", text: "linux/amd64, linux/arm64", timeout: 1_000)
       |> assert_has("input[name='image[label]']")
       |> refute_has("input[name='image[label]'][value='#{tag}']")
+    end
+
+    test "stops looking images up for a member who has looked up too many", context do
+      %{conn: conn, org: org, product: product, user: user} = context
+      stub_registry()
+      for _ <- 1..30, do: Attack.image_lookup_throttle(user.id)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> fill_in("Image reference", with: "2.6.1")
+      |> assert_has("#component-artifact-lookup-error", text: "Too many lookups.")
+      |> refute_has("#component-artifact-looking-up")
+      |> refute_has("#component-artifact-image")
     end
 
     test "says when a reference isn't the model's image", %{conn: conn, org: org, product: product} do

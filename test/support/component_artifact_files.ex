@@ -69,8 +69,9 @@ defmodule NervesHub.Support.ComponentArtifactFiles do
     * `:tamper` - true to store the manifest under a digest it doesn't have.
     * `:layers` - the layers' contents, one random 512-byte layer unless
       given.
-    * `:extra` - `{name, contents}` files to put after the layout's own
-      files and before the blobs.
+    * `:extra` - `{name, contents}` files to add. Every entry is written in
+      name order, as `docker save` and `podman save` write them, so
+      `oci-layout` comes after the blobs.
   """
   @spec image_archive(keyword()) ::
           {binary(), %{config_digest: String.t(), manifest_digest: String.t(), index_digest: String.t()}}
@@ -122,7 +123,11 @@ defmodule NervesHub.Support.ComponentArtifactFiles do
         if opts[:tamper] && blob == manifest, do: {name, manifest <> " "}, else: {name, blob}
       end)
 
-    files = layout_files(Keyword.get(opts, :layout, :oci), index_json) ++ Keyword.get(opts, :extra, []) ++ files
+    files =
+      Enum.sort_by(
+        layout_files(Keyword.get(opts, :layout, :oci), index_json) ++ Keyword.get(opts, :extra, []) ++ files,
+        &elem(&1, 0)
+      )
 
     {tar(files, Keyword.get(opts, :compressed, true)),
      %{config_digest: "sha256:" <> hex(config), manifest_digest: top_digest(manifest), index_digest: top["digest"]}}

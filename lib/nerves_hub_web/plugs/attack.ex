@@ -169,6 +169,23 @@ defmodule NervesHubWeb.Plugs.Attack do
   end
 
   @doc """
+  Limits how many container images one user can look up in registries: 30
+  every ten minutes.
+
+  A lookup is up to five requests from the instance's own address, and a
+  registry such as Docker Hub counts anonymous requests by address, so one
+  member looking images up in a loop could use up what the registry allows
+  every other product on the instance. Nobody types thirty references in ten
+  minutes. Counted on this node only, like `cli_code_throttle/2`.
+  """
+  @spec image_lookup_throttle(pos_integer(), keyword()) :: {:allow | :block, {:throttle, keyword()}}
+  def image_lookup_throttle(user_id, opts \\ []) do
+    time = opts[:time] || System.system_time(:millisecond)
+
+    do_throttle({:image_lookup, user_id}, time: time, limit: 30, period: to_timeout(minute: 10))
+  end
+
+  @doc """
   Refuses a throttled request with `429 Too Many Requests`, and a `Retry-After`
   of the seconds until its count starts again, so a CLI can wait that long
   rather than give up. A block that isn't a throttle has no count to wait out,
