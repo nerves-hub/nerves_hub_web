@@ -13,8 +13,9 @@ Version 0.1.0 is the inventory: which components a device has, what they are,
 and which version of each thing they hold: their firmware, and any
 configuration or model loaded onto them. It also carries what each component
 measures and the state it is in (a lock being locked); see
-[Readings and state](#readings-and-state). Updating what a component holds
-comes in a later version. All of it builds on the identity defined here.
+[Readings and state](#readings-and-state), and updates to what a component
+holds; see [Updates](#updates). All of it builds on the identity defined
+here.
 
 ## The frames
 
@@ -30,7 +31,8 @@ device -> server   components:state     {"namespace": "zwave", "serial": "..", "
 
 The last two are optional, and described under
 [Readings and state](#readings-and-state). A device that only keeps an
-inventory sends snapshots and nothing else.
+inventory sends snapshots and nothing else. Updates add the frames under
+[Updates](#updates).
 
 The inventory has no per-component events. A device's components change rarely, a set
 is easy to send whole, and a set can't drift the way a stream of events can: a
@@ -157,7 +159,7 @@ Zigbee OTA file's header carries, so an update to it can be confirmed.
 A version is stored as sent and compared exactly, never read as semver: plenty
 of component firmware isn't, and a configuration may have no version scheme at
 all. Report the version of everything a component holds, firmware or not.
-When NervesHub sends updates to components, in a later version, an update
+When NervesHub sends updates to components ([Updates](#updates)), an update
 counts as done once the component reports the version it carried, so a
 version NervesHub can't see is an update it can't confirm.
 
@@ -209,8 +211,9 @@ A few of these are chosen to survive things a gateway does routinely:
 
 - **Zigbee `model`** is the model identifier string every node answers with,
   not the image type it reports for firmware updates. Not every node supports
-  updates, and every node has a Basic cluster. The image type comes in with
-  updates, in a later version.
+  updates, and every node has a Basic cluster. The device checks an OTA
+  file's image type against the node before it installs it; see
+  [Updates](#updates).
 - **Z-Wave `serial`** is the DSK where the node has one: the key printed on an
   S2 device, which stays the same when the node is excluded and included again.
   A node ID doesn't, so a node without a DSK shows as a new component after
@@ -478,3 +481,288 @@ snapshot has no time from the device, so any change replaces it.
   is kept for **90 days**. A component's panel draws each state's last day
   from its latest **300** changes; a state that changed more often than that
   shows the time before them as unknown.
+
+## Updates
+
+NervesHub sends and records everything below. Two parts aren't built yet:
+the web UI doesn't show how a release's updates are going or let a person
+retry one, and container images (`docker_archive`, `image_reference`) can't
+be uploaded.
+
+A deployment release can update what a component holds. A release carries the
+device's firmware plus at most one **artifact** per component model and
+`versions` key: Power controller `firmware` 1.5.0, Door lock `keypad_config`
+8. Each artifact names the key it fills and the version it carries, and a
+component is up to date when it reports that version under that key.
+
+NervesHub tells the device what its release wants, and the device does the
+rest: it works out which of its components need an artifact, installs them in
+the order that suits it, retries what fails, and reports how each one is
+going.
+
+```text
+server -> device   components:target_versions          {"artifacts": [{"update_id": "..", "namespace": "zigbee", ..}, ..]}
+device -> server   components:update_status            {"update_id": "..", "serial": "..", "status": "installing", ..}
+device -> server   components:request_target_versions  {}
+```
+
+### When updates are sent
+
+A device is sent the list its deployment group's current release carries, and
+only once it runs that release's firmware. The orchestrator stages firmware
+and nothing else, so it plays no part here.
+
+NervesHub sends `components:target_versions` only:
+
+- **When the device joins**, once the extension is attached, at most three
+  times a minute however often it joins or attaches.
+- **When its group gets a release without new firmware**, such as one that only
+  updates the door locks, or its paused group is resumed. A release with new
+  firmware is sent when the device joins again on that firmware.
+- **When a person retries** one of its components from the web UI.
+
+A device can also ask for it with
+[`components:request_target_versions`](#componentsrequest_target_versions).
+
+A device in a paused group, or whose firmware updates are Off, is sent
+nothing, and keeps what it had. Automatic and Device managed devices are sent the same list, since the
+update mode only decides how a firmware update starts.
+
+Each message is the whole list, never a change, for the reason snapshots are:
+a missed change would leave a device installing something nobody wants any
+more. It holds every artifact the release carries, and is empty when the
+release carries none, so a device drops what an earlier release asked for.
+
+NervesHub never sends a list just to stop a device. A device that starts a
+firmware update stops its component updates itself (see
+[What the device does with it](#what-the-device-does-with-it)). A device that
+leaves its group, or has its updates turned Off, is sent nothing and finishes
+what it has until it next joins.
+
+### Workflow steps
+
+Workflow steps wait for firmware only.
+
+- **A release with new firmware** is staged by its steps, and its components
+  with it, since a device is sent its list once it runs the new firmware. A
+  step completes once its devices run the firmware, whether or not their
+  components have finished.
+- **A release without new firmware** skips its group's workflow and goes to
+  every device in the group at once, since every device already runs its
+  firmware and no step would have anything to wait for. The release dialog
+  says so, and suggests trying it on a smaller group first.
+
+Steps that also wait for components, with component failures counting
+towards a step's failure tolerance, are left for later.
+
+### `components:target_versions`
+
+```json
+{
+  "artifacts": [
+    {
+      "update_id": "6f1c2a9e-3d4b-4f0a-9b1e-7c2d5e8f0a13",
+      "namespace": "zigbee",
+      "vendor": "1286",
+      "model": "SNZB-02D",
+      "key": "firmware",
+      "version": "0x00001006",
+      "label": "1.0.6",
+      "format": "zigbee_ota",
+      "url": "https://..",
+      "size": 233472,
+      "sha256": "e20b7c44..91af",
+      "expires_at": "2026-12-03T10:42:00Z"
+    }
+  ]
+}
+```
+
+| Field | Notes |
+| --- | --- |
+| `update_id` | A UUID for this artifact on this device. Every status about it carries it. It changes only when the release changes or a person retries it. |
+| `namespace`, `vendor`, `model` | The model the artifact is for. |
+| `key` | The `versions` key the artifact fills. |
+| `version` | What a component should report under `key` once it runs the artifact, compared exactly as written. |
+| `label` | Optional. What a person calls the version (`1.0.6` for `0x00001006`, a tag for a container's digest). For logs and local displays; never compared. |
+| `format` | What the artifact is, so the device knows how to install it. See below. |
+
+| `format` | What it is |
+| --- | --- |
+| `uf2` | A UF2 file, flashed to a microcontroller. |
+| `zigbee_ota` | A Zigbee OTA upgrade file, served to the node over the radio. |
+| `docker_archive` | A gzipped OCI image layout, from `docker save` or `podman save --format oci-archive`, for `docker load`. See [containers.md](containers.md). |
+| `image_reference` | A container image the device pulls from its registry. See [containers.md](containers.md). |
+| `binary` | Any other file, handed to the device's application as it is. |
+
+Every format but `image_reference` is a file:
+
+| Field | Notes |
+| --- | --- |
+| `url` | Where to download it. An HTTPS address that needs no credentials. |
+| `size` | In bytes. |
+| `sha256` | Lower case hex. The device must check the file against it before installing anything. |
+| `expires_at` | When `url` stops working, ISO 8601 with an offset. At least 24 hours after it was sent. |
+| `platform` | `docker_archive` only: the one platform the archive holds, `linux/arm64`. |
+| `index_digest` | `docker_archive` only: the digest the archive's `index.json` points to. `version` is the image's config digest, which Podman and Docker's classic store report as its ID; Docker's containerd store reports this one instead. Either counts as `version`. |
+
+An `image_reference` names an image instead:
+
+```json
+"format": "image_reference",
+"reference": "ghcr.io/nerves-hub/nerves-hub@sha256:7d41c0e2..a9f3",
+"tag": "2.6.1",
+"manifest_digests": ["sha256:0b8e5f..", "sha256:c41a9d.."]
+```
+
+`reference` is always pinned by digest, and that digest is `version`. `tag`
+is the tag it was looked up from, for the device to apply locally if it wants
+to; never pull by it. `manifest_digests` lists the digest of each platform's
+manifest when `reference` is a multi-platform index, since Podman may report
+its platform's manifest digest rather than the index's. Any of them counts as
+`version`.
+
+Artifacts aren't signed, unlike firmware. `sha256` and a pinned digest only
+prove the device got what NervesHub named, so anybody who can make a release
+can send any artifact. A device that needs more checks it against a key of
+its own, as a bootloader that only takes signed images does. See
+[containers.md](containers.md#on-the-device).
+
+### What the device does with it
+
+For each artifact in the list, the device:
+
+1. Finds its components of that namespace, vendor and model, and ignores the
+   artifact if it has none.
+2. Leaves out every component already reporting `version` under `key` (or,
+   for a `docker_archive`, `index_digest`, and for an `image_reference`, one
+   of `manifest_digests`).
+3. Checks each of the rest can take it: that it really is that model, and that
+   the device can install the format (a Zigbee node's OTA image type, a
+   container's platform). One that can't is reported `failed` with
+   `not_applicable`.
+4. Installs it on the rest, when and in the order it chooses.
+
+The order is the device's because it knows what NervesHub doesn't: which
+components share a bus, which ones sleep, what depends on what. A component's
+`firmware` usually goes before its other keys, since a new configuration may
+need the new firmware.
+
+NervesHub doesn't ask a device which formats it can install. A device that
+gets one it can't reports the components it would have applied to as
+`not_applicable`, and the rollout shows them so.
+
+An artifact that is no longer in the list is no longer wanted, and nor is
+anything in the list once the device starts updating its own firmware. Either
+way, the device stops each component that hasn't started `installing` it, and
+reports it as `failed` with `cancelled`. One already installing finishes and
+reports as usual: stopping a flash half way is worse than finishing it.
+
+An `update_id` the device already has is the same update, not a new one,
+however many times the list is sent: the device carries on where it was,
+sends the latest status it has for each component, and uses the new `url` if
+its own has expired.
+
+### Retries
+
+The device retries, not NervesHub. It decides how many times and how long to
+wait in between, and reports each failure it will try again as `retrying`.
+Once it gives up, it reports `failed` and never tries that `update_id` on that
+component again. A person can retry it from the web UI, which sends the
+artifact again with a new `update_id`.
+
+Wait longer between each try, so a fleet doesn't hammer a download that is
+failing for all of it, and don't retry `not_applicable`, which will fail the
+same way every time.
+
+A component that fails never counts against its device: the device isn't put
+in the penalty box, and its other components carry on.
+
+### `components:update_status`
+
+One message per component, as its update moves on:
+
+```json
+{
+  "update_id": "6f1c2a9e-3d4b-4f0a-9b1e-7c2d5e8f0a13",
+  "serial": "00:12:4b:00:2a:3f:91:c7",
+  "status": "installing",
+  "progress": 40
+}
+```
+
+| `status` | Means |
+| --- | --- |
+| `queued` | Accepted, and waiting for others ahead of it. |
+| `waiting` | Can't start until the component can be reached: a sleeping Zigbee node, a container whose daemon is down. Send `detail` to say why. |
+| `downloading` | The device is fetching the artifact. `progress` is 0 to 100. |
+| `installing` | The component is taking it. `progress` is 0 to 100 where the device can tell. |
+| `installed` | The device has done its part. See [When an update is done](#when-an-update-is-done). |
+| `retrying` | A try failed and the device will try again. Send `reason` and `attempt`. |
+| `failed` | It didn't happen, and the device has given up on this `update_id`. Send `reason`, and `detail` for a person. |
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `update_id`, `serial`, `status` | yes | |
+| `progress` | no | An integer from 0 to 100. |
+| `attempt` | no | Which try this is, from 1. |
+| `reason` | with `retrying` and `failed` | One of the reasons below. |
+| `detail` | no | At most 255 characters, shown beside the status: "bootloader refused the image", "health check failed after 90 s". |
+
+| `reason` | When |
+| --- | --- |
+| `not_applicable` | The component isn't the model named, or the device can't install the format or platform. |
+| `download_failed` | The artifact couldn't be fetched. |
+| `checksum_mismatch` | The file didn't match `sha256`, or a pulled image didn't match its digest. |
+| `rejected` | The component refused it: a bootloader that checked the image, a node that turned the OTA down. |
+| `install_failed` | Writing or loading it went wrong. |
+| `rolled_back` | It installed, then didn't come up, and the device went back. A container that failed its health check. |
+| `unreachable` | The component stopped answering and the device gave up. |
+| `cancelled` | The artifact left the list, or the device started a firmware update, before the component started installing it. |
+| `interrupted` | The device restarted part way, and the update can't carry on. |
+| `other` | Anything else. Say what in `detail`. |
+
+A status for an `update_id` NervesHub doesn't know, or for a component of
+another model, is ignored. Send progress at most once a second per component;
+progress has a bucket of five a second, with a burst of twenty, per device,
+and a progress status over it is dropped. Never drop `installed`, `retrying`
+or `failed`: wait and send them. They have a bucket of their own, ten a second
+with a burst of 1,000, as many components as a device can have, so a device
+that sends each once never reaches it.
+
+A device that restarts is sent the list again when it joins. It reports where
+each update it hadn't finished stands, and retries one that can't carry on or
+reports it `failed` with `interrupted`.
+
+### When an update is done
+
+`installed` is the device's word that it did its part. The component's own
+word is its version. Once a component is `installed`, the next snapshot that
+lists it decides:
+
+- **It reports the artifact's version under the key:** done.
+- **It reports another version:** failed, shown as "installed, then still
+  reported 1.4.2".
+- **It has never reported the key:** sent, can't confirm. Neither done nor
+  failed. The rollout counts it apart from both, and the release dialog
+  counts these before the release is made.
+
+So a device must send a snapshot after an install, as it does for any change
+of version (wait five seconds, as [`components:snapshot`](#componentssnapshot)
+says). A component that isn't listed, or is unreachable, in that snapshot is
+decided by the next one that lists it reachable.
+
+A component that reports the artifact's version without any `installed`, for
+example because something else installed it, is done. NervesHub reads that
+from the version it reports, whatever its update last said.
+
+### `components:request_target_versions`
+
+```json
+{}
+```
+
+Asks for `components:target_versions` again, with fresh URLs: for a device
+that needs an artifact after its `expires_at`, such as a sleeping node that
+woke up a day later. NervesHub answers at most one a minute per device and
+ignores the rest.

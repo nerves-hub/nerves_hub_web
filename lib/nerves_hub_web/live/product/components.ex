@@ -220,7 +220,7 @@ defmodule NervesHubWeb.Live.Product.Components do
         hint="A Zigbee OTA file, a .uf2 file, or any file a device installs on a component"
         on_cancel={JS.patch(~p"/org/#{@current_scope.org}/#{@product}/components")}
       >
-        <:subtitle>Uploading sends nothing to a device.</:subtitle>
+        <:subtitle>Nothing is sent to a device until a release includes it.</:subtitle>
       </.live_component>
     </NervesHubWeb.Layouts.sidebar>
     """

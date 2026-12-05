@@ -9,6 +9,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
   alias NervesHub.ManagedDeployments.Workflows
   alias NervesHub.Products.Product
   alias NervesHub.Repo
+  alias Phoenix.Socket.Broadcast
 
   @lock %{namespace: "zwave", vendor: "0129", model: "lock"}
   @probe %{namespace: "zwave", vendor: "0129", model: "probe"}
@@ -182,6 +183,49 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
       assert Enum.map(keypad_key.artifacts, & &1.id) == [keypad.id]
 
       assert %{model: "probe", count: 1, devices: 1, keys: []} = probe
+    end
+  end
+
+  describe "telling the group's devices" do
+    setup %{deployment_group: deployment_group} do
+      :ok = Phoenix.PubSub.subscribe(NervesHub.PubSub, "deployment:#{deployment_group.id}")
+    end
+
+    test "a release that keeps the firmware sends its components now", context do
+      artifact = Fixtures.component_artifact_fixture(context.product, context.user, @lock, %{"version" => "2.2.2"})
+
+      assert {:ok, _} = release(context, [artifact])
+
+      assert_receive %Broadcast{event: "components/updated"}
+    end
+
+    test "a release with new firmware waits for devices to run it", context do
+      artifact = Fixtures.component_artifact_fixture(context.product, context.user, @lock, %{"version" => "2.2.2"})
+
+      new_firmware =
+        Fixtures.firmware_fixture(context.org_key, context.product, %{version: "1.0.1", dir: context.tmp_dir})
+
+      assert {:ok, _} = release(context, [artifact], new_firmware)
+
+      assert_receive %Broadcast{event: "deployments/update"}
+      refute_receive %Broadcast{event: "components/updated"}, 100
+    end
+
+    test "resuming the group sends its components", %{deployment_group: deployment_group, user: user} do
+      refute deployment_group.is_active
+
+      {:ok, _} = ManagedDeployments.update_deployment_group(deployment_group, %{is_active: true}, user)
+
+      assert_receive %Broadcast{event: "components/updated"}
+    end
+
+    test "pausing it doesn't", %{deployment_group: deployment_group, user: user} do
+      {:ok, deployment_group} = ManagedDeployments.update_deployment_group(deployment_group, %{is_active: true}, user)
+      assert_receive %Broadcast{event: "components/updated"}
+
+      {:ok, _} = ManagedDeployments.update_deployment_group(deployment_group, %{is_active: false}, user)
+
+      refute_receive %Broadcast{event: "components/updated"}, 100
     end
   end
 end

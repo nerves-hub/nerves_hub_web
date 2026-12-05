@@ -369,7 +369,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
             </.field>
 
             <.field field={f[:label]} label="Label" optional>
-              <:help>Shown in place of the version wherever this file is listed.</:help>
+              <:help>Shown in place of the version wherever this file is listed. An update is still checked against the version.</:help>
               <input
                 type="text"
                 id={f[:label].id}
@@ -485,7 +485,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
           <% :match -> %>
             <span class="text-success-content">The {@model.model} this model is</span>
           <% _unknown -> %>
-            <span class="text-content-muted">Can't tell from its family.</span>
+            <span class="text-content-muted">Can't tell from its family. The device checks it before flashing.</span>
         <% end %>
       </:row>
       <:row label="Version"><span class="text-content-muted">Not in the file. A UF2 file doesn't carry one.</span></:row>
@@ -496,7 +496,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   defp file_details(assigns) do
     ~H"""
     <p class="text-xs/4 text-content-muted">
-      Not a format {friendly_platform_name()} reads, so it's stored as it is.
+      Not a format {friendly_platform_name()} reads, so it's handed to the device as it is.
     </p>
     """
   end
@@ -551,7 +551,8 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
   defp version_hint(assigns) do
     ~H"""
-    Exactly what the component will report as <span class="font-mono">{@key}</span> once it runs this file, compared as written. <span :if={@file.suggested_version}>Taken from the file name.</span>
+    Exactly what the component will report as <span class="font-mono">{@key}</span>
+    once it runs this file, compared as written. If it reports something else, the update counts as failed. <span :if={@file.suggested_version}>Taken from the file name.</span>
     <.running_now running={@running} />
     """
   end

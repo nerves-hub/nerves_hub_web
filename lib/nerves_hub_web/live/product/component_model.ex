@@ -310,13 +310,13 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         on_cancel={JS.patch(model_path(@current_scope, @model))}
       >
         <:subtitle>
-          <span class="font-mono">{@model.namespace} · {@model.vendor} · {@model.model}</span>. Uploading sends nothing to a device.
+          <span class="font-mono">{@model.namespace} · {@model.vendor} · {@model.model}</span>. Nothing is sent to a device until a release includes it.
         </:subtitle>
       </.live_component>
 
       <Dialog.confirm :if={@deleting} id="delete-artifact" title={"Delete #{ComponentArtifact.display_version(@deleting)}?"} on_cancel={JS.push("cancel-delete")}>
         <p class="text-ui/5 text-content-body">
-          The file <span class="font-mono">{@deleting.filename}</span> is deleted. Components already running it keep it.
+          The file <span class="font-mono">{@deleting.filename}</span> is deleted, and no release can send it. Components already running it keep it.
         </p>
         <:actions>
           <.button style="danger-solid" phx-click="delete">Delete</.button>
