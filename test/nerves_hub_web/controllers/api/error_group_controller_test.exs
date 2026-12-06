@@ -190,7 +190,8 @@ defmodule NervesHubWeb.API.ErrorGroupControllerTest do
       Application.put_env(:nerves_hub, :analytics_enabled, false)
       on_exit(fn -> Application.put_env(:nerves_hub, :analytics_enabled, previous) end)
 
-      conn |> get(errors_url(org, product, "/#{id}")) |> assert_documented_response() |> json_response(501)
+      body = conn |> get(errors_url(org, product, "/#{id}")) |> assert_documented_response() |> json_response(501)
+      assert body["errors"]["detail"] =~ "error occurrences"
       assert conn |> get(errors_url(org, product)) |> json_response(200)
     end
   end
@@ -217,11 +218,36 @@ defmodule NervesHubWeb.API.ErrorGroupControllerTest do
       assert [%{"message" => "first"}] = older["data"]
     end
 
+    test "pages with an offset when occurrences share a timestamp", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      # The same instant, to the microsecond, as a device batching reports sends it.
+      same = DateTime.utc_now() |> DateTime.add(-60) |> Map.put(:microsecond, {0, 6}) |> DateTime.to_iso8601()
+
+      for message <- ~w(a b c), do: record(device, %{"timestamp" => same, "message" => message})
+      id = only_id(conn, org, product)
+
+      page = fn offset ->
+        conn
+        |> get(errors_url(org, product, "/#{id}/occurrences?limit=2&offset=#{offset}"))
+        |> assert_documented_response()
+        |> json_response(200)
+        |> Map.fetch!("data")
+      end
+
+      assert length(page.(0)) == 2
+      assert length(page.(2)) == 1
+      assert page.(3) == []
+    end
+
     test "refuses unusable query parameters", %{conn: conn, org: org, product: product, device: device} do
       record(device, %{})
       id = only_id(conn, org, product)
 
-      for query <- ["?limit=0", "?limit=101", "?limit=x", "?before=yesterday"] do
+      for query <- ["?limit=0", "?limit=101", "?limit=x", "?before=yesterday", "?offset=-1", "?offset=x"] do
         conn
         |> get(errors_url(org, product, "/#{id}/occurrences#{query}"))
         |> assert_documented_response()

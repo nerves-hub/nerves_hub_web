@@ -128,8 +128,10 @@ defmodule NervesHubWeb.API.ErrorGroupController do
   operation(:occurrences,
     summary: "List the occurrences of an error",
     description: """
-    Newest first, as far back as occurrences are kept. To page back, pass the
-    `timestamp` of the oldest one received as the next request's `before`.
+    Newest first, as far back as occurrences are kept. To page back, pass how
+    many were received so far as `offset`. A device sets the timestamp of its
+    report, and several can share one, so the timestamp is no cursor: `before`
+    only narrows the window.
     """,
     parameters:
       @path_parameters ++
@@ -139,6 +141,11 @@ defmodule NervesHubWeb.API.ErrorGroupController do
             in: :query,
             description: "How many occurrences to return, from 1 to #{@max_limit}",
             schema: %OpenApiSpex.Schema{type: :integer, default: @default_limit}
+          ],
+          offset: [
+            in: :query,
+            description: "How many of the newest occurrences to skip, to read the next page",
+            schema: %OpenApiSpex.Schema{type: :integer, minimum: 0, default: 0}
           ],
           before: [
             in: :query,
@@ -159,8 +166,9 @@ defmodule NervesHubWeb.API.ErrorGroupController do
     with {:ok, group} <- fetch_group(product, id),
          :ok <- analytics_enabled(),
          {:ok, limit} <- limit(params["limit"]),
+         {:ok, offset} <- offset(params["offset"]),
          {:ok, before} <- before(params["before"]) do
-      occurrences = ErrorReports.occurrences(group, limit: limit, before: before)
+      occurrences = ErrorReports.occurrences(group, limit: limit, offset: offset, before: before)
 
       render(conn, :occurrences,
         occurrences: occurrences,
@@ -185,7 +193,10 @@ defmodule NervesHubWeb.API.ErrorGroupController do
     if Application.get_env(:nerves_hub, :analytics_enabled) do
       :ok
     else
-      {:error, :analytics_not_enabled}
+      {:error,
+       {:analytics_not_enabled,
+        "This platform has no analytics database configured, so error occurrences are not stored. " <>
+          "Contact your Ops team for more information."}}
     end
   end
 
@@ -210,6 +221,15 @@ defmodule NervesHubWeb.API.ErrorGroupController do
     case is_binary(value) and Integer.parse(value) do
       {number, ""} when number >= 1 and number <= @max_limit -> {:ok, number}
       _other -> invalid("limit must be a whole number between 1 and #{@max_limit}", value)
+    end
+  end
+
+  defp offset(value) when value in [nil, ""], do: {:ok, 0}
+
+  defp offset(value) do
+    case is_binary(value) and Integer.parse(value) do
+      {number, ""} when number >= 0 and number <= @max_id -> {:ok, number}
+      _other -> invalid("offset must be a whole number of 0 or more", value)
     end
   end
 
