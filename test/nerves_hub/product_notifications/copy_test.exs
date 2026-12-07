@@ -149,7 +149,7 @@ defmodule NervesHub.ProductNotifications.CopyTest do
 
       assert Copy.card(notification(:invalid_device_metadata, metadata)).message ==
                "It sent metadata with new keys after it had already stored 32. " <>
-                 "2 keys were dropped, such as 'extra', and the rest was kept."
+                 "2 keys were dropped, such as 'extra', and none of that report was stored."
     end
 
     test "says when none of it could be stored" do

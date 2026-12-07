@@ -693,17 +693,32 @@ defmodule NervesHub.DeviceLinkTest do
       first = Map.new(1..ReportedMetadata.max_keys(), &{"key_#{String.pad_leading("#{&1}", 2, "0")}", "a"})
       DeviceLink.device_message(session, "report_device_metadata", %{"metadata" => first})
 
-      DeviceLink.device_message(session, "report_device_metadata", %{"metadata" => %{"key_01" => "b", "extra" => "c"}})
+      # "key_01" sorts first but is already stored, so the example is the new key.
+      DeviceLink.device_message(session, "report_device_metadata", %{"metadata" => %{"key_01" => "b", "zzz" => "c"}})
 
       assert %DeviceConnection{metadata: metadata} = Connections.get_latest_for_device(device.id)
       assert metadata == Map.put(first, "device_api_version", "2.3.0")
 
-      assert [%Notification{metadata: %{"reasons" => ["full"], "count" => 2, "example_key" => "extra"}}] =
+      assert [%Notification{metadata: %{"reasons" => ["full"], "count" => 2, "example_key" => "zzz"}}] =
                Repo.all(Notification)
 
       DeviceLink.device_message(session, "report_device_metadata", %{"metadata" => %{"key_01" => "b"}})
 
       assert %DeviceConnection{metadata: %{"key_01" => "b"}} = Connections.get_latest_for_device(device.id)
+    end
+
+    test "a report trimmed and then refused for a full connection is raised once, with both reasons", %{
+      session: session
+    } do
+      first = Map.new(1..ReportedMetadata.max_keys(), &{"key_#{String.pad_leading("#{&1}", 2, "0")}", "a"})
+      DeviceLink.device_message(session, "report_device_metadata", %{"metadata" => first})
+
+      DeviceLink.device_message(session, "report_device_metadata", %{
+        "metadata" => %{"location" => %{}, "zzz" => "c"}
+      })
+
+      assert [%Notification{metadata: %{"reasons" => ["reserved", "full"], "count" => 2, "example_key" => "location"}}] =
+               Repo.all(Notification)
     end
 
     test "metadata within the limits raises nothing", %{session: session} do

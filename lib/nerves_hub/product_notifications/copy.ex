@@ -211,9 +211,11 @@ defmodule NervesHub.ProductNotifications.Copy do
   defp message(:invalid_device_metadata, m, form) do
     count = m["count"]
     such_as = if key = m["example_key"], do: ", such as '#{key}'", else: ""
+    # A full connection refuses the whole report, so none of it was kept.
+    rest = if "full" in m["reasons"], do: "none of that report was stored", else: "the rest was kept"
 
     "#{it(form, m)} sent metadata with #{metadata_problems(m["reasons"])}. " <>
-      "#{delimited(count)} #{plural(count, "key was", "keys were")} dropped#{such_as}, and the rest was kept."
+      "#{delimited(count)} #{plural(count, "key was", "keys were")} dropped#{such_as}, and #{rest}."
   end
 
   defp message(:missing_firmware_metadata, m, form) do
@@ -309,8 +311,9 @@ defmodule NervesHub.ProductNotifications.Copy do
     %{
       title: "#{delimited(count)} devices reported metadata #{platform()} couldn't store.",
       message:
-        "Keys #{platform()} sets itself, names or values too long to store, and keys past the first " <>
-          "#{ReportedMetadata.max_keys()} were dropped, and the rest of each device's metadata was kept."
+        "#{platform()} drops keys it sets itself, empty or overlong names, values too long to store, " <>
+          "and keys past the first #{ReportedMetadata.max_keys()}, and stores the rest. " <>
+          "Metadata that isn't an object isn't stored."
     }
   end
 
@@ -366,7 +369,7 @@ defmodule NervesHub.ProductNotifications.Copy do
     }
   end
 
-  # Why `ReportedMetadata.trim/1` dropped keys, in the order it checks.
+  # Why `ReportedMetadata` dropped keys, in the order it checks.
   defp metadata_problems(reasons) when is_list(reasons) do
     reasons
     |> Enum.flat_map(fn

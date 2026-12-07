@@ -73,9 +73,10 @@ defmodule NervesHub.Devices.ReportedMetadata do
   Merges `metadata` into the device's connection, within the limits above.
 
   `nil`, an empty map, and a map with nothing left after trimming leave the
-  connection alone. An error writing only means the connection row has
-  already moved on, which the next report will correct, so it is logged and
-  `:ok` is returned either way.
+  connection alone. A report refused because the connection already holds its
+  limit of keys is raised like any other drop, in the same notification. Any
+  other write error only means the connection row has already moved on, which
+  the next report will correct, so it is logged. `:ok` is returned either way.
   """
   @spec merge(DeviceInfo.t(), term()) :: :ok
   def merge(_device_info, nil), do: :ok
@@ -84,11 +85,25 @@ defmodule NervesHub.Devices.ReportedMetadata do
   def merge(%DeviceInfo{} = device_info, metadata) when is_map(metadata) do
     {kept, dropped} = trim(metadata)
 
+    # One notification per report: the rate limit would swallow a second.
+    dropped =
+      case write(device_info, kept) do
+        :ok ->
+          dropped
+
+        {:full, new_keys} ->
+          %{
+            reasons: dropped.reasons ++ [:full],
+            count: dropped.count + map_size(kept),
+            example_key: dropped.example_key || new_keys |> Enum.sort() |> example_key()
+          }
+      end
+
     if dropped.count > 0 do
       notify(device_info, dropped.reasons, dropped.count, dropped.example_key)
     end
 
-    write(device_info, kept)
+    :ok
   end
 
   def merge(%DeviceInfo{} = device_info, _not_a_map) do
@@ -129,13 +144,21 @@ defmodule NervesHub.Devices.ReportedMetadata do
   defp fits?(_key, _value), do: false
 
   # An empty key has nothing to show, so the first key with a name is the
-  # example, if there is one.
+  # example, if there is one. Cut by bytes, not graphemes: one grapheme can be
+  # any number of combining marks long.
   defp example_key(keys) do
     Enum.find_value(keys, fn
       "" -> nil
-      key when is_binary(key) -> String.slice(key, 0, @max_key_bytes)
+      key when is_binary(key) -> valid_prefix(key)
       key -> inspect(key)
     end)
+  end
+
+  defp valid_prefix(key) do
+    key
+    |> binary_part(0, min(byte_size(key), @max_key_bytes))
+    |> String.chunk(:valid)
+    |> Enum.find(&String.valid?/1)
   end
 
   defp notify(device_info, reasons, count, example_key) do
@@ -169,8 +192,8 @@ defmodule NervesHub.Devices.ReportedMetadata do
       :ok ->
         :ok
 
-      {:error, :full} ->
-        notify(device_info, [:full], map_size(kept), kept |> Map.keys() |> Enum.sort() |> example_key())
+      {:error, {:full, new_keys}} ->
+        {:full, new_keys}
 
       {:error, reason} ->
         Logger.warning("[ReportedMetadata] failed to merge reported metadata: #{inspect(reason)}")

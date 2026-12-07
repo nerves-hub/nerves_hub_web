@@ -364,11 +364,12 @@ defmodule NervesHub.Devices.Connections do
 
   Each report is trimmed on its own, so this is what stops a device adding new
   keys message after message until it reconnects. A key already stored can
-  always be sent again. Returns `{:error, :full}` when the report would go over,
+  always be sent again. Returns `{:error, {:full, new_keys}}`, naming the keys
+  of the report the connection doesn't hold yet, when the report would go over,
   and `{:error, :not_found}` when the connection row has moved on.
   """
   @spec merge_reported_metadata(Ecto.UUID.t(), map(), non_neg_integer(), [String.t()]) ::
-          :ok | {:error, :full | :not_found}
+          :ok | {:error, {:full, [String.t()]} | :not_found}
   def merge_reported_metadata(ref_id, metadata, max_keys, platform_keys) when is_map(metadata) do
     DeviceConnection
     |> where(id: ^ref_id)
@@ -389,7 +390,14 @@ defmodule NervesHub.Devices.Connections do
         :ok
 
       {0, _} ->
-        if Repo.exists?(where(DeviceConnection, id: ^ref_id)), do: {:error, :full}, else: {:error, :not_found}
+        case Repo.one(from(dc in DeviceConnection, where: dc.id == ^ref_id, select: [dc.metadata])) do
+          nil ->
+            {:error, :not_found}
+
+          [stored] ->
+            stored = stored || %{}
+            {:error, {:full, metadata |> Map.keys() |> Enum.reject(&Map.has_key?(stored, &1))}}
+        end
     end
   end
 

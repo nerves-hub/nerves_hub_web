@@ -43,6 +43,17 @@ defmodule NervesHub.Devices.ReportedMetadataTest do
       assert {%{}, %{reasons: [:unnamed], count: 1, example_key: nil}} = ReportedMetadata.trim(%{"" => "x"})
     end
 
+    test "cuts the example key by bytes, however few graphemes it is" do
+      # One grapheme: a letter and 100 combining accents, two bytes each.
+      key = "a" <> String.duplicate("\u0301", 100)
+
+      {_kept, %{example_key: example}} = ReportedMetadata.trim(%{key => "x"})
+
+      assert byte_size(example) <= ReportedMetadata.max_key_bytes()
+      assert String.valid?(example)
+      assert String.starts_with?(key, example)
+    end
+
     test "measures a value as JSON, so a short nested value is kept" do
       metadata = %{"sensors" => %{"left" => "ok", "right" => "ok"}}
 
