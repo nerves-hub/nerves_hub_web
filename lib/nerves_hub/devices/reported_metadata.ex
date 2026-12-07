@@ -31,6 +31,7 @@ defmodule NervesHub.Devices.ReportedMetadata do
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Connections
   alias NervesHub.Helpers.Logging
+  alias NervesHub.Helpers.UTF8
   alias NervesHub.ProductNotifications
   alias NervesHub.RateLimit.DeviceMetadata, as: RateLimit
 
@@ -145,21 +146,18 @@ defmodule NervesHub.Devices.ReportedMetadata do
   defp fits?(_key, _value), do: false
 
   # An empty key has nothing to show, so the first key with a name is the
-  # example, if there is one. Cut by bytes, not graphemes: one grapheme can be
-  # any number of combining marks long.
+  # example, if there is one.
   defp example_key(keys) do
     Enum.find_value(keys, fn
-      "" -> nil
-      key when is_binary(key) -> valid_prefix(key)
-      key -> inspect(key)
-    end)
-  end
+      key when is_binary(key) ->
+        case UTF8.truncate(key, @max_key_bytes) do
+          "" -> nil
+          prefix -> prefix
+        end
 
-  defp valid_prefix(key) do
-    key
-    |> binary_part(0, min(byte_size(key), @max_key_bytes))
-    |> String.chunk(:valid)
-    |> Enum.find(&String.valid?/1)
+      key ->
+        inspect(key)
+    end)
   end
 
   defp notify(device_info, reasons, count, example_key) do
