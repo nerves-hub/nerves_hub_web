@@ -282,3 +282,13 @@ sends — but sending it explicitly is preferred.
 
 Send `update_progress` with a `value` percentage and an optional `stage`
 (`downloading`, `updating`), the same as any other non-Nerves agent.
+
+### Naming the update a report is about
+
+Each update arrives with an `update_id`. Send it back as `update_id` with every
+`update_progress` and `status_update` about that update, and as
+`current_update_id` in the join params while the device is still working on it
+after reconnecting. NervesHub then applies each report to the update it names:
+a report about an update the device has moved on from is ignored rather than
+applied to the next one. A device that sends no `update_id` has its reports
+applied to whatever update is in progress.

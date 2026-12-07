@@ -210,7 +210,10 @@
             >
               <%!-- On a phone the count drops under the description, so the outer span dissolves into the row's grid. --%>
               <span class="flex min-w-0 flex-col gap-0.5">
-                <span class="text-sm/5 font-medium text-content-strong">{extension.name}</span>
+                <span class="flex items-center gap-2">
+                  <span class="text-sm/5 font-medium text-content-strong">{extension.name}</span>
+                  <EarlyRelease.badge :if={extension.early_release?} id={"extension-early-release-#{extension.key}"} feature={extension.name} placement="top" />
+                </span>
                 <span class="text-ui/4.5 text-content-muted">{extension.description}</span>
               </span>
               <span class="flex shrink-0 items-center gap-4 max-sm:contents">

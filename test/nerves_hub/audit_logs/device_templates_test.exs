@@ -115,7 +115,6 @@ defmodule NervesHub.AuditLogs.DeviceTemplatesTest do
         {:script_run, fn -> DeviceTemplates.audit_script_run(user, device, "uptime") end},
         {:shared_secret_created, fn -> DeviceTemplates.audit_shared_secret_created(user, device, auth) end},
         {:shared_secret_deactivated, fn -> DeviceTemplates.audit_shared_secret_deactivated(user, device, auth) end},
-        {:update_attempted, fn -> {:ok, _} = DeviceTemplates.audit_update_attempt(device) end},
         {:firmware_pushed, fn -> DeviceTemplates.audit_pushed_available_update(user, device, firmware) end},
         {:firmware_pushed, fn -> DeviceTemplates.audit_firmware_pushed(user, device, firmware) end},
         {:firmware_metadata_updated, fn -> DeviceTemplates.audit_firmware_metadata_updated(device) end},

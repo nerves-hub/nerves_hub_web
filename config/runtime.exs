@@ -143,6 +143,7 @@ config :nerves_hub,
   device_endpoint_redirect: System.get_env("DEVICE_ENDPOINT_REDIRECT", "https://docs.nerves-hub.org/"),
   device_health_days_to_retain: String.to_integer(System.get_env("HEALTH_CHECK_DAYS_TO_RETAIN", "7")),
   device_health_delete_limit: String.to_integer(System.get_env("DEVICE_HEALTH_DELETE_LIMIT", "100000")),
+  update_attempts_days_to_keep: String.to_integer(System.get_env("UPDATE_ATTEMPTS_DAYS_TO_KEEP", "365")),
   device_last_seen_update_interval_minutes:
     String.to_integer(System.get_env("DEVICE_LAST_SEEN_UPDATE_INTERVAL_MINUTES", "15")),
   device_last_seen_update_interval_jitter_seconds:

@@ -1,5 +1,6 @@
 import Config
 
+alias NervesHub.ComponentArtifacts.ImageRegistry
 alias NervesHub.DeviceLink.Dispatcher
 alias NervesHub.DeviceLink.Dispatcher.Remote
 alias NervesHub.DeviceLink.PeerVerification
@@ -16,6 +17,7 @@ config :logger, level: :warning
 
 config :nerves_hub, ChatWebhooks, req_options: [plug: {Req.Test, ChatWebhooks}]
 config :nerves_hub, Encrypted, key: Base.decode64!("dGVzdC1rZXktdGVzdC1rZXktdGVzdC1rZXktdGVzdC0=")
+config :nerves_hub, ImageRegistry, req_options: [plug: {Req.Test, ImageRegistry}]
 
 config :nerves_hub, NervesHub.AnalyticsRepo,
   url: System.get_env("CLICKHOUSE_URL", "http://default:@localhost:8123/default_test")
@@ -98,6 +100,13 @@ config :nerves_hub, :analytics_buffer, max_delay: to_timeout(millisecond: 50)
 config :nerves_hub, :firmware_download_options, plug: {Req.Test, NervesHub}
 config :nerves_hub, analytics_enabled: true
 config :nerves_hub, firmware_upload: NervesHub.Firmwares.Upload.File
+
+# The tracing tests point the SDK's batch processor at themselves. With the
+# default 2048-span limit, its size check turns recording back on with no
+# exporter attached, so the rest of the suite fills the buffer and a tracing
+# test loses its own spans. With no limit there is no check: nothing is
+# recorded until a test attaches an exporter, and nothing it makes is dropped.
+config :opentelemetry, processors: [{:otel_batch_processor, %{max_queue_size: :infinity}}]
 
 # Initialize plugs at runtime for faster test compilation
 config :phoenix, :plug_init_mode, :runtime

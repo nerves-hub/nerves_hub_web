@@ -16,7 +16,6 @@ defmodule NervesHubWeb.Live.Firmware do
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Helpers.FirmwareDeletion
   alias NervesHubWeb.Mounts.RequireEveryDevice
-  alias Phoenix.LiveView.AsyncResult
   alias Phoenix.Socket.Broadcast
 
   require Logger
@@ -99,20 +98,14 @@ defmodule NervesHubWeb.Live.Firmware do
     |> assign_failed_installs(firmware)
   end
 
-  # Failed installs live in ClickHouse, which can be slow or switched off, so
-  # the rest of the page doesn't wait for them.
+  # Read in a task, so the rest of the page doesn't wait on counting a
+  # week of attempts.
   defp assign_failed_installs(socket, firmware) do
-    if analytics_enabled?() do
-      %{current_scope: scope} = socket.assigns
-      since = DateTime.add(DateTime.utc_now(), -7, :day)
+    since = DateTime.add(DateTime.utc_now(), -7, :day)
 
-      assign_async(socket, :failed_installs, fn ->
-        {:ok,
-         %{failed_installs: UpdateHistory.failed_attempts_count(scope.org.id, scope.product.id, firmware.uuid, since)}}
-      end)
-    else
-      assign(socket, :failed_installs, AsyncResult.ok(nil))
-    end
+    assign_async(socket, :failed_installs, fn ->
+      {:ok, %{failed_installs: UpdateHistory.failed_attempts_count(firmware, since)}}
+    end)
   end
 
   # Why the delete button is disabled. Recomputed whenever the firmware is

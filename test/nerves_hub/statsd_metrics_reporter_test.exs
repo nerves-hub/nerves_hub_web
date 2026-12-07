@@ -25,6 +25,26 @@ defmodule NervesHub.StatsdMetricsReporterTest do
       names = Enum.map(StatsdMetricsReporter.metrics(), & &1.name)
       assert [:nerves_hub, :devices, :disconnect, :count] in names
     end
+
+    test "counts reports on an update that isn't in progress, by client" do
+      metric =
+        Enum.find(
+          StatsdMetricsReporter.metrics(),
+          &(&1.name == [:nerves_hub, :devices, :update, :report_ignored, :count])
+        )
+
+      assert metric.tags == [:env, :service, :another_in_progress, :lib]
+      assert metric.tag_values.(%{lib: "custom#my-agent", another_in_progress: true}).lib == "custom"
+    end
+  end
+
+  describe "client_library_tag/1" do
+    test "tags every custom client as one, and a device with none on record as unknown" do
+      assert StatsdMetricsReporter.client_library_tag(%{lib: "nerves_hub_link"}).lib == "nerves_hub_link"
+      assert StatsdMetricsReporter.client_library_tag(%{lib: "custom#my-agent"}).lib == "custom"
+      assert StatsdMetricsReporter.client_library_tag(%{lib: nil}).lib == "unknown"
+      assert StatsdMetricsReporter.client_library_tag(%{}).lib == "unknown"
+    end
   end
 
   describe "config/0" do

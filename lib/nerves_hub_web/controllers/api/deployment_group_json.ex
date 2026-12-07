@@ -19,6 +19,7 @@ defmodule NervesHubWeb.API.DeploymentGroupJSON do
       archive_uuid: get_in(deployment_group.current_release.archive.uuid),
       conditions: conditions(deployment_group.conditions),
       delta_updatable: deployment_group.delta_updatable,
+      unanswered_update_pause_minutes: deployment_group.unanswered_update_pause_minutes,
       device_count: deployment_group.device_count,
       releases_count: deployment_group.releases_count,
       notes: deployment_group.notes

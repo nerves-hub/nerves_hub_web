@@ -1,5 +1,6 @@
 defmodule NervesHubWeb.API.Schemas.DeploymentReleaseSchemas do
   alias NervesHubWeb.API.OpenAPI.SchemaHelpers
+  alias NervesHubWeb.API.Schemas.ComponentArtifactSchemas
   alias NervesHubWeb.API.Schemas.DeploymentGroupSchemas
   alias OpenApiSpex.Schema
 
@@ -28,6 +29,12 @@ defmodule NervesHubWeb.API.Schemas.DeploymentReleaseSchemas do
         number: %Schema{type: :integer, description: "The release's number within its deployment group, from 1"},
         firmware: DeploymentGroupSchemas.Firmware,
         archive_uuid: %Schema{type: :string, nullable: true},
+        component_artifacts: %Schema{
+          type: :array,
+          items: ComponentArtifactSchemas.ReleaseComponentArtifact,
+          description:
+            "The component artifacts it carries, at most one for each `versions` key of each model. Not sent to devices yet."
+        },
         required: %Schema{
           type: :boolean,
           description: "Devices that have not reached a required release are updated to it before any newer release"
@@ -65,6 +72,17 @@ defmodule NervesHubWeb.API.Schemas.DeploymentReleaseSchemas do
           "uuid" => "d9f8c63a-1234-5678-abcd-ef0123456789"
         },
         "archive_uuid" => nil,
+        "component_artifacts" => [
+          %{
+            "uuid" => "6f1c2a4e-8b3d-4c5e-9f7a-1b2c3d4e5f60",
+            "namespace" => "zigbee",
+            "vendor" => "1286",
+            "model" => "SNZB-02D",
+            "key" => "firmware",
+            "version" => "0x00001006",
+            "label" => "1.0.6"
+          }
+        ],
         "required" => false,
         "description" => "Fixes the Wi-Fi reconnect loop",
         "notes" => "Roll out after the field test passes",
@@ -108,6 +126,12 @@ defmodule NervesHubWeb.API.Schemas.DeploymentReleaseSchemas do
         archive: %Schema{
           type: :string,
           description: "Archive UUID. Left out, the release has no archive, whatever the previous release had."
+        },
+        component_artifacts: %Schema{
+          type: :array,
+          items: %Schema{type: :string, format: :uuid},
+          description:
+            "UUIDs of the component artifacts it carries, at most one for each `versions` key of each model. Left out, it carries none, whatever the previous release carried."
         },
         required: %Schema{
           type: :boolean,

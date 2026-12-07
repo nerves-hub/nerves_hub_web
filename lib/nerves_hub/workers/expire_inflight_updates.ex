@@ -1,8 +1,11 @@
 defmodule NervesHub.Workers.ExpireInflightUpdates do
   @moduledoc """
-  Expire inflight updates every 5 minutes
+  Every 5 minutes, ends as `:expired` each update that has heard nothing from
+  its device for 30 minutes, and records the outcome of each expired or
+  abandoned update whose pause has passed without a late report reopening it.
 
-  Expiration is set from the deployment when the inflight update is recorded.
+  The work is done by `NervesHub.FirmwareUpdates.expire_inflight_updates/0` and
+  `NervesHub.FirmwareUpdates.record_unanswered_outcomes/1`.
   """
 
   use Oban.Worker,
@@ -15,11 +18,13 @@ defmodule NervesHub.Workers.ExpireInflightUpdates do
 
   @impl Oban.Worker
   def perform(_) do
-    count = FirmwareUpdates.delete_expired_inflight_updates()
+    count = FirmwareUpdates.expire_inflight_updates()
 
     if count > 0 && prod?() do
       Logger.info("Expired #{count} inflight updates")
     end
+
+    _ = FirmwareUpdates.record_unanswered_outcomes(due_by: DateTime.utc_now(:second))
 
     :ok
   end

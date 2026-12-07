@@ -4,6 +4,8 @@ defmodule NervesHub.Application do
   alias NervesHub.Analytics.Buffer
   alias NervesHub.DeviceLink.Handlers
   alias NervesHub.Devices.DeviceAlarmHistory
+  alias NervesHub.Devices.DeviceComponentHistory
+  alias NervesHub.Devices.DeviceComponentReading
   alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Devices.DeviceMessage
@@ -19,10 +21,13 @@ defmodule NervesHub.Application do
   alias NervesHub.Products.HealthProfiles.Cache
   alias NervesHub.ProxyProtocol.Peers
   alias NervesHub.RateLimit.Alarms, as: AlarmsLimit
+  alias NervesHub.RateLimit.Components, as: ComponentsLimit
   alias NervesHub.RateLimit.DeviceMetadata, as: DeviceMetadataLimit
   alias NervesHub.RateLimit.ErrorReports, as: ErrorReportLimit
   alias NervesHub.RateLimit.LogLines
   alias NervesHub.RateLimit.Metrics, as: MetricsLimit
+  alias NervesHub.RateLimit.UpdateReports, as: UpdateReportsLimit
+  alias NervesHub.Telemetry.ComponentTrace
   alias NervesHub.Telemetry.Customizations
   alias NervesHub.Telemetry.LiveViewTrace
   alias NervesHubWeb.Integrations.Slack.Socket
@@ -97,6 +102,8 @@ defmodule NervesHub.Application do
           {ErrorReportLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {MetricsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {AlarmsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
+          {ComponentsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
+          {UpdateReportsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {DeviceMetadataLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]}
         ] ++
         analytics_buffers() ++
@@ -146,9 +153,11 @@ defmodule NervesHub.Application do
 
     :ok = Customizations.setup()
 
-    # Before `OpentelemetryPhoenix`, whose mount span has to find the page's
-    # trace already in place.
+    # Before `OpentelemetryPhoenix`: its mount span has to find the page's
+    # trace already in place, and each LiveView callback's span has to still be
+    # current when `ComponentTrace` keeps it for the render that follows.
     :ok = LiveViewTrace.setup()
+    :ok = ComponentTrace.setup()
 
     :ok = OpentelemetryBandit.setup()
     :ok = OpentelemetryPhoenix.setup(adapter: :bandit)
@@ -220,6 +229,8 @@ defmodule NervesHub.Application do
         Buffer.child_spec([schema: ErrorReport] ++ opts),
         Buffer.child_spec([schema: DeviceMetric] ++ opts),
         Buffer.child_spec([schema: DeviceAlarmHistory] ++ opts),
+        Buffer.child_spec([schema: DeviceComponentHistory] ++ opts),
+        Buffer.child_spec([schema: DeviceComponentReading] ++ opts),
         Buffer.child_spec([schema: DeviceHealthHistory] ++ opts),
         Buffer.child_spec([schema: DeviceUpdateHistory] ++ opts),
         # Writes PostgreSQL, not ClickHouse, and is here anyway: it is the other

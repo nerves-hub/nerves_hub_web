@@ -9,10 +9,9 @@ defmodule NervesHub.Insights.TrendsTest do
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
+  alias NervesHub.Devices.DeviceFirmwares
   alias NervesHub.Devices.DeviceHealthHistory
-  alias NervesHub.Devices.DeviceUpdateHistory
   alias NervesHub.Devices.Health
-  alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Fixtures
   alias NervesHub.Insights
@@ -59,7 +58,14 @@ defmodule NervesHub.Insights.TrendsTest do
   end
 
   defp record_update(device, status, at, opts \\ []) do
-    :ok = UpdateHistory.record(device, status, Keyword.put(opts, :timestamp, at))
+    Fixtures.update_attempt(device, status, Keyword.put(opts, :ended_at, at))
+  end
+
+  defp reported(device, firmware, at) do
+    metadata = %{Map.from_struct(device.firmware_metadata) | uuid: firmware.uuid, version: firmware.version}
+    {:ok, install} = DeviceFirmwares.add_reported_firmware(device, metadata, :validated, false)
+
+    Repo.update!(Ecto.Changeset.change(install, inserted_at: at))
   end
 
   defp recorded(schema, device, count) do
@@ -133,7 +139,6 @@ defmodule NervesHub.Insights.TrendsTest do
       record_update(device, :failed, ago(24))
       record_update(device, :abandoned, ago(24))
       record_update(device, :succeeded, ago(1))
-      recorded(DeviceUpdateHistory, device, 4)
 
       updates = trends(product).updates
 
@@ -145,7 +150,6 @@ defmodule NervesHub.Insights.TrendsTest do
 
     test "leave a reschedule out of both, because deferring is not failing", %{product: product, device: device} do
       record_update(device, :rescheduled, ago(24))
-      recorded(DeviceUpdateHistory, device, 1)
 
       assert Enum.all?(trends(product).updates, &(&1 == %{succeeded: 0, failed: 0}))
     end
@@ -195,16 +199,13 @@ defmodule NervesHub.Insights.TrendsTest do
   end
 
   describe "the adoption" do
-    test "is walked back from the live versions through the updates that succeeded", ctx do
+    test "is walked back from the live versions through the firmware devices reported", ctx do
       newer = Fixtures.firmware_fixture(ctx.org_key, ctx.product, %{dir: ctx.tmp_dir, version: "2.0.0"})
       updated = Fixtures.device_fixture(ctx.org, ctx.product, newer)
 
-      record_update(updated, :succeeded, ago(25),
-        source_firmware_uuid: ctx.firmware.uuid,
-        target_firmware_uuid: newer.uuid
-      )
-
-      recorded(DeviceUpdateHistory, updated, 1)
+      # No update sent it, as when a device is updated from outside NervesHub.
+      reported(updated, ctx.firmware, ago(30 * 24))
+      reported(updated, newer, ago(25))
 
       adoption = trends(ctx.product).adoption
       version = ctx.firmware.version
@@ -214,6 +215,30 @@ defmodule NervesHub.Insights.TrendsTest do
       assert Enum.at(adoption, 12) == %{version => 1, "2.0.0" => 1}
       assert Enum.at(adoption, 11) == %{version => 2, "2.0.0" => 0}
       assert hd(adoption) == %{version => 2, "2.0.0" => 0}
+    end
+
+    test "counts a device on the first firmware it reported from the start", ctx do
+      newer = Fixtures.firmware_fixture(ctx.org_key, ctx.product, %{dir: ctx.tmp_dir, version: "2.0.0"})
+      added = Fixtures.device_fixture(ctx.org, ctx.product, newer)
+
+      reported(added, newer, ago(25))
+
+      adoption = trends(ctx.product).adoption
+
+      assert Enum.uniq(adoption) == [%{ctx.firmware.version => 1, "2.0.0" => 1}]
+    end
+
+    test "leaves out a deleted device's firmware", ctx do
+      newer = Fixtures.firmware_fixture(ctx.org_key, ctx.product, %{dir: ctx.tmp_dir, version: "2.0.0"})
+      deleted = Fixtures.device_fixture(ctx.org, ctx.product, newer)
+
+      reported(deleted, ctx.firmware, ago(30 * 24))
+      reported(deleted, newer, ago(25))
+      Repo.update!(Ecto.Changeset.change(deleted, deleted_at: DateTime.truncate(@now, :second)))
+
+      adoption = trends(ctx.product).adoption
+
+      assert Enum.uniq(adoption) == [%{ctx.firmware.version => 1}]
     end
   end
 
