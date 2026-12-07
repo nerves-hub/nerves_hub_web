@@ -2,7 +2,7 @@
 
 Metadata is what a device says about itself rather than what it measures: where
 it was installed, which customer it belongs to, the revision of the board under
-it. It changes when the device is updated and at no other time.
+it.
 
 This document is the message and what NervesHub does with it. It is written
 down here because device clients implement against it. `nerves_hub_link` is the
