@@ -314,8 +314,8 @@ defmodule NervesHub.ProductNotifications.Copy do
     %{
       title: "#{delimited(count)} devices reported metadata #{platform()} couldn't store.",
       message:
-        "#{platform()} drops keys it sets itself, empty or overlong names, values too long to store, " <>
-          "and keys past the first #{ReportedMetadata.max_keys()}, and stores the rest. " <>
+        "#{platform()} drops keys it sets itself, empty or overlong names, text it can't store, " <>
+          "values too long to store, and keys past the first #{ReportedMetadata.max_keys()}, and stores the rest. " <>
           "Metadata that isn't an object isn't stored."
     }
   end

@@ -34,12 +34,13 @@ defmodule NervesHub.Devices.ReportedMetadataTest do
     end
 
     test "drops a key or value jsonb can't hold" do
-      assert {%{"placement" => "the shed"}, %{reasons: [:not_text], count: 6}} =
+      assert {%{"placement" => "the shed"}, %{reasons: [:not_text], count: 7}} =
                ReportedMetadata.trim(%{
                  "placement" => "the shed",
                  "notes" => "a\0b",
                  "nested" => %{"a\0" => "b"},
                  "listed" => ["ok", <<0xFF>>],
+                 "ext" => %Msgpax.Ext{type: 7, data: "x"},
                  <<0xFF, "k">> => "x",
                  1 => "x",
                  ["a", "b"] => "x"

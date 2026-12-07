@@ -316,7 +316,7 @@ defmodule NervesHub.DeviceLink do
   # Sent once per join and again when it changes; see docs/device_metadata.md.
   # A payload that isn't an object is passed on, so it's reported as such.
   defp do_device_message(session, "report_device_metadata", payload) do
-    metadata = if is_map(payload), do: payload["metadata"], else: payload
+    metadata = if is_map(payload) and not is_struct(payload), do: payload["metadata"], else: payload
     :ok = ReportedMetadata.merge(session.device_info, metadata)
     {session, []}
   end

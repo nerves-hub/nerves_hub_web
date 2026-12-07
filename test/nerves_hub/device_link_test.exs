@@ -656,7 +656,10 @@ defmodule NervesHub.DeviceLinkTest do
             %{"metadata" => ["placement", "the barn"]},
             %{"metadata" => "the barn"},
             %{"metadata" => nil},
+            %{"metadata" => %Msgpax.Ext{type: 7, data: "x"}},
+            %{"metadata" => ~U[2026-12-07 00:00:00Z]},
             %{"placement" => "the barn"},
+            %Msgpax.Ext{type: 7, data: "x"},
             ["placement", "the barn"],
             nil
           ] do

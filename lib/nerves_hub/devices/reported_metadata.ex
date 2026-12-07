@@ -86,7 +86,9 @@ defmodule NervesHub.Devices.ReportedMetadata do
   def merge(_device_info, nil), do: :ok
   def merge(_device_info, metadata) when metadata == %{}, do: :ok
 
-  def merge(%DeviceInfo{} = device_info, metadata) when is_map(metadata) do
+  # A struct is a map to `is_map/1` but can't be walked like one, and MsgPack
+  # decodes its extension types to structs, so one is not an object either.
+  def merge(%DeviceInfo{} = device_info, metadata) when is_map(metadata) and not is_struct(metadata) do
     {kept, dropped} = trim(metadata)
 
     # One notification per report: the rate limit would swallow a second.
@@ -141,8 +143,11 @@ defmodule NervesHub.Devices.ReportedMetadata do
 
   # What `jsonb` can hold: text that is valid UTF-8 with no NUL (which
   # PostgreSQL refuses as `\u0000`, failing the whole write), under keys that
-  # are strings. A MsgPack device can send a key of any type.
+  # are strings. A MsgPack device can send a key of any type, and a value
+  # that decodes to a struct (`Msgpax.Ext`, `DateTime`).
   defp storable?(value) when is_binary(value), do: String.valid?(value) and not String.contains?(value, <<0>>)
+
+  defp storable?(%_{}), do: false
 
   defp storable?(value) when is_map(value),
     do: Enum.all?(value, fn {key, value} -> is_binary(key) and storable?(key) and storable?(value) end)
