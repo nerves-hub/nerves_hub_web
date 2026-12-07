@@ -5,18 +5,21 @@ defmodule NervesHub.Devices.ReportedMetadata do
   Both ways a device reports metadata end in `merge/2`: the device channel's
   `report_device_metadata` message, and the `metadata` key of a health report
   from firmware older than that message. It is merged into the connection's
-  `metadata` column (`NervesHub.Devices.Connections.merge_update_metadata/2`),
+  `metadata` column (`NervesHub.Devices.Connections.merge_reported_metadata/4`),
   beside keys the platform writes there itself. See `docs/device_metadata.md`.
 
   A device can send this whenever it likes, so what it sends is trimmed
   rather than trusted:
 
     * Keys the platform writes to the same column (`connection_types`,
-      `device_api_version`, `location`) are dropped, so a device can't overwrite them.
+      `device_api_version`, `location`) are dropped, so a device can't overwrite them,
+      and so is an empty key.
     * A key longer than 64 bytes, or a value longer than 256 bytes as JSON,
       is dropped.
     * At most 32 keys are kept, the first in sorted order, so a device over
       the limit loses the same keys every time.
+    * A report whose new keys would take the connection past 32 keys is
+      dropped whole, so a device can't grow the row message by message.
     * Metadata that isn't a map is dropped whole.
 
   Whatever is left is still stored, and the product's operators are told what
@@ -50,7 +53,7 @@ defmodule NervesHub.Devices.ReportedMetadata do
   @typedoc """
   Why keys were dropped, in the order they are checked.
   """
-  @type reason :: :reserved | :unnamed | :too_long | :too_many
+  @type reason :: :reserved | :unnamed | :too_long | :too_many | :full
 
   @typedoc """
   What `trim/1` dropped: why, how many keys, and one of them to show.
@@ -162,9 +165,12 @@ defmodule NervesHub.Devices.ReportedMetadata do
   defp write(_device_info, kept) when kept == %{}, do: :ok
 
   defp write(device_info, kept) do
-    case Connections.merge_update_metadata(device_info.connection_ref, kept) do
+    case Connections.merge_reported_metadata(device_info.connection_ref, kept, @max_keys, @reserved_keys) do
       :ok ->
         :ok
+
+      {:error, :full} ->
+        notify(device_info, [:full], map_size(kept), kept |> Map.keys() |> Enum.sort() |> example_key())
 
       {:error, reason} ->
         Logger.warning("[ReportedMetadata] failed to merge reported metadata: #{inspect(reason)}")

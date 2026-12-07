@@ -144,6 +144,14 @@ defmodule NervesHub.ProductNotifications.CopyTest do
                "It sent metadata with a key with no name. 1 key was dropped, and the rest was kept."
     end
 
+    test "says when the device had no room left for new keys" do
+      metadata = %{identifier: "sp-0042", reasons: ["full"], count: 2, example_key: "extra"}
+
+      assert Copy.card(notification(:invalid_device_metadata, metadata)).message ==
+               "It sent metadata with new keys after it had already stored 32. " <>
+                 "2 keys were dropped, such as 'extra', and the rest was kept."
+    end
+
     test "says when none of it could be stored" do
       metadata = %{identifier: "sp-0042", reasons: ["not_an_object"], count: 0, example_key: nil}
 

@@ -357,6 +357,42 @@ defmodule NervesHub.Devices.Connections do
     end
   end
 
+  @doc """
+  Merges metadata a device reported about itself into its connection, unless
+  the connection would then hold more than `max_keys` keys other than
+  `platform_keys`.
+
+  Each report is trimmed on its own, so this is what stops a device adding new
+  keys message after message until it reconnects. A key already stored can
+  always be sent again. Returns `{:error, :full}` when the report would go over,
+  and `{:error, :not_found}` when the connection row has moved on.
+  """
+  @spec merge_reported_metadata(Ecto.UUID.t(), map(), non_neg_integer(), [String.t()]) ::
+          :ok | {:error, :full | :not_found}
+  def merge_reported_metadata(ref_id, metadata, max_keys, platform_keys) when is_map(metadata) do
+    DeviceConnection
+    |> where(id: ^ref_id)
+    |> where(
+      [dc],
+      fragment(
+        "(SELECT count(*) FROM jsonb_object_keys(? || ?::jsonb) AS key WHERE key <> ALL(?)) <= ?",
+        dc.metadata,
+        ^metadata,
+        type(^platform_keys, {:array, :string}),
+        ^max_keys
+      )
+    )
+    |> update([dc], set: [metadata: fragment("? || ?::jsonb", dc.metadata, ^metadata)])
+    |> Repo.update_all([])
+    |> case do
+      {1, _} ->
+        :ok
+
+      {0, _} ->
+        if Repo.exists?(where(DeviceConnection, id: ^ref_id)), do: {:error, :full}, else: {:error, :not_found}
+    end
+  end
+
   def clean_stale_connections() do
     interval = Application.get_env(:nerves_hub, :device_last_seen_update_interval_minutes)
     jitter = Application.get_env(:nerves_hub, :device_last_seen_update_interval_jitter_seconds)

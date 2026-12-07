@@ -382,6 +382,9 @@ defmodule NervesHub.ProductNotifications.Copy do
       "too_many" ->
         ["more than #{ReportedMetadata.max_keys()} keys"]
 
+      "full" ->
+        ["new keys after it had already stored #{ReportedMetadata.max_keys()}"]
+
       _unknown ->
         []
     end)

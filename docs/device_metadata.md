@@ -69,6 +69,9 @@ than trusted:
   same way.
 - At most **32 keys** are kept, the first in sorted order, so a device over the
   limit loses the same keys every time.
+- A connection holds at most 32 of the device's keys, however many messages
+  they came in. A message whose new keys would go past that is dropped whole
+  until the device reconnects. Sending a key already stored always works.
 
 Whatever is left is still stored. The product's operators get a notification
 saying what was dropped and from which device, as they do for metadata that

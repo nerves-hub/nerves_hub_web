@@ -13,6 +13,7 @@ defmodule NervesHub.DeviceLinkTest do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceUpdateAttempt
+  alias NervesHub.Devices.ReportedMetadata
   alias NervesHub.Extensions
   alias NervesHub.Extensions.Components
   alias NervesHub.FirmwareUpdates
@@ -680,6 +681,29 @@ defmodule NervesHub.DeviceLinkTest do
 
       assert %DeviceConnection{metadata: metadata} = Connections.get_latest_for_device(device.id)
       assert metadata == %{"device_api_version" => "2.3.0", "placement" => "the shed"}
+    end
+
+    test "new keys past the limit are dropped across messages, but stored keys can change", %{
+      device: device,
+      session: session
+    } do
+      :ok =
+        DeviceLink.update_connection_metadata(session.device_info.connection_ref, %{"device_api_version" => "2.3.0"})
+
+      first = Map.new(1..ReportedMetadata.max_keys(), &{"key_#{String.pad_leading("#{&1}", 2, "0")}", "a"})
+      DeviceLink.device_message(session, "report_device_metadata", %{"metadata" => first})
+
+      DeviceLink.device_message(session, "report_device_metadata", %{"metadata" => %{"key_01" => "b", "extra" => "c"}})
+
+      assert %DeviceConnection{metadata: metadata} = Connections.get_latest_for_device(device.id)
+      assert metadata == Map.put(first, "device_api_version", "2.3.0")
+
+      assert [%Notification{metadata: %{"reasons" => ["full"], "count" => 2, "example_key" => "extra"}}] =
+               Repo.all(Notification)
+
+      DeviceLink.device_message(session, "report_device_metadata", %{"metadata" => %{"key_01" => "b"}})
+
+      assert %DeviceConnection{metadata: %{"key_01" => "b"}} = Connections.get_latest_for_device(device.id)
     end
 
     test "metadata within the limits raises nothing", %{session: session} do
