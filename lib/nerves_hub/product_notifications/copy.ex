@@ -15,6 +15,7 @@ defmodule NervesHub.ProductNotifications.Copy do
 
   alias NervesHub.Branding
   alias NervesHub.Devices.ReportedMetadata
+  alias NervesHub.Helpers.UTF8
   alias NervesHub.Products.Notification
 
   @type text :: %{title: String.t(), message: String.t()}
@@ -225,9 +226,11 @@ defmodule NervesHub.ProductNotifications.Copy do
 
   defp message(:oversized_metric_keys, m, form) do
     count = m["count"]
+    # Rows stored before the example was cut by bytes can hold one of any length.
+    example = UTF8.truncate(m["example_key"], 64)
 
     "#{it(form, m)} sent #{delimited(count)} #{plural(count, "metric", "metrics")} with names longer than " <>
-      "#{m["max_bytes"]} bytes, starting with '#{String.slice(m["example_key"], 0, 64)}'. " <>
+      "#{m["max_bytes"]} bytes, starting with '#{example}'. " <>
       "Those readings were dropped and the rest of the report was kept. " <>
       "Shorten the metric names the device reports."
   end

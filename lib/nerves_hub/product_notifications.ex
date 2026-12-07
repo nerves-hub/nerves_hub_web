@@ -4,6 +4,7 @@ defmodule NervesHub.ProductNotifications do
   alias NervesHub.Accounts.Scope
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Device
+  alias NervesHub.Helpers.UTF8
   alias NervesHub.Integrations
   alias NervesHub.Integrations.ChatWebhooks
   alias NervesHub.Integrations.ChatWebhooks.ChatWebhook
@@ -461,7 +462,7 @@ defmodule NervesHub.ProductNotifications do
       :warning,
       %{
         identifier: device_info.device_identifier,
-        example_key: String.slice(example_key, 0, 256),
+        example_key: UTF8.truncate(example_key, 256),
         count: count,
         max_bytes: max_bytes
       },
