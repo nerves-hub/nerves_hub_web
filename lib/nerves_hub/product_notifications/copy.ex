@@ -204,7 +204,7 @@ defmodule NervesHub.ProductNotifications.Copy do
     count = m["count"]
 
     "#{it(form, m)} sent #{delimited(count)} #{plural(count, "metric", "metrics")} with names longer than " <>
-      "#{m["max_bytes"]} bytes, starting with '#{String.slice(m["example_key"], 0, 64)}'. " <>
+      "#{m["max_bytes"]} bytes, starting with '#{utf8_prefix(m["example_key"], 64)}'. " <>
       "Those readings were dropped and the rest of the report was kept. " <>
       "Shorten the metric names the device reports."
   end
@@ -351,4 +351,13 @@ defmodule NervesHub.ProductNotifications.Copy do
   defp plural(_count, _one, many), do: many
 
   defp platform(), do: Branding.friendly_platform_name()
+
+  # By bytes, not graphemes, as `ProductNotifications` stores it: rows written
+  # before that was true can hold an example of any length.
+  defp utf8_prefix(value, max_bytes) do
+    value
+    |> binary_part(0, min(byte_size(value), max_bytes))
+    |> String.chunk(:valid)
+    |> Enum.find("", &String.valid?/1)
+  end
 end
