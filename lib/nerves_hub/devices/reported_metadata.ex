@@ -15,7 +15,8 @@ defmodule NervesHub.Devices.ReportedMetadata do
       `device_api_version`, `location`) are dropped, so a device can't overwrite them,
       and so is an empty key.
     * A key or value PostgreSQL can't store in `jsonb` (a NUL character,
-      invalid UTF-8, or a key that isn't a string) is dropped.
+      invalid UTF-8, a key that isn't a string, or a MsgPack extension value)
+      is dropped.
     * A key longer than 64 bytes, or a value longer than 256 bytes as JSON,
       is dropped.
     * At most 32 keys are kept, the first in sorted order, so a device over
