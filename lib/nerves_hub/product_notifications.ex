@@ -4,6 +4,7 @@ defmodule NervesHub.ProductNotifications do
   alias NervesHub.Accounts.Scope
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Device
+  alias NervesHub.Helpers.UTF8
   alias NervesHub.Integrations
   alias NervesHub.Integrations.ChatWebhooks
   alias NervesHub.Integrations.ChatWebhooks.ChatWebhook
@@ -431,22 +432,12 @@ defmodule NervesHub.ProductNotifications do
       :warning,
       %{
         identifier: device_info.device_identifier,
-        example_key: utf8_prefix(example_key, 256),
+        example_key: UTF8.truncate(example_key, 256),
         count: count,
         max_bytes: max_bytes
       },
       "oversized_metric_keys-#{device_info.device_identifier}"
     )
-  end
-
-  # Cut by bytes, not graphemes: one grapheme can be a letter followed by any
-  # number of combining marks, so `String.slice/3` bounds nothing a device sends.
-  # Ends on a whole codepoint, so what's kept is still valid UTF-8.
-  defp utf8_prefix(value, max_bytes) do
-    value
-    |> binary_part(0, min(byte_size(value), max_bytes))
-    |> String.chunk(:valid)
-    |> Enum.find("", &String.valid?/1)
   end
 
   @doc """

@@ -14,6 +14,7 @@ defmodule NervesHub.ProductNotifications.Copy do
   """
 
   alias NervesHub.Branding
+  alias NervesHub.Helpers.UTF8
   alias NervesHub.Products.Notification
 
   @type text :: %{title: String.t(), message: String.t()}
@@ -202,9 +203,11 @@ defmodule NervesHub.ProductNotifications.Copy do
 
   defp message(:oversized_metric_keys, m, form) do
     count = m["count"]
+    # Rows stored before the example was cut by bytes can hold one of any length.
+    example = UTF8.truncate(m["example_key"], 64)
 
     "#{it(form, m)} sent #{delimited(count)} #{plural(count, "metric", "metrics")} with names longer than " <>
-      "#{m["max_bytes"]} bytes, starting with '#{utf8_prefix(m["example_key"], 64)}'. " <>
+      "#{m["max_bytes"]} bytes, starting with '#{example}'. " <>
       "Those readings were dropped and the rest of the report was kept. " <>
       "Shorten the metric names the device reports."
   end
@@ -351,13 +354,4 @@ defmodule NervesHub.ProductNotifications.Copy do
   defp plural(_count, _one, many), do: many
 
   defp platform(), do: Branding.friendly_platform_name()
-
-  # By bytes, not graphemes, as `ProductNotifications` stores it: rows written
-  # before that was true can hold an example of any length.
-  defp utf8_prefix(value, max_bytes) do
-    value
-    |> binary_part(0, min(byte_size(value), max_bytes))
-    |> String.chunk(:valid)
-    |> Enum.find("", &String.valid?/1)
-  end
 end
