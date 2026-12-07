@@ -186,6 +186,23 @@ defmodule NervesHub.DeviceMetricsTest do
       assert notification.metadata["count"] == 1
     end
 
+    test "stores the example name cut by bytes, however few graphemes it is", %{
+      device_info: device_info,
+      product: product
+    } do
+      # One grapheme: a letter and 1,000 combining accents, two bytes each.
+      key = "a" <> String.duplicate("\u0301", 1000)
+
+      assert {:ok, 0} = Metrics.record(device_info, %{key => 1})
+
+      assert [notification] = notifications(product)
+      example = notification.metadata["example_key"]
+      assert byte_size(example) <= 256
+      assert String.valid?(example)
+      assert String.starts_with?(key, example)
+      assert byte_size(notification.message) < 1000
+    end
+
     test "a device repeating itself is raised once a minute, not once a report", %{
       device_info: device_info,
       product: product,
