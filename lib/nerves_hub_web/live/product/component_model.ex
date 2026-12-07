@@ -8,12 +8,15 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   encoded segment; a model no device in the product reports, or any model
   while the product's components are off, is not found. Versions are listed
   by the `versions` key they fill: under each, the files uploaded for it
-  (`NervesHub.ComponentArtifacts`), newest first, with how many of the
-  model's components run each, then any version components report that
-  nobody uploaded. `?upload=version` opens the upload dialog
-  (`NervesHubWeb.Components.ComponentArtifactUpload`). Built from every
-  device in the product, as the Components page is, so a member who sees
-  only some devices doesn't get it (`RequireEveryDevice`).
+  (`NervesHub.ComponentArtifacts`), newest first, each with how many of the
+  model's components run it and which deployment groups' current releases
+  send it, then any version components report that nobody uploaded. Under
+  the versions come the components whose update failed on their group's
+  current release (`NervesHub.ComponentUpdates.failures/3`), which a member
+  who can manage releases can send again, all at once. `?upload=version`
+  opens the upload dialog (`NervesHubWeb.Components.ComponentArtifactUpload`).
+  Built from every device in the product, as the Components page is, so a
+  member who sees only some devices doesn't get it (`RequireEveryDevice`).
   """
 
   use NervesHubWeb, :live_view
@@ -24,6 +27,8 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
 
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.ComponentUpdates
+  alias NervesHub.ComponentUpdates.ComponentStatus
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceComponent
   alias NervesHubWeb.Components.ComponentArtifactUpload
@@ -31,6 +36,9 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   alias NervesHubWeb.Mounts.RequireEveryDevice
 
   on_mount(RequireEveryDevice)
+
+  # How many failed components the page lists; Retry all sends every one.
+  @failures_shown 10
 
   @impl Phoenix.LiveView
   @decorate requires_membership()
@@ -123,6 +131,23 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     |> noreply()
   end
 
+  @decorate requires_permission(:"deployment_group:release:manage")
+  def handle_event("retry-failures", _params, socket) do
+    %{product: product, model: model, current_scope: scope} = socket.assigns
+    {:ok, devices} = ComponentUpdates.retry_failures(product, model, scope.user)
+
+    message =
+      case devices do
+        0 -> "Nothing to retry. Each failed update was already sent again or no longer applies."
+        devices -> "Sent again to #{count_noun(devices, "device", "devices")}."
+      end
+
+    socket
+    |> load_versions()
+    |> put_flash(:info, message)
+    |> noreply()
+  end
+
   # Counting what the model's components run reads every one of them, so
   # the first render, before the page connects, leaves the versions out.
   defp load_versions_when_connected(socket) do
@@ -139,7 +164,9 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     |> assign(:loaded?, true)
     |> assign(:running, running)
     |> assign(:artifacts, artifacts)
+    |> assign(:sent_by, ComponentArtifacts.sent_by(artifacts))
     |> assign(:sections, sections(running, artifacts))
+    |> assign(:failures, ComponentUpdates.failures(product, model, @failures_shown))
   end
 
   # One section per key, `firmware` first: the files uploaded for it, newest
@@ -233,6 +260,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
               <span class="w-40 shrink-0">Version</span>
               <span class="grow">File</span>
               <span class="w-48 shrink-0">Running on</span>
+              <span class="w-36 shrink-0">Sent by</span>
               <span class="w-18 shrink-0">Size</span>
               <span class="w-24 shrink-0">Uploaded</span>
               <span class="w-7 shrink-0"></span>
@@ -263,6 +291,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
                   <span class="truncate font-mono text-2xs text-content-muted">sha256 {short_uuid(artifact.sha256)}</span>
                 </div>
                 <.running_on count={count} total={@model.count} />
+                <.sent_by sent_by={Map.fetch!(@sent_by, artifact.id)} />
                 <span class="w-18 shrink-0 font-mono text-xs text-content-body">{format_megabytes(artifact.size)}</span>
                 <span class="w-24 shrink-0 text-xs text-content-body">{uploaded_label(DateTime.to_naive(artifact.inserted_at), @time_zone)}</span>
                 <span class="flex w-7 shrink-0 justify-end">
@@ -289,12 +318,15 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
                   <span class="font-mono text-ui/4 text-content-body">{delimited(count)}</span>
                   <span class="text-xs">as reported</span>
                 </span>
+                <span class="w-36 shrink-0"></span>
                 <span class="w-18 shrink-0"></span>
                 <span class="w-24 shrink-0"></span>
                 <span class="w-7 shrink-0"></span>
               </div>
             </section>
           </div>
+
+          <.failures :if={@loaded?} failures={@failures} model={@model} current_scope={@current_scope} />
         </div>
       </div>
 
@@ -310,7 +342,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         on_cancel={JS.patch(model_path(@current_scope, @model))}
       >
         <:subtitle>
-          <span class="font-mono">{@model.namespace} · {@model.vendor} · {@model.model}</span>. Uploading sends nothing to a device.
+          <span class="font-mono">{@model.namespace} · {@model.vendor} · {@model.model}</span>. Nothing is sent to a device until a release includes it.
         </:subtitle>
       </.live_component>
 
@@ -329,6 +361,133 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   defp upload_hint(%{namespace: "zigbee"}), do: "A Zigbee OTA file for this model"
   defp upload_hint(%{namespace: "mcu"}), do: "A .uf2 file, or any file the device flashes"
   defp upload_hint(_model), do: "Any file the device installs on this model"
+
+  attr(:sent_by, :map, required: true)
+
+  defp sent_by(%{sent_by: %{groups: [group]}} = assigns) do
+    assigns = assign(assigns, :group, group)
+
+    ~H"""
+    <span class="flex w-36 shrink-0 flex-col gap-0.5">
+      <span class="truncate text-ui/4 text-content-body">{@group.name}</span>
+      <span class="truncate text-xs text-content-muted">current release <span class="font-mono">{@group.version}</span></span>
+    </span>
+    """
+  end
+
+  defp sent_by(%{sent_by: %{groups: [first | rest]}} = assigns) do
+    assigns = assign(assigns, first: first, rest: length(rest))
+
+    ~H"""
+    <span class="flex w-36 shrink-0 flex-col gap-0.5">
+      <span class="truncate text-ui/4 text-content-body">{@first.name} and {@rest} more</span>
+      <span class="truncate text-xs text-content-muted">their current releases</span>
+    </span>
+    """
+  end
+
+  defp sent_by(%{sent_by: %{released?: true}} = assigns) do
+    ~H"""
+    <span class="w-36 shrink-0 text-xs text-content-muted">Earlier releases only</span>
+    """
+  end
+
+  defp sent_by(assigns) do
+    ~H"""
+    <span class="w-36 shrink-0 text-xs text-content-muted">No release yet</span>
+    """
+  end
+
+  attr(:failures, :any, required: true, doc: "`{rows, total}`")
+  attr(:model, :map, required: true)
+  attr(:current_scope, :map, required: true)
+
+  defp failures(%{failures: {_rows, 0}} = assigns), do: ~H""
+
+  defp failures(assigns) do
+    {rows, total} = assigns.failures
+    assigns = assign(assigns, rows: rows, total: total)
+
+    ~H"""
+    <section id="model-failures" aria-labelledby="model-failures-title" class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised">
+      <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line-subtle px-4 py-3.5">
+        <div class="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
+          <h2 id="model-failures-title" class="text-card-title text-content-strong">Didn’t update</h2>
+          <p class="text-xs/4 text-content-muted">Updates that failed. Other components on each device aren’t affected.</p>
+        </div>
+        <button
+          :if={authorized?(:"deployment_group:release:manage", @current_scope)}
+          type="button"
+          phx-click="retry-failures"
+          class="shrink-0 cursor-pointer text-ui/4.5 text-notice-content hover:underline"
+        >
+          Retry all {delimited(@total)}
+        </button>
+      </div>
+
+      <div
+        :for={failure <- @rows}
+        id={"failure-#{failure.status.id}"}
+        class="flex items-center gap-4 border-b border-line-subtle px-4 py-3 last:border-b-0 @max-3xl:flex-wrap @max-3xl:gap-y-1"
+      >
+        <span class="flex w-42.5 min-w-0 shrink-0 flex-col gap-0.5">
+          <.link
+            navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/devices/#{failure.device.identifier}"}
+            class="truncate font-mono text-xs/4 text-content-strong hover:underline"
+          >
+            {failure.device.identifier}
+          </.link>
+          <span class="truncate font-mono text-2xs text-content-muted">{failure.component.serial}</span>
+        </span>
+        <%!-- A long group name gives way before the versions do. --%>
+        <span class="flex w-62.5 min-w-0 shrink-0 items-baseline gap-1 text-ui/4.5 text-content-body">
+          <span class="min-w-0 truncate">{failure.deployment_group.name}</span>
+          <span class="shrink-0 text-content-faint">·</span>
+          <span class="shrink-0 font-mono text-xs whitespace-nowrap">
+            <span :if={failure.artifact.key != "firmware"} class="text-content-muted">{failure.artifact.key}</span>
+            <.version_change failure={failure} />
+          </span>
+        </span>
+        <span class="min-w-0 grow basis-0 text-ui/4.5 text-alert-content @max-3xl:basis-full">{failure_text(failure.status)}</span>
+        <span class="w-30 shrink-0 text-right text-ui/4.5 text-content-muted @max-3xl:hidden">{from_now(failure.status.updated_at)}</span>
+      </div>
+
+      <p :if={@total > length(@rows)} class="px-4 py-3 text-xs text-content-muted">
+        And {delimited(@total - length(@rows))} more<span :if={authorized?(:"deployment_group:release:manage", @current_scope)}>, which Retry all sends again too</span>.
+      </p>
+    </section>
+    """
+  end
+
+  attr(:failure, :map, required: true)
+
+  defp version_change(assigns) do
+    assigns = assign(assigns, :from, Map.get(assigns.failure.component.versions, assigns.failure.artifact.key))
+
+    ~H"""
+    <span :if={@from}>{@from} →</span> {ComponentArtifact.display_version(@failure.artifact)}
+    """
+  end
+
+  # What went wrong, as the device said or as the next snapshot showed.
+  defp failure_text(%ComponentStatus{reported_version: reported}) when is_binary(reported),
+    do: "Installed, then still reported #{reported}"
+
+  defp failure_text(%ComponentStatus{reason: reason, detail: detail}) when is_binary(detail),
+    do: "#{reason_label(reason)}: #{detail}"
+
+  defp failure_text(%ComponentStatus{reason: reason}), do: reason_label(reason)
+
+  defp reason_label(:not_applicable), do: "Can’t take this file"
+  defp reason_label(:download_failed), do: "Couldn’t download it"
+  defp reason_label(:checksum_mismatch), do: "Checksum mismatch"
+  defp reason_label(:rejected), do: "The component refused it"
+  defp reason_label(:install_failed), do: "Install failed"
+  defp reason_label(:rolled_back), do: "Rolled back"
+  defp reason_label(:unreachable), do: "Stopped answering"
+  defp reason_label(:cancelled), do: "Cancelled"
+  defp reason_label(:interrupted), do: "Interrupted"
+  defp reason_label(_reason), do: "Failed"
 
   attr(:count, :integer, required: true)
   attr(:total, :integer, required: true)

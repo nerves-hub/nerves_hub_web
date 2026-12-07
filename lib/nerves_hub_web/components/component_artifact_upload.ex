@@ -369,7 +369,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
             </.field>
 
             <.field field={f[:label]} label="Label" optional>
-              <:help>Shown in place of the version wherever this file is listed.</:help>
+              <:help>Shown in place of the version wherever this file is listed. An update is still checked against the version.</:help>
               <input
                 type="text"
                 id={f[:label].id}
@@ -551,7 +551,8 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
   defp version_hint(assigns) do
     ~H"""
-    Exactly what the component will report as <span class="font-mono">{@key}</span> once it runs this file, compared as written. <span :if={@file.suggested_version}>Taken from the file name.</span>
+    Exactly what the component will report as <span class="font-mono">{@key}</span>
+    once it runs this file, compared as written. If it reports something else, the update counts as failed. <span :if={@file.suggested_version}>Taken from the file name.</span>
     <.running_now running={@running} />
     """
   end

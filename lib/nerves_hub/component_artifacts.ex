@@ -264,6 +264,52 @@ defmodule NervesHub.ComponentArtifacts do
     |> Repo.all()
   end
 
+  @type sent_by() :: %{
+          groups: [%{name: String.t(), version: String.t()}],
+          released?: boolean()
+        }
+
+  @doc """
+  Which deployment groups' current releases carry each of `artifacts`, keyed
+  by artifact id.
+
+  `groups` lists those groups sorted by name, each with its release's firmware
+  version. `released?` says whether any release, current or not, has carried it.
+  """
+  @spec sent_by([ComponentArtifact.t()]) :: %{pos_integer() => sent_by()}
+  def sent_by([]), do: %{}
+
+  def sent_by(artifacts) do
+    ids = Enum.map(artifacts, & &1.id)
+
+    rows =
+      ReleaseComponentArtifact
+      |> where([rca], rca.component_artifact_id in ^ids)
+      |> join(:inner, [rca], r in assoc(rca, :deployment_release))
+      |> join(:inner, [_rca, r], dg in DeploymentGroup, on: dg.id == r.deployment_group_id)
+      |> join(:inner, [_rca, r], f in assoc(r, :firmware))
+      |> select([rca, r, dg, f], %{
+        artifact_id: rca.component_artifact_id,
+        current?: dg.current_deployment_release_id == r.id,
+        name: dg.name,
+        version: f.version
+      })
+      |> Repo.all()
+      |> Enum.group_by(& &1.artifact_id)
+
+    Map.new(ids, fn id ->
+      found = Map.get(rows, id, [])
+
+      groups =
+        found
+        |> Enum.filter(& &1.current?)
+        |> Enum.map(&Map.take(&1, [:name, :version]))
+        |> Enum.sort_by(& &1.name)
+
+      {id, %{groups: groups, released?: found != []}}
+    end)
+  end
+
   @doc "The version of `product` with the UUID `uuid`, or `nil`."
   @spec get(Product.t(), String.t()) :: ComponentArtifact.t() | nil
   def get(%Product{id: product_id}, uuid) do
