@@ -186,8 +186,10 @@ when adding or removing one.
   that never connected, keep their place from one page to the next.
 - `managed_deployments.ex` / `managed_deployments/` — deployment groups and the
   `Distributed.Orchestrator` (one per deployment). A release with a workflow
-  is walked a step at a time (`Workflows`, `WorkflowCoordinator`); each step
-  transition is announced to webhooks and Slack (`WorkflowEvents`).
+  is walked a step at a time (`Workflows`, `WorkflowCoordinator`), unless it
+  keeps the current release's firmware: steps stage firmware, so it gets
+  none. Each step transition is announced to webhooks and Slack
+  (`WorkflowEvents`).
   `Rollout` is how far a release has got, for the web UI: each group's and
   step's device counts from Postgres alone, the group's status (paused,
   stopped, awaiting approval, ...), and the devices it won't reach without
@@ -208,8 +210,71 @@ when adding or removing one.
   `devices/bulk_actions.ex`.
 - `extensions.ex` / `extensions/` — the device **extension framework**
   (`health`, `metrics`, `alarms`, `geo`, `local_shell`, `logging`,
-  `network_identity`, `error_reports`); extensions attach per-device and
-  exchange messages over the extensions channel.
+  `network_identity`, `error_reports`, `components`); extensions attach
+  per-device and exchange messages over the extensions channel.
+- `devices/components.ex` - what each device is connected to (a
+  microcontroller, Zigbee and Z-Wave nodes, USB), from the `components`
+  extension. A device sends its whole set as a snapshot, never a change, so
+  the stored set can't drift; the snapshot is diffed against
+  `device_components` in Postgres in one transaction, and what changed
+  (appeared, missing, returned, a version changed, forgotten) goes to
+  `device_component_history` in ClickHouse. A component the device stops
+  listing or can't reach is kept as missing until it returns, someone
+  forgets it, or the device passes 1,000 stored and it is among those missing
+  longest. A component can also report readings (numbers, the latest
+  merged into `readings` on its row at most every ten seconds, every one in
+  `device_component_readings` in ClickHouse) and state (named values, the
+  current set in `state` on its row, each change a `state_changed` row of
+  its history). Neither changes whether it is working or missing. A reading
+  or state change for a component no snapshot listed is dropped, and the
+  extension asks the device for its set. A component reports the version of
+  everything it holds as a `versions` map (`"firmware"` plus any
+  configuration or model), not one firmware version. Pages show one of
+  them as its version (`DeviceComponent.version/1`): a container's
+  `image`, anything else's `firmware`. The wire contract is
+  [docs/components.md](docs/components.md); how a Linux device reports its
+  containers as components, and how updating them is meant to work, is
+  [docs/containers.md](docs/containers.md).
+- `component_artifacts.ex` / `component_artifacts/`: the files a product's
+  components can be updated to: one version of one `versions` key of one
+  model (`ComponentArtifact`), stored like archives. A file is read before
+  it's stored (`inspect_file/2`): a Zigbee OTA file's header gives the
+  manufacturer and version (`ZigbeeOTA`), a UF2 file's blocks give the chip
+  family (`UF2`), a gzipped OCI image layout gives a container image's
+  digests and platform (`DockerArchive`), and anything else is a `binary`.
+  `check_model/2` keeps each to the models it can be for. A container model
+  can also add an image from its registry (`image_reference`), which is a
+  row with no file: `look_up_image/4` reads it from the registry once
+  (`ImageRegistry`, each request checked as a webhook's is) and
+  `add_image/5` pins its digest. An image goes by more than one digest, so
+  a component reporting any of `ComponentArtifact.versions/1` (`version`
+  plus `alternate_versions`) runs it, wherever done is counted. A deployment
+  release carries artifacts
+  (`ManagedDeployments.ReleaseComponentArtifact`), at most one for each key
+  of each model and one image for each container, whichever key it fills,
+  picked from `release_choices/2` in the New release dialog or by UUID in
+  the releases API. An artifact a release carries can't be deleted.
+- `component_updates.ex` / `component_updates/` - sending a release's
+  component artifacts to a device and keeping how each update goes, over
+  the `components` extension. A device is sent the whole list
+  (`target_versions/2`) only while its group is active, its updates aren't
+  Off and it runs the release's firmware: as the extension attaches (at most
+  three times a minute, however often the device joins), when it asks, and
+  when its group gets a release that keeps the firmware or is
+  resumed (`components/updated` on the group's topic, which each device's
+  channel hands to its extension). The orchestrator plays no part. Each
+  artifact on each device has an `update_id` (`DeviceUpdate`), and each
+  component the device reports on a `ComponentStatus`; an `installed` one is
+  settled as done, failed or can't confirm by the next snapshot listing it
+  (`settle/2`). The device picks the components, the order and the retries.
+  A group's Overview counts how each artifact of its current release is
+  going (`ComponentUpdates.Rollout`), over the components on the group's
+  devices that run the release's firmware. Each component counts in one
+  state only: done (it reports the version, sent or not), failed, can't
+  confirm, waiting, updating or not yet. Only the newest `retry` of an update
+  counts. A model's page lists the components whose update failed
+  (`failures/3`) and sends them all again (`retry_failures/3`), each as the
+  next `retry` with a new `update_id`.
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).
@@ -429,6 +494,35 @@ when adding or removing one.
   the release and integration dialogs do, so a new one uses it rather than
   writing its own. A short form, such as creating an API key, can use
   `Dialog.confirm/1`.
+  The device page's Components tab (`components/device_page/components_tab.ex`,
+  shown only for a product with components on) lists them by namespace as
+  rows or cards (the user's `component_view` preference) and opens one in a
+  side panel at `?component=`, where a member with `device:update` can ask
+  the device to look again or forget it. Readings and state are drawn by
+  `components/device_page/component_readings.ex`: a Reading column and card
+  value from Postgres, and in the panel a sparkline per reading and a 24-hour
+  timeline per state, loaded from ClickHouse in one task with the Recent
+  list. Reading names and units are a convention (`temperature` is °C), so a
+  name it doesn't know is shown as sent. A product's Components page
+  (`live/product/components.ex`) counts them by model, and its sidebar link
+  carries the number missing. Each model opens its own page
+  (`live/product/component_model.ex`, at
+  `components/:namespace/:vendor/:model`), which lists its versions by
+  `versions` key: the files uploaded for each, with how many components run
+  them and which groups' current releases send them
+  (`ComponentArtifacts.sent_by/1`), then the versions reported that nobody
+  uploaded, then a Didn't update card of the components whose update failed,
+  with Retry all for a member with `deployment_group:release:manage`. A
+  container model's page lists its images in one list instead, newest
+  first, then the images running that nobody added. Its columns narrow
+  when the page is under 72rem wide, and under 62.5rem each row stacks
+  onto three lines, by restyling the same cells; the Didn't update card's
+  rows follow it on both kinds of model page. Both pages upload
+  a version through `components/component_artifact_upload.ex`, which reads
+  the file as soon as it's picked; from the Components page it keeps the
+  models the file can be for and asks which when more than one is left. On
+  a container model's page it adds an image from its registry, looked up in
+  a task as the reference is typed, or from an uploaded archive.
   `components/product_list.ex` holds what the firmware and archive lists
   share: the footer pager, the sort arrow, and how a UUID, a size and an
   upload time are written.
@@ -438,8 +532,10 @@ when adding or removing one.
   by the user's `deployment_group_view` preference. A group's page
   (`live/deployment_groups/show.ex`) opens on its Overview
   (`components/deployment_group_page/overview.ex`): a callout for a held
-  step, the rollout and its steps, the devices the release didn't reach, and
-  the release and matching rules. What both share (status badges, step bars,
+  step, the rollout and its steps, how each component artifact the release
+  carries is going (`components/deployment_group_page/component_rollout.ex`,
+  only for a release that carries some), the devices the release didn't
+  reach, and the release and matching rules. What both share (status badges, step bars,
   the approve and skip dialogs, and `DeploymentGroups.act/3`, which acts
   through `Workflows.act_on_held_step/3` so a step somebody already dealt with
   is refused) is in `components/deployment_groups.ex`, along
@@ -453,7 +549,11 @@ when adding or removing one.
   Both pages reload their counts every few seconds while open. The group
   page's other tabs are LiveComponents in `components/deployment_group_page/`:
   Releases (the release history, and the New and Edit release dialogs, opened
-  from `?new=release`; deleting a delta asks first, since every group sending
+  from `?new=release`; with components on, New release has a select for
+  each key of each model on the group's devices that has a version uploaded,
+  starting at what the current release carries, keeps what it carries for a
+  key with no select, and warns when a release that keeps the firmware skips
+  the workflow; deleting a delta asks first, since every group sending
   the release shares it, and Remove connecting code only empties the field
   until the dialog is saved), Stats (`?release=` picks a release or `all`; its
   update history numbers load in a task and only when the choice changes), Activity

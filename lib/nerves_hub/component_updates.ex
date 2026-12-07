@@ -1,0 +1,545 @@
+defmodule NervesHub.ComponentUpdates do
+  @moduledoc """
+  Updates to what a device's components hold, as docs/components.md lays them
+  out under Updates.
+
+  NervesHub tells a device what its deployment group's current release carries
+  (`target_versions/2`) while its group is active, its updates aren't Off, and
+  it runs the release's firmware. The orchestrator plays no part, so workflow
+  steps wait for firmware only. The device picks the components, the order and
+  the retries, and reports how each one is going (`record_status/2`). An
+  `installed` component is settled by the next snapshot that lists it
+  (`settle/2`).
+  """
+
+  import Ecto.Query
+
+  alias NervesHub.AuditLogs
+  alias NervesHub.AuditLogs.DeploymentGroupTemplates
+  alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.ComponentUpdates.ComponentStatus
+  alias NervesHub.ComponentUpdates.DeviceUpdate
+  alias NervesHub.DeviceLink.DeviceInfo
+  alias NervesHub.Devices.Components
+  alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceComponent
+  alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
+  alias NervesHub.Firmwares.Firmware
+  alias NervesHub.ManagedDeployments.DeploymentGroup
+  alias NervesHub.ManagedDeployments.DeploymentRelease
+  alias NervesHub.ManagedDeployments.ReleaseComponentArtifact
+  alias NervesHub.Products.Product
+  alias NervesHub.Repo
+  alias NervesHub.Uploads
+
+  # The contract promises a URL works for at least 24 hours after it's sent.
+  @url_lifetime_seconds 24 * 60 * 60
+
+  @progress_statuses ~w(queued waiting downloading installing)
+
+  @type artifact_payload() :: %{String.t() => term()}
+
+  @doc """
+  Every artifact the device's deployment group's current release carries, as
+  `components:target_versions` sends them now.
+
+  Each has the `update_id` it has on this device, made the first time it is
+  sent and kept, so sending the list again names the same updates. A release
+  that carries none gives an empty list, so the device drops what an earlier
+  release asked for. `:none` when the device is to be sent nothing: it isn't in
+  an active group, its updates are Off, or it doesn't run its release's
+  firmware yet.
+  """
+  @spec target_versions(pos_integer(), DateTime.t()) :: {:ok, [artifact_payload()]} | :none
+  def target_versions(device_id, %DateTime{} = now \\ DateTime.utc_now()) do
+    case current_release_id(device_id) do
+      nil ->
+        :none
+
+      release_id ->
+        artifacts =
+          ReleaseComponentArtifact
+          |> where(deployment_release_id: ^release_id)
+          |> join(:inner, [rca], a in assoc(rca, :component_artifact))
+          |> order_by([rca], asc: rca.namespace, asc: rca.vendor, asc: rca.model, asc: rca.key)
+          |> select([_rca, a], a)
+          |> Repo.all()
+
+        update_ids = update_ids(device_id, release_id, artifacts, now)
+        expires_at = DateTime.add(now, @url_lifetime_seconds, :second)
+
+        {:ok, Enum.map(artifacts, &artifact_payload(&1, Map.fetch!(update_ids, &1.id), expires_at))}
+    end
+  end
+
+  # The release a device is sent the components of: its group's current one,
+  # while the group is active, the device's updates aren't Off, and it runs the
+  # release's firmware.
+  defp current_release_id(device_id) do
+    Device
+    |> where([d], d.id == ^device_id and is_nil(d.deleted_at) and d.update_mode != ^:off)
+    |> join(:inner, [d], dg in DeploymentGroup, on: dg.id == d.deployment_id and dg.product_id == d.product_id)
+    |> where([_d, dg], dg.is_active)
+    |> join(:inner, [_d, dg], r in DeploymentRelease, on: r.id == dg.current_deployment_release_id)
+    |> join(:inner, [_d, _dg, r], f in Firmware, on: f.id == r.firmware_id)
+    |> where([d, _dg, _r, f], f.uuid == fragment("?->>'uuid'", d.firmware_metadata))
+    |> select([_d, _dg, r], r.id)
+    |> Repo.one()
+  end
+
+  # Makes each artifact's update on this device the first time it is sent, and
+  # reads back the latest of each (a retry is a later one).
+  defp update_ids(_device_id, _release_id, [], _now), do: %{}
+
+  defp update_ids(device_id, release_id, artifacts, now) do
+    rows =
+      Enum.map(artifacts, fn artifact ->
+        %{
+          uuid: Ecto.UUID.generate(),
+          device_id: device_id,
+          deployment_release_id: release_id,
+          component_artifact_id: artifact.id,
+          retry: 0,
+          inserted_at: now
+        }
+      end)
+
+    _ =
+      Repo.insert_all(DeviceUpdate, rows,
+        on_conflict: :nothing,
+        conflict_target: [:device_id, :deployment_release_id, :component_artifact_id, :retry]
+      )
+
+    DeviceUpdate
+    |> where(device_id: ^device_id, deployment_release_id: ^release_id)
+    |> where([u], u.component_artifact_id in ^Enum.map(artifacts, & &1.id))
+    |> distinct([u], u.component_artifact_id)
+    |> order_by([u], asc: u.component_artifact_id, desc: u.retry)
+    |> select([u], {u.component_artifact_id, u.uuid})
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  defp artifact_payload(%ComponentArtifact{} = artifact, update_id, expires_at) do
+    %{
+      "update_id" => update_id,
+      "namespace" => artifact.namespace,
+      "vendor" => artifact.vendor,
+      "model" => artifact.model,
+      "key" => artifact.key,
+      "version" => artifact.version,
+      "label" => artifact.label,
+      "format" => Atom.to_string(artifact.format)
+    }
+    |> Map.merge(format_payload(artifact, expires_at))
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  # A registry image names the image, pinned by digest, and every other
+  # format is a file to download, which for an image archive also gives the
+  # platform it holds and the digest its `index.json` points to.
+  defp format_payload(%ComponentArtifact{format: :image_reference, details: details}, _expires_at) do
+    %{
+      "reference" => details["reference"],
+      "tag" => details["tag"],
+      "manifest_digests" => if(details["manifest_digests"] != [], do: details["manifest_digests"])
+    }
+  end
+
+  defp format_payload(%ComponentArtifact{format: :docker_archive, details: details} = artifact, expires_at) do
+    artifact
+    |> file_payload(expires_at)
+    |> Map.merge(%{"platform" => details["platform"], "index_digest" => details["index_digest"]})
+  end
+
+  defp format_payload(%ComponentArtifact{} = artifact, expires_at), do: file_payload(artifact, expires_at)
+
+  defp file_payload(artifact, expires_at) do
+    %{
+      "url" => Uploads.url(artifact.storage_key, signed: [expires_in: @url_lifetime_seconds]),
+      "size" => artifact.size,
+      "sha256" => artifact.sha256,
+      "expires_at" => DateTime.to_iso8601(DateTime.truncate(expires_at, :second))
+    }
+  end
+
+  @doc """
+  Whether a `components:update_status` only says how far an update has got.
+
+  The contract lets a device drop progress over its rate limit, but never
+  `installed`, `retrying` or `failed`, so those are limited apart from it.
+  """
+  @spec progress?(map()) :: boolean()
+  def progress?(%{"status" => status}) when status in @progress_statuses, do: true
+  def progress?(_payload), do: false
+
+  @doc """
+  Records a `components:update_status` from the device.
+
+  `:ignored` for an `update_id` that isn't one of this device's, or a serial
+  that isn't a component of the artifact's model on the device, as the
+  contract says. `{:error, reason}` for a report that doesn't follow it.
+  """
+  @spec record_status(DeviceInfo.t(), map()) :: :ok | :ignored | {:error, atom()}
+  def record_status(%DeviceInfo{device_id: device_id}, payload) when is_map(payload) do
+    with {:ok, report} <- parse_status(payload),
+         {:ok, update_id, component_id} <- find_component(device_id, report) do
+      now = DateTime.utc_now()
+
+      row = %{
+        device_component_update_id: update_id,
+        device_component_id: component_id,
+        device_id: device_id,
+        status: report.status,
+        progress: report.progress,
+        attempt: report.attempt,
+        reason: report.reason,
+        detail: report.detail,
+        outcome: if(report.status == :failed, do: :failed),
+        reported_version: nil,
+        inserted_at: now,
+        updated_at: now
+      }
+
+      _ =
+        Repo.insert_all(ComponentStatus, [row],
+          on_conflict: status_conflict_update(),
+          conflict_target: [:device_component_update_id, :device_component_id]
+        )
+
+      :ok
+    end
+  end
+
+  def record_status(_device_info, _payload), do: {:error, :malformed}
+
+  # The latest report replaces the one before it. An `installed` sent again,
+  # as a device does when it rejoins, keeps what a snapshot settled it as.
+  defp status_conflict_update() do
+    from(s in ComponentStatus,
+      update: [
+        set: [
+          status: fragment("EXCLUDED.status"),
+          progress: fragment("EXCLUDED.progress"),
+          attempt: fragment("EXCLUDED.attempt"),
+          reason: fragment("EXCLUDED.reason"),
+          detail: fragment("EXCLUDED.detail"),
+          outcome:
+            fragment(
+              "CASE WHEN EXCLUDED.status = 'installed' AND ? = 'installed' THEN ? ELSE EXCLUDED.outcome END",
+              s.status,
+              s.outcome
+            ),
+          reported_version:
+            fragment(
+              "CASE WHEN EXCLUDED.status = 'installed' AND ? = 'installed' THEN ? ELSE EXCLUDED.reported_version END",
+              s.status,
+              s.reported_version
+            ),
+          updated_at: fragment("EXCLUDED.updated_at")
+        ]
+      ]
+    )
+  end
+
+  defp find_component(device_id, report) do
+    DeviceUpdate
+    |> where(device_id: ^device_id, uuid: ^report.update_id)
+    |> join(:inner, [u], a in assoc(u, :component_artifact))
+    |> join(:inner, [u, a], c in DeviceComponent,
+      on:
+        c.device_id == u.device_id and c.namespace == a.namespace and c.serial == ^report.serial and
+          c.vendor == a.vendor and c.model == a.model
+    )
+    |> select([u, _a, c], {u.id, c.id})
+    |> Repo.one()
+    |> case do
+      {update_id, component_id} -> {:ok, update_id, component_id}
+      nil -> :ignored
+    end
+  end
+
+  defp parse_status(payload) do
+    with {:ok, update_id} <- update_id(payload["update_id"]),
+         {:ok, serial} <- serial(payload["serial"]),
+         {:ok, status} <- enum(payload["status"], ComponentStatus.statuses()),
+         {:ok, reason} <- reason(status, payload["reason"]),
+         {:ok, progress} <- optional_integer(payload["progress"], 0..100),
+         {:ok, attempt} <- optional_integer(payload["attempt"], 1..1_000_000),
+         {:ok, detail} <- detail(payload["detail"]) do
+      {:ok,
+       %{
+         update_id: update_id,
+         serial: serial,
+         status: status,
+         reason: reason,
+         progress: progress,
+         attempt: attempt,
+         detail: detail
+       }}
+    end
+  end
+
+  defp update_id(value) when is_binary(value) do
+    case Ecto.UUID.cast(value) do
+      {:ok, uuid} -> {:ok, uuid}
+      :error -> {:error, :bad_update_id}
+    end
+  end
+
+  defp update_id(_value), do: {:error, :bad_update_id}
+
+  # A serial is checked against the stored components, which kept it at
+  # most this long.
+  defp serial(value) when is_binary(value) and byte_size(value) in 1..255 do
+    if String.valid?(value) and not String.contains?(value, <<0>>), do: {:ok, value}, else: {:error, :bad_serial}
+  end
+
+  defp serial(_value), do: {:error, :bad_serial}
+
+  defp enum(value, allowed) when is_binary(value) do
+    case Enum.find(allowed, &(Atom.to_string(&1) == value)) do
+      nil -> {:error, :bad_status}
+      atom -> {:ok, atom}
+    end
+  end
+
+  defp enum(_value, _allowed), do: {:error, :bad_status}
+
+  # `retrying` and `failed` say why; the other statuses have no reason.
+  defp reason(status, value) when status in [:retrying, :failed] do
+    case enum(value, ComponentStatus.reasons()) do
+      {:ok, reason} -> {:ok, reason}
+      {:error, _} -> {:error, :bad_reason}
+    end
+  end
+
+  defp reason(_status, _value), do: {:ok, nil}
+
+  defp optional_integer(nil, _range), do: {:ok, nil}
+
+  defp optional_integer(value, range) when is_integer(value),
+    do: if(value in range, do: {:ok, value}, else: {:error, :out_of_range})
+
+  defp optional_integer(_value, _range), do: {:error, :not_an_integer}
+
+  defp detail(nil), do: {:ok, nil}
+
+  # Cut by code points, as the column counts them: a grapheme can be several.
+  # Postgres won't store a NUL.
+  defp detail(value) when is_binary(value) do
+    if String.valid?(value) and not String.contains?(value, <<0>>) do
+      value
+      |> String.trim()
+      |> String.codepoints()
+      |> Enum.take(ComponentStatus.max_detail_length())
+      |> Enum.join()
+      |> case do
+        "" -> {:ok, nil}
+        detail -> {:ok, detail}
+      end
+    else
+      {:error, :bad_detail}
+    end
+  end
+
+  defp detail(_value), do: {:error, :bad_detail}
+
+  @doc """
+  Settles each of the device's `installed` updates that `entries`, a parsed
+  snapshot, lists as reachable.
+
+  Done when the component reports the artifact's version, or one of its
+  alternate versions, under its key, can't confirm when it has never
+  reported the key, failed otherwise. One the snapshot leaves out, or lists
+  as unreachable, waits for the next. Only an `installed` update gets an
+  outcome here: a component that reports the version without one is done by
+  its versions, which the rollout reads.
+  """
+  @spec settle(DeviceInfo.t(), [Components.entry()]) :: :ok
+  def settle(%DeviceInfo{device_id: device_id}, entries) when is_list(entries) do
+    ComponentStatus
+    |> where(device_id: ^device_id, status: :installed)
+    |> where([s], is_nil(s.outcome))
+    |> join(:inner, [s], c in assoc(s, :device_component))
+    |> join(:inner, [s], u in assoc(s, :device_component_update))
+    |> join(:inner, [_s, _c, u], a in assoc(u, :component_artifact))
+    |> select([s, c, _u, a], {s.id, c.namespace, c.serial, a.key, a.version, a.alternate_versions})
+    |> Repo.all()
+    |> settle_each(Map.new(entries, &{{&1.namespace, &1.serial}, &1}))
+  end
+
+  defp settle_each([], _entries), do: :ok
+
+  defp settle_each(undecided, entries) do
+    now = DateTime.utc_now()
+
+    Enum.each(undecided, fn {id, namespace, serial, key, version, alternates} ->
+      case Map.get(entries, {namespace, serial}) do
+        %{reachable: true, versions: versions} ->
+          {outcome, reported} = outcome(Map.get(versions, key), [version | alternates])
+
+          ComponentStatus
+          |> where(id: ^id, status: :installed)
+          |> where([s], is_nil(s.outcome))
+          |> Repo.update_all(set: [outcome: outcome, reported_version: reported, updated_at: now])
+
+        _missing ->
+          :ok
+      end
+    end)
+  end
+
+  defp outcome(nil, _versions), do: {:unconfirmed, nil}
+
+  defp outcome(reported, versions) do
+    if reported in versions, do: {:done, nil}, else: {:failed, reported}
+  end
+
+  @type failure() :: %{
+          device: %{id: pos_integer(), identifier: String.t()},
+          deployment_group: %{id: pos_integer(), name: String.t()},
+          component: DeviceComponent.t(),
+          artifact: ComponentArtifact.t(),
+          status: ComponentStatus.t()
+        }
+
+  @doc """
+  The newest `limit` components of `model` in `product` whose update failed
+  and stays failed, with how many there are in all.
+
+  A component stays failed while its latest update, from the current release
+  of its device's group, ended failed and it doesn't report the artifact's
+  version. These are what `retry_failures/3` sends again.
+  """
+  @spec failures(Product.t(), map(), pos_integer()) :: {[failure()], non_neg_integer()}
+  def failures(%Product{} = product, model, limit) do
+    query = failures_query(product, model)
+
+    rows =
+      query
+      |> order_by([status: s], desc: s.updated_at, desc: s.id)
+      |> limit(^limit)
+      |> select([status: s, component: c, artifact: a, device: d, group: dg], %{
+        device: %{id: d.id, identifier: d.identifier},
+        deployment_group: %{id: dg.id, name: dg.name},
+        component: c,
+        artifact: a,
+        status: s
+      })
+      |> Repo.all()
+
+    {rows, Repo.aggregate(query, :count)}
+  end
+
+  @doc """
+  Sends every update `failures/3` lists for `model` again, each as a new
+  update with a new `update_id` (the next `retry`), and tells each device to
+  ask for its list. A device on the same release sends its new update's
+  status from then on; one that fails it again is listed by `failures/3` again.
+
+  A component that shares a failed update with others on its device is
+  retried along with them. `{:ok, devices}` says how many devices were
+  sent one. Each deployment group's audit log records it.
+  """
+  @spec retry_failures(Product.t(), map(), AuditLogs.actor()) :: {:ok, non_neg_integer()}
+  def retry_failures(%Product{} = product, model, actor) do
+    updates =
+      product
+      |> failures_query(model)
+      |> distinct(true)
+      |> select([update: u, group: dg], %{
+        device_id: u.device_id,
+        deployment_release_id: u.deployment_release_id,
+        component_artifact_id: u.component_artifact_id,
+        retry: u.retry,
+        deployment_group_id: dg.id
+      })
+      |> Repo.all()
+
+    now = DateTime.utc_now()
+
+    updates
+    |> Enum.map(fn update ->
+      update
+      |> Map.take([:device_id, :deployment_release_id, :component_artifact_id])
+      |> Map.merge(%{uuid: Ecto.UUID.generate(), retry: update.retry + 1, inserted_at: now})
+    end)
+    |> Enum.chunk_every(1_000)
+    |> Enum.each(fn rows ->
+      Repo.insert_all(DeviceUpdate, rows,
+        on_conflict: :nothing,
+        conflict_target: [:device_id, :deployment_release_id, :component_artifact_id, :retry]
+      )
+    end)
+
+    audit_retries(actor, model, updates)
+
+    device_ids = updates |> Enum.map(& &1.device_id) |> Enum.uniq()
+    Enum.each(device_ids, &ExtensionsPubSub.send_to_extension(&1, :components, :send_target_versions))
+
+    {:ok, length(device_ids)}
+  end
+
+  # One entry for each group, on the group, as a workflow step's retry is.
+  defp audit_retries(_actor, _model, []), do: :ok
+
+  defp audit_retries(actor, model, updates) do
+    label = DeviceComponent.model_label(Map.merge(%{vendor_name: nil, model_name: nil}, model))
+    counts = Enum.frequencies_by(updates, & &1.deployment_group_id)
+
+    DeploymentGroup
+    |> where([dg], dg.id in ^Map.keys(counts))
+    |> Repo.all()
+    |> Enum.each(fn deployment_group ->
+      DeploymentGroupTemplates.audit_component_updates_retried(
+        actor,
+        deployment_group,
+        label,
+        counts[deployment_group.id]
+      )
+    end)
+  end
+
+  # Failed statuses on `model`'s components whose update is the latest retry
+  # of its artifact on the device, from the current release of the device's
+  # group, and whose component doesn't report the artifact's version, or one
+  # of its alternate versions, now.
+  defp failures_query(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do
+    newer =
+      DeviceUpdate
+      |> where([n], n.device_id == parent_as(:update).device_id)
+      |> where([n], n.deployment_release_id == parent_as(:update).deployment_release_id)
+      |> where([n], n.component_artifact_id == parent_as(:update).component_artifact_id)
+      |> where([n], n.retry > parent_as(:update).retry)
+
+    ComponentArtifact
+    |> from(as: :artifact)
+    |> where(
+      [a],
+      a.product_id == ^product_id and a.namespace == ^namespace and a.vendor == ^vendor and a.model == ^model
+    )
+    |> join(:inner, [artifact: a], u in DeviceUpdate, on: u.component_artifact_id == a.id, as: :update)
+    |> where(not exists(newer))
+    |> join(:inner, [update: u], s in ComponentStatus,
+      on: s.device_component_update_id == u.id and s.outcome == :failed,
+      as: :status
+    )
+    |> join(:inner, [update: u], d in Device, on: d.id == u.device_id and is_nil(d.deleted_at), as: :device)
+    |> join(:inner, [update: u, device: d], dg in DeploymentGroup,
+      on: dg.id == d.deployment_id and dg.current_deployment_release_id == u.deployment_release_id,
+      as: :group
+    )
+    |> join(:inner, [status: s], c in DeviceComponent, on: c.id == s.device_component_id, as: :component)
+    |> where(
+      [component: c, artifact: a],
+      not fragment(
+        "coalesce(? ->> ? = ANY(array_prepend(?, ?)), false)",
+        c.versions,
+        a.key,
+        a.version,
+        a.alternate_versions
+      )
+    )
+  end
+end

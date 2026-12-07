@@ -10,11 +10,13 @@ defmodule NervesHub.DevicesTest do
   alias NervesHub.AuditLogs
   alias NervesHub.DeploymentOrchestratorEvents
   alias NervesHub.DeviceEvents
+  alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices
   alias NervesHub.Devices.BulkActions
   alias NervesHub.Devices.CACertificate
   alias NervesHub.Devices.CACertificates
   alias NervesHub.Devices.Certificates
+  alias NervesHub.Devices.Components
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Deployments
   alias NervesHub.Devices.Device
@@ -3196,6 +3198,52 @@ defmodule NervesHub.DevicesTest do
       {:ok, _} = Devices.move(device, target_product, user)
 
       assert Repo.reload!(untouched).org_id == org.id
+    end
+  end
+
+  describe "move/3 and components" do
+    test "a device's components move product with it", %{device: device, user: user} do
+      info = %DeviceInfo{device_id: device.id, org_id: device.org_id, product_id: device.product_id}
+
+      component = %{
+        "namespace" => "mcu",
+        "vendor" => "raspberrypi",
+        "model" => "rp2350",
+        "serial" => "e6614c311b4a2c2f"
+      }
+
+      {:ok, entries} = Components.parse([component], DateTime.utc_now())
+      :ok = Components.sync_snapshot(info, entries)
+
+      other_org = Fixtures.org_fixture(user, %{name: "component-org"})
+      target_product = Fixtures.product_fixture(user, other_org)
+      {:ok, _} = Devices.move(device, target_product, user)
+
+      assert [%{product_id: product_id}] = Components.list_for_device(device)
+      assert product_id == target_product.id
+    end
+  end
+
+  describe "delete_device/1 and components" do
+    test "a deleted device's components leave the product's counts", %{device: device, product: product} do
+      info = %DeviceInfo{device_id: device.id, org_id: device.org_id, product_id: device.product_id}
+
+      component = %{
+        "namespace" => "zigbee",
+        "vendor" => "1286",
+        "model" => "SNZB-04P",
+        "serial" => "00:12:4b:00:2a:3f:91:c7",
+        "reachable" => false
+      }
+
+      {:ok, entries} = Components.parse([component], DateTime.utc_now())
+      :ok = Components.sync_snapshot(info, entries)
+      assert Components.product_missing_count(product) == 1
+
+      {:ok, _} = Devices.delete_device(device)
+
+      assert Components.list_for_device(device) == []
+      assert Components.product_missing_count(product) == 0
     end
   end
 

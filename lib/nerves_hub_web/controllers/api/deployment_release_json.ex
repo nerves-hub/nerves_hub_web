@@ -18,6 +18,7 @@ defmodule NervesHubWeb.API.DeploymentReleaseJSON do
       number: release.number,
       firmware: firmware(release.firmware),
       archive_uuid: get_in(release.archive.uuid),
+      component_artifacts: Enum.map(release.release_component_artifacts, &component_artifact(&1.component_artifact)),
       required: release.required,
       description: release.description,
       notes: release.notes,
@@ -37,6 +38,18 @@ defmodule NervesHubWeb.API.DeploymentReleaseJSON do
       architecture: firmware.architecture,
       platform: firmware.platform,
       uuid: firmware.uuid
+    }
+  end
+
+  defp component_artifact(artifact) do
+    %{
+      uuid: artifact.uuid,
+      namespace: artifact.namespace,
+      vendor: artifact.vendor,
+      model: artifact.model,
+      key: artifact.key,
+      version: artifact.version,
+      label: artifact.label
     }
   end
 
