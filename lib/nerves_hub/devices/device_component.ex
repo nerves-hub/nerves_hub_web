@@ -82,11 +82,33 @@ defmodule NervesHub.Devices.DeviceComponent do
   def firmware_version(%__MODULE__{versions: versions}), do: Map.get(versions, "firmware")
 
   @doc """
-  The versions other than firmware, as `{key, version}` pairs sorted by key:
-  configuration, models and anything else the component holds.
+  Which key of `versions` a person reads as the component's version: a
+  container's `image` (a tag or version label, where its digests can't be
+  read), anything else's `firmware`. `Components.models/1` picks the same
+  key in SQL.
+  """
+  @spec version_key(String.t()) :: String.t()
+  def version_key("container"), do: "image"
+  def version_key(_namespace), do: "firmware"
+
+  @doc "The version the component shows (`version_key/1`), or `nil`."
+  @spec version(t()) :: String.t() | nil
+  def version(%__MODULE__{namespace: namespace, versions: versions}), do: Map.get(versions, version_key(namespace))
+
+  @doc "A key of `versions` as a label: `firmware` is Firmware, `image` Image. Others as sent."
+  @spec version_label(String.t()) :: String.t()
+  def version_label("firmware"), do: "Firmware"
+  def version_label("image"), do: "Image"
+  def version_label(key), do: key
+
+  @doc """
+  The versions other than the one `version/1` shows, as `{key, version}`
+  pairs sorted by key: configuration, models, a container's digests and
+  anything else the component holds.
   """
   @spec other_versions(t()) :: [{String.t(), String.t()}]
-  def other_versions(%__MODULE__{versions: versions}), do: versions |> Map.delete("firmware") |> Enum.sort()
+  def other_versions(%__MODULE__{namespace: namespace, versions: versions}),
+    do: versions |> Map.delete(version_key(namespace)) |> Enum.sort()
 
   @doc "A namespace as a person writes it: `zwave` is Z-Wave. Others as sent."
   @spec namespace_label(String.t()) :: String.t()
@@ -96,6 +118,7 @@ defmodule NervesHub.Devices.DeviceComponent do
   def namespace_label("ble"), do: "Bluetooth LE"
   def namespace_label("usb"), do: "USB"
   def namespace_label("custom"), do: "Custom"
+  def namespace_label("container"), do: "Container"
   def namespace_label(namespace), do: namespace
 
   @doc "What to call it: the device's name for it, else the model's name, else the model."

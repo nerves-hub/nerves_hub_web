@@ -17,11 +17,17 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
   opens the upload dialog (`NervesHubWeb.Components.ComponentArtifactUpload`).
   Built from every device in the product, as the Components page is, so a
   member who sees only some devices doesn't get it (`RequireEveryDevice`).
+
+  A container model's versions are images (docs/containers.md), listed
+  together rather than by key, each with where devices get it and the digest
+  it's checked against. Its components count as running a version when they
+  report any digest it carries (`Components.container_images/2`), and
+  they split by `image`, the version a person reads.
   """
 
   use NervesHubWeb, :live_view
 
-  import NervesHubWeb.Components.ComponentPages, only: [bar: 1, model_path: 2, percent: 2, spread: 1]
+  import NervesHubWeb.Components.ComponentPages, only: [bar: 1, model_path: 2, percent: 2, short_digest: 1, spread: 1]
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
   import NervesHubWeb.Components.ProductList, only: [format_megabytes: 1, short_uuid: 1, uploaded_label: 2]
 
@@ -154,6 +160,24 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     if connected?(socket), do: load_versions(socket), else: assign(socket, :loaded?, false)
   end
 
+  defp load_versions(%{assigns: %{model: %{namespace: "container"}}} = socket) do
+    %{product: product, model: model} = socket.assigns
+
+    artifacts =
+      product
+      |> ComponentArtifacts.list_for_model(model)
+      |> Enum.sort_by(&{DateTime.to_unix(&1.inserted_at, :microsecond), &1.id}, :desc)
+
+    images = Components.container_images(product, model)
+
+    socket
+    |> assign(:loaded?, true)
+    |> assign(:artifacts, artifacts)
+    |> assign(:sent_by, ComponentArtifacts.sent_by(artifacts))
+    |> assign(:images, image_rows(images, artifacts))
+    |> assign(:failures, ComponentUpdates.failures(product, model, @failures_shown))
+  end
+
   defp load_versions(socket) do
     %{product: product, model: model} = socket.assigns
 
@@ -167,6 +191,39 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     |> assign(:sent_by, ComponentArtifacts.sent_by(artifacts))
     |> assign(:sections, sections(running, artifacts))
     |> assign(:failures, ComponentUpdates.failures(product, model, @failures_shown))
+  end
+
+  # Each image added, newest first, with how many components run it by
+  # any digest; then what components run that nobody added, by `image`;
+  # and how the components split by `image`, most common first.
+  defp image_rows(images, artifacts) do
+    runs? = fn image, artifact -> Map.get(image, image_key(artifact)) in ComponentArtifact.versions(artifact) end
+
+    added =
+      Enum.map(artifacts, fn artifact ->
+        {artifact, images |> Enum.filter(&runs?.(&1, artifact)) |> Enum.sum_by(& &1.count)}
+      end)
+
+    reported =
+      images
+      |> Enum.reject(fn image -> Enum.any?(artifacts, &runs?.(image, &1)) end)
+      |> by_image()
+
+    %{added: added, reported: reported, running: by_image(images)}
+  end
+
+  defp image_key(%ComponentArtifact{key: "image_digest"}), do: :image_digest
+  defp image_key(%ComponentArtifact{key: "image_id"}), do: :image_id
+  defp image_key(_artifact), do: nil
+
+  # A component that doesn't say which `image` it runs is told apart by its
+  # digest.
+  defp by_image(images) do
+    images
+    |> Enum.group_by(&(&1.image || short_digest(&1.image_digest || &1.image_id)), & &1.count)
+    |> Enum.reject(fn {image, _counts} -> is_nil(image) end)
+    |> Enum.map(fn {image, counts} -> {image, Enum.sum(counts)} end)
+    |> Enum.sort_by(fn {image, count} -> {-count, image} end)
   end
 
   # One section per key, `firmware` first: the files uploaded for it, newest
@@ -205,7 +262,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
 
         <div :if={authorized?(:"component_artifact:upload", @current_scope)} class="flex shrink-0 items-center gap-2 sm:mr-6">
           <.button style="primary" type="link" patch={model_path(@current_scope, @model) <> "?upload=version"}>
-            <span class="lucide-upload" aria-hidden="true"></span><span class="max-sm:hidden">Upload version</span>
+            <span class="lucide-upload" aria-hidden="true"></span><span class="max-sm:hidden">{if container?(@model), do: "Add version", else: "Upload version"}</span>
           </.button>
         </div>
       </:top_bar>
@@ -241,7 +298,16 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
             </div>
           </div>
 
-          <div :if={@loaded?} id="model-versions" class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised">
+          <.image_versions
+            :if={@loaded? and container?(@model)}
+            images={@images}
+            model={@model}
+            sent_by={@sent_by}
+            time_zone={@time_zone}
+            current_scope={@current_scope}
+          />
+
+          <div :if={@loaded? and !container?(@model)} id="model-versions" class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised">
             <div class="flex flex-wrap items-start justify-between gap-x-8 gap-y-3 border-b border-line-default px-4 py-3.5">
               <div class="flex max-w-xl min-w-0 flex-col gap-1">
                 <div class="flex flex-wrap items-baseline gap-x-2">
@@ -253,7 +319,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
                   Each file sets one of the versions this model reports.
                 </p>
               </div>
-              <.distribution versions={Map.get(@running, "firmware", [])} total={@model.count} />
+              <.distribution versions={Map.get(@running, "firmware", [])} total={@model.count} by="firmware" />
             </div>
 
             <div class="flex h-9 items-center gap-4 border-b border-line-default bg-surface-muted px-4 text-label text-content-muted uppercase @max-3xl:hidden">
@@ -337,7 +403,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         current_scope={@current_scope}
         models={[@model]}
         fixed_model={true}
-        title={"Upload a version of #{DeviceComponent.model_label(@model)}"}
+        title={"#{if container?(@model), do: "Add", else: "Upload"} a version of #{DeviceComponent.model_label(@model)}"}
         hint={upload_hint(@model)}
         on_cancel={JS.patch(model_path(@current_scope, @model))}
       >
@@ -347,8 +413,11 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
       </.live_component>
 
       <Dialog.confirm :if={@deleting} id="delete-artifact" title={"Delete #{ComponentArtifact.display_version(@deleting)}?"} on_cancel={JS.push("cancel-delete")}>
-        <p class="text-ui/5 text-content-body">
+        <p :if={@deleting.filename} class="text-ui/5 text-content-body">
           The file <span class="font-mono">{@deleting.filename}</span> is deleted, and no release can send it. Components already running it keep it.
+        </p>
+        <p :if={!@deleting.filename} class="text-ui/5 text-content-body">
+          It's removed from this model, and no release can send it. Components already running it keep it.
         </p>
         <:actions>
           <.button style="danger-solid" phx-click="delete">Delete</.button>
@@ -358,19 +427,152 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     """
   end
 
+  defp container?(%{namespace: namespace}), do: namespace == "container"
+
   defp upload_hint(%{namespace: "zigbee"}), do: "A Zigbee OTA file for this model"
+  defp upload_hint(%{namespace: "container"}), do: "A gzipped docker save or podman save archive of this image"
   defp upload_hint(%{namespace: "mcu"}), do: "A .uf2 file, or any file the device flashes"
   defp upload_hint(_model), do: "Any file the device installs on this model"
 
+  attr(:images, :map, required: true, doc: "`image_rows/2`")
+  attr(:model, :map, required: true)
   attr(:sent_by, :map, required: true)
+  attr(:time_zone, :string, required: true)
+  attr(:current_scope, :map, required: true)
+
+  # A container model's versions: every image added, from its registry or
+  # an archive, in one list, then the images running that nobody added.
+  #
+  # Its columns are full width while the page is 72rem wide or more,
+  # narrower below that, and below 62.5rem, where even those don't fit,
+  # each row stacks onto three lines: the version and how many run it, what
+  # sends it, then the image, its size and when it was added. The same
+  # elements are restyled for each, never rendered twice.
+  defp image_versions(assigns) do
+    ~H"""
+    <div id="model-versions" class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised">
+      <div class="flex flex-wrap items-start justify-between gap-x-8 gap-y-3 border-b border-line-default px-4 py-3.5">
+        <div class="flex max-w-xl min-w-72 flex-1 basis-0 flex-col gap-1">
+          <div class="flex flex-wrap items-baseline gap-x-2.5">
+            <h2 class="text-card-title text-content-strong">Versions</h2>
+            <span class="font-mono text-xs text-content-body">
+              {length(@images.running)} running <span class="text-content-faint">·</span> {length(@images.added)} added
+            </span>
+          </div>
+          <p class="text-xs/4 text-content-muted">
+            Each version is an image, pulled from its registry or loaded from an uploaded archive, and shown by its tag. A release sends one to every device it reaches.
+          </p>
+        </div>
+        <.distribution versions={@images.running} total={@model.count} class="@max-[62.5rem]:max-w-none" />
+      </div>
+
+      <div class="flex h-9 items-center border-b border-line-default bg-surface-muted px-4 text-label text-content-muted uppercase @max-[62.5rem]:hidden">
+        <span class="w-42.5 shrink-0 @max-6xl:w-32.5">Version</span>
+        <span class="w-62.5 shrink-0 @max-6xl:w-60">Image</span>
+        <span class="w-48 shrink-0 @max-6xl:w-40">Running on</span>
+        <span class="w-65 shrink-0 @max-6xl:w-52.5">Sent by</span>
+        <span class="w-22.5 shrink-0 @max-6xl:w-18">Size</span>
+        <span class="min-w-20 grow">Added</span>
+        <span class="w-7 shrink-0"></span>
+      </div>
+
+      <p :if={@images.added == [] and @images.reported == []} id="model-no-versions" class="px-4 py-6 text-ui text-content-muted">
+        Its containers don't report an image yet, and nothing's added for it.
+      </p>
+
+      <div
+        :for={{{artifact, count}, index} <- Enum.with_index(@images.added)}
+        id={"artifact-#{artifact.uuid}"}
+        class="flex min-h-13 items-center border-b border-line-subtle px-4 py-2.5 @max-[62.5rem]:flex-wrap @max-[62.5rem]:gap-1.5 @max-[62.5rem]:py-3"
+      >
+        <div class="flex w-42.5 shrink-0 items-center gap-2 @max-6xl:w-32.5 @max-[62.5rem]:order-1 @max-[62.5rem]:w-auto @max-[62.5rem]:min-w-0 @max-[62.5rem]:grow @max-[62.5rem]:basis-0">
+          <span class="truncate font-mono text-ui/4 font-medium text-content-strong">{ComponentArtifact.display_version(artifact)}</span>
+          <.badge :if={index == 0 and length(@images.added) > 1} tone="notice">Newest</.badge>
+        </div>
+        <div class="flex w-62.5 min-w-0 shrink-0 flex-col gap-0.5 pr-4 @max-6xl:w-60 @max-[62.5rem]:order-5 @max-[62.5rem]:w-auto @max-[62.5rem]:shrink @max-[62.5rem]:flex-row @max-[62.5rem]:flex-wrap @max-[62.5rem]:items-baseline @max-[62.5rem]:gap-x-1.5 @max-[62.5rem]:pr-0">
+          <span
+            :if={artifact.format == :image_reference}
+            class="truncate font-mono text-xs text-content-body @max-[62.5rem]:text-2xs @max-[62.5rem]:text-content-muted"
+          >
+            pulled from {artifact.vendor}
+          </span>
+          <span
+            :if={artifact.format != :image_reference}
+            class="truncate font-mono text-xs text-content-body @max-[62.5rem]:text-2xs @max-[62.5rem]:text-content-muted"
+          >
+            {artifact.filename}
+          </span>
+          <span class="hidden font-mono text-2xs text-content-faint @max-[62.5rem]:inline" aria-hidden="true">·</span>
+          <span class="truncate font-mono text-2xs text-content-muted" title={artifact.version}>{artifact.key} {short_digest(artifact.version)}</span>
+        </div>
+        <.running_on
+          count={count}
+          total={@model.count}
+          responsive
+          class="w-48 @max-6xl:w-40 @max-6xl:gap-2 @max-[62.5rem]:order-2 @max-[62.5rem]:w-auto"
+        />
+        <.sent_by
+          sent_by={Map.fetch!(@sent_by, artifact.id)}
+          responsive
+          class="w-65 min-w-0 @max-6xl:w-52.5 @max-6xl:pr-4 @max-[62.5rem]:order-4 @max-[62.5rem]:w-full @max-[62.5rem]:flex-row @max-[62.5rem]:items-baseline @max-[62.5rem]:gap-1.5 @max-[62.5rem]:pr-0"
+        />
+        <span class="w-22.5 shrink-0 font-mono text-xs text-content-body @max-6xl:w-18 @max-[62.5rem]:order-6 @max-[62.5rem]:w-auto @max-[62.5rem]:text-2xs @max-[62.5rem]:text-content-muted">
+          <span class="hidden pr-1.5 text-content-faint @max-[62.5rem]:inline" aria-hidden="true">·</span>{format_megabytes(artifact.size)}
+        </span>
+        <span class="min-w-20 grow text-ui/4 text-content-body @max-[62.5rem]:order-7 @max-[62.5rem]:min-w-0 @max-[62.5rem]:text-xs @max-[62.5rem]:text-content-muted">
+          <span class="hidden pr-1.5 text-content-faint @max-[62.5rem]:inline" aria-hidden="true">·</span><span class="hidden pr-1 @max-[62.5rem]:inline">added</span>{uploaded_label(
+            DateTime.to_naive(artifact.inserted_at),
+            @time_zone
+          )}
+        </span>
+        <span class="flex w-7 shrink-0 justify-end @max-[62.5rem]:order-3">
+          <.button
+            :if={authorized?(:"component_artifact:delete", @current_scope)}
+            size="sm"
+            square
+            aria-label={"Delete #{ComponentArtifact.display_version(artifact)}"}
+            phx-click="confirm-delete"
+            phx-value-uuid={artifact.uuid}
+          >
+            <span class="lucide-trash" aria-hidden="true"></span>
+          </.button>
+        </span>
+      </div>
+
+      <div
+        :for={{image, count} <- @images.reported}
+        class="flex min-h-11 items-center border-b border-line-subtle px-4 py-2 text-content-muted @max-[62.5rem]:flex-wrap @max-[62.5rem]:gap-x-4 @max-[62.5rem]:gap-y-1 @max-[62.5rem]:py-3"
+      >
+        <span class="w-42.5 shrink-0 truncate pr-4 font-mono text-ui/4 @max-6xl:w-32.5 @max-[62.5rem]:order-1 @max-[62.5rem]:w-auto @max-[62.5rem]:min-w-0 @max-[62.5rem]:grow @max-[62.5rem]:pr-0">
+          {image}
+        </span>
+        <span class="w-62.5 shrink-0 text-xs @max-6xl:w-60 @max-[62.5rem]:order-3 @max-[62.5rem]:w-full">Not added</span>
+        <span class="flex w-48 shrink-0 items-center gap-2 @max-6xl:w-40 @max-[62.5rem]:order-2 @max-[62.5rem]:w-auto">
+          <span class="font-mono text-ui/4 text-content-body">{delimited(count)}</span>
+          <span class="text-xs">as reported</span>
+        </span>
+      </div>
+    </div>
+    """
+  end
+
+  attr(:sent_by, :map, required: true)
+  attr(:class, :string, default: "w-36")
+
+  attr(:responsive, :boolean,
+    default: false,
+    doc: "whether it goes onto one line when the container list stacks its rows"
+  )
 
   defp sent_by(%{sent_by: %{groups: [group]}} = assigns) do
     assigns = assign(assigns, :group, group)
 
     ~H"""
-    <span class="flex w-36 shrink-0 flex-col gap-0.5">
+    <span class={["flex shrink-0 flex-col gap-0.5", @class]}>
       <span class="truncate text-ui/4 text-content-body">{@group.name}</span>
-      <span class="truncate text-xs text-content-muted">current release <span class="font-mono">{@group.version}</span></span>
+      <span class="truncate text-xs text-content-muted">
+        <span :if={@responsive} class="hidden pr-1.5 text-content-faint @max-[62.5rem]:inline" aria-hidden="true">·</span>current release <span class="font-mono">{@group.version}</span>
+      </span>
     </span>
     """
   end
@@ -379,22 +581,24 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     assigns = assign(assigns, first: first, rest: length(rest))
 
     ~H"""
-    <span class="flex w-36 shrink-0 flex-col gap-0.5">
+    <span class={["flex shrink-0 flex-col gap-0.5", @class]}>
       <span class="truncate text-ui/4 text-content-body">{@first.name} and {@rest} more</span>
-      <span class="truncate text-xs text-content-muted">their current releases</span>
+      <span class="truncate text-xs text-content-muted">
+        <span :if={@responsive} class="hidden pr-1.5 text-content-faint @max-[62.5rem]:inline" aria-hidden="true">·</span>their current releases
+      </span>
     </span>
     """
   end
 
   defp sent_by(%{sent_by: %{released?: true}} = assigns) do
     ~H"""
-    <span class="w-36 shrink-0 text-xs text-content-muted">Earlier releases only</span>
+    <span class={["shrink-0 text-xs text-content-muted", @class]}>Earlier releases only</span>
     """
   end
 
   defp sent_by(assigns) do
     ~H"""
-    <span class="w-36 shrink-0 text-xs text-content-muted">No release yet</span>
+    <span class={["shrink-0 text-xs text-content-muted", @class]}>No release yet</span>
     """
   end
 
@@ -425,12 +629,13 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         </button>
       </div>
 
+      <%!-- Its columns line up with the container list's, and stack where it does. --%>
       <div
         :for={failure <- @rows}
         id={"failure-#{failure.status.id}"}
-        class="flex items-center gap-4 border-b border-line-subtle px-4 py-3 last:border-b-0 @max-3xl:flex-wrap @max-3xl:gap-y-1"
+        class="flex items-center border-b border-line-subtle px-4 py-3 last:border-b-0 @max-[62.5rem]:flex-wrap @max-[62.5rem]:gap-x-3 @max-[62.5rem]:gap-y-1"
       >
-        <span class="flex w-42.5 min-w-0 shrink-0 flex-col gap-0.5">
+        <span class="flex w-42.5 min-w-0 shrink-0 flex-col gap-0.5 pr-4 @max-6xl:w-32.5 @max-[62.5rem]:order-1 @max-[62.5rem]:w-auto @max-[62.5rem]:pr-0">
           <.link
             navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/devices/#{failure.device.identifier}"}
             class="truncate font-mono text-xs/4 text-content-strong hover:underline"
@@ -440,16 +645,20 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
           <span class="truncate font-mono text-2xs text-content-muted">{failure.component.serial}</span>
         </span>
         <%!-- A long group name gives way before the versions do. --%>
-        <span class="flex w-62.5 min-w-0 shrink-0 items-baseline gap-1 text-ui/4.5 text-content-body">
-          <span class="min-w-0 truncate">{failure.deployment_group.name}</span>
+        <span class="flex w-62.5 min-w-0 shrink-0 items-baseline gap-1 pr-4 text-ui/4.5 text-content-body @max-6xl:w-60 @max-[62.5rem]:order-2 @max-[62.5rem]:w-auto @max-[62.5rem]:grow @max-[62.5rem]:pr-0">
+          <span class="min-w-0 truncate" title={failure.deployment_group.name}>{failure.deployment_group.name}</span>
           <span class="shrink-0 text-content-faint">·</span>
           <span class="shrink-0 font-mono text-xs whitespace-nowrap">
             <span :if={failure.artifact.key != "firmware"} class="text-content-muted">{failure.artifact.key}</span>
             <.version_change failure={failure} />
           </span>
         </span>
-        <span class="min-w-0 grow basis-0 text-ui/4.5 text-alert-content @max-3xl:basis-full">{failure_text(failure.status)}</span>
-        <span class="w-30 shrink-0 text-right text-ui/4.5 text-content-muted @max-3xl:hidden">{from_now(failure.status.updated_at)}</span>
+        <span class="min-w-0 grow basis-0 pr-4 text-ui/4.5 text-alert-content @max-[62.5rem]:order-4 @max-[62.5rem]:basis-full @max-[62.5rem]:pr-0">
+          {failure_text(failure.status)}
+        </span>
+        <span class="w-30 shrink-0 text-right text-ui/4.5 text-content-muted @max-[62.5rem]:order-3 @max-[62.5rem]:w-auto">
+          {from_now(failure.status.updated_at)}
+        </span>
       </div>
 
       <p :if={@total > length(@rows)} class="px-4 py-3 text-xs text-content-muted">
@@ -491,22 +700,37 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
 
   attr(:count, :integer, required: true)
   attr(:total, :integer, required: true)
+  attr(:class, :string, default: "w-48")
+
+  attr(:responsive, :boolean,
+    default: false,
+    doc:
+      "whether it follows the container list's narrower columns and stacked rows, where the count is labelled running"
+  )
 
   defp running_on(assigns) do
     ~H"""
-    <span class="flex w-48 shrink-0 items-center gap-2.5">
-      <span class="w-12 shrink-0 font-mono text-ui/4 text-content-strong">{delimited(@count)}</span>
-      <span class="w-16 shrink-0"><.bar segments={[{@count, "bg-success"}]} total={max(@total, 1)} /></span>
-      <span class="font-mono text-2xs text-content-muted">{percent(@count, @total)}</span>
+    <span class={["flex shrink-0 items-center gap-2.5", @class]}>
+      <span class={["w-12 shrink-0 font-mono text-ui/4 text-content-strong", @responsive && "@max-6xl:w-11 @max-[62.5rem]:w-auto"]}>
+        {delimited(@count)}<span :if={@responsive} class="hidden pl-1 font-sans text-xs text-content-muted @max-[62.5rem]:inline">running</span>
+      </span>
+      <span class={["w-16 shrink-0", @responsive && "@max-6xl:w-14 @max-[62.5rem]:w-16 @max-sm:w-10"]}>
+        <.bar segments={[{@count, "bg-success"}]} total={max(@total, 1)} />
+      </span>
+      <span class={["font-mono text-2xs text-content-muted", @responsive && "@max-[62.5rem]:w-9 @max-[62.5rem]:text-right"]}>
+        {percent(@count, @total)}
+      </span>
     </span>
     """
   end
 
   attr(:versions, :list, required: true)
   attr(:total, :integer, required: true)
+  attr(:by, :string, default: nil, doc: "the key they split by, when it's worth naming")
+  attr(:class, :string, default: nil)
 
-  # How the model's components split by firmware: the three most common
-  # versions, darkest first, then the rest.
+  # How the model's components split by a key, `firmware` or a container's
+  # `image`: the three most common versions, darkest first, then the rest.
   defp distribution(assigns) do
     {top, rest} = Enum.split(assigns.versions, 3)
     shades = ["bg-content-strong", "bg-content-faint", "bg-line-strong"]
@@ -517,9 +741,11 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
       |> assign(:rest, Enum.sum_by(rest, &elem(&1, 1)))
 
     ~H"""
-    <div :if={@versions != []} id="model-distribution" class="flex w-full max-w-105 flex-col gap-2">
+    <div :if={@versions != []} id="model-distribution" class={["flex w-full max-w-105 flex-col gap-2", @class]}>
       <div class="flex items-baseline justify-between gap-4 text-xs text-content-muted">
-        <span><span class="font-mono text-content-strong">{delimited(@total)}</span> in this product, by <span class="font-mono">firmware</span></span>
+        <span>
+          <span class="font-mono text-content-strong">{delimited(@total)}</span> in this product<span :if={@by}>, by <span class="font-mono">{@by}</span></span>
+        </span>
         <span>{count_noun(length(@versions), "version", "versions")} running</span>
       </div>
       <.bar segments={Enum.map(@legend, fn {{_version, count}, shade} -> {count, shade} end) ++ [{@rest, "bg-line-default"}]} total={@total} />

@@ -4,6 +4,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
   alias NervesHub.Accounts
   alias NervesHub.AnalyticsRepo
   alias NervesHub.ComponentArtifacts
+  alias NervesHub.ComponentArtifacts.ImageRegistry
   alias NervesHub.ComponentUpdates
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
@@ -12,6 +13,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Support.ComponentArtifactFiles, as: Files
+  alias NervesHubWeb.Plugs.Attack
 
   @rp2350 %{namespace: "mcu", vendor: "raspberrypi", model: "rp2350"}
 
@@ -434,6 +436,279 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> visit(model_path(org, product))
       |> assert_has("#model-failures", text: "Checksum mismatch")
       |> refute_has("button", text: "Retry all")
+    end
+  end
+
+  describe "a container model" do
+    @web %{namespace: "container", vendor: "ghcr.io", model: "nerves-hub/nerves-hub"}
+
+    setup %{device: device} do
+      sync(device, [web(%{"image" => "ghcr.io/nerves-hub/nerves-hub:2.6.0", "image_id" => digest("2.6.0")})])
+      :ok
+    end
+
+    defp web(versions) do
+      %{
+        "namespace" => "container",
+        "vendor" => "ghcr.io",
+        "model" => "nerves-hub/nerves-hub",
+        "serial" => "web",
+        "versions" => versions
+      }
+    end
+
+    defp digest(data), do: "sha256:" <> Base.encode16(:crypto.hash(:sha256, data), case: :lower)
+
+    defp container_path(org, product) do
+      "/org/#{org.name}/#{product.name}/components/container/ghcr.io/" <>
+        URI.encode(@web.model, &URI.char_unreserved?/1)
+    end
+
+    # A registry answering for `tag`: an index of amd64 and arm64 manifests.
+    defp stub_registry(tag \\ "2.6.1") do
+      config = Jason.encode!(%{"os" => "linux", "architecture" => "amd64"})
+
+      manifest =
+        Jason.encode!(%{
+          "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+          "config" => %{"digest" => digest(config), "size" => byte_size(config)},
+          "layers" => [%{"digest" => digest("layer"), "size" => 2_400_000}]
+        })
+
+      index =
+        Jason.encode!(%{
+          "mediaType" => "application/vnd.oci.image.index.v1+json",
+          "manifests" =>
+            for architecture <- ["amd64", "arm64"] do
+              %{
+                "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+                "digest" => digest(manifest),
+                "platform" => %{"os" => "linux", "architecture" => architecture}
+              }
+            end
+        })
+
+      Req.Test.stub(ImageRegistry, fn conn ->
+        case conn.request_path do
+          "/v2/nerves-hub/nerves-hub/manifests/" <> wanted when wanted == tag ->
+            conn
+            |> Plug.Conn.put_resp_content_type("application/vnd.oci.image.index.v1+json", nil)
+            |> Plug.Conn.send_resp(200, index)
+
+          "/v2/nerves-hub/nerves-hub/manifests/sha256:" <> _digest ->
+            conn
+            |> Plug.Conn.put_resp_content_type("application/vnd.oci.image.manifest.v1+json", nil)
+            |> Plug.Conn.send_resp(200, manifest)
+
+          _other ->
+            Plug.Conn.send_resp(conn, 404, "")
+        end
+      end)
+
+      digest(index)
+    end
+
+    test "lists what its containers run that nobody added", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit(container_path(org, product))
+      |> assert_has("h1, nav", text: "ghcr.io nerves-hub/nerves-hub")
+      |> assert_has("a", text: "Add version")
+      |> assert_has("#model-versions", text: "1 running · 0 added")
+      |> assert_has("#model-versions", text: "ghcr.io/nerves-hub/nerves-hub:2.6.0")
+      |> assert_has("#model-versions", text: "Not added")
+    end
+
+    test "counts its images only once the page connects", %{conn: conn, org: org, product: product} do
+      html = conn |> get(container_path(org, product)) |> html_response(200)
+
+      assert html =~ ~s(id="model-working")
+      refute html =~ ~s(id="model-versions")
+    end
+
+    test "adds an image from its registry by tag", %{conn: conn, org: org, product: product, user: user} do
+      index = stub_registry()
+
+      {archive, _digests} = Files.image_archive()
+      path = Files.write!("web-2.6.0.tar.gz", archive)
+      {:ok, info} = ComponentArtifacts.inspect_file(path, "web-2.6.0.tar.gz")
+      {:ok, older} = ComponentArtifacts.create(product, user, @web, info, path, %{"label" => "2.6.0"})
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> assert_has("#component-artifact-source-registry[aria-pressed=true]")
+      |> fill_in("Image reference", with: "2.6.1")
+      |> assert_has("#component-artifact-image", text: "linux/amd64, linux/arm64", timeout: 1_000)
+      |> assert_has("#component-artifact-image", text: "The architecture this model's devices run")
+      |> assert_has("input[name='image[label]'][value='2.6.1']")
+      |> click_button("#component-artifact-image-form button[type=submit]", "Add version")
+      |> assert_has("#model-versions", text: "1 running · 2 added")
+      |> assert_has("#model-versions > div:nth-of-type(3)", text: "pulled from ghcr.io")
+      |> assert_has("#model-versions > div:nth-of-type(3)", text: "Newest")
+      |> assert_has("#model-versions > div:nth-of-type(4)", text: "web-2.6.0.tar.gz")
+      |> refute_has("#artifact-#{older.uuid}", text: "Newest")
+
+      assert %{format: :image_reference, key: "image_digest", version: ^index, label: "2.6.1"} =
+               product |> ComponentArtifacts.list_for_model(@web) |> Enum.find(&(&1.format == :image_reference))
+    end
+
+    test "doesn't suggest a tag too long to be a label", %{conn: conn, org: org, product: product} do
+      tag = String.duplicate("a", 65)
+      stub_registry(tag)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> fill_in("Image reference", with: tag)
+      |> assert_has("#component-artifact-image", text: "linux/amd64, linux/arm64", timeout: 1_000)
+      |> assert_has("input[name='image[label]']")
+      |> refute_has("input[name='image[label]'][value='#{tag}']")
+    end
+
+    test "stops looking images up for a member who has looked up too many", context do
+      %{conn: conn, org: org, product: product, user: user} = context
+      stub_registry()
+      for _ <- 1..30, do: Attack.image_lookup_throttle(user.id)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> fill_in("Image reference", with: "2.6.1")
+      |> assert_has("#component-artifact-lookup-error", text: "Too many lookups.")
+      |> refute_has("#component-artifact-looking-up")
+      |> refute_has("#component-artifact-image")
+    end
+
+    test "doesn't count a reference that isn't the model's image as a lookup", context do
+      %{conn: conn, org: org, product: product, user: user} = context
+      stub_registry()
+      for _ <- 1..29, do: Attack.image_lookup_throttle(user.id)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> fill_in("Image reference", with: "ghcr.io/nerves-hub/other:1")
+      |> assert_has("#component-artifact-lookup-error", text: "ghcr.io/nerves-hub/other", timeout: 1_000)
+      |> fill_in("Image reference", with: "ghcr.io/")
+      |> assert_has("#component-artifact-lookup-error", text: "That isn't an image reference", timeout: 1_000)
+      |> fill_in("Image reference", with: "2.6.1")
+      |> assert_has("#component-artifact-image", text: "linux/amd64, linux/arm64", timeout: 1_000)
+    end
+
+    test "says when a reference isn't the model's image", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> fill_in("Image reference", with: "ghcr.io/nerves-hub/other:1")
+      |> assert_has("#component-artifact-lookup-error", text: "ghcr.io/nerves-hub/other", timeout: 1_000)
+      |> assert_has("#component-artifact-image-form button[type=submit][disabled]")
+    end
+
+    test "looks a reference up again once its lookup failed", %{conn: conn, org: org, product: product} do
+      test_pid = self()
+
+      Req.Test.stub(ImageRegistry, fn conn ->
+        send(test_pid, :looked_up)
+        Plug.Conn.send_resp(conn, 404, "")
+      end)
+
+      session =
+        conn
+        |> visit(container_path(org, product) <> "?upload=version")
+        |> fill_in("Image reference", with: "2.6.1")
+        |> assert_has("#component-artifact-lookup-error", timeout: 1_000)
+
+      assert flush_lookups() > 0
+
+      fill_in(session, "Image reference", with: "2.6.1 ")
+      assert_receive :looked_up, 1_000
+    end
+
+    test "cancels a lookup when the reference changes or is cleared, without an error", context do
+      %{conn: conn, org: org, product: product} = context
+      test_pid = self()
+
+      Req.Test.stub(ImageRegistry, fn conn ->
+        send(test_pid, {:looking_up, self()})
+
+        receive do
+          :answer -> Plug.Conn.send_resp(conn, 404, "")
+        end
+      end)
+
+      session =
+        conn
+        |> visit(container_path(org, product) <> "?upload=version")
+        |> fill_in("Image reference", with: "2.6.0")
+
+      assert_receive {:looking_up, first}, 1_000
+      first_ref = Process.monitor(first)
+
+      session = fill_in(session, "Image reference", with: "2.6.1")
+      assert_receive {:DOWN, ^first_ref, :process, _pid, {:shutdown, :cancel}}, 1_000
+      assert_receive {:looking_up, second}, 1_000
+      second_ref = Process.monitor(second)
+
+      session = fill_in(session, "Image reference", with: "")
+      assert_receive {:DOWN, ^second_ref, :process, _pid, {:shutdown, :cancel}}, 1_000
+
+      refute_has(session, "#component-artifact-lookup-error")
+    end
+
+    defp flush_lookups(count \\ 0) do
+      receive do
+        :looked_up -> flush_lookups(count + 1)
+      after
+        0 -> count
+      end
+    end
+
+    test "adds an image from an uploaded archive", %{conn: conn, org: org, product: product} do
+      {archive, digests} = Files.image_archive(store: :containerd)
+      path = Files.write!("web-2.6.1.tar.gz", archive)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> click_button("#component-artifact-source-archive", "From an uploaded archive")
+      |> upload("Choose a file", path, exact: false)
+      |> assert_has("#component-artifact-file", text: "Image archive")
+      |> assert_has("#component-artifact-image", text: "linux/arm64")
+      |> assert_has("#component-artifact-image", text: "The 1 amd64 device can't run it.")
+      |> click_button("#component-artifact-form button[type=submit]", "Add version")
+      |> assert_has("#model-versions", text: "web-2.6.1.tar.gz")
+
+      config_digest = digests.config_digest
+      index_digest = digests.index_digest
+
+      assert [%{format: :docker_archive, key: "image_id", version: ^config_digest, alternate_versions: [^index_digest]}] =
+               ComponentArtifacts.list_for_model(product, @web)
+    end
+
+    test "says when an archive's image is already added", %{conn: conn, org: org, product: product, user: user} do
+      {archive, _digests} = Files.image_archive(store: :containerd)
+      path = Files.write!("web.tar.gz", archive)
+      {:ok, info} = ComponentArtifacts.inspect_file(path, "web.tar.gz")
+      {:ok, _artifact} = ComponentArtifacts.create(product, user, @web, info, path, %{})
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> click_button("#component-artifact-source-archive", "From an uploaded archive")
+      |> upload("Choose a file", path, exact: false)
+      |> click_button("#component-artifact-form button[type=submit]", "Add version")
+      |> assert_has("#component-artifact-save-error", text: "This image is already added to this model.")
+
+      assert [_one] = ComponentArtifacts.list_for_model(product, @web)
+    end
+
+    test "counts a container reporting either digest as running a version", context do
+      %{conn: conn, org: org, product: product, user: user, device: device} = context
+      {archive, digests} = Files.image_archive(store: :containerd)
+      path = Files.write!("web.tar.gz", archive)
+      {:ok, info} = ComponentArtifacts.inspect_file(path, "web.tar.gz")
+      {:ok, artifact} = ComponentArtifacts.create(product, user, @web, info, path, %{"label" => "2.6.1"})
+
+      sync(device, [web(%{"image" => "ghcr.io/nerves-hub/nerves-hub:2.6.1", "image_id" => digests.index_digest})])
+
+      conn
+      |> visit(container_path(org, product))
+      |> assert_has("#artifact-#{artifact.uuid}", text: "2.6.1")
+      |> assert_has("#artifact-#{artifact.uuid}", text: "100%")
+      |> refute_has("#model-versions", text: "Not added")
     end
   end
 end

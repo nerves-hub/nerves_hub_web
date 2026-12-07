@@ -1,13 +1,20 @@
 defmodule NervesHub.ComponentArtifacts do
   @moduledoc """
-  The files a product's components can be updated to (`ComponentArtifact`),
-  one version of one model's `versions` key at a time.
+  What a product's components can be updated to (`ComponentArtifact`), one
+  version of one model's `versions` key at a time.
 
   Uploading is two steps: `inspect_file/2` reads the file as soon as it's
   picked, so the caller can show what's in it and suggest a version, then
   `create/6` stores it once the key and version are chosen. `check_model/2`
   says whether a file can be for a model before anything is stored, and
   `create/6` checks it again.
+
+  A container model's versions are images (docs/containers.md): an archive
+  uploaded as a file (`docker_archive`), or an image in its registry, looked
+  up once with `look_up_image/4` and added with `add_image/5`
+  (`image_reference`). Neither has its key or version picked by hand: an
+  archive updates `image_id` to its config digest, and a registry image
+  `image_digest` to the digest it was looked up as.
 
   A deployment release carries artifacts along with its firmware
   (`NervesHub.ManagedDeployments.ReleaseComponentArtifact`), picked from
@@ -18,6 +25,9 @@ defmodule NervesHub.ComponentArtifacts do
 
   alias NervesHub.Accounts.User
   alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.ComponentArtifacts.DockerArchive
+  alias NervesHub.ComponentArtifacts.ImageRegistry
+  alias NervesHub.ComponentArtifacts.OCI
   alias NervesHub.ComponentArtifacts.UF2
   alias NervesHub.ComponentArtifacts.ZigbeeOTA
   alias NervesHub.Devices.Components
@@ -35,16 +45,17 @@ defmodule NervesHub.ComponentArtifacts do
 
   @typedoc """
   What `inspect_file/2` read from a file: its format, what the format says
-  (`details`), and a version and key to start the form with.
+  (`details`), and a key, version and label to start the form with.
   """
   @type file_info :: %{
           filename: String.t(),
           size: non_neg_integer(),
           sha256: String.t(),
-          format: :uf2 | :zigbee_ota | :binary,
+          format: :uf2 | :zigbee_ota | :binary | :docker_archive,
           details: map(),
           suggested_key: String.t() | nil,
-          suggested_version: String.t() | nil
+          suggested_version: String.t() | nil,
+          suggested_label: String.t() | nil
         }
 
   @typedoc "Why a file can't be for a model. See `check_model/2`."
@@ -53,6 +64,30 @@ defmodule NervesHub.ComponentArtifacts do
           | {:other_manufacturer, String.t()}
           | :zigbee_needs_ota
           | {:other_family, [String.t()]}
+          | :image_not_container
+          | :container_needs_image
+
+  @typedoc """
+  An architecture of the devices a version would go to, as container
+  platforms name it (`arm64`), and how many of them run it.
+  """
+  @type architecture :: %{architecture: String.t(), devices: pos_integer()}
+
+  @typedoc """
+  A registry image `look_up_image/4` found (`ImageRegistry.image/0`), with
+  the architectures of the devices with this model's components, and those
+  of them the image has no platform for.
+  """
+  @type image_info :: %{
+          digest: String.t(),
+          reference: String.t(),
+          tag: String.t() | nil,
+          manifest_digests: [String.t()],
+          platforms: [String.t()],
+          size: non_neg_integer() | nil,
+          architectures: [architecture()],
+          unsupported: [architecture()]
+        }
 
   @doc """
   Reads the file at `path`, which was uploaded as `filename`: its size and
@@ -60,14 +95,19 @@ defmodule NervesHub.ComponentArtifacts do
 
   A file that starts as a Zigbee OTA file or a UF2 file is read as one, and
   fails if it's cut short or malformed, since a device would refuse it too.
+  A gzipped OCI image layout is a `:docker_archive`
+  (`DockerArchive.read/2`); any other image archive, from Docker before 25
+  or not gzipped, fails, since a device couldn't load it as one.
   Anything else is a `:binary`. `filename` is the name the browser sent, so
   it's kept as a base name without control characters and cut to the 255
   characters a row stores. The version is suggested from a Zigbee OTA
-  header's file version, or else from a version number in that kept name.
+  header's file version, an archive's config digest, or else from a version
+  number in that kept name.
   """
   @spec inspect_file(Path.t(), String.t()) ::
           {:ok, file_info()}
-          | {:error, :empty | :not_uf2 | :too_many_families | :truncated | :size_mismatch | File.posix()}
+          | {:error,
+             :empty | :not_uf2 | :too_many_families | :truncated | :size_mismatch | DockerArchive.error() | File.posix()}
   def inspect_file(path, filename) do
     with {:ok, %File.Stat{size: size}} when size > 0 <- File.stat(path),
          {:ok, prefix} <- read_prefix(path),
@@ -81,8 +121,9 @@ defmodule NervesHub.ComponentArtifacts do
          sha256: sha256(path),
          format: format,
          details: details,
-         suggested_key: if(format == :zigbee_ota, do: "firmware"),
-         suggested_version: suggested_version(format, details, filename)
+         suggested_key: suggested_key(format),
+         suggested_version: suggested_version(format, details, filename),
+         suggested_label: if(format == :docker_archive, do: ComponentArtifact.label_from_tag(details.tag))
        }}
     else
       {:ok, %File.Stat{}} -> {:error, :empty}
@@ -101,8 +142,11 @@ defmodule NervesHub.ComponentArtifacts do
     |> Enum.join()
   end
 
+  # Long enough for a Zigbee OTA header and a tar file's first header.
+  @prefix_size 512
+
   defp read_prefix(path) do
-    case File.open(path, [:read, :binary], fn file -> IO.binread(file, ZigbeeOTA.header_size()) end) do
+    case File.open(path, [:read, :binary], fn file -> IO.binread(file, @prefix_size) end) do
       {:ok, prefix} when is_binary(prefix) -> {:ok, prefix}
       {:ok, _eof_or_error} -> {:ok, ""}
       {:error, _reason} = error -> error
@@ -116,6 +160,13 @@ defmodule NervesHub.ComponentArtifacts do
 
       UF2.magic?(prefix) ->
         with {:ok, info} <- UF2.parse_file(path), do: {:ok, :uf2, info}
+
+      DockerArchive.magic?(prefix) ->
+        case DockerArchive.read(path, prefix) do
+          {:ok, image} -> {:ok, :docker_archive, image}
+          {:error, :not_image_archive} -> {:ok, :binary, %{}}
+          {:error, _reason} = error -> error
+        end
 
       true ->
         {:ok, :binary, %{}}
@@ -133,7 +184,12 @@ defmodule NervesHub.ComponentArtifacts do
   # A version in a file name: `power-controller-1.5.1.uf2` suggests 1.5.1.
   @version_in_filename ~r/(?<![0-9A-Za-z])v?(\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z.]+?)?)(?=\.[A-Za-z0-9]+$|$|[_\s])/
 
+  defp suggested_key(:zigbee_ota), do: "firmware"
+  defp suggested_key(:docker_archive), do: "image_id"
+  defp suggested_key(_format), do: nil
+
   defp suggested_version(:zigbee_ota, %{file_version: file_version}, _filename), do: file_version
+  defp suggested_version(:docker_archive, %{config_digest: config_digest}, _filename), do: config_digest
 
   defp suggested_version(_format, _details, filename) do
     case Regex.run(@version_in_filename, filename, capture: :all_but_first) do
@@ -146,9 +202,11 @@ defmodule NervesHub.ComponentArtifacts do
   Whether a file `inspect_file/2` read can be for `model`.
 
   A Zigbee OTA file is only for a Zigbee model from the manufacturer its
-  header names, and a Zigbee model takes nothing but Zigbee OTA files. A UF2
-  file is refused for a model whose part isn't one of the families it's
-  tagged with, when those are families `UF2` knows. Anything else is `:ok`.
+  header names, and a Zigbee model takes nothing but Zigbee OTA files. An
+  image archive is only for a container model, and a container model takes
+  nothing but images. A UF2 file is refused for a model whose part isn't one
+  of the families it's tagged with, when those are families `UF2` knows.
+  Anything else is `:ok`.
   """
   @spec check_model(file_info(), model()) :: :ok | {:error, mismatch()}
   def check_model(%{format: :zigbee_ota, details: details}, %{namespace: namespace, vendor: vendor}) do
@@ -160,6 +218,9 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   def check_model(%{format: _format}, %{namespace: "zigbee"}), do: {:error, :zigbee_needs_ota}
+  def check_model(%{format: :docker_archive}, %{namespace: "container"}), do: :ok
+  def check_model(%{format: :docker_archive}, _model), do: {:error, :image_not_container}
+  def check_model(%{format: _format}, %{namespace: "container"}), do: {:error, :container_needs_image}
 
   def check_model(%{format: :uf2, details: %{families: families}}, %{model: model}) do
     case UF2.check_model(families, model) do
@@ -181,14 +242,18 @@ defmodule NervesHub.ComponentArtifacts do
   A changeset for what `params` choose about a file `inspect_file/2` read
   (`ComponentArtifact.changeset/2`), on `artifact`.
 
-  The upload form and `create/6` both use it. A Zigbee OTA file always fills
-  `firmware`, whatever `params` say.
+  The upload form and `create/6` both use it. Some formats decide more than
+  the person does, whatever `params` say. A Zigbee OTA file always fills
+  `firmware`. An image archive always fills `image_id` with its config
+  digest, and the digest its `index.json` points to counts too.
   """
   @spec change(file_info(), map(), ComponentArtifact.t()) :: Ecto.Changeset.t()
   def change(file_info, params, artifact \\ %ComponentArtifact{}) do
-    params = if file_info.format == :zigbee_ota, do: Map.put(params, "key", "firmware"), else: params
+    {fields, params} = format_fields(file_info, params)
 
-    ComponentArtifact.changeset(artifact, params)
+    artifact
+    |> struct!([format: file_info.format] ++ fields)
+    |> ComponentArtifact.changeset(params)
   end
 
   @doc """
@@ -228,6 +293,29 @@ defmodule NervesHub.ComponentArtifacts do
     end
   end
 
+  # What a format decides rather than the person: the key, and for an
+  # archive the version, the other digest that counts, and what was read,
+  # kept under string keys as it reads back from the database.
+  defp format_fields(%{format: :zigbee_ota}, params), do: {[], Map.put(params, "key", "firmware")}
+
+  defp format_fields(%{format: :docker_archive, details: image}, params) do
+    fields = [
+      key: "image_id",
+      version: image.config_digest,
+      alternate_versions: Enum.reject([image.index_digest], &(&1 == image.config_digest)),
+      details: %{
+        "platform" => image.platform,
+        "index_digest" => image.index_digest,
+        "tag" => image.tag,
+        "name" => image.name
+      }
+    ]
+
+    {fields, Map.drop(params, ["key", "version"])}
+  end
+
+  defp format_fields(_file_info, params), do: {[], params}
+
   defp insert_or_delete_file(changeset, storage_key) do
     changeset
     |> Ecto.Changeset.put_change(:storage_key, storage_key)
@@ -251,6 +339,152 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   defp storage_key(product, artifact), do: "/component_artifacts/#{product.org_id}/#{product.id}/#{artifact.uuid}"
+
+  @doc """
+  Reads `input`, what a person typed as an image of the container model
+  `model`: a whole reference, or a tag or digest of the model's repository
+  (`ImageRegistry.parse/2`).
+
+  It sends nothing, so a reference that isn't the model's image is turned
+  away before `look_up_image/4` reaches a registry.
+  """
+  @spec parse_image_reference(model(), String.t()) ::
+          {:ok, ImageRegistry.image_reference()} | {:error, ImageRegistry.error()}
+  def parse_image_reference(%{namespace: "container"} = model, input), do: ImageRegistry.parse(input, model)
+
+  @doc """
+  Looks up `reference`, which `parse_image_reference/2` read for the
+  container model `model`, in its registry (`ImageRegistry`), with the
+  architectures the model's devices run that it has no platform for.
+
+  A missing platform is listed in `unsupported`, not an error. This sends
+  requests to the registry the model names, so the caller runs it off the
+  process a person is waiting on.
+
+  ## Options
+
+    * `:allow_private` - passed to `ImageRegistry.lookup/2`, for tests.
+  """
+  @spec look_up_image(Product.t(), model(), ImageRegistry.image_reference(), keyword()) ::
+          {:ok, image_info()} | {:error, ImageRegistry.error()}
+  def look_up_image(%Product{} = product, %{namespace: "container"} = model, reference, opts \\ []) do
+    architectures = device_architectures(product, model)
+    opts = Keyword.put(opts, :size_for, Enum.map(architectures, & &1.architecture))
+
+    with {:ok, image} <- ImageRegistry.lookup(reference, opts) do
+      {:ok, Map.merge(image, %{architectures: architectures, unsupported: unsupported(image.platforms, architectures)})}
+    end
+  end
+
+  @doc """
+  Adds `image`, which `look_up_image/4` found, as a version of the container
+  model `model`, with the label and notes in `params`.
+
+  It updates `image_digest` to the digest it was looked up as, and each
+  platform's manifest digest under it counts too. `{:error, :other_image}`
+  when `image` isn't `model`'s repository pinned at that digest, and
+  `{:error, :unknown_model}` when no device in `product` reports a component
+  of `model`.
+  """
+  @spec add_image(Product.t(), User.t(), model(), image_info(), map()) ::
+          {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, :unknown_model | :other_image}
+  def add_image(%Product{} = product, %User{} = user, %{namespace: "container"} = model, image, params) do
+    changeset =
+      %ComponentArtifact{
+        product_id: product.id,
+        uploaded_by_id: user.id,
+        uuid: Ecto.UUID.generate(),
+        namespace: model.namespace,
+        vendor: model.vendor,
+        model: model.model,
+        key: "image_digest",
+        version: image.digest,
+        alternate_versions: Enum.reject(image.manifest_digests, &(&1 == image.digest)),
+        format: :image_reference,
+        details: %{
+          "reference" => image.reference,
+          "tag" => image.tag,
+          "platforms" => image.platforms,
+          "manifest_digests" => image.manifest_digests
+        },
+        size: image.size
+      }
+      |> ComponentArtifact.changeset(Map.drop(params, ["key", "version"]))
+
+    cond do
+      image.reference != "#{model.vendor}/#{model.model}@#{image.digest}" -> {:error, :other_image}
+      not Components.model_reported?(product, model) -> {:error, :unknown_model}
+      true -> Repo.insert(changeset)
+    end
+  end
+
+  @doc """
+  The architectures the devices with `model`'s components run, as container
+  platforms name them, most devices first.
+
+  A device whose firmware doesn't say, or names an architecture containers
+  don't, is left out.
+  """
+  @spec device_architectures(Product.t(), model()) :: [architecture()]
+  def device_architectures(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do
+    with_model =
+      DeviceComponent
+      |> where([c], c.device_id == parent_as(:device).id)
+      |> where(namespace: ^namespace, vendor: ^vendor, model: ^model)
+
+    Device
+    |> from(as: :device)
+    |> where([d], d.product_id == ^product_id and is_nil(d.deleted_at))
+    |> where(exists(with_model))
+    |> group_by([d], fragment("?->>'architecture'", d.firmware_metadata))
+    |> select([d], {fragment("?->>'architecture'", d.firmware_metadata), count(d.id)})
+    |> Repo.all()
+    |> Enum.flat_map(fn {architecture, devices} ->
+      case container_architecture(architecture) do
+        nil -> []
+        architecture -> [{architecture, devices}]
+      end
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.map(fn {architecture, counts} -> %{architecture: architecture, devices: Enum.sum(counts)} end)
+    |> Enum.sort_by(&{-&1.devices, &1.architecture})
+  end
+
+  # Firmware names its architecture as the toolchain does (`aarch64`), and a
+  # container platform as Go does (`arm64`).
+  @container_architectures %{
+    "aarch64" => "arm64",
+    "arm64" => "arm64",
+    "arm" => "arm",
+    "armv6" => "arm",
+    "armv7" => "arm",
+    "armhf" => "arm",
+    "x86_64" => "amd64",
+    "amd64" => "amd64",
+    "x86" => "386",
+    "i386" => "386",
+    "i686" => "386",
+    "riscv64" => "riscv64",
+    "ppc64le" => "ppc64le",
+    "s390x" => "s390x",
+    "mipsel" => "mipsle",
+    "mips64el" => "mips64le"
+  }
+
+  defp container_architecture(architecture) when is_binary(architecture),
+    do: Map.get(@container_architectures, String.downcase(architecture))
+
+  defp container_architecture(_architecture), do: nil
+
+  @doc """
+  Of `architectures` (`device_architectures/2`), those none of `platforms`
+  can run on.
+  """
+  @spec unsupported([String.t()], [architecture()]) :: [architecture()]
+  def unsupported(platforms, architectures) do
+    supported = MapSet.new(platforms, &OCI.architecture/1)
+    Enum.reject(architectures, &MapSet.member?(supported, &1.architecture))
+  end
 
   @doc """
   Every version uploaded for `model` in `product`, by key, newest first.
@@ -467,7 +701,8 @@ defmodule NervesHub.ComponentArtifacts do
   def slot(%{namespace: namespace, vendor: vendor, model: model, key: key}), do: {namespace, vendor, model, key}
 
   @doc """
-  Deletes `artifact`, and its file once the row is gone.
+  Deletes `artifact`, and its file once the row is gone (a registry image
+  has none).
 
   Refused with `{:error, :in_release}` while a deployment release carries
   it: a release keeps naming what it carried. `{:error, :already_deleted}`
@@ -478,10 +713,16 @@ defmodule NervesHub.ComponentArtifacts do
   def delete(%ComponentArtifact{} = artifact) do
     Repo.transact(fn ->
       with {:ok, artifact} <- delete_unless_released(ComponentArtifact.delete_changeset(artifact)),
-           {:ok, _job} <- %{storage_key: artifact.storage_key} |> DeleteComponentArtifact.new() |> Oban.insert() do
+           :ok <- delete_file(artifact) do
         {:ok, artifact}
       end
     end)
+  end
+
+  defp delete_file(%ComponentArtifact{storage_key: nil}), do: :ok
+
+  defp delete_file(%ComponentArtifact{storage_key: storage_key}) do
+    with {:ok, _job} <- %{storage_key: storage_key} |> DeleteComponentArtifact.new() |> Oban.insert(), do: :ok
   end
 
   defp delete_unless_released(changeset) do

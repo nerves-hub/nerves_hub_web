@@ -1142,9 +1142,10 @@ defmodule NervesHub.Devices.Components do
 
   @doc """
   The product's components by model, most common first: how many, on how many
-  devices, how many are missing and on how many devices, and the firmware
-  versions they run (`versions["firmware"]`), most common first (`nil` for
-  those that don't say).
+  devices, how many are missing and on how many devices, and the versions
+  they run, most common first (`nil` for those that don't say): the key
+  `DeviceComponent.version_key/1` picks, so a container's `image` and
+  anything else's `firmware`.
 
   At most `max_models/0` models: `vendor` and `model` are the device's own
   words, so a client that put something unique in them would otherwise make
@@ -1154,10 +1155,18 @@ defmodule NervesHub.Devices.Components do
   def models(%Product{id: product_id}) do
     base = where(DeviceComponent, product_id: ^product_id)
 
+    # The version is DeviceComponent.version_key/1, in SQL.
     versions =
       base
-      |> group_by([c], [c.namespace, c.vendor, c.model, fragment("?->>'firmware'", c.versions)])
-      |> select([c], {{c.namespace, c.vendor, c.model}, {fragment("?->>'firmware'", c.versions), count(c.id)}})
+      |> select([c], %{
+        namespace: c.namespace,
+        vendor: c.vendor,
+        model: c.model,
+        version: fragment("?->>(CASE ? WHEN 'container' THEN 'image' ELSE 'firmware' END)", c.versions, c.namespace)
+      })
+      |> subquery()
+      |> group_by([c], [c.namespace, c.vendor, c.model, c.version])
+      |> select([c], {{c.namespace, c.vendor, c.model}, {c.version, count()}})
       |> Repo.all()
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
@@ -1182,7 +1191,7 @@ defmodule NervesHub.Devices.Components do
 
       model
       |> Map.put(:working, model.count - model.missing)
-      |> Map.put(:firmware_versions, versions |> Map.get(key, []) |> Enum.sort_by(&elem(&1, 1), :desc))
+      |> Map.put(:versions, versions |> Map.get(key, []) |> Enum.sort_by(&elem(&1, 1), :desc))
     end)
   end
 
@@ -1284,6 +1293,43 @@ defmodule NervesHub.Devices.Components do
     |> limit(@max_models)
     |> Repo.all()
     |> Enum.group_by(&elem(&1, 0), &{elem(&1, 1), elem(&1, 2)})
+  end
+
+  @typedoc "How many of a container model's components run one image, as they report it."
+  @type container_image :: %{
+          image: String.t() | nil,
+          image_digest: String.t() | nil,
+          image_id: String.t() | nil,
+          count: pos_integer()
+        }
+
+  @doc """
+  What a container model's components in `product` run, by the three
+  versions a container reports together (docs/containers.md), most common
+  first.
+
+  `image` is for a person, and `image_digest` and `image_id` are what a
+  version added for the model is checked against. At most `max_models/0`
+  of them, as `model_versions/2` keeps.
+  """
+  @spec container_images(Product.t(), map()) :: [container_image()]
+  def container_images(%Product{id: product_id}, %{namespace: "container", vendor: vendor, model: model}) do
+    images =
+      DeviceComponent
+      |> where(product_id: ^product_id, namespace: "container", vendor: ^vendor, model: ^model)
+      |> select([c], %{
+        image: fragment("?->>'image'", c.versions),
+        image_digest: fragment("?->>'image_digest'", c.versions),
+        image_id: fragment("?->>'image_id'", c.versions)
+      })
+
+    images
+    |> subquery()
+    |> group_by([i], [i.image, i.image_digest, i.image_id])
+    |> select([i], %{image: i.image, image_digest: i.image_digest, image_id: i.image_id, count: count()})
+    |> order_by([i], desc: count(), asc: i.image, asc: i.image_digest, asc: i.image_id)
+    |> limit(@max_models)
+    |> Repo.all()
   end
 
   # ------------------------------------------------------------------ effects
