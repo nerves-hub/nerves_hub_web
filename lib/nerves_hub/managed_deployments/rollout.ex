@@ -26,7 +26,7 @@ defmodule NervesHub.ManagedDeployments.Rollout do
   import Ecto.Query
 
   alias NervesHub.Devices.Device
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.FirmwareDelta
   alias NervesHub.ManagedDeployments
@@ -93,8 +93,8 @@ defmodule NervesHub.ManagedDeployments.Rollout do
 
     states =
       devices_with_current_firmware()
-      |> join(:left, [device: d, deployment_group: dg], i in InflightUpdate,
-        on: i.device_id == d.id and i.deployment_id == dg.id,
+      |> join(:left, [device: d, deployment_group: dg], i in assoc(d, :inflight_update),
+        on: i.deployment_id == dg.id,
         as: :inflight
       )
       |> where([device: d], d.deployment_id in ^ids)
@@ -378,7 +378,8 @@ defmodule NervesHub.ManagedDeployments.Rollout do
   defp penalty_box?(_device, _now), do: false
 
   defp updating_device_ids(deployment_group) do
-    InflightUpdate
+    DeviceUpdateAttempt
+    |> DeviceUpdateAttempt.active()
     |> where([i], i.deployment_id == ^deployment_group.id)
     |> select([i], i.device_id)
   end

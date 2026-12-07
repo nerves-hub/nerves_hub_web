@@ -1,13 +1,6 @@
 defmodule NervesHub.ManagedDeployments.ReleaseStatsTest do
-  # Not async: these tests read and write the AnalyticsRepo (ClickHouse), which
-  # does not support concurrent writes.
-  use NervesHub.DataCase, async: false
-  use AssertEventually, timeout: 2000, interval: 50
+  use NervesHub.DataCase, async: true
 
-  alias NervesHub.Analytics.Buffer
-  alias NervesHub.AnalyticsRepo
-  alias NervesHub.Devices.DeviceUpdateHistory
-  alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Devices.UpdateStat
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
@@ -42,11 +35,9 @@ defmodule NervesHub.ManagedDeployments.ReleaseStatsTest do
 
     devices = for _ <- 1..3, do: Fixtures.device_fixture(org, product, old)
 
-    AnalyticsRepo.query!("TRUNCATE TABLE device_update_history")
-    on_exit(fn -> AnalyticsRepo.query!("TRUNCATE TABLE device_update_history") end)
-
     %{
       deployment_group: deployment_group,
+      user: user,
       product: product,
       old: old,
       new: new,
@@ -141,49 +132,42 @@ defmodule NervesHub.ManagedDeployments.ReleaseStatsTest do
   describe "from the update history" do
     setup context do
       %{deployment_group: deployment_group, devices: [a, b, c], old: old, new: new, now: now} = context
-      group = deployment_group.id
 
-      record = fn device, status, opts ->
-        :ok = UpdateHistory.record(device, status, Keyword.put(opts, :deployment_id, group))
+      attempt = fn device, status, opts ->
+        Fixtures.update_attempt(device, status, Keyword.put(opts, :deployment_group, deployment_group))
       end
 
       # The first release: one success.
-      record.(a, :succeeded,
-        target_firmware_uuid: old.uuid,
-        timestamp: DateTime.add(now, -2, :day),
+      attempt.(a, :succeeded,
+        firmware: old,
+        ended_at: DateTime.add(now, -2, :day),
         started_at: DateTime.add(now, -2, :day) |> DateTime.add(-100)
       )
 
       # The second: a delta that took 3 minutes, a full update that took 11, a
       # device that failed then took it, and a reschedule.
-      record.(a, :succeeded,
+      attempt.(a, :succeeded,
         source_firmware_uuid: old.uuid,
-        target_firmware_uuid: new.uuid,
-        timestamp: DateTime.add(now, -60),
+        firmware: new,
+        ended_at: DateTime.add(now, -60),
         started_at: DateTime.add(now, -240)
       )
 
-      record.(b, :failed,
-        target_firmware_uuid: new.uuid,
-        reason: "fwup error",
-        timestamp: DateTime.add(now, -20, :hour)
-      )
+      attempt.(b, :failed, firmware: new, reason: "fwup error", ended_at: DateTime.add(now, -20, :hour))
 
-      record.(b, :succeeded,
-        target_firmware_uuid: new.uuid,
-        timestamp: DateTime.add(now, -30),
+      attempt.(b, :succeeded,
+        firmware: new,
+        ended_at: DateTime.add(now, -30),
         started_at: DateTime.add(now, -690)
       )
 
-      record.(c, :abandoned, target_firmware_uuid: new.uuid, timestamp: DateTime.add(now, -10, :hour))
-      record.(c, :rescheduled, target_firmware_uuid: new.uuid, timestamp: DateTime.add(now, -9, :hour))
+      attempt.(c, :abandoned, firmware: new, ended_at: DateTime.add(now, -10, :hour))
+      attempt.(c, :rescheduled, firmware: new, ended_at: DateTime.add(now, -9, :hour))
 
-      # Another group's, which isn't counted.
-      :ok = UpdateHistory.record(c, :failed, deployment_id: group + 1, target_firmware_uuid: new.uuid)
-
-      :ok = Buffer.flush(DeviceUpdateHistory)
-
-      assert_eventually(AnalyticsRepo.aggregate(DeviceUpdateHistory, :count) == 7)
+      # Another group's, and one still in progress, neither of which is counted.
+      other_group = Fixtures.deployment_group_fixture(new, %{user: context.user, name: "other"})
+      Fixtures.update_attempt(c, :failed, deployment_group: other_group, firmware: new)
+      {:ok, _in_progress} = Fixtures.inflight_update(a, deployment_group)
 
       :ok
     end
@@ -194,8 +178,27 @@ defmodule NervesHub.ManagedDeployments.ReleaseStatsTest do
     } do
       assert %{outcomes: outcomes, durations: durations} = ReleaseStats.history_began(deployment_group)
 
-      assert DateTime.diff(outcomes, DateTime.add(now, -2, :day)) == 0
-      assert DateTime.diff(durations, DateTime.add(now, -2, :day)) == 0
+      # PostgreSQL keeps when an attempt ended to the second.
+      first = now |> DateTime.add(-2, :day) |> DateTime.truncate(:second)
+
+      assert outcomes == first
+      assert durations == first
+    end
+
+    # Only a success's duration is counted.
+    test "history_began/1 dates durations from the first timed success", context do
+      %{deployment_group: deployment_group, devices: [a | _], new: new, now: now} = context
+      failed_at = now |> DateTime.add(-3, :day) |> DateTime.truncate(:second)
+
+      Fixtures.update_attempt(a, :failed,
+        deployment_group: deployment_group,
+        firmware: new,
+        ended_at: failed_at,
+        started_at: DateTime.add(failed_at, -300)
+      )
+
+      assert %{outcomes: ^failed_at, durations: durations} = ReleaseStats.history_began(deployment_group)
+      assert durations == now |> DateTime.add(-2, :day) |> DateTime.truncate(:second)
     end
 
     test "outcomes_by_release/2 counts each release's attempts inside its window", context do
@@ -232,7 +235,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseStatsTest do
              ] = Enum.sort_by(detail.reasons, & &1.status)
 
       assert %{succeeded: 1, failed: 0, median: 180} = Enum.find(detail.sources, &(&1.uuid == old.uuid))
-      assert %{succeeded: 1, failed: 2, median: 660} = Enum.find(detail.sources, &(&1.uuid == ""))
+      assert %{succeeded: 1, failed: 2, median: 660} = Enum.find(detail.sources, &is_nil(&1.uuid))
     end
   end
 end

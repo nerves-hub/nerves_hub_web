@@ -15,7 +15,8 @@ defmodule NervesHub.AuditLogs.AuditLog do
   #
   # Ecto.Enum won't load a value it doesn't list, so a node still on an older
   # release fails to read an entry with a kind added after it. Add a kind in
-  # one release and start writing it in the next.
+  # one release and start writing it in the next. Likewise a kind nothing
+  # writes any more (`:update_attempted`) stays for the entries that have it.
   @kinds [
     :archive_sent,
     :deployment_group_mismatch,

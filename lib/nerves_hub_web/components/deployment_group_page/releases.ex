@@ -3,16 +3,19 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   A deployment group's Releases tab: every release the group has made, newest
   first, and the New release and Edit release dialogs.
 
-  Each row says what the release sent (its firmware, archive, delta updates and
-  connecting code), where it stands, and who made it. Opening a row shows its
-  notes, its connecting code, and its delta updates, one sub-row per version
-  devices update from, on the table's own columns. The current release starts
-  open.
+  Each row says what the release sent (its firmware, archive, component
+  artifacts, delta updates and connecting code), where it stands, and who made
+  it. Opening a row shows its notes, its component artifacts, its connecting
+  code, and its delta updates, one sub-row per version devices update from, on
+  the table's own columns. The current release starts open.
 
   New release opens from `?new=release`, which the page header's button patches
-  to from any tab. Edit release changes what can still change on a release:
-  whether it's required, and its connecting code. Firmware, archive,
-  description and notes stay as they were released.
+  to from any tab. In a product with components on, it offers a version for
+  each `versions` key of each model on the group's devices that has one
+  uploaded, starting from what the current release carries. Edit release
+  changes what can still change on a release: whether it's required, and its
+  connecting code. Firmware, archive, component artifacts, description and
+  notes stay as they were released.
   """
   use NervesHubWeb, :live_component
   use Gettext, backend: NervesHubWeb.Gettext
@@ -23,10 +26,16 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
 
   alias NervesHub.Archives
   alias NervesHub.Archives.Archive
+  alias NervesHub.ComponentArtifacts
+  alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.Devices.Components
+  alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Firmwares
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentRelease
+  alias NervesHub.ManagedDeployments.Workflows
+  alias NervesHubWeb.Components.ComponentPages
   alias NervesHubWeb.Components.DeploymentGroups
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.Switch
@@ -71,13 +80,17 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
 
     socket
     |> assign(assigns)
-    |> assign(:releases, ManagedDeployments.list_deployment_releases(assigns.deployment_group))
+    |> assign_releases()
     |> assign(:delta_counts, ManagedDeployments.release_delta_counts(assigns.deployment_group))
     |> assign_new(:expanded, fn -> MapSet.new([assigns.deployment_group.current_deployment_release_id]) end)
     |> assign_new(:deltas, fn -> %{} end)
     |> assign_new(:new_form, fn -> nil end)
     |> assign_new(:firmwares, fn -> [] end)
     |> assign_new(:archives, fn -> [] end)
+    |> assign_new(:component_choices, fn -> [] end)
+    |> assign_new(:selected_artifacts, fn -> %{} end)
+    |> assign_new(:kept_artifacts, fn -> [] end)
+    |> assign_new(:current_artifact_ids, fn -> MapSet.new() end)
     |> assign_new(:show_connecting_code, fn -> false end)
     |> assign_new(:editing_id, fn -> nil end)
     |> assign_new(:edit_form, fn -> nil end)
@@ -129,6 +142,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
             release={release}
             deltas={Map.get(@deltas, release.id, [])}
             sends_deltas?={@deployment_group.delta_updatable}
+            model_names={@model_names}
             current_scope={@current_scope}
             time_zone={@time_zone}
             myself={@myself}
@@ -148,6 +162,10 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
         entry={@entry}
         firmwares={@firmwares}
         archives={@archives}
+        component_choices={@component_choices}
+        selected_artifacts={@selected_artifacts}
+        kept_artifacts={@kept_artifacts}
+        current_artifact_ids={@current_artifact_ids}
         show_connecting_code={@show_connecting_code}
         current_scope={@current_scope}
         myself={@myself}
@@ -231,13 +249,14 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   attr(:release, DeploymentRelease, required: true)
   attr(:delta_counts, :map, default: nil)
 
-  # "Archive 1.6.0 · 2 delta updates, 1 failed · Connecting code", or
-  # "Firmware only" for a release that sent nothing else.
+  # "Archive 1.6.0 · 3 component artifacts · 2 delta updates, 1 failed ·
+  # Connecting code", or "Firmware only" for a release that sent nothing else.
   defp contents(assigns) do
     parts =
       Enum.reject(
         [
           assigns.release.archive && :archive,
+          assigns.release.release_component_artifacts != [] && :components,
           assigns.delta_counts && :deltas,
           present?(assigns.release.connecting_code) && :connecting_code
         ],
@@ -264,6 +283,14 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
     """
   end
 
+  defp content_part(%{part: :components} = assigns) do
+    ~H"""
+    <span id={"release-#{@release.id}-component-count"}>
+      {ngettext("1 component artifact", "%{count} component artifacts", length(@release.release_component_artifacts))}
+    </span>
+    """
+  end
+
   defp content_part(%{part: :deltas} = assigns) do
     ~H"""
     <span id={"release-#{@release.id}-delta-count"}>
@@ -281,6 +308,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   attr(:release, DeploymentRelease, required: true)
   attr(:deltas, :list, required: true)
   attr(:sends_deltas?, :boolean, required: true)
+  attr(:model_names, :map, required: true)
   attr(:current_scope, :map, required: true)
   attr(:time_zone, :string, required: true)
   attr(:myself, :any, required: true)
@@ -295,6 +323,19 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
         <div :if={present?(@release.notes)} class="flex flex-col gap-1.5">
           <span class="text-xs/4 text-content-muted">Notes</span>
           <p class="max-w-160 text-ui/5 whitespace-pre-line text-content-body">{@release.notes}</p>
+        </div>
+
+        <div :if={@release.release_component_artifacts != []} id={"release-#{@release.id}-components"} class="flex max-w-160 flex-col gap-1.5">
+          <span class="text-xs/4 text-content-muted">Component artifacts</span>
+          <ul class="flex flex-col gap-1 text-ui/4 text-content-body">
+            <li :for={carried <- sorted_carried(@release)} class="flex flex-wrap items-baseline gap-x-1.5">
+              <.link navigate={ComponentPages.model_path(@current_scope, carried)} class="text-notice-content hover:underline">
+                {carried_model_label(carried, @model_names)}
+              </.link>
+              <span class="font-mono text-xs text-content-muted">{carried.key}</span>
+              <span class="font-mono">{ComponentArtifact.display_version(carried.component_artifact)}</span>
+            </li>
+          </ul>
         </div>
 
         <div :if={present?(@release.connecting_code)} class="flex max-w-160 flex-col gap-1.5">
@@ -445,6 +486,10 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   attr(:entry, :map, required: true)
   attr(:firmwares, :list, required: true)
   attr(:archives, :list, required: true)
+  attr(:component_choices, :list, required: true)
+  attr(:selected_artifacts, :map, required: true)
+  attr(:kept_artifacts, :list, required: true)
+  attr(:current_artifact_ids, :any, required: true)
   attr(:show_connecting_code, :boolean, required: true)
   attr(:current_scope, :map, required: true)
   attr(:myself, :any, required: true)
@@ -452,21 +497,30 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   defp new_release_dialog(assigns) do
     current = assigns.deployment_group.current_release
     firmware_id = field_id(assigns.form[:firmware], Firmware)
+    archive_id = field_id(assigns.form[:archive], Archive)
+    chosen = chosen_artifacts(assigns.component_choices, assigns.selected_artifacts)
 
     assigns =
       assign(assigns,
         current: current,
         firmware: Enum.find(assigns.firmwares, &(&1.id == firmware_id)),
-        archive_id: field_id(assigns.form[:archive], Archive)
+        archive_id: archive_id,
+        chosen: chosen,
+        only_components?:
+          firmware_id == current.firmware_id and archive_id == current.archive_id and
+            MapSet.new(Enum.map(chosen, & &1.artifact.id) ++ Enum.map(assigns.kept_artifacts, & &1.id)) !=
+              assigns.current_artifact_ids
       )
 
     ~H"""
     <Dialog.form_dialog
       id="new-release"
       title={"New release for #{@deployment_group.name}"}
+      wide={@component_choices != []}
       on_cancel={JS.patch(releases_path(@current_scope, @deployment_group))}
     >
-      <:subtitle>The group starts sending it as soon as it’s created.</:subtitle>
+      <:subtitle :if={@only_components?}>Only components change in this one. The group starts sending it as soon as it’s created.</:subtitle>
+      <:subtitle :if={!@only_components?}>The group starts sending it as soon as it’s created.</:subtitle>
       <.form :let={f} for={@form} id="release-form" phx-change="validate-release" phx-submit="create-release" phx-target={@myself}>
         <Dialog.form_body>
           <.field field={f[:firmware]} label="Firmware">
@@ -480,7 +534,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
               aria-describedby={"#{f[:firmware].id}-hint"}
             >
               <option value="">Choose firmware</option>
-              {Form.options_for_select(firmware_options(@firmwares), field_id(f[:firmware], Firmware))}
+              {Form.options_for_select(firmware_options(@firmwares, @current), field_id(f[:firmware], Firmware))}
             </DeploymentGroups.select_control>
           </.field>
 
@@ -504,6 +558,14 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
               class={DeploymentGroups.textarea_class(error?(f[:notes]))}
             >{Form.normalize_value("textarea", f[:notes].value)}</textarea>
           </.field>
+
+          <.components_field
+            :if={@component_choices != []}
+            choices={@component_choices}
+            selected={@selected_artifacts}
+            current_artifact_ids={@current_artifact_ids}
+            errors={field_errors(f[:component_artifacts])}
+          />
 
           <.field field={f[:archive]} label="Archive" optional>
             <:help>Sent to devices along with the firmware</:help>
@@ -540,7 +602,19 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
             </div>
           </div>
 
-          <.what_happens entry={@entry} deployment_group={@deployment_group} firmware={@firmware} />
+          <.skips_workflow
+            :if={@firmware && @firmware.id == @current.firmware_id && changed_artifacts(@chosen, @current_artifact_ids) != []}
+            entry={@entry}
+            deployment_group={@deployment_group}
+          />
+
+          <.what_happens
+            entry={@entry}
+            deployment_group={@deployment_group}
+            firmware={@firmware}
+            chosen={@chosen}
+            current_artifact_ids={@current_artifact_ids}
+          />
         </Dialog.form_body>
 
         <Dialog.form_footer dialog="new-release">
@@ -548,6 +622,108 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
         </Dialog.form_footer>
       </.form>
     </Dialog.form_dialog>
+    """
+  end
+
+  attr(:choices, :list, required: true)
+  attr(:selected, :map, required: true)
+  attr(:current_artifact_ids, :any, required: true)
+  attr(:errors, :list, required: true)
+
+  # A row for each model with a version uploaded, and a select for each of its
+  # keys. Models with nothing uploaded are only named underneath.
+  defp components_field(assigns) do
+    {with_uploads, without} = Enum.split_with(assigns.choices, &(&1.keys != []))
+
+    assigns =
+      assign(assigns,
+        with_uploads: with_uploads,
+        without: without,
+        model_count: length(assigns.choices)
+      )
+
+    ~H"""
+    <div id="new-release-components" class="flex flex-col gap-2">
+      <div class="flex items-baseline justify-between gap-4">
+        <span class="text-ui/4 font-medium text-content-body">Components</span>
+        <span class="text-xs/4 text-content-muted">
+          {count_noun(@model_count, "model", "models")} on this group’s devices
+        </span>
+      </div>
+
+      <div :if={@with_uploads != []} class="flex flex-col rounded-card border border-line-default">
+        <div :for={model <- @with_uploads} class="flex flex-col gap-2 border-b border-line-subtle px-3 py-2.5 last:border-0">
+          <div :for={{choice, index} <- Enum.with_index(model.keys)} class="flex items-center gap-3">
+            <div class="flex min-w-0 grow flex-col gap-0.5">
+              <span :if={index == 0} class="truncate text-ui/4 font-medium text-content-strong">{DeviceComponent.model_label(model)}</span>
+              <span class="text-xs/4 text-content-muted">
+                <span class="font-mono text-content-body">{choice.key}</span>
+                ·
+                <span :if={choice.reporting == model.count}>{spread(model)}</span><span :if={choice.reporting < model.count}>{delimited(choice.reporting)} {if choice.reporting == 1,
+                  do: "reports",
+                  else: "report"} it</span><span :if={choice.version}>
+                  · now <span class="font-mono">{choice.version}</span>
+                </span>
+              </span>
+              <span :if={choice.reporting < model.count} class="text-xs/4 text-content-faint">
+                {delimited(model.count - choice.reporting)} {if model.count - choice.reporting == 1,
+                  do: "never has, so it can’t confirm it",
+                  else: "never have, so they can’t confirm it"}
+              </span>
+            </div>
+            <label for={"new-release-artifact-#{choice.index}"} class="sr-only">{DeviceComponent.model_label(model)} {choice.key}</label>
+            <DeploymentGroups.select_control
+              id={"new-release-artifact-#{choice.index}"}
+              name={"deployment_release[component_artifacts][#{choice.index}]"}
+              error={false}
+              class="w-50 shrink-0 max-sm:w-40"
+            >
+              <option value="">Send nothing</option>
+              {Form.options_for_select(artifact_options(choice, @current_artifact_ids), Map.get(@selected, to_string(choice.index), ""))}
+            </DeploymentGroups.select_control>
+          </div>
+        </div>
+      </div>
+
+      <DeploymentGroups.field_error :for={message <- @errors}>{message}</DeploymentGroups.field_error>
+
+      <p class="text-xs/4 text-content-muted">
+        Each device gets these once it runs this release’s firmware, and installs them in the order it chooses.
+        Components keep what they run for a key set to Send nothing. <span :if={@without != []}>{names_list(@without)} {if length(@without) == 1, do: "has", else: "have"} nothing uploaded.</span>
+      </p>
+    </div>
+    """
+  end
+
+  attr(:entry, :map, required: true)
+  attr(:deployment_group, :map, required: true)
+
+  # Workflow steps stage firmware, so a release that keeps it gets none, and
+  # its components go to every device already running it at once.
+  defp skips_workflow(assigns) do
+    assigns =
+      assign(assigns,
+        first_step: first_workflow_step(assigns.deployment_group),
+        running: assigns.entry.counts.updated
+      )
+
+    ~H"""
+    <div
+      :if={@first_step}
+      id="new-release-skips-workflow"
+      class="flex items-start gap-2.5 rounded-card border border-warning/30 bg-warning-soft p-3 text-ui/4.5 text-warning-content"
+    >
+      <span class="mt-0.5 lucide-triangle-exclamation-point size-4" aria-hidden="true"></span>
+      <span class="flex flex-col gap-0.5">
+        <span class="font-medium">Skips the workflow</span>
+        <span>
+          Workflow steps wait for firmware, and this release doesn’t change it, so its components go to {if @running == 1, do: "the 1 device", else: "all #{delimited(@running)} devices"} in {@deployment_group.name} running
+          <span class="font-mono">{@deployment_group.current_release.firmware.version}</span>
+          at once.
+          To try them on fewer devices first, release them to a smaller group.
+        </span>
+      </span>
+    </div>
     """
   end
 
@@ -598,7 +774,8 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
           />
 
           <p class="flex items-start gap-2.5 rounded-md bg-surface-muted p-3 text-ui/4.5 text-content-body">
-            <span class="mt-px lucide-lock size-4 text-notice" aria-hidden="true"></span> The firmware, archive, description and notes stay as they were released. To change those, make a new release.
+            <span class="mt-px lucide-lock size-4 text-notice" aria-hidden="true"></span>
+            The firmware, archive, component artifacts, description and notes stay as they were released. To change those, make a new release.
           </p>
         </Dialog.form_body>
 
@@ -688,16 +865,22 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   attr(:entry, :map, required: true)
   attr(:deployment_group, :map, required: true)
   attr(:firmware, :any, required: true)
+  attr(:chosen, :list, required: true)
+  attr(:current_artifact_ids, :any, required: true)
 
   # What creating the release sets off, from what the page already knows.
   defp what_happens(assigns) do
     current = assigns.deployment_group.current_release
+    same_firmware? = match?(%Firmware{}, assigns.firmware) and assigns.firmware.id == current.firmware_id
 
     assigns =
       assign(assigns,
         current: current,
+        same_firmware?: same_firmware?,
         behind: max(assigns.entry.counts.total - assigns.entry.counts.updated, 0),
-        first_step: List.first(assigns.entry.steps)
+        first_step: first_workflow_step(assigns.deployment_group),
+        changed: changed_artifacts(assigns.chosen, assigns.current_artifact_ids),
+        never_reported: Enum.filter(assigns.chosen, &(&1.choice.reporting < &1.model.count))
       )
 
     ~H"""
@@ -706,24 +889,74 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
         <span class="mt-1.75 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span>
         <span>
           Replaces <span class="font-mono">{@current.firmware.version}</span><.held entry={@entry} />.
-          <span :if={@behind > 0}>
+          <span :if={@same_firmware?}>
+            The firmware doesn’t change, so no device running it downloads it again or reboots.
+          </span>
+          <span :if={@behind > 0 && @same_firmware?}>
+            The {count_noun(@behind, "device", "devices")} that {if @behind == 1, do: "doesn’t", else: "don’t"} have it yet still {if @behind == 1, do: "gets", else: "get"} it<span :if={@first_step}>, without the workflow’s steps</span>.
+          </span>
+          <span :if={@behind > 0 && !@same_firmware?}>
             The {count_noun(@behind, "device", "devices")} that {if @behind == 1, do: "doesn’t", else: "don’t"} have it will get <.new_version firmware={@firmware} /> instead.
           </span>
         </span>
       </li>
-      <li class="flex gap-2">
+      <li :if={!@same_firmware?} class="flex gap-2">
         <span class="mt-1.75 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span>
-        <span :if={@first_step}>Starts again at step 1, {DeploymentGroups.step_name(@first_step)}.</span>
+        <span :if={@first_step}>
+          Starts again at step 1, {DeploymentGroups.step_name(@first_step)}.
+          <span :if={@chosen != []}>Each step moves on once its devices run <.new_version firmware={@firmware} />, even if their components haven’t finished.</span>
+        </span>
         <span :if={!@first_step}>Every device that matches gets it the next time it connects.</span>
       </li>
-      <li class="flex gap-2">
+      <li :if={!@same_firmware?} class="flex gap-2">
         <span class="mt-1.75 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span>
         <span :if={@deployment_group.delta_updatable}>Delta updates get built from the versions the group’s devices are on.</span>
         <span :if={!@deployment_group.delta_updatable}>Delta updates are off, so devices download the full firmware.</span>
       </li>
+      <li :if={@changed != []} id="new-release-component-changes" class="flex gap-2">
+        <span class="mt-1.75 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span>
+        <span>
+          <span phx-no-format>{if @same_firmware?, do: "Components", else: "Components then"} go to <%= for {text, mono?} <- artifact_pieces(@changed) do %><span :if={mono?} class="font-mono">{text}</span><%= if !mono?, do: text %><% end %>.</span>
+          <span :if={@same_firmware?}>Everything else stays as <span class="font-mono">{@current.firmware.version}</span> sends it.</span>
+          <span :if={Enum.any?(@changed, &(&1.model.namespace == "zigbee"))}>Zigbee updates take a few hours each, and only run while the component is awake.</span>
+        </span>
+      </li>
+      <li :for={item <- @never_reported} class="flex gap-2">
+        <span class="mt-1.75 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span>
+        <span>
+          {delimited(item.model.count - item.choice.reporting)} {DeviceComponent.model_label(item.model)}
+          {if item.model.count - item.choice.reporting == 1, do: "component has", else: "components have"} never reported <span class="font-mono">{item.choice.key}</span>.
+          They’re sent <span class="font-mono">{ComponentArtifact.display_version(item.artifact)}</span> anyway, though nothing will show whether it installed.
+        </span>
+      </li>
     </ul>
     """
   end
+
+  # "Power controller 1.5.0, Temperature probe 0x00001006 and Door lock
+  # keypad_config 8": each model once, with its keys other than firmware
+  # named, as `{text, mono?}` pieces so the spaces between them are exact.
+  defp artifact_pieces(chosen) do
+    chosen
+    |> Enum.chunk_by(& &1.model)
+    |> Enum.map(fn items ->
+      versions =
+        items
+        |> Enum.map(fn item ->
+          version = {ComponentArtifact.display_version(item.artifact), true}
+          if item.choice.key == "firmware", do: [version], else: [{item.choice.key, true}, {" ", false}, version]
+        end)
+        |> Enum.intersperse([{" and ", false}])
+
+      [{DeviceComponent.model_label(hd(items).model) <> " ", false} | versions]
+    end)
+    |> join_pieces()
+    |> List.flatten()
+  end
+
+  defp join_pieces([one]), do: [one]
+  defp join_pieces([first, last]), do: [first, {" and ", false}, last]
+  defp join_pieces([first | rest]), do: [first, {", ", false} | join_pieces(rest)]
 
   attr(:entry, :map, required: true)
 
@@ -812,6 +1045,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   @decorate requires_membership()
   def handle_event("validate-release", %{"deployment_release" => params}, socket) do
     socket
+    |> assign(:selected_artifacts, selected_params(params))
     |> assign(:new_form, new_release_form(socket, params, :validate))
     |> noreply()
   end
@@ -822,8 +1056,11 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
 
     firmware = Firmwares.get_by_id(scope.product, params["firmware"])
     archive = Archives.get_by_id(scope.product, params["archive"])
+    artifacts = release_artifacts(socket, params)
 
-    case ManagedDeployments.create_deployment_release(deployment_group, firmware, archive, scope.user, params) do
+    case ManagedDeployments.create_deployment_release(deployment_group, firmware, archive, scope.user, params,
+           component_artifacts: artifacts
+         ) do
       {:ok, {release, _deployment_group}} ->
         socket
         |> assign(:expanded, MapSet.new([release.id]))
@@ -834,6 +1071,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
 
       {:error, %Ecto.Changeset{} = changeset} ->
         socket
+        |> assign(:selected_artifacts, selected_params(params))
         |> assign(:new_form, to_form(changeset, action: :insert))
         |> noreply()
 
@@ -953,7 +1191,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
     with %DeploymentRelease{} = release <- editing_release(socket),
          {:ok, release} <- ManagedDeployments.update_deployment_release(release, params, scope.user) do
       socket
-      |> assign(:releases, ManagedDeployments.list_deployment_releases(socket.assigns.deployment_group))
+      |> assign_releases()
       |> assign(:editing_id, nil)
       |> assign(:edit_form, nil)
       |> send_flash(:info, "Release #{release.number} saved")
@@ -972,18 +1210,86 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
   end
 
   defp start_new_release(socket) do
-    %{deployment_group: deployment_group} = socket.assigns
+    %{deployment_group: deployment_group, current_scope: scope} = socket.assigns
     current = deployment_group.current_release
+    carried = current_carried(socket.assigns.releases, current)
+    current_artifact_ids = MapSet.new(carried, & &1.component_artifact_id)
+    choices = component_choices(scope.product, deployment_group)
+
+    # Each key starts at what the current release carries for it, so a
+    # release that only changes the firmware keeps sending the same versions.
+    selected =
+      for model <- choices, choice <- model.keys, into: %{} do
+        current_pick = Enum.find(choice.artifacts, &MapSet.member?(current_artifact_ids, &1.id))
+        {to_string(choice.index), (current_pick && to_string(current_pick.id)) || ""}
+      end
 
     socket
     |> assign(:firmwares, Firmwares.get_firmwares_for_deployment_group(deployment_group))
     |> assign(:archives, Archives.all_by_product(deployment_group.product))
+    |> assign(:component_choices, choices)
+    |> assign(:kept_artifacts, kept_artifacts(carried, choices))
+    |> assign(:current_artifact_ids, current_artifact_ids)
+    |> assign(:selected_artifacts, selected)
     |> assign(:show_connecting_code, false)
     |> then(fn socket ->
       # The archive carries over from the current release, since most releases
       # change the firmware alone.
-      assign(socket, :new_form, new_release_form(socket, %{"archive" => current && current.archive_id}))
+      params = %{"archive" => current && current.archive_id, "component_artifacts" => selected}
+      assign(socket, :new_form, new_release_form(socket, params))
     end)
+  end
+
+  # The step a release made now starts at, from the group's workflow rather
+  # than the current release, which has no steps if it kept the firmware
+  # before it.
+  defp first_workflow_step(deployment_group) do
+    deployment_group.workflow_definition |> Workflows.definition_steps() |> List.first()
+  end
+
+  # What the current release carries, read from the releases the tab lists,
+  # which have it loaded.
+  defp current_carried(_releases, nil), do: []
+
+  defp current_carried(releases, current) do
+    case Enum.find(releases, &(&1.id == current.id)) do
+      %DeploymentRelease{release_component_artifacts: carried} -> carried
+      nil -> []
+    end
+  end
+
+  # What the current release carries for a key the dialog has no select for:
+  # a model no device in the group reports, or every key while the product's
+  # components are off. A new release keeps them, as it keeps what each select
+  # starts at.
+  defp kept_artifacts(carried, choices) do
+    offered =
+      for model <- choices,
+          choice <- model.keys,
+          into: MapSet.new(),
+          do: {model.namespace, model.vendor, model.model, choice.key}
+
+    carried
+    |> Enum.reject(&MapSet.member?(offered, ComponentArtifacts.slot(&1)))
+    |> Enum.map(& &1.component_artifact)
+  end
+
+  # Every model on the group's devices, each of its keys numbered for its
+  # select. Only in a product with components on.
+  defp component_choices(product, deployment_group) do
+    if product.extensions.components do
+      {choices, _count} =
+        product
+        |> ComponentArtifacts.release_choices(deployment_group)
+        |> Enum.map_reduce(0, fn model, count ->
+          {keys, count} = Enum.map_reduce(model.keys, count, &{Map.put(&1, :index, &2), &2 + 1})
+          {%{model | keys: keys}, count}
+        end)
+
+      choices
+    else
+      []
+    end
   end
 
   defp new_release_form(socket, params, action \\ nil) do
@@ -991,10 +1297,105 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
 
     firmware = Firmwares.get_by_id(scope.product, params["firmware"])
     archive = Archives.get_by_id(scope.product, params["archive"])
+    artifacts = release_artifacts(socket, params)
 
     deployment_group
-    |> DeploymentRelease.new_changeset(firmware, archive, params, scope.user)
+    |> DeploymentRelease.new_changeset(firmware, archive, params, scope.user, artifacts)
     |> to_form(action: action)
+  end
+
+  defp selected_params(params) do
+    case params["component_artifacts"] do
+      %{} = selected -> selected
+      _ -> %{}
+    end
+  end
+
+  # What the release being made carries: the artifact each select has chosen
+  # from those it offers, and what the current release carries for a key with
+  # no select.
+  defp release_artifacts(socket, params) do
+    chosen = chosen_artifacts(socket.assigns.component_choices, selected_params(params))
+    Enum.map(chosen, & &1.artifact) ++ socket.assigns.kept_artifacts
+  end
+
+  # What each key's select has chosen, in the order the rows show them.
+  defp chosen_artifacts(choices, selected) do
+    for model <- choices,
+        choice <- model.keys,
+        id = parse_id(Map.get(selected, to_string(choice.index), "")),
+        artifact = id && Enum.find(choice.artifacts, &(&1.id == id)),
+        artifact != nil,
+        do: %{model: model, choice: choice, artifact: artifact}
+  end
+
+  defp changed_artifacts(chosen, current_artifact_ids),
+    do: Enum.reject(chosen, &MapSet.member?(current_artifact_ids, &1.artifact.id))
+
+  defp artifact_options(choice, current_artifact_ids) do
+    newest = List.first(choice.artifacts)
+
+    Enum.map(choice.artifacts, fn artifact ->
+      note =
+        cond do
+          MapSet.member?(current_artifact_ids, artifact.id) -> " · as now"
+          artifact.id == newest.id -> " · newest"
+          true -> ""
+        end
+
+      [value: artifact.id, key: "#{ComponentArtifact.display_version(artifact)}#{note}"]
+    end)
+  end
+
+  # "on 1,050 devices" when there's one on each, or "2,724 on 560 devices".
+  defp spread(%{count: count, devices: devices}) when count == devices,
+    do: "on #{count_noun(devices, "device", "devices")}"
+
+  defp spread(%{count: count, devices: devices}),
+    do: "#{delimited(count)} on #{count_noun(devices, "device", "devices")}"
+
+  # "Air quality box and USB serial", or the first three and how many more.
+  defp names_list(models) do
+    {named, rest} = models |> Enum.map(&DeviceComponent.model_label/1) |> Enum.split(3)
+
+    case {named, length(rest)} do
+      {[one], 0} -> one
+      {names, 0} -> "#{names |> Enum.drop(-1) |> Enum.join(", ")} and #{List.last(names)}"
+      {names, more} -> "#{Enum.join(names, ", ")} and #{more} more"
+    end
+  end
+
+  # The releases, and the names devices give the models they carry, so a
+  # release's details name a model as the New release dialog does. The page
+  # refreshes every few seconds, and names hardly ever change, so they're
+  # only looked up again when the models carried do.
+  defp assign_releases(socket) do
+    releases = ManagedDeployments.list_deployment_releases(socket.assigns.deployment_group)
+    carried = Enum.flat_map(releases, & &1.release_component_artifacts)
+    models = MapSet.new(carried, &{&1.namespace, &1.vendor, &1.model})
+
+    socket
+    |> assign(:releases, releases)
+    |> then(fn socket ->
+      if socket.assigns[:named_models] == models do
+        socket
+      else
+        socket
+        |> assign(:named_models, models)
+        |> assign(:model_names, Components.model_names(socket.assigns.current_scope.product, carried))
+      end
+    end)
+  end
+
+  defp carried_model_label(carried, model_names) do
+    names =
+      Map.get(model_names, {carried.namespace, carried.vendor, carried.model}, %{vendor_name: nil, model_name: nil})
+
+    carried |> Map.take([:vendor, :model]) |> Map.merge(names) |> DeviceComponent.model_label()
+  end
+
+  defp sorted_carried(release) do
+    Enum.sort_by(release.release_component_artifacts, &{&1.namespace, &1.vendor, &1.model, &1.key})
   end
 
   defp refresh_firmware_choices(socket, message) do
@@ -1085,19 +1486,27 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
     end
   end
 
-  defp parse_id(value) do
+  defp parse_id(value) when is_binary(value) do
     case Integer.parse(value) do
       {id, ""} -> id
       _ -> nil
     end
   end
 
-  defp firmware_options(firmwares) do
+  defp parse_id(_value), do: nil
+
+  defp firmware_options(firmwares, current) do
     firmwares
     |> Enum.sort_by(&parsed_version/1, {:desc, Version})
     |> Enum.map(fn firmware ->
-      size = firmware.size && " · #{format_megabytes(firmware.size)}"
-      [value: firmware.id, key: "#{firmware.version} · #{String.slice(firmware.uuid, 0..7)}#{size}"]
+      note =
+        cond do
+          current && current.firmware_id == firmware.id -> " · what the group sends now"
+          firmware.size -> " · #{format_megabytes(firmware.size)}"
+          true -> ""
+        end
+
+      [value: firmware.id, key: "#{firmware.version} · #{String.slice(firmware.uuid, 0..7)}#{note}"]
     end)
   end
 

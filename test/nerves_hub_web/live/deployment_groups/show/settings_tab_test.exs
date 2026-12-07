@@ -318,7 +318,25 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.SettingsTabTest do
     assert deployment_group.penalty_timeout_minutes == 60
   end
 
-  test "a workflow takes over how many devices update at once", %{
+  test "can change the pause after an unanswered update", %{conn: conn, deployment_group: deployment_group} do
+    conn
+    |> assert_has("#settings-penalty-form", text: "may still be working on it")
+    |> fill_in("After an update goes unanswered, wait", with: "0")
+    |> submit()
+
+    assert Repo.reload(deployment_group).unanswered_update_pause_minutes == 0
+  end
+
+  test "a pause longer than an hour shows an error", %{conn: conn, deployment_group: deployment_group} do
+    conn
+    |> fill_in("After an update goes unanswered, wait", with: "61")
+    |> submit()
+    |> assert_has("p", text: "must be less than or equal to 60")
+
+    assert Repo.reload(deployment_group).unanswered_update_pause_minutes == 15
+  end
+
+  test "a workflow paces its steps, and the group still paces a release without any", %{
     conn: conn,
     path: path,
     user: user,
@@ -340,8 +358,15 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.SettingsTabTest do
     |> assert_has("#workflow-steps li", text: "Up to 5 devices tagged canary, LTE")
     |> assert_has("#workflow-steps li", text: "Stops after 1 failure")
     |> assert_has("#workflow-steps li", text: "Remaining devices")
-    |> assert_has("fieldset[disabled] #settings-sending_concurrent_updates")
-    |> assert_has("fieldset[disabled] #settings-sending_priority_queue_enabled")
+    |> assert_has("#settings-sending-form",
+      text: "A release that keeps the firmware has no steps, so these pace it instead."
+    )
+    |> refute_has("fieldset[disabled] #settings-sending_concurrent_updates")
+    |> fill_in("Devices updating at once", with: "3")
+    |> within("#settings-sending-form", &click_button(&1, "Save"))
+    |> refute_has("#settings-sending-save")
+
+    assert Repo.reload(deployment_group).concurrent_updates == 3
   end
 
   test "a member who can only view sees the settings but can't change them", %{

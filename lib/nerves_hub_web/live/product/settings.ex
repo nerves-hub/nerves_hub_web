@@ -15,6 +15,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   alias NervesHub.Products.HealthProfiles
   alias NervesHub.Products.Product
   alias NervesHubWeb.Components.Dialog
+  alias NervesHubWeb.Components.EarlyRelease
   alias NervesHubWeb.Mounts.RequireEveryDevice
 
   on_mount(RequireEveryDevice)
@@ -534,8 +535,12 @@ defmodule NervesHubWeb.Live.Product.Settings do
     error_reports: {"Error reports", "Crashes and exceptions, grouped on the Errors page."},
     local_shell: {"Local shell", "A shell on the device's OS, beside the IEx console."},
     alarms: {"Alarms", "Alarms sent as they're raised and cleared, not on Health's schedule."},
-    network_identity: {"Network identity", "Identities the device holds on networks like NetBird or iroh."}
+    network_identity: {"Network identity", "Identities the device holds on networks like NetBird or iroh."},
+    components: {"Components", "What each device is connected to: microcontrollers, Zigbee and Z-Wave nodes, USB."}
   ]
+
+  # Extensions still in early release, which show the badge beside their switch.
+  @early_release [:components]
 
   defp extensions() do
     rank = @extension_copy |> Keyword.keys() |> Enum.with_index() |> Map.new()
@@ -550,7 +555,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
           {Extensions.display_name(key), String.trim(Extensions.module(extension).description())}
         end)
 
-      %{key: key, name: name, description: description}
+      %{key: key, name: name, description: description, early_release?: extension in @early_release}
     end)
   end
 

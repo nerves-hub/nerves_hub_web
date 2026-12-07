@@ -4,10 +4,12 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
 
   A callout says why the group is held, if it is (a step waiting for approval,
   a step stopped on failures, or the group paused). Under it, the rollout
-  card counts the group's devices by state and walks the release's steps;
-  the devices the release didn't reach are listed beside a rail with the
-  release itself and how the group matches devices. Devices waiting on a
-  delta that failed are counted above that list, with what would free them.
+  card counts the group's devices by state and walks the release's steps,
+  then, for a release that carries component artifacts, how each is going
+  (`ComponentRollout`). The devices the release didn't reach are listed
+  beside a rail with the release itself and how the group matches devices.
+  Devices waiting on a delta that failed are counted above that list, with
+  what would free them.
 
   Everything here is drawn from what `NervesHubWeb.Live.DeploymentGroups.Show`
   loads, and its buttons send their events to it.
@@ -15,11 +17,15 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
   use NervesHubWeb, :component
   use Gettext, backend: NervesHubWeb.Gettext
 
+  import NervesHubWeb.Components.ComponentPages, only: [model_path: 2]
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
   import NervesHubWeb.Components.ProductList, only: [format_megabytes: 1]
   import NervesHubWeb.Helpers.Authorization
 
+  alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Helpers.RelativeTime
+  alias NervesHubWeb.Components.DeploymentGroupPage.ComponentRollout
   alias NervesHubWeb.Components.DeploymentGroups
 
   attr(:entry, :map, required: true)
@@ -29,6 +35,12 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
   attr(:unmatched_inside, :integer, required: true)
   attr(:deltas, :list, required: true)
   attr(:released_by, :string, required: true, doc: "who made the release: a name, or nil when unknown")
+
+  attr(:components, :map,
+    default: nil,
+    doc: "how the release's component artifacts are going (`NervesHub.ComponentUpdates.Rollout`), or nil"
+  )
+
   attr(:current_scope, :map, required: true)
   attr(:time_zone, :string, required: true)
 
@@ -36,7 +48,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
     ~H"""
     <div id="deployment-group-overview" class="@container flex flex-col gap-6 p-4 sm:p-6">
       <.callout entry={@entry} current_scope={@current_scope} />
-      <.rollout_card entry={@entry} time_zone={@time_zone} />
+      <.rollout_card entry={@entry} components={@components} current_scope={@current_scope} time_zone={@time_zone} />
 
       <div class="grid items-start gap-6 @5xl:grid-cols-[minmax(0,1fr)_20rem]">
         <.unreached_card unreached={@unreached} failed_deltas={@failed_deltas} entry={@entry} current_scope={@current_scope} />
@@ -46,6 +58,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
           unmatched_inside={@unmatched_inside}
           deltas={@deltas}
           released_by={@released_by}
+          components={@components}
           current_scope={@current_scope}
           time_zone={@time_zone}
         />
@@ -112,6 +125,8 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
   defp callout(assigns), do: ~H""
 
   attr(:entry, :map, required: true)
+  attr(:components, :map, required: true)
+  attr(:current_scope, :map, required: true)
   attr(:time_zone, :string, required: true)
 
   defp rollout_card(assigns) do
@@ -143,6 +158,14 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
       <ol :if={@entry.steps != []} aria-label="Steps" class="grid border-t border-line-subtle @3xl/rollout:auto-cols-fr @3xl/rollout:grid-flow-col">
         <.step_cell :for={step <- @entry.steps} step={step} entry={@entry} time_zone={@time_zone} />
       </ol>
+
+      <ComponentRollout.section
+        :if={@components}
+        rollout={@components}
+        version={@release.firmware.version}
+        devices={@entry.counts.updated}
+        current_scope={@current_scope}
+      />
     </section>
     """
   end
@@ -382,6 +405,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
   attr(:unmatched_inside, :integer, required: true)
   attr(:deltas, :list, required: true)
   attr(:released_by, :string, required: true, doc: "who made the release: a name, or nil when unknown")
+  attr(:components, :map, required: true)
   attr(:current_scope, :map, required: true)
   attr(:time_zone, :string, required: true)
 
@@ -408,6 +432,17 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
             </.link>
             <%!-- Some firmware (ESP-IDF builds among it) has no size stored. --%>
             <span :if={@release.firmware.size} class="font-mono text-xs text-content-muted"> · {format_megabytes(@release.firmware.size)}</span>
+          </.rail_item>
+          <.rail_item :if={@components} label="Components">
+            <ul class="flex flex-col gap-0.5">
+              <li :for={row <- @components.rows} class="flex flex-wrap items-baseline gap-x-1.5">
+                <span class="text-content-strong">{DeviceComponent.model_label(row)}</span>
+                <span :if={row.artifact.key != "firmware"} class="font-mono text-xs text-content-muted">{row.artifact.key}</span>
+                <.link navigate={model_path(@current_scope, row.artifact)} class="font-mono text-notice-content hover:underline">
+                  {ComponentArtifact.display_version(row.artifact)}
+                </.link>
+              </li>
+            </ul>
           </.rail_item>
           <.rail_item label="Archive">
             <.link

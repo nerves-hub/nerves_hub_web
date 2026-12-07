@@ -114,8 +114,9 @@ defmodule NervesHubWeb.API.DeploymentGroupController do
     description: """
     A body with `firmware` (or `archive`) creates a new release and ignores every other
     group setting. It needs `deployment_group:release:manage` rather than
-    `deployment_group:update`. Use `/deployments/{name}/releases` to create, list or
-    change releases.
+    `deployment_group:update`. The release carries the same component artifacts as the
+    current release, since this body can't name any. Use `/deployments/{name}/releases`
+    to create, list or change releases.
     """,
     parameters: [
       org_name: [in: :path, description: "Organization Name", type: :string, example: "example_org"],
@@ -157,7 +158,8 @@ defmodule NervesHubWeb.API.DeploymentGroupController do
              firmware,
              archive,
              Scope.actor(scope),
-             release_params
+             release_params,
+             component_artifacts: :current
            ) do
       render(conn, :show, deployment_group: updated_deployment_group)
     end
