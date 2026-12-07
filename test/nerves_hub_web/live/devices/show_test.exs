@@ -907,6 +907,51 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> assert_has("div", text: "BEEP")
     end
 
+    test "a location with no source still shows its map", %{conn: conn, org: org, product: product, device: device} do
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      :ok = Connections.device_connected(connection.id)
+      :ok = Connections.merge_update_metadata(connection.id, %{"location" => %{"latitude" => 1.5, "longitude" => 2.5}})
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has(~s(div#device-location-map[data-center-lat="1.5"]))
+      |> assert_has("div", text: "1.5000° N, 2.5000° E")
+    end
+
+    # A device sends its location as it likes, and a field that isn't text or
+    # a number can't be rendered.
+    test "a location whose fields aren't text or numbers doesn't break the page", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      :ok = Connections.device_connected(connection.id)
+
+      for location <- [
+            %{"latitude" => %{"a" => 1}, "longitude" => [2], "source" => "gps"},
+            %{"latitude" => 1.5, "longitude" => 2.5, "source" => %{"a" => 1}},
+            %{"somewhere" => true}
+          ] do
+        :ok = Connections.merge_update_metadata(connection.id, %{"location" => location})
+
+        conn
+        |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+        |> assert_has("h1", text: device.identifier)
+        |> assert_has("h2", text: "Location")
+      end
+
+      :ok =
+        Connections.merge_update_metadata(connection.id, %{
+          "location" => %{"error_code" => %{"a" => 1}, "error_description" => ["b"]}
+        })
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("div", text: "An error occurred during location resolution")
+    end
+
     test "the happy path", %{conn: conn, org: org, product: product, device: device} do
       metadata = %{
         "location" => %{

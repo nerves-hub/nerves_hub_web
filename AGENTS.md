@@ -382,6 +382,12 @@ when adding or removing one.
   `analytics_repo.ex`, `application.ex`. `list_query.ex` holds what the
   contexts' list functions share: escaping a search for `ilike` and reading a
   page number or size from params.
+- Anything a device sends that is written to a `jsonb` column is checked
+  with `Helpers.JSONB` first (`storable?/1`, `fits?/2`) and dropped if it
+  fails. PostgreSQL refuses a NUL character or invalid UTF-8 by failing the
+  whole write, MsgPack can decode a non-string key or a struct, and a raise
+  in a device's channel takes the channel down, so a device that sends it
+  on every join loops through crash and reconnect.
 
 ### `lib/nerves_hub_web/` (web)
 

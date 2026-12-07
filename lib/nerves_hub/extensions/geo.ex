@@ -1,9 +1,36 @@
 defmodule NervesHub.Extensions.Geo do
+  @moduledoc """
+  The device's location, which the platform asks for as the extension
+  attaches (and every `interval_minutes` after, if configured).
+
+  The device answers `location:update` with a JSON object, stored as the
+  `location` key of its connection's `metadata` and shown on its page:
+
+      {"latitude": 47.6, "longitude": -122.3, "source": "gps", "accuracy": 12}
+
+  `source` is how the location was found (`nerves_hub_link`'s default
+  resolver sends `"geoip"`), and `accuracy` is optional. A device that
+  couldn't find its location sends `error_code` and `error_description`
+  instead, which the page shows in place of a map.
+
+  The object replaces the last one whole. It is dropped, and the last one
+  kept, unless it is an object `jsonb` can store
+  (`NervesHub.Helpers.JSONB.storable?/1`: string keys, valid UTF-8 with no
+  NUL character, no MsgPack extension types) and is at most
+  2048 bytes as JSON.
+  """
+
   @behaviour NervesHub.Extensions
 
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.PubSub
   alias NervesHub.Extensions.Jitter
+  alias NervesHub.Helpers.JSONB
+
+  require Logger
+
+  # The moduledoc gives this too.
+  @max_location_bytes 2048
 
   @impl NervesHub.Extensions
   def description() do
@@ -43,14 +70,23 @@ defmodule NervesHub.Extensions.Geo do
   def handle_in("location:update", location, state) do
     device_info = state.device_info
 
-    :ok = Connections.merge_update_metadata(device_info.connection_ref, %{location: location})
+    if location?(location) do
+      :ok = Connections.merge_update_metadata(device_info.connection_ref, %{location: location})
 
-    _ =
-      PubSub.broadcast(
-        device_info.device_id,
-        "location:updated",
-        location
+      _ =
+        PubSub.broadcast(
+          device_info.device_id,
+          "location:updated",
+          location
+        )
+    else
+      # A device on a wrong or broken client shouldn't take its own
+      # connection down over this, so log it and keep the last location.
+      Logger.warning(
+        "[Geo] dropped a location #{device_info.device_identifier} sent: " <>
+          inspect(location, limit: 5, printable_limit: 64)
       )
+    end
 
     {state, []}
   end
@@ -59,6 +95,16 @@ defmodule NervesHub.Extensions.Geo do
   def handle_info(:location_request, state) do
     {state, [{:push, "geo:location:request", %{}}]}
   end
+
+  @doc """
+  Whether `location` is a location report the platform keeps: a map that
+  `jsonb` can store, at most #{@max_location_bytes} bytes as JSON.
+  """
+  @spec location?(term()) :: boolean()
+  def location?(location) when is_map(location) and not is_struct(location),
+    do: JSONB.fits?(location, @max_location_bytes)
+
+  def location?(_location), do: false
 
   defp geo_interval_minutes() do
     extension_config = Application.get_env(:nerves_hub, :extension_config)
