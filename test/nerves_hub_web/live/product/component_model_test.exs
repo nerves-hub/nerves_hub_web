@@ -1,0 +1,264 @@
+defmodule NervesHubWeb.Live.Product.ComponentModelTest do
+  use NervesHubWeb.ConnCase.Browser, async: false
+
+  alias NervesHub.Accounts
+  alias NervesHub.AnalyticsRepo
+  alias NervesHub.ComponentArtifacts
+  alias NervesHub.DeviceLink.DeviceInfo
+  alias NervesHub.Devices.Components
+  alias NervesHub.Products.Product
+  alias NervesHub.Repo
+  alias NervesHub.Support.ComponentArtifactFiles, as: Files
+
+  @rp2350 %{namespace: "mcu", vendor: "raspberrypi", model: "rp2350"}
+
+  setup %{product: product, device: device} do
+    AnalyticsRepo.query!("TRUNCATE TABLE device_component_history")
+    on_exit(fn -> AnalyticsRepo.query!("TRUNCATE TABLE device_component_history") end)
+
+    {:ok, product} = product |> Product.changeset(%{"extensions" => %{"components" => true}}) |> Repo.update()
+
+    sync(device, [
+      %{
+        "namespace" => "mcu",
+        "vendor" => "raspberrypi",
+        "model" => "rp2350",
+        "model_name" => "RP2350",
+        "vendor_name" => "Raspberry Pi",
+        "serial" => "e661",
+        "versions" => %{"firmware" => "1.4.2", "power_profile" => "3"}
+      },
+      %{
+        "namespace" => "zigbee",
+        "vendor" => "1286",
+        "model" => "SNZB-02D",
+        "vendor_name" => "Sonoff",
+        "serial" => "00:12:4b:00:2a:3f:91:c7",
+        "versions" => %{"firmware" => "0x00001004"}
+      }
+    ])
+
+    %{product: product}
+  end
+
+  defp sync(device, components) do
+    info = %DeviceInfo{
+      device_id: device.id,
+      device_identifier: device.identifier,
+      org_id: device.org_id,
+      product_id: device.product_id
+    }
+
+    now = DateTime.utc_now()
+    {:ok, entries} = Components.parse(components, now)
+    :ok = Components.sync_snapshot(info, entries, now)
+  end
+
+  defp upload!(product, user, name, contents, params) do
+    path = Files.write!(name, contents)
+    {:ok, info} = ComponentArtifacts.inspect_file(path, name)
+    {:ok, artifact} = ComponentArtifacts.create(product, user, @rp2350, info, path, params)
+    artifact
+  end
+
+  defp model_path(org, product), do: "/org/#{org.name}/#{product.name}/components/mcu/raspberrypi/rp2350"
+
+  test "lists the versions uploaded and the ones reported", %{conn: conn, org: org, product: product, user: user} do
+    upload!(product, user, "power-1.5.0.uf2", Files.uf2(), %{"key" => "firmware", "version" => "1.5.0"})
+
+    upload!(product, user, "power-profile-4.bin", "winter", %{
+      "key" => "power_profile",
+      "version" => "4",
+      "label" => "Winter"
+    })
+
+    conn
+    |> visit(model_path(org, product))
+    |> assert_has("h1, nav", text: "Raspberry Pi RP2350")
+    |> assert_has("#model-working", text: "1")
+    |> assert_has("#versions-firmware", text: "1 uploaded · 1 running")
+    |> assert_has("#versions-firmware", text: "1.5.0")
+    |> assert_has("#versions-firmware", text: "power-1.5.0.uf2")
+    |> assert_has("#versions-firmware", text: "1.4.2")
+    |> assert_has("#versions-firmware", text: "Not uploaded")
+    |> assert_has("#versions-power_profile", text: "Winter")
+    |> assert_has("#model-distribution", text: "1.4.2")
+  end
+
+  test "counts the versions only once the page connects", %{conn: conn, org: org, product: product} do
+    html = conn |> get(model_path(org, product)) |> html_response(200)
+
+    assert html =~ ~s(id="model-working")
+    refute html =~ ~s(id="model-versions")
+  end
+
+  test "is reached from its row on the Components page", %{conn: conn, org: org, product: product} do
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/components")
+    |> click_link("Raspberry Pi RP2350")
+    |> assert_path(model_path(org, product))
+  end
+
+  test "keeps a model with a slash in its name to one segment, as a container's repository has",
+       %{conn: conn, org: org, product: product, device: device} do
+    sync(device, [
+      %{
+        "namespace" => "custom",
+        "vendor" => "acme",
+        "model" => "acme/web",
+        "vendor_name" => "Acme",
+        "model_name" => "Web",
+        "serial" => "web",
+        "versions" => %{"firmware" => "1.0.0"}
+      }
+    ])
+
+    path = "/org/#{org.name}/#{product.name}/components/custom/acme/acme%2Fweb"
+
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/components")
+    |> click_link("Acme Web")
+    |> assert_path(path)
+    |> assert_has("#model-working", text: "1")
+    |> click_link("Upload version")
+    |> assert_has("#upload-component-artifact")
+    |> unwrap(&render_patch(&1, path))
+    |> refute_has("#upload-component-artifact")
+    |> assert_has("#versions-firmware", text: "1.0.0")
+  end
+
+  test "a model no device reports isn't found", %{conn: conn, org: org, product: product} do
+    assert_raise Ecto.NoResultsError, fn ->
+      visit(conn, "/org/#{org.name}/#{product.name}/components/mcu/raspberrypi/rp2040")
+    end
+  end
+
+  test "isn't found while the product's components are off", %{conn: conn, org: org, product: product} do
+    {:ok, _product} = product |> Product.changeset(%{"extensions" => %{"components" => false}}) |> Repo.update()
+
+    assert_raise Ecto.NoResultsError, fn -> visit(conn, model_path(org, product)) end
+  end
+
+  test "uploads a UF2 file as a version", %{conn: conn, org: org, product: product} do
+    path = Files.write!("power-controller-1.5.1.uf2", Files.uf2())
+
+    conn
+    |> visit(model_path(org, product))
+    |> click_link("Upload version")
+    |> upload("Choose a file", path, exact: false)
+    |> assert_has("#component-artifact-file", text: "UF2 file")
+    |> assert_has("#upload-component-artifact", text: "The rp2350 this model is")
+    |> assert_has("#component-artifact-form_version[value='1.5.1']")
+    |> fill_in("Label", with: "Brown-out fix", exact: false)
+    |> click_button("#component-artifact-form button[type=submit]", "Upload")
+    |> assert_has("#versions-firmware", text: "Brown-out fix")
+    |> assert_has("#versions-firmware", text: "1.5.1")
+
+    assert [%{version: "1.5.1", label: "Brown-out fix", format: :uf2}] =
+             ComponentArtifacts.list_for_model(product, @rp2350)
+  end
+
+  test "says why a file can't be for the model", %{conn: conn, org: org, product: product} do
+    path = Files.write!("rp2040.uf2", Files.uf2(family: 0xE48BFF56))
+
+    conn
+    |> visit(model_path(org, product) <> "?upload=version")
+    |> upload("Choose a file", path, exact: false)
+    |> assert_has("#component-artifact-file-error", text: "This file is for RP2040, and Raspberry Pi RP2350 is rp2350.")
+  end
+
+  test "removes the files it refuses or lets go of", %{conn: conn, org: org, product: product} do
+    refused = Files.write!("rp2040.uf2", Files.uf2(family: 0xE48BFF56))
+    path = Files.write!("power-controller-1.5.1.uf2", Files.uf2())
+
+    session =
+      conn
+      |> visit(model_path(org, product) <> "?upload=version")
+      |> upload("Choose a file", refused, exact: false)
+      |> assert_has("#component-artifact-file-error")
+
+    assert held_files(session) == []
+
+    session =
+      session
+      |> upload("Choose a file", path, exact: false)
+      |> assert_has("#component-artifact-file")
+
+    assert [_held] = held_files(session)
+
+    session =
+      session
+      |> click_button("Change")
+      |> upload("Choose a file", path, exact: false)
+      |> assert_has("#component-artifact-file")
+
+    assert [_held] = held_files(session)
+
+    session = unwrap(session, &render_patch(&1, model_path(org, product)))
+    assert held_files(session) == []
+  end
+
+  # The temporary files the page's process holds that are still on disk.
+  defp held_files(session) do
+    unwrap(session, fn view ->
+      send(self(), {:page, view.pid})
+      render(view)
+    end)
+
+    assert_received {:page, pid}
+    for {_pid, %{path: path}} <- :ets.lookup(Briefly.Entry.Path, pid), File.exists?(path), do: path
+  end
+
+  test "uploads a Zigbee OTA file from the Components page, matched by its manufacturer",
+       %{conn: conn, org: org, product: product} do
+    path = Files.write!("SNZB-02D_v1006.ota", Files.zigbee_ota())
+
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/components")
+    |> click_link("Upload artifact")
+    |> upload("Choose a file", path, exact: false)
+    |> assert_has("#component-artifact-file", text: "Zigbee OTA file")
+    |> assert_has("#component-artifact-model", text: "Sonoff SNZB-02D")
+    |> assert_has("#component-artifact-form_version[value='0x00001006']")
+    |> click_button("#component-artifact-form button[type=submit]", "Upload")
+    |> assert_path("/org/#{org.name}/#{product.name}/components/zigbee/1286/SNZB-02D")
+    |> assert_has("#versions-firmware", text: "0x00001006")
+  end
+
+  test "deletes a version", %{conn: conn, org: org, product: product, user: user} do
+    upload!(product, user, "power-1.5.0.uf2", Files.uf2(), %{"key" => "firmware", "version" => "1.5.0"})
+
+    conn
+    |> visit(model_path(org, product))
+    |> click_button("Delete 1.5.0")
+    |> within("#delete-artifact", &click_button(&1, "Delete"))
+    |> refute_has("#versions-firmware", text: "power-1.5.0.uf2")
+
+    assert ComponentArtifacts.list_for_model(product, @rp2350) == []
+  end
+
+  test "says when somebody else deleted the version first", %{conn: conn, org: org, product: product, user: user} do
+    artifact = upload!(product, user, "power-1.5.0.uf2", Files.uf2(), %{"key" => "firmware", "version" => "1.5.0"})
+
+    session =
+      conn
+      |> visit(model_path(org, product))
+      |> click_button("Delete 1.5.0")
+
+    {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+
+    session
+    |> within("#delete-artifact", &click_button(&1, "Delete"))
+    |> assert_has("#flash-info", text: "Version 1.5.0 was already deleted.")
+    |> refute_has("#versions-firmware", text: "power-1.5.0.uf2")
+  end
+
+  test "a member who can't upload sees no way to", %{conn: conn, org: org, product: product, user: user} do
+    {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)
+
+    conn
+    |> visit(model_path(org, product) <> "?upload=version")
+    |> refute_has("a", text: "Upload version")
+    |> refute_has("#upload-component-artifact")
+  end
+end

@@ -19,6 +19,7 @@ defmodule NervesHubWeb.Router do
   alias Live.Orgs.Index
   alias Live.Orgs.New
   alias Live.Product.ApiKeys
+  alias Live.Product.ComponentModel
   alias Live.Product.Components
   alias Live.Product.ErrorGroup
   alias Live.Product.Errors
@@ -477,6 +478,7 @@ defmodule NervesHubWeb.Router do
 
       live("/org/:org_name/:product_name/insights", Insights)
       live("/org/:org_name/:product_name/components", Components)
+      live("/org/:org_name/:product_name/components/:namespace/:vendor/:model", ComponentModel)
       live("/org/:org_name/:product_name/errors", Errors)
       live("/org/:org_name/:product_name/errors/:id", ErrorGroup)
       live("/org/:org_name/:product_name/devices", Live.Devices.Index)

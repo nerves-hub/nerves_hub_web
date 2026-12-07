@@ -133,7 +133,9 @@ defmodule NervesHub.Accounts.Permissions do
        {:"firmware:delete", :manage, :optional, "Delete firmware"},
        {:"archive:download", :manage, :optional, "Download archives"},
        {:"archive:upload", :manage, :optional, "Upload archives"},
-       {:"archive:delete", :manage, :optional, "Delete archives"}
+       {:"archive:delete", :manage, :optional, "Delete archives"},
+       {:"component_artifact:upload", :manage, :optional, "Upload component versions"},
+       {:"component_artifact:delete", :manage, :optional, "Delete component versions"}
      ]},
     {"Deployment groups",
      [

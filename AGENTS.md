@@ -231,6 +231,14 @@ when adding or removing one.
   [docs/components.md](docs/components.md); how a Linux device reports its
   containers as components, and how updating them is meant to work, is
   [docs/containers.md](docs/containers.md).
+- `component_artifacts.ex` / `component_artifacts/`: the files a product's
+  components can be updated to: one version of one `versions` key of one
+  model (`ComponentArtifact`), stored like archives. A file is read before
+  it's stored (`inspect_file/2`): a Zigbee OTA file's header gives the
+  manufacturer and version (`ZigbeeOTA`), a UF2 file's blocks give the chip
+  family (`UF2`), and anything else is a `binary`. `check_model/2` keeps
+  each to the models it can be for. Nothing sends them to a device yet;
+  releases will carry them once that's built.
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).
@@ -461,7 +469,14 @@ when adding or removing one.
   list. Reading names and units are a convention (`temperature` is °C), so a
   name it doesn't know is shown as sent. A product's Components page
   (`live/product/components.ex`) counts them by model, and its sidebar link
-  carries the number missing.
+  carries the number missing. Each model opens its own page
+  (`live/product/component_model.ex`, at
+  `components/:namespace/:vendor/:model`), which lists its versions by
+  `versions` key: the files uploaded for each, with how many components run
+  them, then the versions reported that nobody uploaded. Both pages upload
+  a version through `components/component_artifact_upload.ex`, which reads
+  the file as soon as it's picked; from the Components page it keeps the
+  models the file can be for and asks which when more than one is left.
   `components/product_list.ex` holds what the firmware and archive lists
   share: the footer pager, the sort arrow, and how a UUID, a size and an
   upload time are written.
