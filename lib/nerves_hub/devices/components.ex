@@ -1190,6 +1190,10 @@ defmodule NervesHub.Devices.Components do
   @spec max_models() :: 200
   def max_models(), do: @max_models
 
+  @doc "How many components a device keeps at most, listed or not."
+  @spec max_stored() :: 1000
+  def max_stored(), do: @max_stored
+
   @doc """
   One model in `product`, summed up as `models/1` sums up each: its names,
   how many there are, on how many devices, and how many are missing.

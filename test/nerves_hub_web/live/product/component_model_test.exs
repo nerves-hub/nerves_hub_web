@@ -159,6 +159,21 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
              ComponentArtifacts.list_for_model(product, @rp2350)
   end
 
+  test "says the device checks what can't be read from a file", %{conn: conn, org: org, product: product} do
+    unknown_family = Files.write!("power-controller.uf2", Files.uf2(family: nil))
+    binary = Files.write!("power-profile-4.bin", "winter")
+
+    conn
+    |> visit(model_path(org, product) <> "?upload=version")
+    |> upload("Choose a file", unknown_family, exact: false)
+    |> assert_has("#upload-component-artifact",
+      text: "Can't tell from its family. The device checks it before flashing."
+    )
+    |> click_button("Change")
+    |> upload("Choose a file", binary, exact: false)
+    |> assert_has("#upload-component-artifact", text: "so it's handed to the device as it is.")
+  end
+
   test "says why a file can't be for the model", %{conn: conn, org: org, product: product} do
     path = Files.write!("rp2040.uf2", Files.uf2(family: 0xE48BFF56))
 
@@ -232,6 +247,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
     conn
     |> visit(model_path(org, product))
     |> click_button("Delete 1.5.0")
+    |> assert_has("#delete-artifact", text: "is deleted, and no release can send it.")
     |> within("#delete-artifact", &click_button(&1, "Delete"))
     |> refute_has("#versions-firmware", text: "power-1.5.0.uf2")
 

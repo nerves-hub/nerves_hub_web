@@ -7,9 +7,10 @@ containers, `versions` says which image each one runs, `state` says whether it
 is running and healthy, and readings carry what it uses.
 
 This is a convention on top of [components.md](components.md), not a separate
-protocol. Updating a container's image isn't in the protocol yet;
-[Updating containers](#updating-containers) describes how it is meant to work,
-since it decides what a device should report today.
+protocol. NervesHub can't send a container image yet, since neither
+container format can be uploaded;
+[Updating containers](#updating-containers) describes how it will apply to
+containers, since it decides what a device should report today.
 
 ## Which containers to list
 
@@ -122,18 +123,21 @@ the daemon is down or its socket doesn't answer. Every container then shows
   today.
 - **Commands**, such as restarting a container. The extension has no message
   from NervesHub to a component.
-- **Updating**, described below.
+- **Updating**, below: the frames are built, but a container image can't be
+  uploaded yet.
 - **Signed images**, so a device can refuse one NervesHub was told to send by
   somebody who shouldn't have. See [On the device](#on-the-device).
 
 ## Updating containers
 
-Not in the protocol yet. Container images would go out the way other
-component artifacts are planned to.
+Not built yet: the frames in [Updates](components.md#updates) are, but a
+container image can't be uploaded as an artifact. Once it can, it goes out
+as every component artifact does.
 
 Versions are added on the model's page, under the product's Components. A
 deployment release carries the device's firmware plus one artifact per model
-and `versions` key. A device gets its firmware first, then its components. An
+and `versions` key. A device gets its firmware first, then the list of its
+release's artifacts, and updates its containers in the order it chooses. An
 update counts as done once the component reports, under that key, the version
 the artifact carries.
 
@@ -150,6 +154,11 @@ output of `docker save` or `podman save --format oci-archive`. NervesHub
 hosts it as it does firmware, and the device downloads it and loads it
 (`docker load`). This is for devices that can't reach the registry, or images
 they have no credentials for. The whole image is downloaded every time.
+
+On the wire, a version from its registry is an `image_reference` artifact,
+whose `reference` is always pinned by digest, and one from an archive is a
+`docker_archive` file with its `platform`. A device that can't install an
+archive's platform reports the container as `not_applicable`.
 
 ### What NervesHub reads when a version is added
 
@@ -204,8 +213,8 @@ own platform. NervesHub checks, when the version is added, that the image has
 a platform for each architecture the product's devices run.
 
 An archive holds one platform. NervesHub reads it on upload and says which of
-the product's devices can't run it. A release never sends the archive to those
-devices; they keep the version they have.
+the product's devices can't run it. Those devices report the container as
+`not_applicable` and keep the version they have.
 
 ### Components that never reported the key
 
@@ -226,7 +235,7 @@ the release is made.
   (`docker compose up -d <service>`), keeping the old image until the new
   container is running, and healthy if it has a health check, and going back
   to the old image if it isn't. A container that goes back has failed to
-  update.
+  update: the device reports it as `failed` with `rolled_back`.
 - **Integrity.** The runtime checks a pulled image against its digest. An
   archive is checked against the SHA-256 NervesHub records when it is
   uploaded.
