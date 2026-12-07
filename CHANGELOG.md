@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.6.1
+
+A security release with one fix, for CVE-2026-141264. A device connecting with a shared secret could make the server create atoms until the node stopped, and build a struct of its choosing and inspect it. Anyone holding a device's or a product's shared secret could do that, and any user who can create a product can make one. Instances with `DEVICE_SHARED_SECRETS_ENABLED=true` are affected and should upgrade. It is off by default. Nothing else has changed since 2.6.0.
+
+### Upgrading
+
+- **A shared secret token has to hold a string identifier.** The token a device signs must hold `{identifier, signed_at_ms, max_age}`: a non-empty UTF-8 identifier and two non-negative integers. NervesHubLink, nerves-hub-link-agent, nerves-hub-link-esp32 and the AtomVM client send that and need no change. A client that sends anything else, such as the two element payload of Plug.Crypto 1.1, is refused as an invalid signature. (CVE-2026-141264, [GHSA-wqmq-2fr6-3c3f](https://github.com/nerves-hub/nerves_hub_web/security/advisories/GHSA-wqmq-2fr6-3c3f))
+
+### Security
+
+- Medium: A device connecting with a shared secret could hand the server any Erlang term as its identifier. The token was verified with `Plug.Crypto.verify/4`, which decodes the signed payload once the HMAC matches, and the key behind that HMAC is the shared secret the device holds. Each connection attempt created every atom the payload named, and atoms are never collected, so the node stopped once the atom table was full. With a product key, a struct sent as the identifier reached the device lookup and was inspected in an unhandled `Ecto.Query.CastError`. Command execution through that was not demonstrated. The token is now read straight from its bytes, so no term is built and no atom is created. Affects 2.0.0 to 2.6.0 when `DEVICE_SHARED_SECRETS_ENABLED=true`. (CVE-2026-141264, [GHSA-wqmq-2fr6-3c3f](https://github.com/nerves-hub/nerves_hub_web/security/advisories/GHSA-wqmq-2fr6-3c3f))
+
 ## v2.6.0
 
 Devices can report the components attached to them, such as microcontrollers, Zigbee nodes and containers, and a release can update those components. Every firmware update attempt is now kept as one record in PostgreSQL, which the penalty box, update history and a device's new firmware timeline all read. Products get API keys of their own for automation, and the API gains endpoints for deployment group releases. Battery devices can say they're going to sleep and show as asleep instead of offline. Every product page in the web UI has been rebuilt to its design.
