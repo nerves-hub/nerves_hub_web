@@ -92,6 +92,15 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
         |> put_flash(:info, "Version #{ComponentArtifact.display_version(artifact)} deleted.")
         |> noreply()
 
+      {:error, :in_release} ->
+        socket
+        |> assign(:deleting, nil)
+        |> put_flash(
+          :error,
+          "Version #{ComponentArtifact.display_version(artifact)} is in a release, so it can't be deleted."
+        )
+        |> noreply()
+
       {:error, :already_deleted} ->
         socket
         |> assign(:deleting, nil)

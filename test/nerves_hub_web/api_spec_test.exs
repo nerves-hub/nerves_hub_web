@@ -446,6 +446,34 @@ defmodule NervesHubWeb.ApiSpecTest do
       |> patch(releases <> "/2", %{required: true, connecting_code_mode: "first"})
       |> assert_documented_response()
     end
+
+    test "component artifacts list, and a release carrying one", %{conn: conn, org: org, product: product} = context do
+      firmware = Fixtures.firmware_fixture(context.org_key, product, %{dir: context.tmp_dir})
+      deployment_group = Fixtures.deployment_group_fixture(firmware, %{user: context.user})
+      device = Fixtures.device_fixture(org, product, firmware)
+      model = %{namespace: "zwave", vendor: "0129", model: "lock"}
+
+      Fixtures.device_components_fixture(device, [
+        %{"namespace" => "zwave", "vendor" => "0129", "model" => "lock", "serial" => "a", "versions" => %{}}
+      ])
+
+      artifact =
+        Fixtures.component_artifact_fixture(product, context.user, model, %{"version" => "2.2.2", "label" => "Fix"})
+
+      conn
+      |> get(~p"/api/orgs/#{org.name}/products/#{product.name}/component_artifacts")
+      |> assert_documented_response()
+
+      releases = ~p"/api/orgs/#{org.name}/products/#{product.name}/deployments/#{deployment_group.name}/releases"
+
+      conn
+      |> post(releases, %{firmware: firmware.uuid, component_artifacts: [artifact.uuid]})
+      |> assert_documented_response()
+
+      conn
+      |> post(releases, %{firmware: firmware.uuid, component_artifacts: [Ecto.UUID.generate()]})
+      |> assert_documented_response()
+    end
   end
 
   describe "signing keys" do

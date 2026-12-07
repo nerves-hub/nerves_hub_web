@@ -204,6 +204,10 @@ defmodule NervesHubWeb.Router do
         get("/:uuid/download", ArchiveController, :download)
       end
 
+      scope "/component_artifacts" do
+        get("/", ComponentArtifactController, :index)
+      end
+
       scope "/deployments" do
         get("/", DeploymentGroupController, :index)
         post("/", DeploymentGroupController, :create)
