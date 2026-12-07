@@ -343,7 +343,7 @@ defmodule NervesHub.Devices.Connections do
   Updates the connection `metadata` by merging in new metadata.
 
   Only a map: anything else cast to `jsonb` and concatenated would replace the
-  column with an array or a scalar.
+  column with an array.
   """
   @spec merge_update_metadata(Ecto.UUID.t(), map()) :: :ok | {:error, any()}
   def merge_update_metadata(ref_id, new_metadata) when is_map(new_metadata) do

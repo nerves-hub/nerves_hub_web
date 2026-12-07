@@ -64,6 +64,9 @@ than trusted:
 
 - A key the platform writes itself (`connection_types`, `device_api_version`,
   `location`) is dropped, and so is an empty key.
+- A key or value PostgreSQL can't store as JSON is dropped: one holding a NUL
+  character or invalid UTF-8, or, from a MessagePack device, a key that isn't a
+  string.
 - A key longer than **64 bytes**, or a value longer than **256 bytes** once
   encoded as JSON, is dropped. A short object or list is kept, measured the
   same way.

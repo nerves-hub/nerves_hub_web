@@ -382,6 +382,9 @@ defmodule NervesHub.ProductNotifications.Copy do
       "unnamed" ->
         ["a key with no name"]
 
+      "not_text" ->
+        ["text it can't store, such as a NUL character"]
+
       "too_long" ->
         ["names over #{ReportedMetadata.max_key_bytes()} bytes or values over #{ReportedMetadata.max_value_bytes()}"]
 

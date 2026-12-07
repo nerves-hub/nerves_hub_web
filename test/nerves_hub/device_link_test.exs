@@ -683,6 +683,21 @@ defmodule NervesHub.DeviceLinkTest do
       assert metadata == %{"device_api_version" => "2.3.0", "placement" => "the shed"}
     end
 
+    test "a NUL is dropped rather than failing the write", %{device: device, session: session} do
+      assert {^session, []} =
+               DeviceLink.device_message(session, "report_device_metadata", %{
+                 "metadata" => %{"placement" => "the shed", "notes" => "a\0b", "a\0b" => "x"}
+               })
+
+      assert %DeviceConnection{metadata: %{"placement" => "the shed"} = metadata} =
+               Connections.get_latest_for_device(device.id)
+
+      assert map_size(metadata) == 1
+
+      assert [%{metadata: %{"reasons" => ["not_text"], "count" => 2, "example_key" => "ab"}}] =
+               Repo.all(Notification)
+    end
+
     test "new keys past the limit are dropped across messages, but stored keys can change", %{
       device: device,
       session: session

@@ -33,6 +33,32 @@ defmodule NervesHub.Devices.ReportedMetadataTest do
                })
     end
 
+    test "drops a key or value jsonb can't hold" do
+      assert {%{"placement" => "the shed"}, %{reasons: [:not_text], count: 6}} =
+               ReportedMetadata.trim(%{
+                 "placement" => "the shed",
+                 "notes" => "a\0b",
+                 "nested" => %{"a\0" => "b"},
+                 "listed" => ["ok", <<0xFF>>],
+                 <<0xFF, "k">> => "x",
+                 1 => "x",
+                 ["a", "b"] => "x"
+               })
+    end
+
+    test "takes NUL out of the example key" do
+      assert {%{}, %{reasons: [:not_text], example_key: "ab"}} = ReportedMetadata.trim(%{"a\0b" => "x"})
+    end
+
+    test "cuts an example key that isn't a string by bytes too" do
+      key = List.duplicate(String.duplicate("k", 4096), 50)
+
+      {_kept, %{reasons: [:not_text], example_key: example}} = ReportedMetadata.trim(%{key => "x"})
+
+      assert byte_size(example) <= ReportedMetadata.max_key_bytes()
+      assert String.starts_with?(example, "[\"kkk")
+    end
+
     test "drops an empty key, and names another key as the example" do
       long_key = String.duplicate("k", ReportedMetadata.max_key_bytes() + 1)
       shown = String.slice(long_key, 0, ReportedMetadata.max_key_bytes())

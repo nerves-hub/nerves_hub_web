@@ -14,6 +14,8 @@ defmodule NervesHub.Devices.ReportedMetadata do
     * Keys the platform writes to the same column (`connection_types`,
       `device_api_version`, `location`) are dropped, so a device can't overwrite them,
       and so is an empty key.
+    * A key or value PostgreSQL can't store in `jsonb` (a NUL character,
+      invalid UTF-8, or a key that isn't a string) is dropped.
     * A key longer than 64 bytes, or a value longer than 256 bytes as JSON,
       is dropped.
     * At most 32 keys are kept, the first in sorted order, so a device over
@@ -55,7 +57,7 @@ defmodule NervesHub.Devices.ReportedMetadata do
   @typedoc """
   Why keys were dropped, in the order they are checked.
   """
-  @type reason :: :reserved | :unnamed | :too_long | :too_many | :full
+  @type reason :: :reserved | :unnamed | :not_text | :too_long | :too_many | :full
 
   @typedoc """
   What `trim/1` dropped: why, how many keys, and one of them to show.
@@ -119,10 +121,13 @@ defmodule NervesHub.Devices.ReportedMetadata do
   def trim(metadata) when is_map(metadata) do
     {reserved, rest} = Enum.split_with(metadata, fn {key, _value} -> key in @reserved_keys end)
     {unnamed, rest} = Enum.split_with(rest, fn {key, _value} -> key == "" end)
+
+    {not_text, rest} = Enum.split_with(rest, fn {key, value} -> not storable?(%{key => value}) end)
+
     {too_long, rest} = Enum.split_with(rest, fn {key, value} -> not fits?(key, value) end)
     {kept, too_many} = rest |> Enum.sort_by(fn {key, _value} -> key end) |> Enum.split(@max_keys)
 
-    dropped = [reserved: reserved, unnamed: unnamed, too_long: too_long, too_many: too_many]
+    dropped = [reserved: reserved, unnamed: unnamed, not_text: not_text, too_long: too_long, too_many: too_many]
     reasons = for {reason, [_ | _]} <- dropped, do: reason
     dropped_keys = Enum.flat_map(dropped, fn {_reason, pairs} -> Enum.map(pairs, &elem(&1, 0)) end)
 
@@ -134,8 +139,19 @@ defmodule NervesHub.Devices.ReportedMetadata do
      }}
   end
 
-  # JSON keys are always strings; anything else is a caller bug, and dropped.
-  defp fits?(key, value) when is_binary(key) do
+  # What `jsonb` can hold: text that is valid UTF-8 with no NUL (which
+  # PostgreSQL refuses as `\u0000`, failing the whole write), under keys that
+  # are strings. A MsgPack device can send a key of any type.
+  defp storable?(value) when is_binary(value), do: String.valid?(value) and not String.contains?(value, <<0>>)
+
+  defp storable?(value) when is_map(value),
+    do: Enum.all?(value, fn {key, value} -> is_binary(key) and storable?(key) and storable?(value) end)
+
+  defp storable?(value) when is_list(value), do: Enum.all?(value, &storable?/1)
+  defp storable?(value) when is_number(value) or is_boolean(value) or is_nil(value), do: true
+  defp storable?(_value), do: false
+
+  defp fits?(key, value) do
     byte_size(key) <= @max_key_bytes and
       case Jason.encode(value) do
         {:ok, json} -> byte_size(json) <= @max_value_bytes
@@ -143,20 +159,22 @@ defmodule NervesHub.Devices.ReportedMetadata do
       end
   end
 
-  defp fits?(_key, _value), do: false
-
   # An empty key has nothing to show, so the first key with a name is the
-  # example, if there is one.
+  # example, if there is one. It is stored in a notification's `jsonb`
+  # metadata, so it is cut to what that can hold, NUL taken out.
   defp example_key(keys) do
     Enum.find_value(keys, fn
       key when is_binary(key) ->
-        case UTF8.truncate(key, @max_key_bytes) do
+        key
+        |> String.replace(<<0>>, "")
+        |> UTF8.truncate(@max_key_bytes)
+        |> case do
           "" -> nil
           prefix -> prefix
         end
 
       key ->
-        inspect(key)
+        key |> inspect(limit: 8, printable_limit: @max_key_bytes) |> UTF8.truncate(@max_key_bytes)
     end)
   end
 
