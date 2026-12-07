@@ -63,7 +63,7 @@ A device can send this whenever it likes, so what it sends is trimmed rather
 than trusted:
 
 - A key the platform writes itself (`connection_types`, `device_api_version`,
-  `location`) is dropped.
+  `location`) is dropped, and so is an empty key.
 - A key longer than **64 bytes**, or a value longer than **256 bytes** once
   encoded as JSON, is dropped. A short object or list is kept, measured the
   same way.

@@ -373,6 +373,9 @@ defmodule NervesHub.ProductNotifications.Copy do
       "reserved" ->
         ["names #{platform()} sets itself"]
 
+      "unnamed" ->
+        ["a key with no name"]
+
       "too_long" ->
         ["names over #{ReportedMetadata.max_key_bytes()} bytes or values over #{ReportedMetadata.max_value_bytes()}"]
 

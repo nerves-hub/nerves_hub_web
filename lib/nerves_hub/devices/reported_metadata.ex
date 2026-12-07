@@ -50,7 +50,7 @@ defmodule NervesHub.Devices.ReportedMetadata do
   @typedoc """
   Why keys were dropped, in the order they are checked.
   """
-  @type reason :: :reserved | :too_long | :too_many
+  @type reason :: :reserved | :unnamed | :too_long | :too_many
 
   @typedoc """
   What `trim/1` dropped: why, how many keys, and one of them to show.
@@ -98,10 +98,11 @@ defmodule NervesHub.Devices.ReportedMetadata do
   @spec trim(map()) :: {map(), dropped()}
   def trim(metadata) when is_map(metadata) do
     {reserved, rest} = Enum.split_with(metadata, fn {key, _value} -> key in @reserved_keys end)
+    {unnamed, rest} = Enum.split_with(rest, fn {key, _value} -> key == "" end)
     {too_long, rest} = Enum.split_with(rest, fn {key, value} -> not fits?(key, value) end)
     {kept, too_many} = rest |> Enum.sort_by(fn {key, _value} -> key end) |> Enum.split(@max_keys)
 
-    dropped = [reserved: reserved, too_long: too_long, too_many: too_many]
+    dropped = [reserved: reserved, unnamed: unnamed, too_long: too_long, too_many: too_many]
     reasons = for {reason, [_ | _]} <- dropped, do: reason
     dropped_keys = Enum.flat_map(dropped, fn {_reason, pairs} -> Enum.map(pairs, &elem(&1, 0)) end)
 
@@ -124,9 +125,15 @@ defmodule NervesHub.Devices.ReportedMetadata do
 
   defp fits?(_key, _value), do: false
 
-  defp example_key([]), do: nil
-  defp example_key([key | _rest]) when is_binary(key), do: String.slice(key, 0, @max_key_bytes)
-  defp example_key([key | _rest]), do: inspect(key)
+  # An empty key has nothing to show, so the first key with a name is the
+  # example, if there is one.
+  defp example_key(keys) do
+    Enum.find_value(keys, fn
+      "" -> nil
+      key when is_binary(key) -> String.slice(key, 0, @max_key_bytes)
+      key -> inspect(key)
+    end)
+  end
 
   defp notify(device_info, reasons, count, example_key) do
     case RateLimit.hit(

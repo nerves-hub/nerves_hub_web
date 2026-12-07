@@ -137,6 +137,13 @@ defmodule NervesHub.ProductNotifications.CopyTest do
       assert Copy.full(:invalid_device_metadata, metadata).message =~ "The device 'sp-0042' sent metadata"
     end
 
+    test "says when a key had no name, without naming one" do
+      metadata = %{identifier: "sp-0042", reasons: ["unnamed"], count: 1, example_key: nil}
+
+      assert Copy.card(notification(:invalid_device_metadata, metadata)).message ==
+               "It sent metadata with a key with no name. 1 key was dropped, and the rest was kept."
+    end
+
     test "says when none of it could be stored" do
       metadata = %{identifier: "sp-0042", reasons: ["not_an_object"], count: 0, example_key: nil}
 

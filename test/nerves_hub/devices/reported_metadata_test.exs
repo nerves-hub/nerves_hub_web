@@ -33,6 +33,16 @@ defmodule NervesHub.Devices.ReportedMetadataTest do
                })
     end
 
+    test "drops an empty key, and names another key as the example" do
+      long_key = String.duplicate("k", ReportedMetadata.max_key_bytes() + 1)
+      shown = String.slice(long_key, 0, ReportedMetadata.max_key_bytes())
+
+      assert {%{"placement" => "the shed"}, %{reasons: [:unnamed, :too_long], count: 2, example_key: ^shown}} =
+               ReportedMetadata.trim(%{"placement" => "the shed", "" => "x", long_key => "x"})
+
+      assert {%{}, %{reasons: [:unnamed], count: 1, example_key: nil}} = ReportedMetadata.trim(%{"" => "x"})
+    end
+
     test "measures a value as JSON, so a short nested value is kept" do
       metadata = %{"sensors" => %{"left" => "ok", "right" => "ok"}}
 

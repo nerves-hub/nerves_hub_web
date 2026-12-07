@@ -99,6 +99,15 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> assert_has(~s(button#copy-metadata-serial_number[phx-hook="CopyToClipboard"][data-copy-value="SN-1234"]))
     end
+
+    test "even when a metadata key is empty", %{conn: conn, org: org, product: product, device: device} do
+      # Stored before empty keys were dropped, so a row may still hold one.
+      _ = Fixtures.device_connection_fixture(device, %{metadata: %{"" => "x", "serial_number" => "SN-1234"}})
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has(~s(button#copy-metadata-serial_number))
+    end
   end
 
   describe "the copy buttons" do
