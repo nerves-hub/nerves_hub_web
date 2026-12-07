@@ -22,6 +22,7 @@ defmodule NervesHub.DeviceLink do
   alias NervesHub.Devices.Updates
   alias NervesHub.Extensions
   alias NervesHub.Extensions.Dispatch, as: ExtensionDispatch
+  alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Firmwares
   alias NervesHub.Firmwares.UpdateTool
   alias NervesHub.Firmwares.UpdateTool.Fwup
@@ -151,7 +152,8 @@ defmodule NervesHub.DeviceLink do
   # the field cannot be made to send anything else, so it can never be retired.
   # `update_progress` is the same message under a name that does not presume
   # fwup, and is what a non-Nerves agent should send. Both carry the same
-  # payload: a `value` percentage and an optional `stage`.
+  # payload: a `value` percentage, an optional `stage`, and the `update_id` the
+  # update was sent with, from a client that knows it.
   defp do_device_message(session, event, %{"value" => percent} = params)
        when event in ["fwup_progress", "update_progress"] do
     {stage, percent} =
@@ -161,7 +163,12 @@ defmodule NervesHub.DeviceLink do
         {stage, _} -> {stage, percent}
       end
 
-    :ok = status_update(session.device_info, %{"status" => stage, "progress" => percent})
+    :ok =
+      status_update(session.device_info, %{
+        "status" => stage,
+        "progress" => percent,
+        "update_id" => params["update_id"]
+      })
 
     {session, []}
   end
@@ -229,7 +236,27 @@ defmodule NervesHub.DeviceLink do
     end
   end
 
-  defp do_device_message(session, "rebooting", _payload), do: {session, []}
+  # The device is about to go, and says why, so the connection ends with a
+  # reason rather than looking like a failure. See `Connections.device_leaving/3`.
+  defp do_device_message(session, "rebooting", _payload) do
+    _ = Connections.device_leaving(session.device_info.connection_ref, :rebooting)
+    {session, []}
+  end
+
+  # A device that sleeps between reports, saying so before it goes, and how
+  # long for when it knows. See docs/device_sleep.md.
+  defp do_device_message(session, "sleeping", payload) do
+    payload = if is_map(payload), do: payload, else: %{}
+
+    _ =
+      Connections.device_leaving(
+        session.device_info.connection_ref,
+        sleep_reason(payload["mode"]),
+        expected_wake_at(payload["duration_ms"])
+      )
+
+    {session, []}
+  end
 
   # How the connecting code pushed after the device joined went.
   defp do_device_message(session, "scripts/run", %{"ref" => "connecting_code"} = payload) do
@@ -324,6 +351,14 @@ defmodule NervesHub.DeviceLink do
   # listen for notifications about archive updates for deployment groups
   defp do_device_notify(session, %Broadcast{event: "archives/updated"}) do
     :ok = maybe_send_archive(session.device_info, session.device_api_version, audit_log: true)
+    {session, []}
+  end
+
+  # The device's group got a release without new firmware, or was resumed. The
+  # components extension decides what the device is sent, and drops this if
+  # it isn't attached.
+  defp do_device_notify(session, %Broadcast{event: "components/updated"}) do
+    :ok = ExtensionsPubSub.send_to_extension(session.device_info.device_id, :components, :send_target_versions)
     {session, []}
   end
 
@@ -650,10 +685,40 @@ defmodule NervesHub.DeviceLink do
   Returns an error when the reference is stale — the device may already have
   reconnected elsewhere, replacing the connection row — which callers can ignore.
   """
-  @spec disconnect(connection_ref :: String.t(), reason :: String.t() | nil) :: :ok | {:error, any()}
+  @spec disconnect(connection_ref :: String.t(), reason :: Devices.DisconnectReason.t() | String.t() | nil) ::
+          :ok | {:error, any()}
   def disconnect(connection_ref, reason \\ nil) do
-    Connections.device_disconnected(connection_ref, reason)
+    Connections.device_disconnected(connection_ref, disconnect_reason(reason))
   end
+
+  # `NervesHub.DeviceLink.Client.disconnect/2` sends the reason as a string.
+  # One this release doesn't know, from a newer node, is recorded as no reason.
+  defp disconnect_reason(reason) when is_binary(reason) do
+    case Devices.DisconnectReason.cast(reason) do
+      {:ok, reason} -> reason
+      :error -> nil
+    end
+  end
+
+  defp disconnect_reason(reason), do: reason
+
+  # Anything but light sleep is taken as deep: it is what a device that sleeps
+  # between reports almost always does, and a device that leaves `mode` out is
+  # still better recorded as asleep than as gone.
+  defp sleep_reason("light"), do: :light_sleep
+  defp sleep_reason(_mode), do: :deep_sleep
+
+  # The longest sleep taken at its word. A duration beyond it is more likely a
+  # mistake in units than a device meaning to be gone for over a year, and is
+  # recorded as a sleep with no time given rather than a date nobody will see.
+  @max_sleep_ms to_timeout(day: 366)
+
+  defp expected_wake_at(duration_ms)
+       when is_integer(duration_ms) and duration_ms > 0 and duration_ms <= @max_sleep_ms do
+    DateTime.add(DateTime.utc_now(), duration_ms, :millisecond)
+  end
+
+  defp expected_wake_at(_duration_ms), do: nil
 
   @spec join(DeviceInfo.t(), params :: map()) :: {:ok, DeviceInfo.t()} | {:error, any()}
   def join(device_info, params) do
@@ -843,26 +908,25 @@ defmodule NervesHub.DeviceLink do
     end
   end
 
+  # `update_id`, when the device sends one, names the attempt the report is
+  # about (`FirmwareUpdates.status_update/4`).
   @spec status_update(device_info :: DeviceInfo.t(), status :: map()) :: :ok
   def status_update(device_info, %{"status" => "started"} = status_info) do
     firmware_update_start_telemetry(device_info, status_info)
 
-    :ok = FirmwareUpdates.status_update("started", device_info.device_id)
+    :ok = FirmwareUpdates.status_update("started", device_info.device_id, %{}, update_id: status_info["update_id"])
 
     :ok
   end
 
   def status_update(device_info, %{"status" => status} = status_info) do
-    cond do
-      String.contains?(String.downcase(status), "fwup error") ->
-        # a temporary hook into failed updates
-        :ok = FirmwareUpdates.status_update("failed", device_info.device_id, %{"reason" => "fwup error"})
+    opts = [update_id: status_info["update_id"]]
 
-      status in ["ignored", "rescheduled", "failed"] ->
-        :ok = FirmwareUpdates.status_update(status, device_info.device_id, status_info)
-
-      true ->
-        :ok = FirmwareUpdates.status_update(status, device_info.device_id, status_info)
+    if String.contains?(String.downcase(status), "fwup error") do
+      # a temporary hook into failed updates
+      :ok = FirmwareUpdates.status_update("failed", device_info.device_id, %{"reason" => "fwup error"}, opts)
+    else
+      :ok = FirmwareUpdates.status_update(status, device_info.device_id, status_info, opts)
     end
 
     :ok
@@ -966,11 +1030,19 @@ defmodule NervesHub.DeviceLink do
     :ok
   end
 
+  # A client that knows the ID of the update it's working on says so. Its
+  # attempt is kept, or reopened if it went unanswered, and any other in
+  # progress is abandoned.
+  defp maybe_clear_inflight_update(device, %{"current_update_id" => update_id})
+       when is_binary(update_id) and byte_size(update_id) > 0, do: FirmwareUpdates.resume_update(device, update_id)
+
+  # Older clients say only that they're downloading, which keeps whatever is in
+  # progress.
   defp maybe_clear_inflight_update(_device, %{"currently_downloading_uuid" => uuid})
        when is_binary(uuid) and byte_size(uuid) > 0, do: :ok
 
   # Anything left inflight when the device joins without downloading is an
-  # update it did not take: a success has already deleted its own row by this
+  # update it did not take: a success has already ended its own attempt by this
   # point, in `firmware_update_successful/2` above.
   defp maybe_clear_inflight_update(device, _) do
     FirmwareUpdates.abandon_inflight_update(device)

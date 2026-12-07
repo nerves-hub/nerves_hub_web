@@ -3,6 +3,8 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
   use Mimic
   use AssertEventually, timeout: 500, interval: 50
 
+  import Ecto.Query, only: [where: 2]
+
   alias NervesHub.DeploymentOrchestratorEvents
   alias NervesHub.DeviceEvents
   alias NervesHub.DeviceLink.DeviceInfo
@@ -11,7 +13,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Deployments
   alias NervesHub.Devices.Device
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.Updates
   alias NervesHub.Firmwares
   alias NervesHub.Firmwares.UpdateTool.Fwup
@@ -19,6 +21,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
+  alias NervesHub.ManagedDeployments.DeploymentRelease
   alias NervesHub.ManagedDeployments.Orchestrator
   alias NervesHub.ManagedDeployments.Orchestrator.DefaultCoordinator
   alias NervesHub.Repo
@@ -672,6 +675,40 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
     assert device.id in Enum.map(Devices.get_devices_by_org_id_and_product_id(org.id, product.id), & &1.id)
   end
 
+  describe "the backup tick" do
+    test "settles a release left reading preparing, and takes up the group as it now is",
+         %{deployment_group: deployment_group, user: user} = context do
+      next_firmware =
+        Fixtures.firmware_fixture(context.org_key, context.product, %{version: "1.0.1", dir: context.tmp_dir})
+
+      {:ok, pid} =
+        start_supervised(%{
+          id: "Orchestrator##{deployment_group.id}",
+          start: {Orchestrator, :start_link, [deployment_group, false]},
+          restart: :temporary
+        })
+
+      # As if the node saving the release went down after it committed: no
+      # `deployments/update`, and its status never recalculated.
+      {:ok, {release, _}} =
+        ManagedDeployments.create_deployment_release(deployment_group, next_firmware, nil, user, %{}, broadcast: false)
+
+      two_minutes_ago = NaiveDateTime.add(NaiveDateTime.utc_now(), -120)
+
+      {1, _} =
+        Repo.update_all(where(DeploymentRelease, id: ^release.id),
+          set: [delta_status: :preparing, updated_at: two_minutes_ago]
+        )
+
+      refute :sys.get_state(pid).deployment_group.current_deployment_release_id == release.id
+
+      send(pid, :trigger_interval)
+
+      assert_eventually Repo.reload(release).delta_status == :ready
+      assert_eventually :sys.get_state(pid).deployment_group.current_deployment_release_id == release.id
+    end
+  end
+
   describe "trigger_update/1" do
     test "ignores updates when deployment_group is inactive", %{deployment_group: deployment_group} do
       reject(&Updates.available_for_update/2)
@@ -1062,10 +1099,8 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
 
       # Give device1 enough failed update attempts to meet the failure threshold
       # The default device_failure_threshold is 3, so we'll add 3 attempts
-      # This will cause Updates.enforce_failure_limits/2 to penalty box it, so it is skipped
-      :ok = to_device_info(old_device1) |> Updates.update_attempted()
-      :ok = to_device_info(old_device1) |> Updates.update_attempted()
-      :ok = to_device_info(old_device1) |> Updates.update_attempted()
+      # This will cause Updates.enforce_failure_limits/3 to penalty box it, so it is skipped
+      Fixtures.failed_update_attempts(old_device1, 3)
 
       # Start orchestrator
       {:ok, pid} =
@@ -1090,7 +1125,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
       Process.sleep(100)
 
       # Verify that we have inflight updates for devices 2, 3, and 4
-      inflight_updates = Repo.all(InflightUpdate)
+      inflight_updates = Repo.all(DeviceUpdateAttempt.active())
       assert length(inflight_updates) == 3
 
       # Find each device's inflight update
@@ -1133,7 +1168,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
       Orchestrator.trigger_update(%{coordinator: DefaultCoordinator, deployment_group: deployment_group})
 
       # Only the normal queue's single slot is filled
-      assert [%InflightUpdate{priority_queue: false}] = Repo.all(InflightUpdate)
+      assert [%DeviceUpdateAttempt{priority_queue: false}] = Repo.all(DeviceUpdateAttempt)
     end
 
     test "re-triggers when a priority device is skipped while the normal queue is full",
@@ -1174,7 +1209,7 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
       assert DefaultCoordinator.available_slots(deployment_group) == 0
 
       # The first priority device in line is skipped for its failures
-      for _ <- 1..3, do: :ok = failing |> to_device_info() |> Updates.update_attempted()
+      Fixtures.failed_update_attempts(failing, 3)
 
       # Starting the orchestrator runs its first pass. Skipping `failing` frees
       # the priority slot, so it must run again and give the slot to `waiting`.
@@ -1185,8 +1220,8 @@ defmodule NervesHub.ManagedDeployments.OrchestratorTest do
           restart: :temporary
         })
 
-      assert_eventually Repo.get_by(InflightUpdate, device_id: waiting.id, priority_queue: true)
-      refute Repo.get_by(InflightUpdate, device_id: failing.id)
+      assert_eventually Repo.get_by(DeviceUpdateAttempt, device_id: waiting.id, priority_queue: true)
+      refute Repo.get_by(DeviceUpdateAttempt.active(), device_id: failing.id)
     end
   end
 

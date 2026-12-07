@@ -22,6 +22,7 @@ defmodule NervesHub.Webhooks.Payloads do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Devices.DisconnectReason
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.DeploymentWorkflowStep
@@ -50,7 +51,9 @@ defmodule NervesHub.Webhooks.Payloads do
         id: connection.id,
         established_at: connection.established_at,
         disconnected_at: connection.disconnected_at,
-        reason: connection.disconnected_reason
+        reason: DisconnectReason.label(connection.disconnected_reason),
+        reason_code: connection.disconnected_reason,
+        expected_wake_at: connection.expected_wake_at
       }
     }
   end
@@ -131,12 +134,15 @@ defmodule NervesHub.Webhooks.Payloads do
   @doc """
   `device.firmware_update.finished`
 
-  `opts` are those of `NervesHub.Devices.UpdateHistory.record/3`.
+  `opts` are those of `NervesHub.Devices.UpdateHistory.record/3`. `update_id`
+  is `nil` when there was no attempt: the device took firmware it was never
+  sent.
   """
   @spec firmware_update_finished(map(), atom(), keyword()) :: map()
   def firmware_update_finished(device, outcome, opts) do
     %{
       device: device(device),
+      update_id: opts[:update_id],
       outcome: Atom.to_string(outcome),
       reason: opts[:reason],
       source_firmware: firmware(device.product_id, opts[:source_firmware_uuid]),

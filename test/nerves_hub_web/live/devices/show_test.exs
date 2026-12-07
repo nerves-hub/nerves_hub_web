@@ -15,8 +15,8 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
   alias NervesHub.Devices.Deployments
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceConnection
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.Health
-  alias NervesHub.Devices.InflightUpdate
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.NetworkIdentities
   alias NervesHub.Devices.Pinning
@@ -181,6 +181,39 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       )
     end
 
+    test "each viewer shows their own picture, not the current user's", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device,
+      user: user,
+      user_two: user_two
+    } do
+      picture = "https://example.com/user-two.png"
+
+      user_two =
+        user_two
+        |> Ecto.Changeset.change(profile_picture_url: picture)
+        |> NervesHub.Repo.update!()
+
+      token_two = NervesHub.Accounts.create_user_session_token(user_two)
+
+      conn_two =
+        build_conn()
+        |> init_test_session(%{"user_token" => token_two})
+
+      conn_two
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#present-users > #presences-#{user_two.id} > img[src='#{picture}']")
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#present-users > #presences-#{user.id} > span", text: user_initials(user))
+      |> refute_has("#present-users > #presences-#{user.id} > img")
+      |> assert_has("#present-users > #presences-#{user_two.id} > img[src='#{picture}']")
+      |> refute_has("#present-users > #presences-#{user_two.id} > span")
+    end
+
     test "two users, different devices", %{
       conn: conn,
       org: org,
@@ -341,6 +374,62 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> assert_has("span[data-connection-status=connected]")
     end
 
+    test "a device that went to sleep shows as asleep, with when it is due back", %{conn: conn, fixture: fixture} do
+      device = fixture.device
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      :ok = Connections.device_connected(connection.id)
+      :ok = Connections.device_leaving(connection.id, :deep_sleep, DateTime.add(DateTime.utc_now(), 10, :minute))
+      :ok = Connections.device_disconnected(connection.id)
+
+      conn
+      |> visit(device_show_path(fixture))
+      |> assert_has("span.sleep-mark[data-connection-status=asleep]")
+      |> assert_has("#device-sleep-status span", text: "Asleep")
+      |> assert_has("#device-sleep-status span", text: "back in 9 minutes")
+      |> assert_has("#device-sleep-status [role=tooltip]", text: "In deep sleep. Expected back at")
+    end
+
+    test "a device that goes to sleep while the page is open shows as asleep", %{conn: conn, fixture: fixture} do
+      device = fixture.device
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      :ok = Connections.device_connected(connection.id)
+
+      conn
+      |> visit(device_show_path(fixture))
+      |> assert_has("span[data-connection-status=connected]")
+      |> unwrap(fn view ->
+        :ok = Connections.device_leaving(connection.id, :deep_sleep, DateTime.add(DateTime.utc_now(), 10, :minute))
+        :ok = Connections.device_disconnected(connection.id)
+        render(view)
+      end)
+      |> assert_has("span.sleep-mark[data-connection-status=asleep][title='Asleep, back in 9 minutes']")
+      |> assert_has("#device-sleep-status span", text: "back in 9 minutes")
+    end
+
+    test "a device later than it said shows as overdue", %{conn: conn, fixture: fixture} do
+      device = fixture.device
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      :ok = Connections.device_leaving(connection.id, :deep_sleep, DateTime.add(DateTime.utc_now(), -20, :minute))
+      :ok = Connections.device_disconnected(connection.id)
+
+      conn
+      |> visit(device_show_path(fixture))
+      |> assert_has("span.sleep-mark[data-connection-status=overdue]")
+      |> assert_has("#device-sleep-status span", text: "Overdue")
+      |> assert_has("#device-sleep-status span", text: "was due back 20 minutes ago")
+    end
+
+    test "a device that went offline without saying shows no sleep summary", %{conn: conn, fixture: fixture} do
+      device = fixture.device
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      :ok = Connections.device_disconnected(connection.id)
+
+      conn
+      |> visit(device_show_path(fixture))
+      |> assert_has("span[data-connection-status=disconnected]")
+      |> refute_has("#device-sleep-status")
+    end
+
     test "connection:status updates assigns when coming online", %{
       conn: conn,
       fixture: fixture,
@@ -430,7 +519,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       conn
@@ -450,7 +539,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "received", nil, true)
@@ -469,7 +558,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "downloading", 50, true)
@@ -489,7 +578,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "updating", 50, true)
@@ -509,7 +598,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "expired", nil, true)
@@ -528,7 +617,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "completed", nil, true)
@@ -548,7 +637,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       conn
@@ -576,6 +665,78 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> assert_has("#updating-panel", text: "Installed · rebooting")
     end
 
+    test "looks up the next update once one has ended", %{
+      conn: conn,
+      org: org,
+      org_key: org_key,
+      product: product,
+      device: device,
+      firmware: firmware,
+      tmp_dir: tmp_dir
+    } do
+      next_firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir, version: "2.4.0"})
+
+      {:ok, _inflight_update} =
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
+        |> Repo.insert()
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> unwrap(fn view ->
+        FirmwareUpdates.update_inflight_update(device.id, "downloading", 35, true)
+        render(view)
+      end)
+      |> assert_has("#updating-panel", text: "Updating to #{firmware.version}")
+      |> unwrap(fn view ->
+        :ok = FirmwareUpdates.status_update("failed", device.id, %{})
+
+        {:ok, _inflight_update} =
+          DeviceUpdateAttempt.manual_requested_changeset(device.id, next_firmware)
+          |> Repo.insert()
+
+        FirmwareUpdates.update_inflight_update(device.id, "downloading", 10, true)
+        render(view)
+      end)
+      |> assert_has("#updating-panel", text: "Updating to 2.4.0")
+      |> assert_has("#updating-panel", text: "Downloading · 10%")
+    end
+
+    # A node on an earlier release records progress on an update it lost track
+    # of as an attempt with no firmware, so one can be in progress while a
+    # release rolls out.
+    test "opens on an update with no firmware", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      Repo.insert!(%DeviceUpdateAttempt{device_id: device.id, status: :downloading, progress: 35})
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#updating-panel", text: "Updating firmware")
+      |> assert_has("#updating-panel", text: "Downloading · 35%")
+      |> assert_has("#device-header", text: device.firmware_metadata.version)
+    end
+
+    test "follows an update with no firmware", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> refute_has("#updating-panel")
+      |> unwrap(fn view ->
+        Repo.insert!(%DeviceUpdateAttempt{device_id: device.id, status: :started})
+        :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 20})
+        render(view)
+      end)
+      |> assert_has("#updating-panel", text: "Updating firmware")
+      |> assert_has("#updating-panel", text: "Downloading · 20%")
+    end
+
     test "hides the update after the device has restarted", %{
       conn: conn,
       org: org,
@@ -584,7 +745,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       firmware: firmware
     } do
       {:ok, _inflight_update} =
-        InflightUpdate.manual_requested_changeset(device.id, firmware)
+        DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
         |> Repo.insert()
 
       FirmwareUpdates.update_inflight_update(device.id, "completed", nil, true)
@@ -603,7 +764,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       end)
       |> assert_has("#updating-panel", text: "Installed · rebooting")
       |> unwrap(fn view ->
-        Repo.delete_all(InflightUpdate)
+        Repo.delete_all(DeviceUpdateAttempt)
 
         send(view.pid, %Broadcast{
           topic: "internal:device:#{device.id}",
@@ -1505,7 +1666,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> click_button("Skip the queue")
       |> assert_has("div", text: "Pushing available firmware update")
 
-      assert Repo.aggregate(InflightUpdate, :count) == 1
+      assert Repo.aggregate(DeviceUpdateAttempt, :count) == 1
 
       topic = "device:#{device.id}"
 
@@ -1548,7 +1709,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> refute_has("#firmware-updates-card span", text: "Device is up to date")
       |> assert_has("#firmware-updates-card span", text: "Group is paused")
 
-      assert Repo.aggregate(InflightUpdate, :count) == 0
+      assert Repo.aggregate(DeviceUpdateAttempt, :count) == 0
     end
 
     test "a device in the penalty box isn't up to date", %{
@@ -2007,7 +2168,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
         ManagedDeployments.update_deployment_group(deployment_group, %{is_active: true}, user)
 
       device.id
-      |> InflightUpdate.manual_requested_changeset(new_firmware)
+      |> DeviceUpdateAttempt.manual_requested_changeset(new_firmware)
       |> Repo.insert!()
 
       # The button gives way to the update under way, so the event is sent
@@ -2350,7 +2511,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> Repo.insert!()
 
       device.id
-      |> InflightUpdate.manual_requested_changeset(firmware)
+      |> DeviceUpdateAttempt.manual_requested_changeset(firmware)
       |> Repo.insert!()
 
       conn
@@ -2727,6 +2888,38 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
         render_click(view, "unpin", %{})
       end)
       |> assert_has("button[aria-label='Pin device']")
+    end
+
+    test "pinning a device another tab already pinned shows it pinned", context do
+      %{conn: conn, org: org, product: product, device: device, user: user} = context
+
+      session = visit(conn, "/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      {:ok, _} = Pinning.pin_device(user.id, device.id)
+
+      session
+      |> unwrap(fn view ->
+        render_click(view, "pin", %{})
+      end)
+      |> assert_has("button[aria-label='Unpin device']")
+      |> refute_has("div", text: "Could not pin device.")
+
+      assert Pinning.device_pinned?(user.id, device.id)
+    end
+
+    test "unpinning a device another tab already unpinned shows it unpinned", context do
+      %{conn: conn, org: org, product: product, device: device, user: user} = context
+      {:ok, _} = Pinning.pin_device(user.id, device.id)
+
+      session = visit(conn, "/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      :ok = Pinning.unpin_device(user.id, device.id)
+
+      session
+      |> unwrap(fn view ->
+        render_click(view, "unpin", %{})
+      end)
+      |> assert_has("button[aria-label='Pin device']")
+
+      refute Pinning.device_pinned?(user.id, device.id)
     end
   end
 

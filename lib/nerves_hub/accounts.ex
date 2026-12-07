@@ -24,7 +24,6 @@ defmodule NervesHub.Accounts do
   alias NervesHub.DeviceEvents
   alias NervesHub.Devices.CACertificate
   alias NervesHub.Devices.Device
-  alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.Pinning
   alias NervesHub.Devices.Visibility
   alias NervesHub.Firmwares.Firmware
@@ -172,6 +171,30 @@ defmodule NervesHub.Accounts do
   def update_user_health_chart_style(%User{} = user, style) do
     user
     |> User.display_preferences_changeset(%{health_chart_style: style})
+    |> Repo.update()
+  end
+
+  @doc """
+  Saves how a user has picked to lay out the deployment groups list, one of
+  `NervesHub.Accounts.User.DisplayPreferences.deployment_group_views/0`.
+  """
+  @spec update_user_deployment_group_view(User.t(), atom() | String.t()) ::
+          {:ok, User.t()} | {:error, Ecto.Changeset.t()}
+  def update_user_deployment_group_view(%User{} = user, view) do
+    user
+    |> User.display_preferences_changeset(%{deployment_group_view: view})
+    |> Repo.update()
+  end
+
+  @doc """
+  Saves how a user has picked to lay out a device's Components tab, one of
+  `NervesHub.Accounts.User.DisplayPreferences.component_views/0`.
+  """
+  @spec update_user_component_view(User.t(), atom() | String.t()) ::
+          {:ok, User.t()} | {:error, Ecto.Changeset.t()}
+  def update_user_component_view(%User{} = user, view) do
+    user
+    |> User.display_preferences_changeset(%{component_view: view})
     |> Repo.update()
   end
 
@@ -811,58 +834,46 @@ defmodule NervesHub.Accounts do
     }
   end
 
-  def get_org_device_counts(%Scope{user: user}, org_id) do
-    products = products_subquery(user)
+  @doc """
+  How many devices the scope's user can see in an org are connected, and how
+  many aren't, as `{connected, disconnected}`: for the whole org under `:org`,
+  and for each of its products that isn't deleted, keyed by product id, under
+  `:products`. A product with no devices the user can see has `{0, 0}`, and a
+  device with no connection row counts as disconnected.
 
-    rows =
+  Every count comes from one pass over the org's devices, grouped by product.
+  """
+  @spec get_org_device_counts(Scope.t(), pos_integer()) :: %{
+          org: {non_neg_integer(), non_neg_integer()},
+          products: %{pos_integer() => {non_neg_integer(), non_neg_integer()}}
+        }
+  def get_org_device_counts(%Scope{user: user}, org_id) do
+    product_ids =
       Product
       |> Repo.exclude_deleted()
       |> where([p], p.org_id == ^org_id)
-      |> join(:left, [p], pc in subquery(products), on: pc.id == p.id)
-      |> select([p, pc], %{
-        product_id: p.id,
-        connected: pc.connected_devices_count,
-        disconnected: pc.disconnected_devices_count
-      })
+      |> select([p], p.id)
       |> Repo.all()
 
-    product_counts = Map.new(rows, &{&1.product_id, {&1.connected, &1.disconnected}})
-    connected = Enum.sum(Enum.map(rows, & &1.connected))
-    disconnected = Enum.sum(Enum.map(rows, & &1.disconnected))
-
-    %{org: {connected, disconnected}, products: product_counts}
-  end
-
-  # Counts only the devices `user` can see.
-  defp products_subquery(user) do
-    connected_devices_count =
-      Device
-      |> Visibility.where_visible(user)
-      |> join(:inner, [d], dc in DeviceConnection, on: d.id == dc.device_id)
-      |> where([_d, dc], dc.product_id == parent_as(:product).id)
-      |> where([_d, dc], dc.status == :connected)
-      |> where([d], is_nil(d.deleted_at))
-      |> select([d], %{count: count()})
-
-    # Must join from Device so devices with no connection row are counted as disconnected
-    disconnected_devices_count =
+    counted =
       Device
       |> Visibility.where_visible(user)
       |> join(:left, [d], lc in assoc(d, :latest_connection))
-      |> where([d], d.product_id == parent_as(:product).id)
-      |> where([_d, lc], is_nil(lc) or lc.status != :connected)
+      |> where([d], d.org_id == ^org_id and d.product_id in ^product_ids)
       |> Repo.exclude_deleted()
-      |> select([d], %{count: count()})
+      |> group_by([d], d.product_id)
+      |> select([d, lc], {
+        d.product_id,
+        {filter(count(), lc.status == :connected), filter(count(), is_nil(lc.id) or lc.status != :connected)}
+      })
+      |> Repo.all()
+      |> Map.new()
 
-    Product
-    |> from(as: :product)
-    |> join(:left_lateral, [p], cdc in subquery(connected_devices_count), on: true, as: :connected_devices_count)
-    |> join(:left_lateral, [p], ddc in subquery(disconnected_devices_count), on: true, as: :disconnected_devices_count)
-    |> select_merge([_, connected_devices_count: cdc, disconnected_devices_count: ddc], %{
-      connected_devices_count: cdc.count,
-      disconnected_devices_count: ddc.count
-    })
-    |> Repo.exclude_deleted()
+    product_counts = Map.new(product_ids, &{&1, Map.get(counted, &1, {0, 0})})
+    connected = product_counts |> Map.values() |> Enum.sum_by(&elem(&1, 0))
+    disconnected = product_counts |> Map.values() |> Enum.sum_by(&elem(&1, 1))
+
+    %{org: {connected, disconnected}, products: product_counts}
   end
 
   def get_user_by_email(email) do
@@ -1962,30 +1973,41 @@ defmodule NervesHub.Accounts do
     :ok = ChannelServer.broadcast(NervesHub.PubSub, socket_id, "disconnect", %{})
   end
 
-  def verify_cli_session_token(user, token) do
-    CLISessionCache.get_and_update(token, fn
-      {:ok, %{status: :waiting} = cli_session} ->
-        user_token = create_user_api_token(user, cli_session.note)
+  @doc """
+  Confirms the CLI login `token` for `user`, minting the API token the CLI
+  collects next time it polls.
 
-        cli_session = %{
-          cli_session
-          | status: :ready,
-            user_id: user.id,
-            user_token: user_token
-        }
+  Confirming a login `user` already confirmed is `:ok` and mints nothing more.
+  One somebody else confirmed is `{:error, :already_verified}`.
 
-        {:ok, {:put, cli_session}}
-
-      {:ok, %{status: :ready, user_id: user_id}} when user_id == user.id ->
-        {:ok, :noop}
-
-      {:ok, %{status: :ready}} ->
-        {{:error, :already_verified}, :noop}
-
-      _ ->
-        {{:error, :not_found}, :noop}
-    end)
+  The login's owner node runs this (see `NervesHub.CLISessionCache.get_and_update/2`),
+  so a Confirm submitted twice and split across two web nodes still mints one
+  token.
+  """
+  @spec verify_cli_session_token(User.t(), String.t()) :: :ok | {:error, :already_verified | :not_found}
+  def verify_cli_session_token(%User{id: user_id}, token) do
+    CLISessionCache.get_and_update(token, {__MODULE__, :confirm_cli_session, [user_id]})
   end
+
+  # The operations below run in the owner's CLISessionCache process, which may
+  # be on another node, and possibly one on a different build during a deploy.
+  # They are public so the cache can call them by name, and take plain data.
+
+  @doc false
+  def confirm_cli_session({:ok, %{status: :waiting} = cli_session}, user_id) do
+    # Building the token only reads the user's id.
+    user_token = create_user_api_token(%User{id: user_id}, cli_session.note)
+
+    {:ok, {:put, %{cli_session | status: :ready, user_id: user_id, user_token: user_token}}}
+  end
+
+  def confirm_cli_session({:ok, %{status: status, user_id: user_id}}, user_id) when status in [:ready, :collected],
+    do: {:ok, :noop}
+
+  def confirm_cli_session({:ok, %{status: status}}, _user_id) when status in [:ready, :collected],
+    do: {{:error, :already_verified}, :noop}
+
+  def confirm_cli_session(_current, _user_id), do: {{:error, :not_found}, :noop}
 
   @cli_code_range 10_000_000..99_999_999
 
@@ -2046,11 +2068,12 @@ defmodule NervesHub.Accounts do
       note: note
     }
 
-    CLISessionCache.get_and_update(token, fn
-      :error -> {{:ok, cli_session}, {:put, cli_session}}
-      {:ok, _existing} -> {{:error, :invalid_request}, :noop}
-    end)
+    CLISessionCache.get_and_update(token, {__MODULE__, :store_new_cli_session, [cli_session]})
   end
+
+  @doc false
+  def store_new_cli_session(:error, cli_session), do: {{:ok, cli_session}, {:put, cli_session}}
+  def store_new_cli_session({:ok, _existing}, _cli_session), do: {{:error, :invalid_request}, :noop}
 
   # Typed in by hand to find the login, so it has to be unpredictable, and
   # unique among the logins still waiting. Eight digits, because the CLIs already
@@ -2098,17 +2121,43 @@ defmodule NervesHub.Accounts do
     end
   end
 
-  def check_cli_session_ready(token) do
-    CLISessionCache.get_and_update(token, fn
-      {:ok, %{status: :ready} = cli_session} ->
-        cli_session = %{cli_session | status: :verified}
-        {{:ok, cli_session}, {:put, cli_session}}
+  @doc """
+  Polls the CLI login `token`, handing its API token to the first poll after
+  someone confirms it.
 
-      {:ok, %{status: :waiting} = cli_session} ->
+  A `:waiting` login comes back as it is. A `:ready` one comes back with its API
+  token, and is stored on every web node as `:collected` with the token dropped,
+  so later polls, whoever makes them, find `:collected` and no token. An expired
+  login isn't found at all.
+
+  Every poll is answered by the login's owner node (see
+  `NervesHub.CLISessionCache.get_and_update/2`), so the token goes out once,
+  whichever node each poll reaches. A CLI that missed the response carrying the
+  token has to start another login. The token it missed stays on the account,
+  under the login's note, until the user revokes it.
+  """
+  @spec check_cli_session_ready(String.t()) :: {:ok, UserCLISession.t()} | {:error, :not_found}
+  def check_cli_session_ready(token) do
+    CLISessionCache.get_and_update(token, {__MODULE__, :collect_cli_session, []})
+  end
+
+  @doc false
+  def collect_cli_session(current) do
+    now = DateTime.to_unix(DateTime.utc_now())
+
+    case current do
+      # The cache only clears expired logins once a minute.
+      {:ok, %{expires_at: expires_at}} when expires_at < now ->
+        {{:error, :not_found}, :noop}
+
+      {:ok, %{status: :ready} = cli_session} ->
+        {{:ok, cli_session}, {:put, %{cli_session | status: :collected, user_token: nil}}}
+
+      {:ok, %{status: status} = cli_session} when status in [:waiting, :collected] ->
         {{:ok, cli_session}, :noop}
 
       _ ->
         {{:error, :not_found}, :noop}
-    end)
+    end
   end
 end

@@ -10,7 +10,7 @@ defmodule NervesHub.Devices.Device do
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.DeviceHealth
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.NetworkIdentity
   alias NervesHub.Devices.UpdateStat
   alias NervesHub.Extensions.DeviceExtensionsSetting
@@ -18,6 +18,13 @@ defmodule NervesHub.Devices.Device do
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.Products.Product
   alias NervesHub.Types.Tag
+
+  # `defaults_to_struct` builds the `extensions` default from
+  # `DeviceExtensionsSetting` as this module compiles, but Ecto doesn't make
+  # that a compile-time dependency. Without this, an incremental build that adds
+  # an extension leaves every new `%Device{}` without its setting, and a change
+  # to it is never saved.
+  require DeviceExtensionsSetting, warn: false
 
   @type t :: %__MODULE__{}
 
@@ -31,7 +38,7 @@ defmodule NervesHub.Devices.Device do
     :managed_updates_allowed,
     :tags,
     :deleted_at,
-    :update_attempts,
+    :update_attempts_reset_at,
     :updates_blocked_until,
     :consecutive_failed_updates,
     :first_update_failure_at,
@@ -66,7 +73,9 @@ defmodule NervesHub.Devices.Device do
     # newest of many rows; see `NervesHub.Devices.DeviceHealth`.
     has_one(:latest_health, DeviceHealth)
     has_one(:latest_connection, DeviceConnection)
-    has_one(:inflight_update, InflightUpdate)
+    # The update in progress. The device's past attempts are rows of the same
+    # table, so the association has to name the statuses that make it current.
+    has_one(:inflight_update, DeviceUpdateAttempt, where: [status: {:fragment, DeviceUpdateAttempt.active_condition()}])
 
     has_many(:alarms, DeviceAlarm, on_delete: :delete_all)
     has_many(:device_certificates, DeviceCertificate, on_delete: :delete_all)
@@ -112,7 +121,14 @@ defmodule NervesHub.Devices.Device do
 
     # To be removed in a migration in the next release, replaced by :update_mode
     field(:updates_enabled, :boolean, default: true)
+    # Read by nodes on the previous release (`empty_update_attempts_on_reset/1`).
+    # To be removed, with its column, in the next release.
     field(:update_attempts, {:array, :utc_datetime}, default: [])
+    # When the device's failed updates were last reset: its success, a penalty,
+    # or a person giving it more tries. The penalty box counts the attempts that
+    # ended without succeeding since then
+    # (`NervesHub.Devices.Updates.failure_counts/3`). Nil counts them all.
+    field(:update_attempts_reset_at, :utc_datetime)
     field(:updates_blocked_until, :utc_datetime)
 
     # Failed update attempts in a row since the device last took firmware
@@ -147,6 +163,7 @@ defmodule NervesHub.Devices.Device do
     |> validate_required(@required_params)
     |> unique_constraint(:identifier)
     |> validate_not_deleted(device)
+    |> empty_update_attempts_on_reset()
   end
 
   @doc """
@@ -246,8 +263,22 @@ defmodule NervesHub.Devices.Device do
   def clear_updates_information_changeset(%Device{} = device) do
     device
     |> change()
-    |> put_change(:update_attempts, [])
+    |> put_change(:update_attempts_reset_at, DateTime.utc_now(:second))
     |> put_change(:updates_blocked_until, nil)
+    |> empty_update_attempts_on_reset()
+  end
+
+  # Nodes still on the previous release count the penalty box from
+  # `update_attempts`, so a reset has to empty it too, or one of them could put
+  # the device straight back in. Forced, because the device in hand may not
+  # have it loaded, or may predate what one of those nodes added to it.
+  # Goes with the column in the next release.
+  defp empty_update_attempts_on_reset(changeset) do
+    if Map.has_key?(changeset.changes, :update_attempts_reset_at) do
+      force_change(changeset, :update_attempts, [])
+    else
+      changeset
+    end
   end
 
   def firmware_validated(%Device{} = device) do

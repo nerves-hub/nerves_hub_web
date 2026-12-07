@@ -5,7 +5,7 @@ defmodule NervesHub.FirmwaresTest do
   import Ecto.Query
 
   alias NervesHub.Devices.DeviceFirmwares
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Firmwares
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.FirmwareDelta
@@ -96,6 +96,26 @@ defmodule NervesHub.FirmwaresTest do
 
       path_b = Fixtures.firmware_file_fixture(org_key, product, %{dir: tmp_dir, version: "9.9.9"})
       assert {:ok, _} = Firmwares.create_firmware(org, path_b)
+    end
+  end
+
+  describe "get_newest_firmware/1" do
+    test "is the firmware uploaded last, whatever its version, and leaves out deleted firmware", %{
+      user: user,
+      org: org,
+      org_key: org_key,
+      firmware: firmware,
+      product: product,
+      tmp_dir: tmp_dir
+    } do
+      older_version = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir, version: "0.0.1"})
+
+      assert Firmwares.get_newest_firmware(product).id == older_version.id
+
+      {:ok, _} = Firmwares.delete_firmware(older_version, user)
+
+      assert Firmwares.get_newest_firmware(product).id == firmware.id
+      assert Firmwares.get_newest_firmware(Fixtures.product_fixture(user, org, %{name: "Empty"})) == nil
     end
   end
 
@@ -193,7 +213,7 @@ defmodule NervesHub.FirmwaresTest do
       firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
       device = Fixtures.device_fixture(org, product, firmware)
 
-      {:ok, _} = Repo.insert(InflightUpdate.manual_requested_changeset(device.id, firmware))
+      {:ok, _} = Repo.insert(DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware))
 
       assert {:error, {:blocked, [{:inflight_updates, 1}]}} = Firmwares.delete_firmware(firmware, user)
     end

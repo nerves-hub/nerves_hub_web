@@ -1,10 +1,15 @@
 defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
+  alias NervesHubWeb.API.OpenAPI.SchemaHelpers
   alias OpenApiSpex.Schema
 
   require OpenApiSpex
 
   defmodule Firmware do
+    # Titled apart from `FirmwareSchemas.Firmware`: the spec keys schemas by
+    # title, so two called "Firmware" would leave one standing in for both.
     OpenApiSpex.schema(%{
+      title: "ReleaseFirmware",
+      description: "The firmware a release sends",
       type: :object,
       properties: %{
         version: %Schema{type: :string},
@@ -31,8 +36,8 @@ defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
           description: "Devices that have not reached a required release are updated to it before any newer release"
         },
         firmware: Firmware,
-        inserted_at: %Schema{type: :string, format: :"date-time"},
-        updated_at: %Schema{type: :string, format: :"date-time"}
+        inserted_at: SchemaHelpers.naive_timestamp("When it was created"),
+        updated_at: SchemaHelpers.naive_timestamp("When it was last changed")
       },
       example: %{
         "number" => 3,
@@ -43,8 +48,8 @@ defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
           "platform" => "rpi0",
           "uuid" => "d9f8c63a-1234-5678-abcd-ef0123456789"
         },
-        "inserted_at" => "2024-01-01T00:00:00Z",
-        "updated_at" => "2024-01-01T00:00:00Z"
+        "inserted_at" => "2024-01-01T00:00:00",
+        "updated_at" => "2024-01-01T00:00:00"
       }
     })
   end
@@ -79,8 +84,20 @@ defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
         state: %Schema{type: :string, enum: ["on", "off"]},
         firmware_uuid: %Schema{type: :string},
         current_release: CurrentRelease,
+        archive_uuid: %Schema{
+          type: :string,
+          description: "The UUID of the archive the current release sends with its firmware, if any",
+          nullable: true
+        },
         conditions: Conditions,
         delta_updatable: %Schema{type: :boolean},
+        unanswered_update_pause_minutes: %Schema{
+          type: :integer,
+          minimum: 0,
+          maximum: 60,
+          description:
+            "Minutes the orchestrator sends no new update to a device whose update expired, or that came back without it, in case it's still working on that one. Updates sent by hand, or that the device asks for, still go out. Expired and abandoned outcomes are recorded once the pause passes."
+        },
         device_count: %Schema{type: :integer},
         releases_count: %Schema{type: :integer},
         notes: %Schema{
@@ -102,14 +119,16 @@ defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
             "platform" => "rpi0",
             "uuid" => "d9f8c63a-1234-5678-abcd-ef0123456789"
           },
-          "inserted_at" => "2024-01-01T00:00:00Z",
-          "updated_at" => "2024-01-01T00:00:00Z"
+          "inserted_at" => "2024-01-01T00:00:00",
+          "updated_at" => "2024-01-01T00:00:00"
         },
+        "archive_uuid" => nil,
         "conditions" => %{
           "version" => ">= 1.0.0",
           "tags" => ["beta"]
         },
         "delta_updatable" => false,
+        "unanswered_update_pause_minutes" => 15,
         "device_count" => 42,
         "releases_count" => 3,
         "notes" => "Rolled out for the summer campaign hardware batch"
@@ -183,6 +202,13 @@ defmodule NervesHubWeb.API.Schemas.DeploymentGroupSchemas do
             conditions: Conditions,
             state: %Schema{type: :string, enum: ["on", "off"]},
             delta_updatable: %Schema{type: :boolean},
+            unanswered_update_pause_minutes: %Schema{
+              type: :integer,
+              minimum: 0,
+              maximum: 60,
+              description:
+                "Minutes the orchestrator sends no new update to a device whose update expired, or that came back without it, in case it's still working on that one. Updates sent by hand, or that the device asks for, still go out. Expired and abandoned outcomes are recorded once the pause passes."
+            },
             notes: %Schema{type: :string, description: "Free-text notes describing why this deployment group exists"}
           }
         }

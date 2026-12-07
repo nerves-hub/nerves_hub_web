@@ -10,9 +10,13 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
   alias NervesHub.AuditLogs
   alias NervesHub.DeploymentOrchestratorEvents
   alias NervesHub.Devices
+  alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceFiltering
+  alias NervesHub.Devices.Pinning
   alias NervesHub.Devices.Updates
   alias NervesHub.Fixtures
+  alias NervesHub.Products.ApiKeys
   alias NervesHub.Products.Notification
   alias NervesHub.Repo
   alias NervesHub.Scripts.Runner
@@ -389,7 +393,10 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
     end
 
     test "not all devices are successfully imported", %{conn: conn, org: org, product: product} do
-      json_import_data = File.read!("test/fixtures/devices_bulk_create/microchip_trust_and_go_manifest.json")
+      # Two entries carry a certificate that decodes but isn't valid X.509: the
+      # manifest is accepted, and they count as failed in the notification.
+      json_import_data =
+        File.read!("test/fixtures/devices_bulk_create/microchip_trust_and_go_manifest_two_failures.json")
 
       conn =
         conn
@@ -401,7 +408,169 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
 
       eventually assert Repo.aggregate(Device, :count) == 5
       eventually assert Repo.aggregate(Notification, :count) == 1
+
+      assert %{"created" => 5, "failed" => 2} = Repo.one!(Notification).metadata
     end
+
+    test "the format defaults to microchip_trust_and_go", %{conn: conn, org: org, product: product} do
+      conn = post_manifest(conn, org, product, manifest(), format: nil)
+
+      assert response(conn, 201) == ""
+
+      eventually assert Repo.aggregate(Device, :count) == 5
+    end
+
+    test "a non-object in publicKeySet.keys before the key with x5c is skipped",
+         %{conn: conn, org: org, product: product} do
+      entries =
+        List.update_at(manifest(), 2, fn entry ->
+          update_payload(entry, fn payload ->
+            update_in(payload, ["publicKeySet", "keys"], &["not a key", 7 | &1])
+          end)
+        end)
+
+      assert response(post_manifest(conn, org, product, entries), 201)
+
+      eventually assert Repo.aggregate(Device, :count) == 5
+    end
+
+    # Each breaks the third entry of an otherwise valid manifest:
+    # {what, where (the entry or its decoded payload), keys, new value or :delete,
+    # the error's key, its message}
+    @malformed_entries [
+      {"no header", :entry, ["header"], :delete, "entries[2].header", "is required"},
+      {"a header that isn't an object", :entry, ["header"], "SN1234", "entries[2].header", "must be an object"},
+      {"no uniqueId", :entry, ["header", "uniqueId"], :delete, "entries[2].header.uniqueId",
+       "must be a non-empty string"},
+      {"a uniqueId that isn't a string", :entry, ["header", "uniqueId"], 1234, "entries[2].header.uniqueId",
+       "must be a non-empty string"},
+      {"no payload", :entry, ["payload"], :delete, "entries[2].payload", "is required"},
+      {"a payload that isn't a string", :entry, ["payload"], %{"publicKeySet" => %{}}, "entries[2].payload",
+       "must be a string"},
+      {"a payload that isn't base64", :entry, ["payload"], "not base64!", "entries[2].payload", "is not valid base64"},
+      {"a payload that isn't JSON", :entry, ["payload"], {:base64, "not json"}, "entries[2].payload",
+       "does not decode to a JSON object"},
+      {"a payload that is a JSON array", :entry, ["payload"], {:base64, "[1, 2]"}, "entries[2].payload",
+       "does not decode to a JSON object"},
+      {"no publicKeySet", :payload, ["publicKeySet"], :delete, "entries[2].payload.publicKeySet.keys",
+       "must be a list"},
+      {"publicKeySet.keys that isn't a list", :payload, ["publicKeySet", "keys"], %{"x5c" => []},
+       "entries[2].payload.publicKeySet.keys", "must be a list"},
+      {"no key with x5c", :payload, ["publicKeySet", "keys"], [%{"kty" => "EC"}, "junk"],
+       "entries[2].payload.publicKeySet.keys", "has no key with an x5c certificate chain"},
+      {"an empty x5c", :payload, ["publicKeySet", "keys"], [%{"x5c" => []}], "entries[2].payload.publicKeySet.keys.x5c",
+       "must be a non-empty list of base64-encoded certificates"},
+      {"an x5c that isn't a list", :payload, ["publicKeySet", "keys"], [%{"x5c" => "MIIB"}],
+       "entries[2].payload.publicKeySet.keys.x5c", "must be a non-empty list of base64-encoded certificates"},
+      {"an x5c holding a non-string", :payload, ["publicKeySet", "keys"], [%{"x5c" => [42]}],
+       "entries[2].payload.publicKeySet.keys.x5c", "must be a non-empty list of base64-encoded certificates"},
+      {"an x5c certificate that isn't base64", :payload, ["publicKeySet", "keys"], [%{"x5c" => ["not base64!"]}],
+       "entries[2].payload.publicKeySet.keys.x5c[0]", "is not valid base64"}
+    ]
+
+    for {what, where, keys, value, key, message} <- @malformed_entries do
+      test "an entry with #{what} is refused, and nothing is imported", %{conn: conn, org: org, product: product} do
+        entries =
+          List.update_at(
+            manifest(),
+            2,
+            &break_entry(&1, unquote(where), unquote(keys), unquote(Macro.escape(value)))
+          )
+
+        conn = post_manifest(conn, org, product, entries)
+
+        assert json_response(conn, 422) == %{"errors" => %{unquote(key) => [unquote(message)]}}
+        assert_nothing_imported()
+      end
+    end
+
+    test "an entry that isn't an object is refused", %{conn: conn, org: org, product: product} do
+      entries = List.replace_at(manifest(), 2, "SN1234")
+
+      conn = post_manifest(conn, org, product, entries)
+
+      assert json_response(conn, 422) == %{"errors" => %{"entries[2]" => ["must be an object"]}}
+      assert_nothing_imported()
+    end
+
+    test "every malformed entry is named", %{conn: conn, org: org, product: product} do
+      entries =
+        manifest()
+        |> List.update_at(0, &Map.delete(&1, "payload"))
+        |> List.update_at(4, &break_entry(&1, :payload, ["publicKeySet"], :delete))
+
+      conn = post_manifest(conn, org, product, entries)
+
+      assert json_response(conn, 422) == %{
+               "errors" => %{
+                 "entries[0].payload" => ["is required"],
+                 "entries[4].payload.publicKeySet.keys" => ["must be a list"]
+               }
+             }
+
+      assert_nothing_imported()
+    end
+
+    test "an unknown format is refused", %{conn: conn, org: org, product: product} do
+      conn = post_manifest(conn, org, product, manifest(), format: "csv")
+
+      assert json_response(conn, 422) == %{"errors" => %{"format" => ["must be one of: microchip_trust_and_go"]}}
+      assert_nothing_imported()
+    end
+
+    test "a body that isn't a list is refused", %{conn: conn, org: org, product: product} do
+      for body <- [%{"header" => %{"uniqueId" => "SN1234"}}, "SN1234", 42] do
+        conn = post_manifest(conn, org, product, body)
+
+        assert json_response(conn, 422) == %{"errors" => %{"entries" => ["must be a JSON array of manifest entries"]}}
+      end
+
+      assert_nothing_imported()
+    end
+
+    test "an empty list is refused", %{conn: conn, org: org, product: product} do
+      conn = post_manifest(conn, org, product, [])
+
+      assert json_response(conn, 422) == %{"errors" => %{"entries" => ["must have at least one entry"]}}
+      assert_nothing_imported()
+    end
+  end
+
+  defp manifest() do
+    "test/fixtures/devices_bulk_create/microchip_trust_and_go_manifest.json"
+    |> File.read!()
+    |> JSON.decode!()
+  end
+
+  defp post_manifest(conn, org, product, entries, opts \\ []) do
+    format = Keyword.get(opts, :format, "microchip_trust_and_go")
+
+    conn
+    |> put_req_header("content-type", "application/json")
+    |> then(&if(format, do: put_req_header(&1, "format", format), else: &1))
+    |> post(Routes.api_device_path(conn, :bulk_import, org.name, product.name), JSON.encode!(entries))
+  end
+
+  defp break_entry(entry, :entry, keys, value), do: put_or_delete(entry, keys, value)
+
+  defp break_entry(entry, :payload, keys, value) do
+    update_payload(entry, &put_or_delete(&1, keys, value))
+  end
+
+  defp update_payload(entry, fun) do
+    payload = entry["payload"] |> Base.decode64!(padding: false) |> JSON.decode!() |> fun.()
+    Map.put(entry, "payload", payload |> JSON.encode!() |> Base.encode64(padding: false))
+  end
+
+  defp put_or_delete(map, keys, :delete), do: map |> pop_in(keys) |> elem(1)
+  defp put_or_delete(map, keys, {:base64, raw}), do: put_in(map, keys, Base.encode64(raw, padding: false))
+  defp put_or_delete(map, keys, value), do: put_in(map, keys, value)
+
+  # The manifest is refused before the import starts, so there is no task to
+  # wait for.
+  defp assert_nothing_imported() do
+    assert Repo.aggregate(Device, :count) == 0
+    assert Repo.aggregate(Notification, :count) == 0
   end
 
   describe "index" do
@@ -419,6 +588,7 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
                "data" => [
                  %{
                    "connection_status" => "not_seen",
+                   "sleep" => nil,
                    "deleted" => false,
                    "deployment_group" => nil,
                    "description" => nil,
@@ -593,18 +763,56 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
       assert %{"pagination" => %{"total_entries" => 20}} = json_response(conn, 200)
     end
 
-    test "does not return soft-deleted devices", %{conn: conn, user: user, org: org, tmp_dir: tmp_dir} do
+    # Pins are the web UI's, so the API ignores the web UI's Pinned only filter
+    # as it does any other filter it can't apply.
+    test "ignores the is_pinned filter", %{conn: conn, user: user, org: org, tmp_dir: tmp_dir} do
       product = Fixtures.product_fixture(user, org)
       org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
       firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      pinned = Fixtures.device_fixture(org, product, firmware)
+      unpinned = Fixtures.device_fixture(org, product, firmware)
+      {:ok, _} = Pinning.pin_device(user.id, pinned.id)
 
-      {:ok, _device} =
-        Fixtures.device_fixture(org, product, firmware)
+      conn =
+        get(conn, Routes.api_device_path(conn, :index, org.name, product.name, %{filters: %{is_pinned: "true"}}))
+
+      identifiers = json_response(conn, 200)["data"] |> Enum.map(& &1["identifier"]) |> Enum.sort()
+      assert identifiers == Enum.sort([pinned.identifier, unpinned.identifier])
+    end
+
+    test "lists soft-deleted devices only when display_deleted asks", %{
+      conn: conn,
+      user: user,
+      org: org,
+      tmp_dir: tmp_dir
+    } do
+      product = Fixtures.product_fixture(user, org)
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      live = Fixtures.device_fixture(org, product, firmware, %{identifier: "kept-live"})
+
+      {:ok, deleted} =
+        org
+        |> Fixtures.device_fixture(product, firmware, %{identifier: "kept-deleted"})
         |> Devices.update_device(%{deleted_at: DateTime.utc_now()})
 
-      conn = get(conn, Routes.api_device_path(conn, :index, org.name, product.name))
+      listed = fn params ->
+        conn
+        |> get(Routes.api_device_path(conn, :index, org.name, product.name, params))
+        |> json_response(200)
+        |> Map.fetch!("data")
+        |> Enum.map(&{&1["identifier"], &1["deleted"]})
+      end
 
-      assert json_response(conn, 200)["data"] == []
+      assert listed.(%{}) == [{live.identifier, false}]
+      assert listed.(%{filters: %{display_deleted: "exclude"}}) == [{live.identifier, false}]
+
+      assert listed.(%{filters: %{display_deleted: "include"}}) == [
+               {deleted.identifier, true},
+               {live.identifier, false}
+             ]
+
+      assert listed.(%{filters: %{display_deleted: "only"}}) == [{deleted.identifier, true}]
     end
   end
 
@@ -729,6 +937,286 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
     end
   end
 
+  describe "index: pagination limits" do
+    setup %{org: org, product: product, user: user, tmp_dir: tmp_dir} do
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      %{firmware: Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})}
+    end
+
+    test "lowers a page size over 100 to 100", %{conn: conn, org: org, product: product, firmware: firmware} do
+      for _ <- 1..101, do: Fixtures.device_fixture(org, product, firmware)
+
+      conn =
+        get(conn, Routes.api_device_path(conn, :index, org.name, product.name, %{pagination: %{page_size: "100000"}}))
+
+      assert %{"data" => data, "pagination" => pagination} = json_response(conn, 200)
+      assert length(data) == 100
+      assert pagination == %{"page_number" => 1, "page_size" => 100, "total_entries" => 101, "total_pages" => 2}
+
+      conn =
+        get(
+          conn,
+          Routes.api_device_path(conn, :index, org.name, product.name, %{pagination: %{page: 2, page_size: 1000}})
+        )
+
+      assert %{"data" => [_last], "pagination" => %{"page_number" => 2, "page_size" => 100, "total_pages" => 2}} =
+               json_response(conn, 200)
+    end
+
+    test "uses the default page size when pagination is left out or empty", %{
+      conn: conn,
+      org: org,
+      product: product,
+      firmware: firmware
+    } do
+      for _ <- 1..11, do: Fixtures.device_fixture(org, product, firmware)
+
+      for params <- [%{}, %{pagination: %{page: "", page_size: ""}}] do
+        conn = get(conn, Routes.api_device_path(conn, :index, org.name, product.name, params))
+
+        assert %{"data" => data, "pagination" => %{"page_size" => 10, "total_pages" => 2}} = json_response(conn, 200)
+        assert length(data) == 10
+      end
+    end
+
+    for {param, value} <- [
+          {"page_size", "abc"},
+          {"page_size", "1.5"},
+          {"page_size", "0"},
+          {"page_size", "-5"},
+          {"page", "abc"},
+          {"page", "0"},
+          {"page", "-1"},
+          {"page", "99999999999999999999"}
+        ] do
+      test "refuses pagination[#{param}]=#{value} with a 422", %{conn: conn, org: org, product: product} do
+        conn =
+          get(
+            conn,
+            Routes.api_device_path(conn, :index, org.name, product.name, %{
+              pagination: %{unquote(param) => unquote(value)}
+            })
+          )
+
+        assert %{"errors" => %{"detail" => detail}} = json_response(conn, 422)
+        assert detail =~ "pagination[#{unquote(param)}]"
+        assert detail =~ inspect(unquote(value))
+      end
+    end
+
+    test "refuses a pagination param that isn't an object", %{conn: conn, org: org, product: product} do
+      conn = get(conn, Routes.api_device_path(conn, :index, org.name, product.name, %{pagination: "50"}))
+
+      assert %{"errors" => %{"detail" => detail}} = json_response(conn, 422)
+      assert detail =~ "pagination must be an object"
+    end
+  end
+
+  describe "index: filter and sort params" do
+    # A value each filter the web UI takes can be given.
+    @usable_filters %{
+      advanced_query: ~s|connection = "connected"|,
+      alarm: "CableDown,Overheat",
+      alarm_status: "with",
+      connection: "connected,asleep",
+      connection_type: "wifi",
+      deployment_id: "-1",
+      display_deleted: "include",
+      firmware_validation_status: "validated",
+      firmware_version: "1.0.0,Unknown",
+      has_no_tags: "true",
+      health_status: "healthy,warning",
+      healthy: "true",
+      identifier: "sn",
+      is_pinned: "true",
+      metrics_key: "cpu_temp",
+      metrics_operator: "lt",
+      metrics_value: "70.5",
+      only_updating: "false",
+      platform: "Unknown",
+      reason: "not_seen",
+      search: "sn",
+      signer_ca: "1234",
+      state: "attention",
+      tags: "prod, beta",
+      updates: "updating,penalty-box"
+    }
+
+    setup %{org: org, product: product, user: user, tmp_dir: tmp_dir} do
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      %{firmware: Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})}
+    end
+
+    defp list_devices(conn, org, product, params) do
+      get(conn, Routes.api_device_path(conn, :index, org.name, product.name, params))
+    end
+
+    defp listed_identifiers(conn) do
+      json_response(conn, 200)["data"] |> Enum.map(& &1["identifier"]) |> Enum.sort()
+    end
+
+    defp refusal(conn) do
+      assert %{"errors" => %{"detail" => detail}} = json_response(conn, 422)
+      detail
+    end
+
+    test "takes every filter the web UI takes", %{conn: conn, org: org, product: product} do
+      assert Enum.sort(Map.keys(@usable_filters)) == Enum.sort(Map.keys(DeviceFiltering.default_filters()))
+
+      for {key, value} <- @usable_filters do
+        conn = list_devices(conn, org, product, %{filters: %{key => value}})
+        assert json_response(conn, 200)["data"] == [], "filters[#{key}]=#{value}"
+      end
+
+      conn = list_devices(conn, org, product, %{filters: @usable_filters})
+      assert json_response(conn, 200)["data"] == []
+    end
+
+    test "takes each choice a filter lists", %{conn: conn, org: org, product: product} do
+      for key <- Map.keys(DeviceFiltering.default_filters()),
+          value <- DeviceFiltering.filter_values(key) || [] do
+        conn = list_devices(conn, org, product, %{filters: %{key => value}})
+        assert json_response(conn, 200)["data"] == [], "filters[#{key}]=#{value}"
+      end
+    end
+
+    test "refuses a key that isn't a filter, naming the filters", %{conn: conn, org: org, product: product} do
+      # `inserted_at` names an atom the server has, and the last names none.
+      for key <- ["tag", "inserted_at", "no_such_filter_#{System.unique_integer([:positive])}"] do
+        detail = conn |> list_devices(org, product, %{filters: %{key => "prod"}}) |> refusal()
+
+        assert detail =~ "filters[#{key}] is not a device filter"
+        assert detail =~ "advanced_query, alarm, alarm_status"
+      end
+    end
+
+    for {key, value, message} <- [
+          {"has_no_tags", "maybe", "must be true or false"},
+          {"only_updating", "yes", "must be true or false"},
+          {"connection", "online", "must be one or more of connected, offline, asleep"},
+          {"health_status", "healthy,sickly", "must be one or more of healthy, warning"},
+          {"state", "asleep", "must be one of attention, online, updating, offline"},
+          {"reason", "broken", "must be one of unhealthy, failing, not_seen"},
+          {"display_deleted", "everything", "must be one of exclude, include, only"},
+          {"metrics_operator", "eq", "must be one of gt, lt"},
+          {"metrics_value", "hot", "must be a number"},
+          {"deployment_id", "abc", "must be a deployment group's ID"},
+          {"deployment_id", "0", "must be a deployment group's ID"},
+          {"deployment_id", "99999999999999999999", "must be a deployment group's ID"},
+          {"tags", "has space", "tags cannot contain spaces"}
+        ] do
+      test "refuses filters[#{key}]=#{value} with a 422", %{conn: conn, org: org, product: product} do
+        detail = conn |> list_devices(org, product, %{filters: %{unquote(key) => unquote(value)}}) |> refusal()
+
+        assert detail =~ "filters[#{unquote(key)}] #{unquote(message)}"
+        assert detail =~ inspect(unquote(value))
+      end
+    end
+
+    test "refuses a filter value that isn't a string", %{conn: conn, org: org, product: product} do
+      detail = conn |> list_devices(org, product, %{filters: %{identifier: %{nested: "sn"}}}) |> refusal()
+
+      assert detail =~ "filters[identifier] must be a string"
+    end
+
+    test "refuses filters that aren't an object", %{conn: conn, org: org, product: product} do
+      detail = conn |> list_devices(org, product, %{filters: "prod"}) |> refusal()
+
+      assert detail =~ "filters must be an object"
+    end
+
+    test "an empty value leaves its filter unset", %{conn: conn, org: org, product: product, firmware: firmware} do
+      device = Fixtures.device_fixture(org, product, firmware)
+
+      conn = list_devices(conn, org, product, %{filters: %{has_no_tags: "", state: "", deployment_id: ""}})
+
+      assert listed_identifiers(conn) == [device.identifier]
+    end
+
+    test "only_updating=true lists only devices installing an update", %{
+      conn: conn,
+      org: org,
+      product: product,
+      firmware: firmware
+    } do
+      updating = Fixtures.device_fixture(org, product, firmware)
+      idle = Fixtures.device_fixture(org, product, firmware)
+      {:ok, _} = Fixtures.inflight_update(updating, firmware)
+
+      conn = list_devices(conn, org, product, %{filters: %{only_updating: "true"}})
+      assert listed_identifiers(conn) == [updating.identifier]
+
+      conn = list_devices(conn, org, product, %{filters: %{only_updating: "false"}})
+      assert listed_identifiers(conn) == Enum.sort([updating.identifier, idle.identifier])
+    end
+
+    test "has_no_tags=false doesn't filter", %{conn: conn, org: org, product: product, firmware: firmware} do
+      tagged = Fixtures.device_fixture(org, product, firmware, %{tags: ["prod"]})
+      untagged = Fixtures.device_fixture(org, product, firmware, %{tags: []})
+
+      conn = list_devices(conn, org, product, %{filters: %{has_no_tags: "false"}})
+      assert listed_identifiers(conn) == Enum.sort([tagged.identifier, untagged.identifier])
+
+      conn = list_devices(conn, org, product, %{filters: %{has_no_tags: "true"}})
+      assert listed_identifiers(conn) == [untagged.identifier]
+    end
+
+    test "deployment_id=-1 lists devices in no deployment group, as in the web UI", %{
+      conn: conn,
+      org: org,
+      product: product,
+      firmware: firmware,
+      user: user
+    } do
+      deployment_group = Fixtures.deployment_group_fixture(firmware, %{user: user})
+      grouped = Fixtures.device_fixture(org, product, firmware, %{deployment_id: deployment_group.id})
+      ungrouped = Fixtures.device_fixture(org, product, firmware)
+
+      conn = list_devices(conn, org, product, %{filters: %{deployment_id: "-1"}})
+      assert listed_identifiers(conn) == [ungrouped.identifier]
+
+      conn = list_devices(conn, org, product, %{filters: %{deployment_id: to_string(deployment_group.id)}})
+      assert listed_identifiers(conn) == [grouped.identifier]
+    end
+
+    test "sorts by each field it documents, either way", %{conn: conn, org: org, product: product} do
+      for field <- DeviceFiltering.sort_fields(), direction <- ["asc", "desc"] do
+        conn = list_devices(conn, org, product, %{sort: field, sort_direction: direction})
+        assert json_response(conn, 200)["data"] == [], "sort=#{field}&sort_direction=#{direction}"
+      end
+    end
+
+    test "sorts by identifier when given only a direction", %{
+      conn: conn,
+      org: org,
+      product: product,
+      firmware: firmware
+    } do
+      Fixtures.device_fixture(org, product, firmware, %{identifier: "sort-a"})
+      Fixtures.device_fixture(org, product, firmware, %{identifier: "sort-b"})
+
+      conn = list_devices(conn, org, product, %{sort_direction: "desc"})
+
+      assert json_response(conn, 200)["data"] |> Enum.map(& &1["identifier"]) == ["sort-b", "sort-a"]
+    end
+
+    test "refuses a sort field it doesn't document, naming the fields", %{conn: conn, org: org, product: product} do
+      # `inserted_at` names an atom the server has, and the last names none.
+      for field <- ["inserted_at", "no_such_field_#{System.unique_integer([:positive])}"] do
+        detail = conn |> list_devices(org, product, %{sort: field}) |> refusal()
+
+        assert detail =~ "sort must be one of identifier, connection_established_at, connection_last_seen_at, tags"
+        assert detail =~ inspect(field)
+      end
+    end
+
+    test "refuses a sort direction other than asc or desc", %{conn: conn, org: org, product: product} do
+      detail = conn |> list_devices(org, product, %{sort: "identifier", sort_direction: "up"}) |> refusal()
+
+      assert detail =~ ~s|sort_direction must be asc or desc, got "up"|
+    end
+  end
+
   describe "show" do
     test "device that the user has access to, using nested url", %{
       conn: conn,
@@ -748,6 +1236,36 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
       assert json_response(conn, 200)["data"]
 
       assert json_response(conn, 200)["data"]["identifier"] == device.identifier
+    end
+
+    test "says when a sleeping device is due back", %{conn: conn, user: user, org: org, tmp_dir: tmp_dir} do
+      product = Fixtures.product_fixture(user, org)
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      device = Fixtures.device_fixture(org, product, firmware)
+
+      wake_at = DateTime.add(DateTime.utc_now(), 5, :minute)
+      {:ok, connection} = Connections.device_connecting(org.id, product.id, device.id)
+      :ok = Connections.device_leaving(connection.id, :light_sleep, wake_at)
+      :ok = Connections.device_disconnected(connection.id)
+
+      conn = get(conn, Routes.api_device_path(conn, :show, org.name, product.name, device.identifier))
+
+      assert %{"state" => "asleep", "mode" => "light", "expected_wake_at" => expected_wake_at} =
+               json_response(conn, 200)["data"]["sleep"]
+
+      assert {:ok, ^wake_at, 0} = DateTime.from_iso8601(expected_wake_at)
+    end
+
+    test "has no sleep for a device that is not asleep", %{conn: conn, user: user, org: org, tmp_dir: tmp_dir} do
+      product = Fixtures.product_fixture(user, org)
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      device = Fixtures.device_fixture(org, product, firmware)
+
+      conn = get(conn, Routes.api_device_path(conn, :show, org.name, product.name, device.identifier))
+
+      assert %{"sleep" => nil} = json_response(conn, 200)["data"]
     end
 
     test "device that the user does not have access to, using nested url", %{
@@ -1145,13 +1663,10 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
       assert AuditLogs.logs_for(device) == []
     end
 
-    test "moving to automatic clears the update attempts, audits the mode, and tells the orchestrator after the commit",
+    test "moving to automatic resets the update attempts, audits the mode, and tells the orchestrator after the commit",
          %{conn: conn, user: user, org: org, product: product, tmp_dir: tmp_dir} do
-      device =
-        deployed_device_fixture(user, org, product, tmp_dir, %{
-          update_mode: :off,
-          update_attempts: [DateTime.truncate(DateTime.utc_now(), :second)]
-        })
+      device = deployed_device_fixture(user, org, product, tmp_dir, %{update_mode: :off})
+      failure = Fixtures.ended_update_attempt(device, :failed, DateTime.add(DateTime.utc_now(), -60, :second))
 
       # The orchestrator reads the device from the database when it is told, so
       # telling it before the commit would have it find the device still off.
@@ -1174,7 +1689,7 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
 
       device = Repo.reload(device)
       assert device.update_mode == :automatic
-      assert device.update_attempts == []
+      assert DateTime.after?(device.update_attempts_reset_at, failure.ended_at)
 
       descriptions = device |> AuditLogs.logs_for() |> Enum.map(& &1.description)
       assert "User #{user.name} set the update mode for device #{device.identifier} to automatic" in descriptions
@@ -1305,6 +1820,76 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
 
       assert json_response(conn, 200)["data"]
     end
+
+    test "refuses a device in another of the org's products", %{conn: conn, user: user, org: org, tmp_dir: tmp_dir} do
+      product = Fixtures.product_fixture(user, org)
+      other_product = Fixtures.product_fixture(user, org)
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, other_product, %{dir: tmp_dir})
+      device = Fixtures.device_fixture(org, other_product, firmware)
+      cert64 = device_cert64(org, device)
+
+      conn = post(conn, Routes.api_device_path(conn, :auth, org.name, product.name), %{"certificate" => cert64})
+      assert Jason.decode!(response(conn, 403)) == %{"status" => "Unauthorized"}
+
+      conn = post(conn, Routes.api_device_path(conn, :auth, org.name, other_product.name), %{"certificate" => cert64})
+      assert json_response(conn, 200)["data"]["identifier"] == device.identifier
+    end
+
+    test "a product API key doesn't match a device in another of the org's products",
+         %{user: user, org: org, tmp_dir: tmp_dir} do
+      product = Fixtures.product_fixture(user, org)
+      other_product = Fixtures.product_fixture(user, org)
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, other_product, %{dir: tmp_dir})
+      device = Fixtures.device_fixture(org, other_product, firmware)
+      cert64 = device_cert64(org, device)
+
+      {:ok, _api_key, token} = ApiKeys.create(product, user, %{"name" => "CI", "role" => "view"})
+      conn = build_auth_conn(token)
+
+      conn = post(conn, Routes.api_device_path(conn, :auth, org.name, product.name), %{"certificate" => cert64})
+      assert Jason.decode!(response(conn, 403)) == %{"status" => "Unauthorized"}
+    end
+
+    test "an unknown certificate gets the same 403", %{conn: conn, user: user, org: org} do
+      product = Fixtures.product_fixture(user, org)
+      %{cert: ca, key: ca_key} = Fixtures.ca_certificate_fixture(org)
+
+      cert64 =
+        X509.PrivateKey.new_ec(:secp256r1)
+        |> X509.PublicKey.derive()
+        |> X509.Certificate.new("CN=unknown", ca, ca_key)
+        |> X509.Certificate.to_pem()
+        |> Base.encode64()
+
+      conn = post(conn, Routes.api_device_path(conn, :auth, org.name, product.name), %{"certificate" => cert64})
+      assert Jason.decode!(response(conn, 403)) == %{"status" => "Unauthorized"}
+    end
+
+    test "a body without a certificate is a 422", %{conn: conn, user: user, org: org} do
+      product = Fixtures.product_fixture(user, org)
+      path = Routes.api_device_path(conn, :auth, org.name, product.name)
+
+      for body <- [%{}, %{"certificate" => 42}, %{"cert" => "abc"}] do
+        assert json_response(post(conn, path, body), 422) == %{
+                 "errors" => %{"certificate" => ["must be a base64-encoded PEM certificate"]}
+               }
+      end
+    end
+  end
+
+  defp device_cert64(org, device) do
+    %{cert: ca, key: ca_key} = Fixtures.ca_certificate_fixture(org)
+
+    cert =
+      X509.PrivateKey.new_ec(:secp256r1)
+      |> X509.PublicKey.derive()
+      |> X509.Certificate.new("CN=#{device.identifier}", ca, ca_key)
+
+    _device_certificate = Fixtures.device_certificate_fixture(device, cert)
+
+    cert |> X509.Certificate.to_pem() |> Base.encode64()
   end
 
   describe "upgrade firmware" do
@@ -1536,6 +2121,9 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
 
       assert json_response(put(conn, path, %{"description" => "on the bench"}), 201)
       assert_error_sent(401, fn -> put(conn, path, %{"tags" => "production"}) end)
+      assert_error_sent(401, fn -> put(conn, path, %{"device" => %{"tags" => "production"}}) end)
+
+      assert Repo.reload!(visible).tags == ["support"]
     end
 
     test "can't list the product's firmware", %{conn2: conn, org: org, product: product} do
@@ -1568,6 +2156,60 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
                visible.identifier
 
       assert response(post(conn, path, %{"certificate" => hidden_cert64}), 403)
+    end
+  end
+
+  describe "changing a device's tags" do
+    setup %{user: user, org: org, tmp_dir: tmp_dir} do
+      product = Fixtures.product_fixture(user, org)
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      device = Fixtures.device_fixture(org, product, firmware, %{tags: ["bench"]})
+
+      %{device: device, product: product}
+    end
+
+    defp give_role(org, user, permissions) do
+      role = Fixtures.org_role_fixture(org, %{permissions: permissions})
+      {:ok, _} = Accounts.add_org_user(org, user, %{org_role_id: role.id})
+      :ok
+    end
+
+    test "needs device:tags, wherever the body puts the tags",
+         %{conn2: conn, user2: user2, org: org, product: product, device: device} do
+      :ok = give_role(org, user2, ["device:update"])
+      path = Routes.api_device_path(conn, :update, org.name, product.name, device.identifier)
+
+      assert_error_sent(401, fn -> put(conn, path, %{"device" => %{"tags" => "production"}}) end)
+      assert_error_sent(401, fn -> put(conn, path, %{"tags" => "production"}) end)
+
+      # Top-level tags beside a "device" object aren't saved, so they don't
+      # need the permission; the nested ones are what's checked.
+      body = %{"tags" => "production", "device" => %{"description" => "on the bench"}}
+      assert json_response(put(conn, path, body), 201)["data"]["tags"] == ["bench"]
+
+      assert_error_sent(401, fn ->
+        put(conn, path, %{"tags" => "bench", "device" => %{"tags" => "production"}})
+      end)
+
+      assert Repo.reload!(device).tags == ["bench"]
+    end
+
+    test "changes them with device:tags, wherever the body puts the tags",
+         %{conn2: conn, user2: user2, org: org, product: product, device: device} do
+      :ok = give_role(org, user2, ["device:update", "device:tags"])
+      path = Routes.api_device_path(conn, :update, org.name, product.name, device.identifier)
+
+      assert json_response(put(conn, path, %{"device" => %{"tags" => "nested"}}), 201)["data"]["tags"] == ["nested"]
+      assert json_response(put(conn, path, %{"tags" => "top-level"}), 201)["data"]["tags"] == ["top-level"]
+    end
+
+    test "aren't needed to add a device with tags", %{conn2: conn, user2: user2, org: org, product: product} do
+      :ok = give_role(org, user2, ["device:create"])
+      path = Routes.api_device_path(conn, :create, org.name, product.name)
+
+      body = %{"device" => %{"identifier" => "new-tagged", "tags" => "bench"}}
+      assert json_response(post(conn, path, body), 201)["data"]["tags"] == ["bench"]
     end
   end
 

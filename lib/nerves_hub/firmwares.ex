@@ -8,7 +8,7 @@ defmodule NervesHub.Firmwares do
   alias NervesHub.AuditLogs
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFirmware
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.FirmwareDelta
   alias NervesHub.Firmwares.FirmwareMetadata
@@ -123,6 +123,17 @@ defmodule NervesHub.Firmwares do
     |> where([f], f.product_id == ^product.id)
     |> Repo.exclude_deleted()
     |> Repo.all()
+  end
+
+  @doc "The firmware uploaded to a product most recently, or nil if it has none."
+  @spec get_newest_firmware(Product.t()) :: Firmware.t() | nil
+  def get_newest_firmware(%Product{id: product_id}) do
+    Firmware
+    |> where([f], f.product_id == ^product_id)
+    |> Repo.exclude_deleted()
+    |> order_by(desc: :inserted_at, desc: :id)
+    |> limit(1)
+    |> Repo.one()
   end
 
   @spec get_firmwares_by_product(integer()) :: [Firmware.t()]
@@ -312,7 +323,8 @@ defmodule NervesHub.Firmwares do
       |> Repo.one()
 
     updating =
-      InflightUpdate
+      DeviceUpdateAttempt
+      |> DeviceUpdateAttempt.active()
       |> where([iu], iu.firmware_id == ^firmware.id)
       |> Repo.aggregate(:count)
 
@@ -337,7 +349,8 @@ defmodule NervesHub.Firmwares do
 
   def release_progress(%Firmware{} = firmware, group_ids) do
     updating =
-      InflightUpdate
+      DeviceUpdateAttempt
+      |> DeviceUpdateAttempt.active()
       |> where([iu], iu.firmware_id == ^firmware.id and iu.deployment_id in ^group_ids)
       |> group_by([iu], iu.deployment_id)
       |> select([iu], {iu.deployment_id, count(iu.id)})
@@ -700,13 +713,13 @@ defmodule NervesHub.Firmwares do
     end
   end
 
-  # Every `inflight_updates` row is an active one — reaching an outcome deletes
-  # it, see `NervesHub.Devices.InflightUpdate` — but say so in the query rather
-  # than depending on it.
+  # Only an update in progress blocks the deletion. An attempt that has ended
+  # keeps its row as history, which the soft delete leaves pointing at the
+  # firmware.
   defp inflight_update_blockers(firmware) do
-    InflightUpdate
+    DeviceUpdateAttempt
+    |> DeviceUpdateAttempt.active()
     |> where([iu], iu.firmware_id == ^firmware.id)
-    |> where([iu], iu.status in ^InflightUpdate.active_statuses())
     |> Repo.aggregate(:count)
     |> case do
       0 -> []
@@ -735,7 +748,7 @@ defmodule NervesHub.Firmwares do
   @doc """
   Delete firmware, keeping the row and removing the file.
 
-  This is a soft delete. `device_firmwares`, `inflight_updates` and
+  This is a soft delete. `device_firmwares`, `device_update_attempts` and
   `deployment_releases` all reference `firmwares` with `ON DELETE NO ACTION`, and
   the first of those holds a row for every device that has ever reported the
   firmware — so destroying the row would mean destroying the history of what

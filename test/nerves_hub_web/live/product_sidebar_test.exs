@@ -29,6 +29,26 @@ defmodule NervesHubWeb.ProductSidebarTest do
       |> assert_has("#product-online", text: "0 / 1")
     end
 
+    test "counts connected devices online, and every other device that isn't deleted as offline", %{
+      conn: conn,
+      org: org,
+      product: product,
+      firmware: firmware
+    } do
+      # The setup's device has never connected, so it has no connection row.
+      online = Fixtures.device_fixture(org, product, firmware)
+      Fixtures.device_connection_fixture(online, %{status: :connected})
+      offline = Fixtures.device_fixture(org, product, firmware)
+      Fixtures.device_connection_fixture(offline, %{status: :disconnected})
+      deleted = Fixtures.device_fixture(org, product, firmware)
+      Fixtures.device_connection_fixture(deleted, %{status: :connected})
+      {:ok, _} = NervesHub.Devices.delete_device(deleted)
+
+      conn
+      |> visit_product(org, product)
+      |> assert_has("#product-online", text: "1 / 3")
+    end
+
     test "a phone's top bar names the product and the page, and offers the user menu", %{
       conn: conn,
       org: org,
@@ -52,6 +72,24 @@ defmodule NervesHubWeb.ProductSidebarTest do
       |> visit("/org/#{org.name}/#{product.name}/firmware/#{firmware.uuid}")
       |> assert_has("h1", text: firmware.version)
       |> refute_has("#phone-title")
+    end
+  end
+
+  describe "the user menu" do
+    test "links to the account, its access tokens, the organizations and logging out", %{
+      conn: conn,
+      user: user,
+      org: org,
+      product: product
+    } do
+      conn
+      |> visit_product(org, product)
+      |> assert_has("#user-menu-toggle", text: user.name)
+      |> assert_has("#user-menu a[href='/account']", text: "Account")
+      |> assert_has("#user-menu a[href='/account/tokens']", text: "Access tokens")
+      |> assert_has("#user-menu a[href='/orgs']", text: "Organizations")
+      |> assert_has("#user-menu a[href='/logout']", text: "Log out")
+      |> assert_has("#user-menu button[data-theme-option='system']")
     end
   end
 

@@ -42,6 +42,8 @@ defmodule NervesHub.Logger do
         [:nerves_hub, :devices, :downloader_network_interface_nil],
         [:nerves_hub, :devices, :update, :automatic],
         [:nerves_hub, :devices, :update, :successful],
+        [:nerves_hub, :devices, :update, :reopened],
+        [:nerves_hub, :devices, :update, :report_ignored],
         [:nerves_hub, :device_link, :dispatch_timeout],
         [:nerves_hub, :device_link, :unanswered],
         [:nerves_hub, :managed_deployments, :set_deployment_group, :none_found],
@@ -200,6 +202,31 @@ defmodule NervesHub.Logger do
       event: "nerves_hub.devices.update.successful",
       identifier: metadata[:identifier],
       firmware_uuid: metadata[:firmware_uuid]
+    )
+  end
+
+  def log_event([:nerves_hub, :devices, :update, :reopened], measurements, metadata, _) do
+    Logger.info("Device reported on an update that had ended",
+      event: "nerves_hub.devices.update.reopened",
+      identifier: metadata[:identifier],
+      outcome: metadata[:outcome],
+      report: metadata[:report],
+      seconds_since_ended: measurements[:seconds_since_ended],
+      within_pause: metadata[:within_pause],
+      with_update_id: metadata[:with_update_id],
+      lib: metadata[:lib],
+      lib_version: metadata[:lib_version]
+    )
+  end
+
+  def log_event([:nerves_hub, :devices, :update, :report_ignored], _, metadata, _) do
+    Logger.info("Ignored a device's report on an update that isn't in progress",
+      event: "nerves_hub.devices.update.report_ignored",
+      identifier: metadata[:identifier],
+      report: metadata[:report],
+      another_in_progress: metadata[:another_in_progress],
+      lib: metadata[:lib],
+      lib_version: metadata[:lib_version]
     )
   end
 

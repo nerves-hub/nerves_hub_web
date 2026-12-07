@@ -36,10 +36,12 @@ defmodule NervesHubWeb.DeviceChannel do
   use OpenTelemetryDecorator
 
   alias NervesHub.DeviceLink.Client, as: DeviceLink
+  alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHubWeb.Channels.Effects
   alias NervesHubWeb.Channels.Platform
 
   require Logger
+  require OpenTelemetry.Tracer, as: Tracer
 
   intercept(["updated", "deployment_updated"])
 
@@ -52,6 +54,7 @@ defmodule NervesHubWeb.DeviceChannel do
   @decorate with_span("Channels.DeviceChannel.join")
   def join(topic, params, %{assigns: %{device_info: device_info}} = socket) do
     Logger.metadata(device_id: device_info.device_id, device_identifier: device_info.device_identifier)
+    :ok = DeviceInfo.set_span_attributes(device_info)
 
     # Checked before the platform is asked, so a join to another device's topic
     # never reaches it.
@@ -81,15 +84,33 @@ defmodule NervesHubWeb.DeviceChannel do
     end
   end
 
+  # The span is opened here rather than with `@decorate with_span`, which starts
+  # it with no attributes and adds them after. A sampler sees only what a span
+  # starts with, and keeps fewer of the progress reports a device sends through
+  # every update by looking at the event.
   @impl Phoenix.Channel
-  @decorate with_span("Channels.DeviceChannel.handle_in")
   def handle_in(event, payload, socket) do
-    advance(socket, :device_message, &DeviceLink.device_message(&1, event, payload))
+    attributes =
+      socket.assigns.device_info
+      |> DeviceInfo.trace_attributes()
+      |> Map.put(:"nerves_hub.channel.event", event)
+
+    Tracer.with_span "Channels.DeviceChannel.handle_in", %{attributes: attributes} do
+      try do
+        advance(socket, :device_message, &DeviceLink.device_message(&1, event, payload))
+      catch
+        kind, reason ->
+          Tracer.set_status(:error, Exception.format_banner(kind, reason, __STACKTRACE__))
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+    end
   end
 
   @impl Phoenix.Channel
   @decorate with_span("Channels.DeviceChannel.handle_info")
   def handle_info(message, socket) do
+    :ok = DeviceInfo.set_span_attributes(socket.assigns.device_info)
+
     # Timers armed through `Effects` deliver in an envelope; the rest passes through.
     case Effects.timer_fired(socket, message) do
       {:deliver, message, socket} -> advance(socket, :device_notify, &DeviceLink.device_notify(&1, message))
@@ -101,6 +122,7 @@ defmodule NervesHubWeb.DeviceChannel do
   @impl Phoenix.Channel
   @decorate with_span("Channels.DeviceChannel.handle_out")
   def handle_out(event, payload, socket) do
+    :ok = DeviceInfo.set_span_attributes(socket.assigns.device_info, %{"nerves_hub.channel.event": event})
     advance(socket, :device_broadcast, &DeviceLink.device_broadcast(&1, event, payload))
   end
 

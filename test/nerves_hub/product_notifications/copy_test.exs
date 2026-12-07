@@ -77,6 +77,18 @@ defmodule NervesHub.ProductNotifications.CopyTest do
     end
   end
 
+  test "an oversized metric name stored before it was cut by bytes is shown cut by bytes" do
+    # One grapheme: a letter and 1,000 combining accents, two bytes each.
+    key = "a" <> String.duplicate("\u0301", 1000)
+    metadata = %{identifier: "sp-0042", example_key: key, count: 1, max_bytes: 64}
+
+    message = Copy.card(notification(:oversized_metric_keys, metadata)).message
+
+    assert [_, shown] = Regex.run(~r/starting with '(.*?)'\./su, message)
+    assert byte_size(shown) <= 64
+    assert String.valid?(shown)
+  end
+
   describe "rollup/4" do
     test "writes one card for a kind raised on many devices" do
       latest = notification(:wrong_websocket_host, %{identifier: "sp-0042", host: "devices.example.com"})

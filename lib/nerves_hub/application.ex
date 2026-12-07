@@ -4,6 +4,8 @@ defmodule NervesHub.Application do
   alias NervesHub.Analytics.Buffer
   alias NervesHub.DeviceLink.Handlers
   alias NervesHub.Devices.DeviceAlarmHistory
+  alias NervesHub.Devices.DeviceComponentHistory
+  alias NervesHub.Devices.DeviceComponentReading
   alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Devices.DeviceMessage
@@ -19,11 +21,16 @@ defmodule NervesHub.Application do
   alias NervesHub.Products.HealthProfiles.Cache
   alias NervesHub.ProxyProtocol.Peers
   alias NervesHub.RateLimit.Alarms, as: AlarmsLimit
+  alias NervesHub.RateLimit.Components, as: ComponentsLimit
   alias NervesHub.RateLimit.ErrorReports, as: ErrorReportLimit
   alias NervesHub.RateLimit.LogLines
   alias NervesHub.RateLimit.Metrics, as: MetricsLimit
+  alias NervesHub.RateLimit.UpdateReports, as: UpdateReportsLimit
+  alias NervesHub.Telemetry.ComponentTrace
   alias NervesHub.Telemetry.Customizations
+  alias NervesHub.Telemetry.LiveViewTrace
   alias NervesHubWeb.Integrations.Slack.Socket
+  alias OpenTelemetry.SemConv.Incubating.DBAttributes
   alias PlugAttack.Storage.Ets, as: PlugAttackEts
 
   require Logger
@@ -79,8 +86,7 @@ defmodule NervesHub.Application do
           Cache,
           # Answers "does anyone want this event?" on every device event.
           NervesHub.Integrations.Cache,
-          # Ahead of the group tree: `RateLimitPubSub` applies peer throttle
-          # increments into this storage the moment it joins its group.
+          # Where `NervesHubWeb.Plugs.Attack` keeps its counts.
           {PlugAttackEts, name: PlugAttackStorage, clean_period: 60_000},
           NervesHub.GroupSupervisor,
           {Cluster.Supervisor, [NervesHub.Clustering.topologies()]},
@@ -94,7 +100,9 @@ defmodule NervesHub.Application do
           {LogLines, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {ErrorReportLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {MetricsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
-          {AlarmsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]}
+          {AlarmsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
+          {ComponentsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
+          {UpdateReportsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]}
         ] ++
         analytics_buffers() ++
         device_link_handlers() ++
@@ -143,6 +151,12 @@ defmodule NervesHub.Application do
 
     :ok = Customizations.setup()
 
+    # Before `OpentelemetryPhoenix`: its mount span has to find the page's
+    # trace already in place, and each LiveView callback's span has to still be
+    # current when `ComponentTrace` keeps it for the render that follows.
+    :ok = LiveViewTrace.setup()
+    :ok = ComponentTrace.setup()
+
     :ok = OpentelemetryBandit.setup()
     :ok = OpentelemetryPhoenix.setup(adapter: :bandit)
     :ok = OpentelemetryOban.setup(trace: [:jobs])
@@ -151,6 +165,16 @@ defmodule NervesHub.Application do
       NervesHub.Repo.config()
       |> Keyword.fetch!(:telemetry_prefix)
       |> OpentelemetryEcto.setup(db_statement: :enabled)
+
+    # `opentelemetry_ecto` doesn't recognise the ClickHouse adapter, so it would
+    # leave `db.system` off, and Sentry only shows a span as a query with it.
+    :ok =
+      NervesHub.AnalyticsRepo.config()
+      |> Keyword.fetch!(:telemetry_prefix)
+      |> OpentelemetryEcto.setup(
+        db_statement: :enabled,
+        additional_attributes: %{DBAttributes.db_system() => DBAttributes.db_system_values().clickhouse}
+      )
 
     :ok
   end
@@ -203,6 +227,8 @@ defmodule NervesHub.Application do
         Buffer.child_spec([schema: ErrorReport] ++ opts),
         Buffer.child_spec([schema: DeviceMetric] ++ opts),
         Buffer.child_spec([schema: DeviceAlarmHistory] ++ opts),
+        Buffer.child_spec([schema: DeviceComponentHistory] ++ opts),
+        Buffer.child_spec([schema: DeviceComponentReading] ++ opts),
         Buffer.child_spec([schema: DeviceHealthHistory] ++ opts),
         Buffer.child_spec([schema: DeviceUpdateHistory] ++ opts),
         # Writes PostgreSQL, not ClickHouse, and is here anyway: it is the other

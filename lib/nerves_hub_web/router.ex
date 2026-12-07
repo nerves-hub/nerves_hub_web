@@ -19,12 +19,15 @@ defmodule NervesHubWeb.Router do
   alias Live.Orgs.Index
   alias Live.Orgs.New
   alias Live.Product.ApiKeys
+  alias Live.Product.ComponentModel
+  alias Live.Product.Components
   alias Live.Product.ErrorGroup
   alias Live.Product.Errors
   alias Live.Product.HealthProfiles
   alias Live.Product.Insights
   alias Live.Product.Notifications
   alias Live.SupportScripts.Edit
+  alias NervesHub.Telemetry.LiveViewTrace
   alias NervesHubWeb.API.Plugs.Device
   alias NervesHubWeb.API.Plugs.FetchCurrentScope
   alias NervesHubWeb.API.Plugs.Product
@@ -201,12 +204,21 @@ defmodule NervesHubWeb.Router do
         get("/:uuid/download", ArchiveController, :download)
       end
 
+      scope "/component_artifacts" do
+        get("/", ComponentArtifactController, :index)
+      end
+
       scope "/deployments" do
         get("/", DeploymentGroupController, :index)
         post("/", DeploymentGroupController, :create)
         get("/:name", DeploymentGroupController, :show)
         put("/:name", DeploymentGroupController, :update)
         delete("/:name", DeploymentGroupController, :delete)
+
+        get("/:name/releases", DeploymentReleaseController, :index)
+        post("/:name/releases", DeploymentReleaseController, :create)
+        get("/:name/releases/:number", DeploymentReleaseController, :show)
+        patch("/:name/releases/:number", DeploymentReleaseController, :update)
       end
 
       scope "/scripts" do
@@ -417,11 +429,14 @@ defmodule NervesHubWeb.Router do
     pipe_through([:browser, :require_authenticated_user])
 
     live_session :default,
+      session: {LiveViewTrace, :session, []},
       on_mount: [
         {NervesHubWeb.Auth, :mount_current_scope},
+        # Before the org and product, which need a signed in user: a session
+        # whose token has expired or been revoked is sent to log in.
+        {NervesHubWeb.Auth, :require_authenticated},
         {NervesHubWeb.Auth, :assign_org_to_scope},
         {NervesHubWeb.Auth, :assign_product_to_scope},
-        {NervesHubWeb.Auth, :require_authenticated},
         SetUsersTimezone,
         EnrichSentryContext,
         CurrentPath
@@ -466,6 +481,8 @@ defmodule NervesHubWeb.Router do
       )
 
       live("/org/:org_name/:product_name/insights", Insights)
+      live("/org/:org_name/:product_name/components", Components)
+      live("/org/:org_name/:product_name/components/:namespace/:vendor/:model", ComponentModel)
       live("/org/:org_name/:product_name/errors", Errors)
       live("/org/:org_name/:product_name/errors/:id", ErrorGroup)
       live("/org/:org_name/:product_name/devices", Live.Devices.Index)
@@ -494,6 +511,12 @@ defmodule NervesHubWeb.Router do
         "/org/:org_name/:product_name/devices/:device_identifier/errors",
         Live.Devices.Show,
         :errors
+      )
+
+      live(
+        "/org/:org_name/:product_name/devices/:device_identifier/components",
+        Live.Devices.Show,
+        :components
       )
 
       live(
@@ -545,6 +568,12 @@ defmodule NervesHubWeb.Router do
         "/org/:org_name/:product_name/deployment_groups/:name/releases",
         Live.DeploymentGroups.Show,
         :releases
+      )
+
+      live(
+        "/org/:org_name/:product_name/deployment_groups/:name/stats",
+        Live.DeploymentGroups.Show,
+        :stats
       )
 
       live(

@@ -49,6 +49,7 @@
     "atomvm",
     "autosuggests",
     "avmpack",
+    "badfun",
     "bandaid",
     "beamfiles",
     "bsdiff",
@@ -91,6 +92,7 @@
     "getstat",
     "guint",
     "haspopup",
+    "hcho",
     "healthcheck",
     "healthz",
     "heatshrink",
@@ -182,6 +184,14 @@
     "sparklines",
     "unmute",
     "unmuted",
-    "unmuting"
+    "unmuting",
+    "referer",
+    "zigbee",
+    "raspberrypi",
+    "Sonoff",
+    "SNZB",
+    "armhf",
+    "armv",
+    "mipsle"
   ]
 }

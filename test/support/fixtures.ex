@@ -5,15 +5,19 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Accounts.Org
   alias NervesHub.Accounts.OrgKey
   alias NervesHub.Accounts.TwoFactor
+  alias NervesHub.AnalyticsRepo
   alias NervesHub.Archives
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Certificate
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices
   alias NervesHub.Devices.CACertificates
   alias NervesHub.Devices.Certificates
+  alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceConnection
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceConnectionHistory
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.NetworkIdentity
   alias NervesHub.Firmwares
   alias NervesHub.Integrations.Slack
@@ -399,6 +403,35 @@ defmodule NervesHub.Fixtures do
     archive
   end
 
+  @doc """
+  Reports `components` from `device`, as its `components` snapshot would.
+  """
+  def device_components_fixture(device, components) do
+    info = %DeviceInfo{
+      device_id: device.id,
+      device_identifier: device.identifier,
+      org_id: device.org_id,
+      product_id: device.product_id
+    }
+
+    now = DateTime.utc_now()
+    {:ok, entries} = Components.parse(components, now)
+    :ok = Components.sync_snapshot(info, entries, now)
+  end
+
+  @doc """
+  Uploads a plain file as a component artifact for `model`, which some device
+  in `product` must report. `params` give the `"key"` (`"firmware"` by
+  default), `"version"` and `"label"`.
+  """
+  def component_artifact_fixture(%Product{} = product, user, model, params) do
+    params = Map.merge(%{"key" => "firmware"}, params)
+    path = Support.ComponentArtifactFiles.write!("artifact.bin", "#{model.model} #{params["version"]}")
+    {:ok, info} = ComponentArtifacts.inspect_file(path, "artifact.bin")
+    {:ok, artifact} = ComponentArtifacts.create(product, user, model, info, path, params)
+    artifact
+  end
+
   def deployment_group_fixture(%Firmwares.Firmware{} = firmware, params \\ %{}) do
     {is_active, params} = Map.pop(params, :is_active, false)
     user = Map.get_lazy(params, :user, &user_fixture/0)
@@ -648,13 +681,69 @@ defmodule NervesHub.Fixtures do
   end
 
   def inflight_update(device, %Firmwares.Firmware{} = firmware) do
-    InflightUpdate.manual_requested_changeset(device.id, firmware)
+    DeviceUpdateAttempt.manual_requested_changeset(device.id, firmware)
     |> Repo.insert()
   end
 
   def inflight_update(device, %ManagedDeployments.DeploymentGroup{} = deployment_group) do
-    InflightUpdate.deployment_requested_changeset(deployment_group, device.id, false)
+    DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device.id, false)
     |> Repo.insert()
+  end
+
+  @doc """
+  An update attempt of `device`'s that ended with `outcome` at `ended_at`.
+
+  It counts against the device's failure limits when `outcome` is in
+  `DeviceUpdateAttempt.failures/0`.
+  """
+  def ended_update_attempt(device, outcome \\ :failed, ended_at \\ DateTime.utc_now()) do
+    Repo.insert!(%DeviceUpdateAttempt{
+      device_id: device.id,
+      product_id: device.product_id,
+      status: outcome,
+      ended_at: DateTime.truncate(ended_at, :second)
+    })
+  end
+
+  @doc """
+  An update attempt of `device`'s that ended with `outcome`, with what the
+  update history reads.
+
+  ## Options
+
+    * `:ended_at` - when it ended, now by default.
+    * `:started_at` - when the update was sent, `:ended_at` by default, which
+      leaves it without a duration.
+    * `:firmware` - the firmware it was moving the device to.
+    * `:deployment_group` - the deployment group that sent it.
+    * `:source_firmware_uuid` - the firmware the device was running.
+    * `:reason` - what the device said.
+  """
+  def update_attempt(device, outcome, opts \\ []) do
+    ended_at = opts |> Keyword.get_lazy(:ended_at, &DateTime.utc_now/0) |> DateTime.truncate(:second)
+    started_at = opts |> Keyword.get(:started_at, ended_at) |> DateTime.to_naive() |> NaiveDateTime.truncate(:second)
+    firmware = opts[:firmware]
+
+    Repo.insert!(%DeviceUpdateAttempt{
+      device_id: device.id,
+      product_id: device.product_id,
+      deployment_id: opts[:deployment_group] && opts[:deployment_group].id,
+      firmware_id: firmware && firmware.id,
+      firmware_uuid: firmware && firmware.uuid,
+      source_firmware_uuid: opts[:source_firmware_uuid],
+      reason: opts[:reason],
+      status: outcome,
+      ended_at: ended_at,
+      inserted_at: started_at,
+      updated_at: DateTime.to_naive(ended_at)
+    })
+  end
+
+  @doc """
+  `count` failed update attempts of `device`'s, all ended at `ended_at`.
+  """
+  def failed_update_attempts(device, count, ended_at \\ DateTime.utc_now()) do
+    for _ <- 1..count//1, do: ended_update_attempt(device, :failed, ended_at)
   end
 
   def add_audit_logs(device_id, org_id, days_to_add) do
@@ -714,6 +803,30 @@ defmodule NervesHub.Fixtures do
       )
     )
     |> Repo.insert!()
+  end
+
+  @doc """
+  A row in the device's connection history in ClickHouse, from `established_at`
+  to `disconnected_at` (nil while it's open).
+
+  `extra` takes `:reason`, `:network_interface` and `:ip_address`.
+  """
+  def connection_history_fixture(%Devices.Device{} = device, established_at, disconnected_at, extra \\ []) do
+    %DeviceConnection{
+      id: Ecto.UUID.generate(),
+      org_id: device.org_id,
+      product_id: device.product_id,
+      device_id: device.id,
+      established_at: established_at,
+      last_seen_at: disconnected_at || established_at,
+      disconnected_at: disconnected_at,
+      disconnected_reason: extra[:reason],
+      network_interface: extra[:network_interface],
+      ip_address: extra[:ip_address]
+    }
+    |> DeviceConnectionHistory.from_device_connection_changeset()
+    |> Ecto.Changeset.apply_changes()
+    |> AnalyticsRepo.insert!()
   end
 
   def network_identity_fixture(%Devices.Device{} = device, params \\ %{}) do

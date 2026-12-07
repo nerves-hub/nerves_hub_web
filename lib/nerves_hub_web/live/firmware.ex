@@ -5,6 +5,7 @@ defmodule NervesHubWeb.Live.Firmware do
 
   alias NervesHub.Accounts
   alias NervesHub.AuditLogs.ProductTemplates
+  alias NervesHub.Branding
   alias NervesHub.Devices
   alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Firmwares
@@ -12,9 +13,9 @@ defmodule NervesHubWeb.Live.Firmware do
   alias NervesHub.Firmwares.UpdateTool
   alias NervesHub.Firmwares.Upload
   alias NervesHub.Products
+  alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Helpers.FirmwareDeletion
   alias NervesHubWeb.Mounts.RequireEveryDevice
-  alias Phoenix.LiveView.AsyncResult
   alias Phoenix.Socket.Broadcast
 
   require Logger
@@ -97,20 +98,14 @@ defmodule NervesHubWeb.Live.Firmware do
     |> assign_failed_installs(firmware)
   end
 
-  # Failed installs live in ClickHouse, which can be slow or switched off, so
-  # the rest of the page doesn't wait for them.
+  # Read in a task, so the rest of the page doesn't wait on counting a
+  # week of attempts.
   defp assign_failed_installs(socket, firmware) do
-    if analytics_enabled?() do
-      %{current_scope: scope} = socket.assigns
-      since = DateTime.add(DateTime.utc_now(), -7, :day)
+    since = DateTime.add(DateTime.utc_now(), -7, :day)
 
-      assign_async(socket, :failed_installs, fn ->
-        {:ok,
-         %{failed_installs: UpdateHistory.failed_attempts_count(scope.org.id, scope.product.id, firmware.uuid, since)}}
-      end)
-    else
-      assign(socket, :failed_installs, AsyncResult.ok(nil))
-    end
+    assign_async(socket, :failed_installs, fn ->
+      {:ok, %{failed_installs: UpdateHistory.failed_attempts_count(firmware, since)}}
+    end)
   end
 
   # Why the delete button is disabled. Recomputed whenever the firmware is
@@ -253,7 +248,7 @@ defmodule NervesHubWeb.Live.Firmware do
     end
   end
 
-  @decorate requires_permission(:"deployment_group:update")
+  @decorate requires_permission(:"deployment_group:release:manage")
   def handle_event("retry-delta", %{"id" => id}, socket) do
     case Enum.find(socket.assigns.deltas, &(to_string(&1.id) == id and &1.status in [:failed, :timed_out])) do
       nil ->
@@ -533,8 +528,8 @@ defmodule NervesHubWeb.Live.Firmware do
   end
 
   defp upload_error({:fwup_too_old, required, installed}) do
-    "This firmware requires fwup #{required} or newer, and NervesHub has fwup #{installed}. " <>
-      "Please contact support to have NervesHub's fwup updated."
+    "This firmware requires fwup #{required} or newer, and #{platform()} has fwup #{installed}. " <>
+      "Please contact support to have #{platform()}'s fwup updated."
   end
 
   defp upload_error({:product_mismatch, declared, expected}) do
@@ -543,7 +538,7 @@ defmodule NervesHubWeb.Live.Firmware do
   end
 
   defp upload_error({:missing_manifest_field, field}) do
-    "This RAUC bundle's manifest has no #{field}. NervesHub needs it to match " <>
+    "This RAUC bundle's manifest has no #{field}. #{platform()} needs it to match " <>
       "the bundle to a deployment."
   end
 
@@ -557,20 +552,20 @@ defmodule NervesHubWeb.Live.Firmware do
   end
 
   defp upload_error({:invalid_manifest_field, field}) do
-    "This RAUC bundle's manifest has a #{field} that is not a UUID. NervesHub " <>
+    "This RAUC bundle's manifest has a #{field} that is not a UUID. #{platform()} " <>
       "stores firmware identifiers in a UUID column, so a declared uuid has to " <>
       "be one — a UUIDv4 generated once per build is the usual answer."
   end
 
   defp upload_error({:missing_manifest_section, key}) do
-    "This RAUC bundle's manifest has no [meta.nerveshub] section, so NervesHub " <>
+    "This RAUC bundle's manifest has no [meta.nerveshub] section, so #{platform()} " <>
       "cannot read #{key}. Meta sections require RAUC 1.9 or newer — older " <>
       "versions drop them silently while building the bundle, so the section " <>
       "can be present in your manifest and absent from the bundle."
   end
 
   defp upload_error(:plain_bundle_unsupported) do
-    "This is a RAUC bundle in the plain format. NervesHub reads verity bundles, " <>
+    "This is a RAUC bundle in the plain format. #{platform()} reads verity bundles, " <>
       "which is also the format required for the streaming installs that make " <>
       "RAUC worth using. Rebuild with `format=verity` in the manifest's " <>
       "[bundle] section."
@@ -583,19 +578,19 @@ defmodule NervesHubWeb.Live.Firmware do
   defp upload_error({:openssl_failed, status, output}) do
     Logger.error("openssl rejected a RAUC bundle (exit #{status}): #{output}")
 
-    "NervesHub could not verify this RAUC bundle: openssl exited #{status}. " <>
+    "#{platform()} could not verify this RAUC bundle: openssl exited #{status}. " <>
       "If the bundle is not corrupt, the server log has openssl's own message."
   end
 
   defp upload_error({:temp_dir_unavailable, reason}) do
     Logger.error("could not create a temporary directory to verify a RAUC bundle: #{inspect(reason)}")
 
-    "NervesHub could not create a temporary directory to verify this bundle. " <>
+    "#{platform()} could not create a temporary directory to verify this bundle. " <>
       "This is a server problem rather than something wrong with the bundle."
   end
 
   defp upload_error(:openssl_not_available) do
-    "NervesHub could not run `openssl`, which it needs to read a RAUC bundle's " <>
+    "#{platform()} could not run `openssl`, which it needs to read a RAUC bundle's " <>
       "signature. This is a server configuration problem rather than something " <>
       "wrong with the bundle — openssl has to be installed and on the path."
   end
@@ -610,11 +605,11 @@ defmodule NervesHubWeb.Live.Firmware do
   end
 
   defp upload_error(:esp_idf_ecdsa_signatures_not_supported) do
-    "This ESP-IDF image is signed with ECDSA. NervesHub can only verify RSA-3072 Secure Boot v2 signatures at present."
+    "This ESP-IDF image is signed with ECDSA. #{platform()} can only verify RSA-3072 Secure Boot v2 signatures at present."
   end
 
   defp upload_error(:unknown_signature_block_version) do
-    "This ESP-IDF image carries a signature block NervesHub does not recognise."
+    "This ESP-IDF image carries a signature block #{platform()} does not recognise."
   end
 
   defp upload_error(:signature_block_corrupt) do
@@ -646,6 +641,8 @@ defmodule NervesHubWeb.Live.Firmware do
   defp upload_error(%Ecto.Changeset{} = changeset), do: changeset
   defp upload_error(error) when is_binary(error), do: error
   defp upload_error(_error), do: "Unknown error uploading firmware. Please contact support."
+
+  defp platform(), do: Branding.friendly_platform_name()
 
   defp error_feedback(socket, %Ecto.Changeset{} = changeset) do
     put_flash(socket, :error, changeset_message(changeset))
@@ -777,47 +774,43 @@ defmodule NervesHubWeb.Live.Firmware do
   # firmware's page. When something blocks the delete it says what instead.
   defp delete_dialog(assigns) do
     ~H"""
-    <NervesHubWeb.CoreComponents.modal id="delete-firmware-dialog" show on_cancel={JS.push("cancel-delete")}>
-      <div class="flex max-w-lg flex-col gap-4">
-        <div class="flex flex-col gap-1">
-          <h2 id="delete-firmware-dialog-title" class="text-section-title text-content-strong">
-            Delete <span class="font-mono">{@deleting.firmware.version}</span>
-            <span class="font-mono text-sm font-normal text-content-muted">{@deleting.firmware.platform}</span>?
-          </h2>
-          <p id="delete-firmware-dialog-description" class="font-mono text-xs text-content-faint">{@deleting.firmware.uuid}</p>
-        </div>
+    <Dialog.confirm id="delete-firmware-dialog" on_cancel={JS.push("cancel-delete")} wide>
+      <:heading>
+        Delete <span class="font-mono">{@deleting.firmware.version}</span> for <span class="font-mono">{@deleting.firmware.platform} · {@deleting.firmware.architecture}</span>?
+      </:heading>
+      <:subtitle><span class="font-mono">{@deleting.firmware.uuid}</span></:subtitle>
 
-        <%= if @deleting.blockers != [] do %>
-          <p class="rounded-card border border-alert/40 bg-alert-soft p-3 text-ui text-alert-content">
-            {FirmwareDeletion.blockers_message(@deleting.blockers)}
-          </p>
-        <% else %>
-          <ul class="flex flex-col gap-2 text-ui text-content-body">
-            <li :if={@deleting.install_count > 0} class="flex gap-2">
-              <span class="mt-0.5 lucide-cpu size-3.5 text-content-muted" aria-hidden="true"></span>
-              <span>
-                {ngettext("1 device runs it.", "%{count} devices run it.", @deleting.install_count)} They keep running it, but can’t download it again.
-              </span>
-            </li>
-            <li :if={warning = FirmwareDeletion.warnings_message(@deleting.warnings)} class="flex gap-2">
-              <span class="mt-0.5 lucide-git-compare size-3.5 text-content-muted" aria-hidden="true"></span>
-              <span>{warning}</span>
-            </li>
-            <li class="flex gap-2">
-              <span class="mt-0.5 lucide-archive size-3.5 text-content-muted" aria-hidden="true"></span>
-              <span>The file is removed and can’t be restored. Its row stays under Deleted, so device history still says what ran.</span>
-            </li>
-          </ul>
-        <% end %>
+      <%= if @deleting.blockers != [] do %>
+        <p class="rounded-card border border-alert/40 bg-alert-soft p-3 text-alert-content">
+          {FirmwareDeletion.blockers_message(@deleting.blockers)}
+        </p>
+      <% else %>
+        <p>The file is removed and can’t be downloaded or sent to devices again. Devices already running it keep running it.</p>
+        <ul class="flex flex-col gap-1.5 rounded-card bg-surface-muted px-3 py-2.5 text-content-body">
+          <li class="flex items-center gap-2">
+            <.status_dot class="size-1.5 bg-content-faint" />
+            <span :if={@deleting.install_count > 0}>
+              <span class="font-mono text-content-strong">{delimited(@deleting.install_count)}</span>
+              {ngettext("device is", "devices are", @deleting.install_count)} running it
+            </span>
+            <span :if={@deleting.install_count == 0}>No device is running it</span>
+          </li>
+          <li :if={deltas = @deleting.warnings[:delta_source]} class="flex items-center gap-2">
+            <.status_dot class="size-1.5 bg-content-faint" />
+            {ngettext("1 delta built from it is deleted too", "%{count} deltas built from it are deleted too", deltas)}
+          </li>
+          <li class="flex items-center gap-2">
+            <.status_dot class="size-1.5 bg-content-faint" /> Its row stays under Deleted, with its device history
+          </li>
+        </ul>
+      <% end %>
 
-        <div class="flex justify-end gap-2">
-          <.button phx-click={JS.exec("data-cancel", to: "#delete-firmware-dialog")}>Cancel</.button>
-          <.button :if={@deleting.blockers == []} style="danger-solid" phx-click="delete-firmware" phx-value-firmware_uuid={@deleting.firmware.uuid}>
-            Delete firmware
-          </.button>
-        </div>
-      </div>
-    </NervesHubWeb.CoreComponents.modal>
+      <:actions :if={@deleting.blockers == []}>
+        <.button style="danger-solid" phx-click="delete-firmware" phx-value-firmware_uuid={@deleting.firmware.uuid}>
+          Delete firmware
+        </.button>
+      </:actions>
+    </Dialog.confirm>
     """
   end
 

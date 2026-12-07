@@ -10,9 +10,10 @@ alias NervesHub.Firmwares.Upload.S3
 alias NervesHub.Integrations.Slack
 alias NervesHub.Repo
 alias NervesHub.Telemetry.FilteredSampler
+alias NervesHub.Telemetry.SentrySampler
+alias NervesHub.Telemetry.TracesSampler
 alias NervesHub.Types.Encrypted
 alias NervesHub.Workers.SentryFilter
-alias Sentry.OpenTelemetry.Sampler
 alias Sentry.OpenTelemetry.SpanProcessor
 alias Swoosh.Adapters.SMTP
 alias Ueberauth.Strategy.Google.OAuth
@@ -142,6 +143,7 @@ config :nerves_hub,
   device_endpoint_redirect: System.get_env("DEVICE_ENDPOINT_REDIRECT", "https://docs.nerves-hub.org/"),
   device_health_days_to_retain: String.to_integer(System.get_env("HEALTH_CHECK_DAYS_TO_RETAIN", "7")),
   device_health_delete_limit: String.to_integer(System.get_env("DEVICE_HEALTH_DELETE_LIMIT", "100000")),
+  update_attempts_days_to_keep: String.to_integer(System.get_env("UPDATE_ATTEMPTS_DAYS_TO_KEEP", "365")),
   device_last_seen_update_interval_minutes:
     String.to_integer(System.get_env("DEVICE_LAST_SEEN_UPDATE_INTERVAL_MINUTES", "15")),
   device_last_seen_update_interval_jitter_seconds:
@@ -981,22 +983,24 @@ config :sentry,
 
 cond do
   System.get_env("SENTRY_ENABLE_TRACING", "false") == "true" ->
-    config :opentelemetry, sampler: {Sampler, []}
+    tracing_rate = fn name, default ->
+      value = System.get_env(name, default)
+
+      case Float.parse(value) do
+        {rate, ""} when rate >= 0.0 and rate <= 1.0 -> rate
+        _ -> raise "#{name} must be a number from 0 to 1, got #{inspect(value)}"
+      end
+    end
+
+    config :nerves_hub, TracesSampler,
+      requests: tracing_rate.("SENTRY_REQUEST_TRACING_RATE", "1.0"),
+      jobs: tracing_rate.("SENTRY_JOB_TRACING_RATE", "1.0"),
+      default: tracing_rate.("SENTRY_TRACING_RATE", "0.05")
+
+    config :opentelemetry, sampler: {SentrySampler, []}
     config :opentelemetry, span_processor: {SpanProcessor, []}
 
-    config :sentry,
-      traces_sampler: fn sampling_context ->
-        if sampling_context.transaction_context.name in [
-             "nerves_hub.repo.query:oban_jobs",
-             "nerves_hub.repo.query:oban_peers"
-           ] do
-          0.01
-        else
-          rate = System.get_env("SENTRY_TRACING_RATE", "0.05")
-          {parsed, _} = Float.parse(rate)
-          parsed
-        end
-      end
+    config :sentry, traces_sampler: &TracesSampler.sample_rate/1
 
   otlp_endpoint = System.get_env("OTLP_ENDPOINT") ->
     otlp_sampler_ratio =

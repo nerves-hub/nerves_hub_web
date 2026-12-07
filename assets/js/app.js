@@ -11,6 +11,7 @@ import ActiveTabInView from "./hooks/activeTabInView.js"
 import AttentionList from "./hooks/attentionList.js"
 import AdvancedQueryEditor from "./hooks/advancedQueryEditor.js"
 import Chart from "./hooks/chart.js"
+import ConnectionLane from "./hooks/connectionLane.js"
 import CommandPalette from "./hooks/commandPalette.js"
 import Console from "./hooks/console.js"
 import CopyToClipboard from "./hooks/copyToClipboard.js"
@@ -22,7 +23,6 @@ import DevicePageScroll from "./hooks/devicePageScroll.js"
 import DeviceLocationMapWithGeocoder from "./hooks/deviceLocationMapWithGeocoder.js"
 import Flash from "./hooks/flash.js"
 import HighlightCode from "./hooks/highlightCode.js"
-import { LiveFlowHook } from "live_flow"
 import LoadMoreOnVisible from "./hooks/loadMoreOnVisible.js"
 import LocalShell from "./hooks/localShell.js"
 import LogDayStarts from "./hooks/logDayStarts.js"
@@ -36,7 +36,6 @@ import TagAutocomplete from "./hooks/tagAutocomplete.js"
 import ThemeSwitcher from "./hooks/themeSwitcher.js"
 import ToolTip from "./hooks/toolTip.js"
 import UpdatingTimeAgo from "./hooks/updatingTimeAgo.js"
-import WorkflowDiagramFit from "./hooks/workflowDiagramFit.js"
 import WorldMap from "./hooks/worldMap.js"
 
 
@@ -73,6 +72,7 @@ let liveSocket = new LiveSocket("/live", Socket, {
     AdvancedQueryEditor,
     Chart,
     CommandPalette,
+    ConnectionLane,
     Console,
     CopyToClipboard,
     CrossFadeOnUpdate,
@@ -83,7 +83,6 @@ let liveSocket = new LiveSocket("/live", Socket, {
     DevicePageScroll,
     Flash,
     HighlightCode,
-    LiveFlow: LiveFlowHook,
     LoadMoreOnVisible,
     LogDayStarts,
     LocalShell,
@@ -97,7 +96,6 @@ let liveSocket = new LiveSocket("/live", Socket, {
     ThemeSwitcher,
     ToolTip,
     UpdatingTimeAgo,
-    WorkflowDiagramFit,
     WorldMap,
   },
 })

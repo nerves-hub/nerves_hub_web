@@ -128,6 +128,27 @@ defmodule NervesHubWeb.API.DeploymentGroupControllerTest do
       [params: params, firmware: firmware, org_key: org_key]
     end
 
+    test "needs deployment_group:release:manage as well, since a group starts with a release", %{
+      conn2: conn2,
+      user2: user2,
+      org: org,
+      params: params,
+      product: product
+    } do
+      role = Fixtures.org_role_fixture(org, %{permissions: ["deployment_group:create"]})
+      {:ok, _} = Accounts.add_org_user(org, user2, %{org_role_id: role.id})
+      path = Routes.api_deployment_group_path(conn2, :create, org.name, product.name)
+
+      assert_error_sent(401, fn -> post(conn2, path, params) end)
+
+      {:ok, _} =
+        Accounts.OrgRoles.update_org_role(role, %{
+          "permissions" => ["deployment_group:create", "deployment_group:release:manage"]
+        })
+
+      assert json_response(post(conn2, path, params), 201)["data"]
+    end
+
     test "renders deployment group when data is valid", %{
       conn: conn,
       org: org,
@@ -286,6 +307,34 @@ defmodule NervesHubWeb.API.DeploymentGroupControllerTest do
         })
 
       assert %{"is_active" => true} = json_response(put(conn2, path, deployment: %{"state" => "on"}), 200)["data"]
+    end
+
+    test "releasing through it needs deployment_group:release:manage, not deployment_group:update", %{
+      conn2: conn2,
+      user2: user2,
+      deployment_group: deployment_group,
+      org: org,
+      org_key: org_key,
+      product: product,
+      tmp_dir: tmp_dir
+    } do
+      new_firmware = Fixtures.firmware_fixture(org_key, product, %{version: "1.0.1", dir: tmp_dir})
+      role = Fixtures.org_role_fixture(org, %{permissions: ["deployment_group:update"]})
+      {:ok, _} = Accounts.add_org_user(org, user2, %{org_role_id: role.id})
+      path = Routes.api_deployment_group_path(conn2, :update, org.name, product.name, deployment_group.name)
+
+      assert_error_sent(401, fn -> put(conn2, path, deployment: %{"firmware" => new_firmware.uuid}) end)
+
+      {:ok, role} = Accounts.OrgRoles.update_org_role(role, %{"permissions" => ["deployment_group:release:manage"]})
+
+      assert %{"firmware_uuid" => uuid} =
+               json_response(put(conn2, path, deployment: %{"firmware" => new_firmware.uuid}), 200)["data"]
+
+      assert uuid == new_firmware.uuid
+
+      # Without `deployment_group:update` the group's own settings stay closed.
+      assert role.permissions == ["deployment_group:release:manage"]
+      assert_error_sent(401, fn -> put(conn2, path, deployment: %{"notes" => "hello"}) end)
     end
 
     test "can change firmware_id to release new firmware", %{
@@ -611,6 +660,28 @@ defmodule NervesHubWeb.API.DeploymentGroupControllerTest do
 
       conn = get(conn, path)
       assert json_response(conn, 200)["data"]["notes"] == "Created for the summer campaign hardware batch"
+    end
+
+    test "can change the pause after an unanswered update", %{
+      conn: conn,
+      deployment_group: deployment_group,
+      org: org,
+      product: product
+    } do
+      path = Routes.api_deployment_group_path(conn, :update, org.name, product.name, deployment_group.name)
+
+      assert %{"unanswered_update_pause_minutes" => 15} =
+               conn
+               |> get(Routes.api_deployment_group_path(conn, :show, org.name, product.name, deployment_group.name))
+               |> json_response(200)
+               |> Map.fetch!("data")
+
+      conn = put(conn, path, deployment: %{"unanswered_update_pause_minutes" => 30})
+      assert %{"unanswered_update_pause_minutes" => 30} = json_response(conn, 200)["data"]
+      assert NervesHub.Repo.reload(deployment_group).unanswered_update_pause_minutes == 30
+
+      conn = put(conn, path, deployment: %{"unanswered_update_pause_minutes" => 61})
+      assert %{"unanswered_update_pause_minutes" => [_]} = json_response(conn, 422)["errors"]
     end
   end
 

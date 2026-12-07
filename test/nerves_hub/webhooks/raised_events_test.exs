@@ -16,6 +16,7 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
   alias NervesHub.Devices
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceMetric
+  alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.HealthEvaluation
   alias NervesHub.Devices.Updates
   alias NervesHub.ErrorReports.ErrorGroup
@@ -107,7 +108,15 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
 
       assert [data] = raised("device.disconnected")
       assert data["device"] == device_summary(device)
-      assert %{"id" => id, "disconnected_at" => disconnected_at, "reason" => nil} = data["connection"]
+
+      assert %{
+               "id" => id,
+               "disconnected_at" => disconnected_at,
+               "reason" => nil,
+               "reason_code" => nil,
+               "expected_wake_at" => nil
+             } = data["connection"]
+
       assert id == connection.id
       assert disconnected_at
     end
@@ -121,7 +130,14 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
 
       assert [data] = raised("device.disconnected")
       assert data["device"] == device_summary(device)
-      assert %{"id" => id, "reason" => "Reconnected", "disconnected_at" => disconnected_at} = data["connection"]
+
+      assert %{
+               "id" => id,
+               "reason" => "Reconnected",
+               "reason_code" => "duplicate_connection",
+               "disconnected_at" => disconnected_at
+             } = data["connection"]
+
       assert id == replaced.id
       assert disconnected_at == DateTime.to_iso8601(last_seen_at)
     end
@@ -151,6 +167,36 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
       assert [%{"connection" => %{"reason" => nil}}] = raised("device.disconnected")
     end
 
+    # It woke before its old socket closed: the sleep it announced says more
+    # than that it reconnected.
+    test "device.disconnected, for a sleeping device's connection a reconnect replaced", %{
+      device: device,
+      org: org,
+      product: product
+    } do
+      {:ok, replaced} = Connections.device_connecting(org.id, product.id, device.id)
+      :ok = Connections.device_connected(replaced.id)
+      :ok = Connections.device_leaving(replaced.id, :light_sleep)
+
+      {:ok, _connection} = Connections.device_connecting(org.id, product.id, device.id)
+
+      assert [%{"connection" => %{"reason_code" => "light_sleep"}}] = raised("device.disconnected")
+    end
+
+    test "device.disconnected, for a device that went to sleep", %{device: device, org: org, product: product} do
+      wake_at = DateTime.add(DateTime.utc_now(), 5, :minute)
+      {:ok, connection} = Connections.device_connecting(org.id, product.id, device.id)
+      :ok = Connections.device_leaving(connection.id, :deep_sleep, wake_at)
+      :ok = Connections.device_disconnected(connection.id)
+
+      assert [data] = raised("device.disconnected")
+
+      assert %{"reason" => "Deep sleep", "reason_code" => "deep_sleep", "expected_wake_at" => expected_wake_at} =
+               data["connection"]
+
+      assert {:ok, ^wake_at, 0} = DateTime.from_iso8601(expected_wake_at)
+    end
+
     test "device.disconnected, for a connection the stale sweep closed", %{device: device, product: product} do
       interval = Application.get_env(:nerves_hub, :device_last_seen_update_interval_minutes)
       long_ago = DateTime.add(DateTime.utc_now(), -(interval + 30), :minute)
@@ -162,7 +208,7 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
 
       assert [data] = raised("device.disconnected")
       assert data["device"] == device_summary(device)
-      assert %{"id" => id, "reason" => "Stale connection"} = data["connection"]
+      assert %{"id" => id, "reason" => "Stale connection", "reason_code" => "stale_connection"} = data["connection"]
       assert id == connection.id
     end
   end
@@ -291,7 +337,12 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
       assert [] = raised("device.firmware_update.scheduled")
     end
 
-    test "device.firmware_update.progress follows stage changes, not every percent", %{device: device} do
+    test "device.firmware_update.progress follows stage changes, not every percent", %{
+      device: device,
+      firmware: firmware
+    } do
+      {:ok, _inflight_update} = Fixtures.inflight_update(device, firmware)
+
       :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 10})
       :ok = FirmwareUpdates.status_update("downloading", device.id, %{"progress" => 11})
       :ok = FirmwareUpdates.status_update("updating", device.id, %{"progress" => 50})
@@ -300,6 +351,28 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
       assert %{"status" => "downloading", "progress" => 10} = first
       assert %{"status" => "updating", "progress" => 50} = second
       assert first["device"] == device_summary(device)
+    end
+
+    test "device.firmware_update.finished, for an expired update, once the pause after it passes", %{
+      device: device,
+      firmware: firmware
+    } do
+      {:ok, attempt} = Fixtures.inflight_update(device, firmware)
+
+      {1, _} =
+        DeviceUpdateAttempt
+        |> where(id: ^attempt.id)
+        |> Repo.update_all(set: [updated_at: NaiveDateTime.add(NaiveDateTime.utc_now(:second), -31, :minute)])
+
+      assert FirmwareUpdates.expire_inflight_updates() == 1
+      assert [] = raised("device.firmware_update.finished")
+
+      assert FirmwareUpdates.record_unanswered_outcomes(due_by: DateTime.add(DateTime.utc_now(), 16, :minute)) == 1
+
+      assert [data] = raised("device.firmware_update.finished")
+      assert data["outcome"] == "expired"
+      assert data["update_id"] == attempt.uuid
+      assert data["target_firmware"] == %{"uuid" => firmware.uuid, "version" => firmware.version}
     end
 
     test "device.firmware_update.finished, for a failed update", %{device: device, firmware: firmware} do
@@ -323,9 +396,25 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
       assert [data] = raised("device.firmware_update.finished")
       assert data["outcome"] == "succeeded"
       assert data["reason"] == nil
+      # Firmware the device took without being sent it.
+      assert data["update_id"] == nil
       assert data["source_firmware"]["uuid"] == firmware.uuid
       assert data["target_firmware"] == %{"uuid" => new_firmware.uuid, "version" => new_firmware.version}
       assert data["device"]["firmware"]["uuid"] == new_firmware.uuid
+    end
+
+    test "device.firmware_update.finished names the attempt that succeeded", context do
+      %{device: device, org_key: org_key, product: product, tmp_dir: tmp_dir} = context
+      new_firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      {:ok, attempt} = Fixtures.inflight_update(device, new_firmware)
+      {:ok, new_metadata} = NervesHub.Firmwares.metadata_from_firmware(new_firmware)
+
+      updated = %{device | firmware_metadata: new_metadata}
+      {:ok, _device} = FirmwareUpdates.firmware_update_successful(updated, device.firmware_metadata)
+
+      assert [data] = raised("device.firmware_update.finished")
+      assert data["outcome"] == "succeeded"
+      assert data["update_id"] == attempt.uuid
     end
 
     test "device.firmware_validated", %{device: device, device_info: device_info} do
@@ -483,10 +572,7 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
       _ = WorkflowCoordinator.schedule_updates(deployment_group)
 
       canary
-      |> Ecto.Changeset.change(%{
-        updates_blocked_until: DateTime.add(DateTime.utc_now(:second), 3600),
-        update_attempts: [DateTime.utc_now(:second)]
-      })
+      |> Ecto.Changeset.change(%{updates_blocked_until: DateTime.add(DateTime.utc_now(:second), 3600)})
       |> Repo.update!()
 
       _ = WorkflowCoordinator.schedule_updates(deployment_group)

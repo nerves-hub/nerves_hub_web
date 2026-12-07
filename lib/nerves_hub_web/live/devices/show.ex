@@ -6,7 +6,9 @@ defmodule NervesHubWeb.Live.Devices.Show do
   alias NervesHub.Consoles
   alias NervesHub.DeviceEvents
   alias NervesHub.Devices
+  alias NervesHub.Devices.Components
   alias NervesHub.Devices.Connections
+  alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.Pinning
   alias NervesHub.Devices.PubSub
   alias NervesHub.Devices.Updates
@@ -16,6 +18,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Products
   alias NervesHubWeb.Components.DevicePage.ActivityTab
+  alias NervesHubWeb.Components.DevicePage.ComponentsTab
   alias NervesHubWeb.Components.DevicePage.ConsoleTab
   alias NervesHubWeb.Components.DevicePage.DataHistoryTab
   alias NervesHubWeb.Components.DevicePage.DetailsTab
@@ -35,6 +38,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
 
   @tab_components [
     ActivityTab,
+    ComponentsTab,
     ConsoleTab,
     DataHistoryTab,
     DetailsTab,
@@ -59,6 +63,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
       Consoles.PubSub.subscribe_console_watcher(device.id)
       Extensions.PubSub.subscribe_reports(device.id)
       Products.PubSub.subscribe(product.id)
+      schedule_sleep_clock()
     end
 
     socket
@@ -71,6 +76,8 @@ defmodule NervesHubWeb.Live.Devices.Show do
     |> load_inprogress_firmware_update()
     |> assign(:pinned?, Pinning.device_pinned?(user.id, device.id))
     |> load_error_issue_count(product, device)
+    |> load_component_missing_count(product, device)
+    |> assign(:sleep_clock, DateTime.utc_now())
     |> setup_presence_tracking()
     |> setup_tab_components(@tab_components)
     |> ok()
@@ -81,6 +88,19 @@ defmodule NervesHubWeb.Live.Devices.Show do
     socket
     |> update_tab_component_hooks()
     |> noreply()
+  end
+
+  # A sleeping device's "back in 5 minutes", and its turn to overdue, follow
+  # the clock rather than any message, so the header is redrawn while the
+  # device is asleep. Awake, the tick changes nothing and nothing is sent.
+  def handle_info(:sleep_clock, socket) do
+    schedule_sleep_clock()
+
+    if DeviceConnection.sleep_state(socket.assigns.device_connection) do
+      {:noreply, assign(socket, :sleep_clock, DateTime.utc_now())}
+    else
+      {:noreply, socket}
+    end
   end
 
   def handle_info(:reload_device, socket) do
@@ -108,7 +128,10 @@ defmodule NervesHubWeb.Live.Devices.Show do
   def handle_info(%Broadcast{event: "connection:heartbeat"}, socket) do
     %{device: device} = socket.assigns
 
-    {:noreply, assign(socket, :device_connection, Connections.get_latest_for_device(device.id))}
+    socket
+    |> assign(:device_connection, Connections.get_latest_for_device(device.id))
+    |> assign(:sleep_clock, DateTime.utc_now())
+    |> noreply()
   end
 
   def handle_info(%Broadcast{event: "connection:change", payload: payload}, socket) do
@@ -119,6 +142,9 @@ defmodule NervesHubWeb.Live.Devices.Show do
     socket
     |> assign(:device, device)
     |> assign(:device_connection, device.latest_connection)
+    # The clock only ticks while the device is asleep, so a device that has
+    # just gone to sleep is judged from now, not from the last tick.
+    |> assign(:sleep_clock, DateTime.utc_now())
     |> load_inprogress_firmware_update()
     |> then(fn socket ->
       if(payload.status == "online", do: clear_flash(socket), else: socket)
@@ -133,6 +159,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
     |> put_flash(:notice, "Update aborted: No updates have been received in the last 15 minutes.")
     |> assign(:firmware_update_progress, nil)
     |> assign(:firmware_update_stage, nil)
+    |> forget_inflight_update()
     |> noreply()
   end
 
@@ -150,15 +177,21 @@ defmodule NervesHubWeb.Live.Devices.Show do
         socket
       )
       when stage in ["downloading", "updating"] do
+    # Loaded on the first report of an update the page didn't know about. Gated
+    # on the update having been found, since its version can be nil, and
+    # forgotten when it ends, so the next update is looked up in turn.
     socket
-    |> then(&if(&1.assigns.inflight_version, do: &1, else: load_inprogress_firmware_update(&1)))
+    |> then(&if(&1.assigns.inflight_started_at, do: &1, else: load_inprogress_firmware_update(&1)))
     |> assign(:firmware_update_progress, percent)
     |> assign(:firmware_update_stage, stage)
     |> noreply()
   end
 
+  # A stage the update passes through (`started`), or the outcome it ends with
+  # (`failed`, `ignored`, `rescheduled`).
   def handle_info(%Broadcast{event: "firmware_update_progress", payload: %{"stage" => stage}}, socket) do
     socket
+    |> then(&if(UpdateProgress.updating?(stage), do: &1, else: forget_inflight_update(&1)))
     |> assign(:firmware_update_progress, nil)
     |> assign(:firmware_update_stage, stage)
     |> noreply()
@@ -178,6 +211,18 @@ defmodule NervesHubWeb.Live.Devices.Show do
     device = load_device(scope, device.identifier)
 
     {:noreply, assign(socket, :device, device)}
+  end
+
+  # A components snapshot or a forget changed the set or a status. The
+  # Components tab handles this itself while it is open; on any other tab only
+  # its dot needs recounting. Readings and state send `components:reported`
+  # instead, which never changes the dot, so this page ignores it.
+  def handle_info(%Broadcast{event: "components:updated"}, socket) do
+    %{product: product, device: device} = socket.assigns
+
+    socket
+    |> load_component_missing_count(product, device)
+    |> noreply()
   end
 
   def handle_info(%Broadcast{event: "firmware:validated"}, socket) do
@@ -224,19 +269,11 @@ defmodule NervesHubWeb.Live.Devices.Show do
 
   @decorate requires_membership()
   def handle_event("unpin", _value, %{assigns: %{user: user, device: device}} = socket) do
-    case Pinning.unpin_device(user.id, device.id) do
-      {:ok, _} ->
-        socket
-        |> assign(:pinned?, false)
-        |> noreply()
+    :ok = Pinning.unpin_device(user.id, device.id)
 
-      {:error, changeset} ->
-        Logger.error("Could not unpin device: #{inspect(changeset)}")
-
-        socket
-        |> put_flash(:info, "Could not unpin device. Please contact support.")
-        |> noreply()
-    end
+    socket
+    |> assign(:pinned?, false)
+    |> noreply()
   end
 
   @decorate requires_permission(:"device:reboot")
@@ -254,7 +291,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
 
     DeviceTemplates.audit_request_action(user, device, :reconnect)
 
-    socket.endpoint.broadcast("device_socket:#{device.id}", "disconnect", %{})
+    :ok = DeviceEvents.reconnect(device)
 
     {:noreply, put_flash(socket, :info, "Device reconnection requested")}
   end
@@ -368,9 +405,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
         socket
         |> assign(:firmware_update_progress, nil)
         |> assign(:firmware_update_stage, nil)
-        |> assign(:inflight_version, nil)
-        |> assign(:inflight_started_at, nil)
-        |> assign(:inflight_firmware_uuid, nil)
+        |> forget_inflight_update()
 
       inflight_update ->
         socket
@@ -383,9 +418,24 @@ defmodule NervesHubWeb.Live.Devices.Show do
     end
   end
 
+  # An update that has ended isn't the one the next progress report is about.
+  # `completed` hasn't ended it: the device is still to reboot into it.
+  defp forget_inflight_update(socket) do
+    socket
+    |> assign(:inflight_version, nil)
+    |> assign(:inflight_started_at, nil)
+    |> assign(:inflight_firmware_uuid, nil)
+  end
+
   # The version an update is taking the device to, for the firmware fact in
   # the header. Looked up once, when the update is found, not on each progress
   # report.
+  #
+  # An attempt the server didn't send has no firmware, so there's no version to
+  # look up. A node on an earlier release makes one for progress on an update
+  # it lost track of, so one can be in progress while a release rolls out.
+  defp inflight_version(_product, %{firmware_uuid: nil}), do: nil
+
   defp inflight_version(product, inflight_update) do
     case Firmwares.get_firmware_by_product_and_uuid(product, inflight_update.firmware_uuid) do
       {:ok, firmware} -> firmware.version
@@ -405,15 +455,26 @@ defmodule NervesHubWeb.Live.Devices.Show do
 
     [
       {:details, "Details", base, []},
-      {:health, "Health", base <> "/health", [dot: health_engaged?(device)]},
-      {:firmware_history, "Firmware History", base <> "/firmware_history", []},
-      {:console, "Console", base <> "/console", [dimmed: offline?]},
-      {:local_shell, "System Shell", base <> "/local_shell", [dimmed: offline?]},
-      {:logs, "Logs", base <> "/logs", []},
-      {:errors, "Errors", base <> "/errors", [count: nonzero(assigns[:error_issue_count])]},
-      {:activity, "Activity", base <> "/activity", []}
-    ]
+      {:health, "Health", base <> "/health", [dot: health_engaged?(device)]}
+    ] ++
+      components_tab(assigns, base) ++
+      [
+        {:firmware_history, "Firmware History", base <> "/firmware_history", []},
+        {:console, "Console", base <> "/console", [dimmed: offline?]},
+        {:local_shell, "System Shell", base <> "/local_shell", [dimmed: offline?]},
+        {:logs, "Logs", base <> "/logs", []},
+        {:errors, "Errors", base <> "/errors", [count: nonzero(assigns[:error_issue_count])]},
+        {:activity, "Activity", base <> "/activity", []}
+      ]
   end
+
+  # Only for a product with components on. Its dot means a component the
+  # device can't reach or stopped listing.
+  defp components_tab(%{product: %{extensions: %{components: true}}} = assigns, base) do
+    [{:components, "Components", base <> "/components", [dot: (assigns[:component_missing_count] || 0) > 0]}]
+  end
+
+  defp components_tab(_assigns, _base), do: []
 
   @doc false
   def device_end_tabs(assigns) do
@@ -449,6 +510,14 @@ defmodule NervesHubWeb.Live.Devices.Show do
   defp error_issue_count?(%{extensions: %{error_reports: true}}, _device), do: analytics_enabled?() == true
   defp error_issue_count?(_product, _device), do: false
 
+  # The Components tab's count, from Postgres: cheap enough to read on mount.
+  # The tab keeps it current while open, and `components:updated` otherwise.
+  defp load_component_missing_count(socket, %{extensions: %{components: true}}, device) do
+    assign(socket, :component_missing_count, Components.missing_count(device))
+  end
+
+  defp load_component_missing_count(socket, _product, _device), do: assign(socket, :component_missing_count, nil)
+
   defp nonzero(count) when is_integer(count) and count > 0, do: count
   defp nonzero(_count), do: nil
 
@@ -460,7 +529,11 @@ defmodule NervesHubWeb.Live.Devices.Show do
     socket = stream(socket, :presences, [])
 
     with true <- connected?(socket),
-         {:ok, _} <- Presence.track_user(topic, user.id, %{name: user.name}),
+         {:ok, _} <-
+           Presence.track_user(topic, user.id, %{
+             name: user.name,
+             profile_picture_url: user.profile_picture_url
+           }),
          :ok <- Presence.subscribe(topic) do
       stream(socket, :presences, Presence.list_present_users(topic))
     else
@@ -503,6 +576,13 @@ defmodule NervesHubWeb.Live.Devices.Show do
     is_nil(connection) || connection.status != :connected
   end
 
+  @sleep_clock_interval to_timeout(second: 30)
+
+  defp schedule_sleep_clock() do
+    _ = Process.send_after(self(), :sleep_clock, @sleep_clock_interval)
+    :ok
+  end
+
   defp general_assigns(socket, device) do
     socket
     |> assign(:device, device)
@@ -536,6 +616,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
   def render_tab(assigns) do
     ~H"""
     <ActivityTab.render :if={@tab == :activity} {assigns} />
+    <ComponentsTab.render :if={@tab == :components} {assigns} />
     <ConsoleTab.render :if={@tab == :console} {assigns} />
     <DataHistoryTab.render :if={@tab == :data_history} {assigns} />
     <DetailsTab.render :if={@tab == :details} {assigns} />

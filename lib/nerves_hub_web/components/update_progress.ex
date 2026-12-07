@@ -5,16 +5,16 @@ defmodule NervesHubWeb.Components.UpdateProgress do
   firmware fact, and a panel on the Details tab's Firmware updates card.
 
   Stages are the strings progress reports carry (see
-  `NervesHub.Devices.InflightUpdate`), from the request being sent to the
+  `NervesHub.Devices.DeviceUpdateAttempt`), from the request being sent to the
   device rebooting into the new firmware. fwup calls writing the firmware
   "updating"; it's shown as installing.
   """
 
   use NervesHubWeb, :component
 
-  alias NervesHub.Devices.InflightUpdate
+  alias NervesHub.Devices.DeviceUpdateAttempt
 
-  @updating_stages Enum.map(InflightUpdate.active_statuses(), &to_string/1)
+  @updating_stages Enum.map(DeviceUpdateAttempt.active_statuses(), &to_string/1)
 
   attr(:stage, :string, required: true)
   attr(:progress, :any, required: true)

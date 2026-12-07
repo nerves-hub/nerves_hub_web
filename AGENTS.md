@@ -120,9 +120,43 @@ when adding or removing one.
   (judged off the report path: reports queue an evaluation per device on a
   per-node `HealthEvaluation.Queue` with a fixed number of workers, so a slow
   ClickHouse never holds up a device's message), metrics, firmware update
-  history (`update_history.ex` — how each update
-  attempt ended, split across both stores: the device's consecutive failure
-  count in Postgres, the history itself in ClickHouse), and network identities
+  attempts (`device_update_attempt.ex`, one row per attempt in
+  `device_update_attempts`: a device has at most one in progress, which is its
+  `:inflight_update` and the lock a partial unique index keeps, and an attempt
+  that ends keeps its row with its outcome until
+  `Workers.DeleteEndedUpdateAttempts` deletes it, so every query after the one
+  in progress narrows with `DeviceUpdateAttempt.active/1`; the penalty box
+  counts the ones that ended without succeeding, other than a reschedule,
+  since the device's `update_attempts_reset_at`, with
+  `Updates.failure_counts/3`, which the orchestrator runs once per batch; an
+  attempt that expires, or that the device rejoins without, may still be
+  running on the device, so a report that finds none in progress reopens the
+  device's latest attempt if it ended that way (`FirmwareUpdates.fetch_device/3`)
+  rather than making a new one, and its outcome is recorded only once the
+  deployment group's `unanswered_update_pause_minutes` pass without one
+  (`pause_ends_at`, `FirmwareUpdates.record_unanswered_outcomes/1`), during
+  which the orchestrator sends the device nothing new; an update goes out with
+  its attempt's `uuid` as `update_id`, which a client that knows it sends back
+  with its reports and as `current_update_id` when it joins, and a report that
+  names its attempt goes to that attempt or is ignored, never reopening
+  another or adding one with no firmware; the install an attempt led to links
+  back to it through `device_firmwares.update_id`),
+  firmware update history (`update_history.ex` — how each update
+  attempt ended, and for a success how long it took from being sent, read
+  from the ended attempts in `device_update_attempts`, each of which keeps
+  the product it was made in; `record/3` still writes each final outcome to
+  ClickHouse's `device_update_history`, read only by the copy below, until the
+  two have been compared on production; attempts that ended before the table
+  kept them are copied in by the `CopyUpdateHistoryFromClickhouse` migration,
+  so no migration may drop `device_update_history`; and a trigger gives an
+  attempt inserted by a node on an earlier release its device's product), the
+  device page's Firmware History timeline (`firmware_history.ex`:
+  attempts and installs newest first, each install inside the attempt that
+  sent it, by `update_id` or, for an older install, by coming next with the
+  same firmware, and three or more unsuccessful attempts in a row at the same
+  firmware rolled into one run, reschedules included; the whole timeline is
+  grouped from two narrow queries, then only the page is read in full), and
+  network identities
   (a device's identity on networks NervesHub doesn't run, such as iroh or
   NetBird). Each connection records the client library and version the device
   connected with (`lib` / `lib_version`), read from the `User-Agent` of its
@@ -136,10 +170,36 @@ when adding or removing one.
   "never connected" (that is a device still `registered`): `last_seen <`
   filters match it, Insights counts it as not seen in 14 days, and pages show
   its last seen as unknown.
+  Each connection also records why it ended (`disconnect_reason.ex`, an enum
+  stored as a string), and a device that says it is going to sleep is shown
+  as asleep until it is due back rather than offline; see
+  [docs/device_sleep.md](docs/device_sleep.md).
+  The web UI's devices list (`Devices.filter/3`), the API's
+  (`get_devices_by_org_id_and_product_id_with_pager/3`) and
+  `Devices.list_summaries/3`, which other applications in the cluster call for
+  plain maps and the tab counts, start from one query (`list_query/1`), so a
+  filter or sort behaves the same in all three. Each pages a query that
+  selects devices only and loads what it shows afterwards:
+  Postgres builds every row before an OFFSET, so a selected join would cost a
+  whole product's lookups on every page. Every sort but identifier's (unique
+  in an org) ends on the device id, so devices that tie, such as every one
+  that never connected, keep their place from one page to the next.
 - `managed_deployments.ex` / `managed_deployments/` — deployment groups and the
   `Distributed.Orchestrator` (one per deployment). A release with a workflow
-  is walked a step at a time (`Workflows`, `WorkflowCoordinator`); each step
-  transition is announced to webhooks and Slack (`WorkflowEvents`).
+  is walked a step at a time (`Workflows`, `WorkflowCoordinator`), unless it
+  keeps the current release's firmware: steps stage firmware, so it gets
+  none. Each step transition is announced to webhooks and Slack
+  (`WorkflowEvents`).
+  `Rollout` is how far a release has got, for the web UI: each group's and
+  step's device counts from Postgres alone, the group's status (paused,
+  stopped, awaiting approval, ...), and the devices it won't reach without
+  help (penalty box, failed, updates off).
+  `ReleaseStats` is how each release went, for a group's Stats tab, counted
+  over the release's window (from when it was made until the next one): what
+  its updates downloaded from `update_stats`, and how attempts ended and how
+  long they took from `device_update_attempts`, both in Postgres.
+  The history began after some releases went out, so `kept?/2` says whether a
+  release's numbers are whole, and the page shows a dash where they aren't.
 - `firmwares.ex` / `firmwares/` and `archives.ex` / `archives/` — firmware and
   archive artifacts, uploads, and firmware **delta** building.
 - `products.ex` / `products/` — products and product settings, including
@@ -150,8 +210,71 @@ when adding or removing one.
   `devices/bulk_actions.ex`.
 - `extensions.ex` / `extensions/` — the device **extension framework**
   (`health`, `metrics`, `alarms`, `geo`, `local_shell`, `logging`,
-  `network_identity`, `error_reports`); extensions attach per-device and
-  exchange messages over the extensions channel.
+  `network_identity`, `error_reports`, `components`); extensions attach
+  per-device and exchange messages over the extensions channel.
+- `devices/components.ex` - what each device is connected to (a
+  microcontroller, Zigbee and Z-Wave nodes, USB), from the `components`
+  extension. A device sends its whole set as a snapshot, never a change, so
+  the stored set can't drift; the snapshot is diffed against
+  `device_components` in Postgres in one transaction, and what changed
+  (appeared, missing, returned, a version changed, forgotten) goes to
+  `device_component_history` in ClickHouse. A component the device stops
+  listing or can't reach is kept as missing until it returns, someone
+  forgets it, or the device passes 1,000 stored and it is among those missing
+  longest. A component can also report readings (numbers, the latest
+  merged into `readings` on its row at most every ten seconds, every one in
+  `device_component_readings` in ClickHouse) and state (named values, the
+  current set in `state` on its row, each change a `state_changed` row of
+  its history). Neither changes whether it is working or missing. A reading
+  or state change for a component no snapshot listed is dropped, and the
+  extension asks the device for its set. A component reports the version of
+  everything it holds as a `versions` map (`"firmware"` plus any
+  configuration or model), not one firmware version. Pages show one of
+  them as its version (`DeviceComponent.version/1`): a container's
+  `image`, anything else's `firmware`. The wire contract is
+  [docs/components.md](docs/components.md); how a Linux device reports its
+  containers as components, and how updating them is meant to work, is
+  [docs/containers.md](docs/containers.md).
+- `component_artifacts.ex` / `component_artifacts/`: the files a product's
+  components can be updated to: one version of one `versions` key of one
+  model (`ComponentArtifact`), stored like archives. A file is read before
+  it's stored (`inspect_file/2`): a Zigbee OTA file's header gives the
+  manufacturer and version (`ZigbeeOTA`), a UF2 file's blocks give the chip
+  family (`UF2`), a gzipped OCI image layout gives a container image's
+  digests and platform (`DockerArchive`), and anything else is a `binary`.
+  `check_model/2` keeps each to the models it can be for. A container model
+  can also add an image from its registry (`image_reference`), which is a
+  row with no file: `look_up_image/4` reads it from the registry once
+  (`ImageRegistry`, each request checked as a webhook's is) and
+  `add_image/5` pins its digest. An image goes by more than one digest, so
+  a component reporting any of `ComponentArtifact.versions/1` (`version`
+  plus `alternate_versions`) runs it, wherever done is counted. A deployment
+  release carries artifacts
+  (`ManagedDeployments.ReleaseComponentArtifact`), at most one for each key
+  of each model and one image for each container, whichever key it fills,
+  picked from `release_choices/2` in the New release dialog or by UUID in
+  the releases API. An artifact a release carries can't be deleted.
+- `component_updates.ex` / `component_updates/` - sending a release's
+  component artifacts to a device and keeping how each update goes, over
+  the `components` extension. A device is sent the whole list
+  (`target_versions/2`) only while its group is active, its updates aren't
+  Off and it runs the release's firmware: as the extension attaches (at most
+  three times a minute, however often the device joins), when it asks, and
+  when its group gets a release that keeps the firmware or is
+  resumed (`components/updated` on the group's topic, which each device's
+  channel hands to its extension). The orchestrator plays no part. Each
+  artifact on each device has an `update_id` (`DeviceUpdate`), and each
+  component the device reports on a `ComponentStatus`; an `installed` one is
+  settled as done, failed or can't confirm by the next snapshot listing it
+  (`settle/2`). The device picks the components, the order and the retries.
+  A group's Overview counts how each artifact of its current release is
+  going (`ComponentUpdates.Rollout`), over the components on the group's
+  devices that run the release's firmware. Each component counts in one
+  state only: done (it reports the version, sent or not), failed, can't
+  confirm, waiting, updating or not yet. Only the newest `retry` of an update
+  counts. A model's page lists the components whose update failed
+  (`failures/3`) and sends them all again (`retry_failures/3`), each as the
+  next `retry` with a new `update_id`.
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).
@@ -214,8 +337,10 @@ when adding or removing one.
   report its health and stays on the firmware it left with, so counting it
   flags old versions for their dead devices. Its groupings match the devices
   list's filters, so each count links to the devices it counts. `insights/trends.ex` is how the
-  fleet moved over a period (adoption, update outcomes, online, healthy),
-  from ClickHouse. History keeps only changes, so the shares are walked back
+  fleet moved over a period (adoption, update outcomes, online, healthy):
+  online and healthy from ClickHouse, update outcomes from the update
+  attempts and adoption from the firmware devices reported
+  (`device_firmwares`), both in Postgres. History keeps only changes, so the shares are walked back
   from today's live counts and are shares of today's fleet. A version's
   release is the first deployment group given it, or its upload if none was.
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
@@ -245,6 +370,13 @@ when adding or removing one.
   if it's about something, and the add-then-write rollout `Notification`
   describes. Seed test or dev notifications through the
   `create_*` functions, not by hand, so they read as the real ones do.
+- CLI logins (`Accounts.generate_cli_session_token/2` and the functions after
+  it) live in `cli_session_cache.ex`, copied to every web node. Every change
+  to one runs on a single owner node, picked from the login's token, so a
+  change made there has to go through `CLISessionCache.get_and_update/2` with
+  a named `{module, function, args}`, never a function, which a node on
+  another build can't run. See
+  [docs/cross_node_messaging.md](docs/cross_node_messaging.md#one-owner-per-cli-login).
 - Cross-cutting: `clustering.ex`, `tracker.ex`,
   `rate_limit.ex`, `cli_session_cache.ex`, `device_link.ex`, `repo.ex`,
   `analytics_repo.ex`, `application.ex`. `list_query.ex` holds what the
@@ -259,12 +391,32 @@ when adding or removing one.
   - User-facing counterparts: `UserConsoleChannel`, `UserLocalShellChannel`.
 - `live/` — LiveViews (the dashboard). `live/devices/show.ex` is the device
   page; its tabs live in `components/device_page/*` as tab components that hook
-  into the LiveView. Below `sm` the device page scrolls as one, under tabs
+  into the LiveView. The Health tab's History card opens with a connection lane
+  (`components/device_page/connection_lane.ex`) over the span its charts show,
+  drawn from `Devices.ConnectionTimeline`: time offline with why it began and
+  where the device came back, and reconnects too quick to count as offline.
+  Hovering or tapping an offline span darkens the charts' matching Offline
+  bands (the `ConnectionLane` hook). The Firmware History tab draws
+  `Devices.FirmwareHistory` down a rail; a run's attempts open under it 25 at
+  a time and filter by the reason clicked, held per run in the tab's
+  `history_runs` assign, and the timeline is read again a second after an
+  update changes stage or the device comes back online, which is when a
+  success or an abandoned update ends (`:refresh_firmware_history`), while download and
+  install progress only moves the newest entry's bar from the page's own
+  progress assigns. Below `sm` the device page scrolls as one, under tabs
   that stick to the top, and each tab has its own `max-sm:` layout (a table
   becomes a card per row by restyling its rows, not by rendering them twice).
   Two states on a phone are marked on `<html>`, which a patch never touches,
   and read by the `header-scrolled:` and `terminal-typing:` variants in
-  `app.css`. An organization's pages (`live/org/`, plus
+  `app.css`. A file sent to a device on the Console tab shows how it's going
+  in a dialog over the terminal and a strip under it, rendered by the tab and
+  driven by `assets/js/helpers/consoleUploadView.js`. The device's console reads
+  nothing else while it saves a file, so the page has to learn when it's done:
+  a console from 2.1.0 on is asked by `ConsoleChannel` to report each chunk it
+  saves (`file-data/ack`, then `file-data/saved` or `file-data/error`), and an
+  older one is typed a character and Delete, the file being saved once that
+  echoes. Only `ConsoleChannel` asks, never the page, since a channel that
+  doesn't know the answers would crash on them. An organization's pages (`live/org/`, plus
   `live/products/new.ex`) have no sidebar: they render inside `Layouts.org/1`,
   a centered column under the organization's name, counts and tabs, and mount
   `NervesHubWeb.Mounts.OrgCounts` for the counts. Product pages keep the
@@ -324,33 +476,133 @@ when adding or removing one.
   mounts. On a phone the sidebar is a drawer, and the top bar reads menu
   button, then the page's breadcrumb (or the product and page names when it
   has none), then the avatar, which holds the user menu the drawer leaves out.
+  The user menu's contents are one component, `Layouts.user_menu_items/1`,
+  shared by the sidebar's footer, that avatar and the header of pages without
+  a sidebar, so a new link goes there once. A button that opens a menu points
+  its chevron the way the menu opens (up in the footer, down for the product
+  switcher) and flips it while open, read from its `aria-expanded`.
+  Every detail, new and edit page draws its breadcrumb with
+  `components/breadcrumb.ex` (the list's name, a chevron, then the item), so
+  a new page uses it rather than writing its own. Asking before an action
+  (deleting firmware, turning an extension off for every device, approving a
+  step) goes through `Dialog.confirm/1` in `components/dialog.ex`, the design
+  system's dialog: 440px, or 480px when it holds a list, with Cancel and the
+  action under a divider, and a sheet from the bottom on a phone. A form that
+  adds or edits something opens in `Dialog.form_dialog/1` from the same file
+  (560px, or 600px when `wide`, with an optional icon tile and subtitle), its
+  fields in `Dialog.form_body/1` and its buttons in `Dialog.form_footer/1`, as
+  the release and integration dialogs do, so a new one uses it rather than
+  writing its own. A short form, such as creating an API key, can use
+  `Dialog.confirm/1`.
+  The device page's Components tab (`components/device_page/components_tab.ex`,
+  shown only for a product with components on) lists them by namespace as
+  rows or cards (the user's `component_view` preference) and opens one in a
+  side panel at `?component=`, where a member with `device:update` can ask
+  the device to look again or forget it. Readings and state are drawn by
+  `components/device_page/component_readings.ex`: a Reading column and card
+  value from Postgres, and in the panel a sparkline per reading and a 24-hour
+  timeline per state, loaded from ClickHouse in one task with the Recent
+  list. Reading names and units are a convention (`temperature` is °C), so a
+  name it doesn't know is shown as sent. A product's Components page
+  (`live/product/components.ex`) counts them by model, and its sidebar link
+  carries the number missing. Each model opens its own page
+  (`live/product/component_model.ex`, at
+  `components/:namespace/:vendor/:model`), which lists its versions by
+  `versions` key: the files uploaded for each, with how many components run
+  them and which groups' current releases send them
+  (`ComponentArtifacts.sent_by/1`), then the versions reported that nobody
+  uploaded, then a Didn't update card of the components whose update failed,
+  with Retry all for a member with `deployment_group:release:manage`. A
+  container model's page lists its images in one list instead, newest
+  first, then the images running that nobody added. Its columns narrow
+  when the page is under 72rem wide, and under 62.5rem each row stacks
+  onto three lines, by restyling the same cells; the Didn't update card's
+  rows follow it on both kinds of model page. Both pages upload
+  a version through `components/component_artifact_upload.ex`, which reads
+  the file as soon as it's picked; from the Components page it keeps the
+  models the file can be for and asks which when more than one is left. On
+  a container model's page it adds an image from its registry, looked up in
+  a task as the reference is typed, or from an uploaded archive.
   `components/product_list.ex` holds what the firmware and archive lists
   share: the footer pager, the sort arrow, and how a UUID, a size and an
   upload time are written.
+  A product's deployment groups (`live/deployment_groups/index.ex`) are split
+  into Needs you (a step waiting for approval or stopped on failures, with the
+  button that moves it on) and Running on their own, shown as rows or cards
+  by the user's `deployment_group_view` preference. A group's page
+  (`live/deployment_groups/show.ex`) opens on its Overview
+  (`components/deployment_group_page/overview.ex`): a callout for a held
+  step, the rollout and its steps, how each component artifact the release
+  carries is going (`components/deployment_group_page/component_rollout.ex`,
+  only for a release that carries some), the devices the release didn't
+  reach, and the release and matching rules. What both share (status badges, step bars,
+  the approve and skip dialogs, and `DeploymentGroups.act/3`, which acts
+  through `Workflows.act_on_held_step/3` so a step somebody already dealt with
+  is refused) is in `components/deployment_groups.ex`, along
+  with the form fields the Releases and Settings tabs draw (`field_class/2`,
+  `textarea_class/2`, `select_control/1`).
+  The group page asks before pausing or resuming the group and before moving
+  devices into or out of it (`components/deployment_group_page/dialogs.ex`).
+  One `@confirm` assign drives every dialog on the page, approve and skip
+  included, and each refresh keeps it only while it would still change
+  something; pausing and resuming set the group's state rather than flip it.
+  Both pages reload their counts every few seconds while open. The group
+  page's other tabs are LiveComponents in `components/deployment_group_page/`:
+  Releases (the release history, and the New and Edit release dialogs, opened
+  from `?new=release`; with components on, New release has a select for
+  each key of each model on the group's devices that has a version uploaded,
+  starting at what the current release carries, keeps what it carries for a
+  key with no select, and warns when a release that keeps the firmware skips
+  the workflow; deleting a delta asks first, since every group sending
+  the release shares it, and Remove connecting code only empties the field
+  until the dialog is saved), Stats (`?release=` picks a release or `all`; its
+  update history numbers load in a task and only when the choice changes), Activity
+  (the group's audit log by day, paged in the URL, drawn as the device page's
+  Activity tab is, so a change to one belongs in both) and Settings (cards that
+  each save only their own fields, the workflow upload, and deleting the
+  group; turning delta updates on or off needs
+  `deployment_group:toggle_delta_updates`, as it does in the API, and saving
+  drops the field for a member without it). There's no Devices tab: the header's device count links to the
+  devices list, filtered to the group.
+  Anything done to a release (creating or editing one, approving, skipping or
+  retrying its workflow step, retrying or deleting its deltas), on these pages,
+  the firmware and archive pages, Slack or the API, needs
+  `deployment_group:release:manage`, and so does creating a group, which starts
+  with a release. `deployment_group:update` is the group's own settings.
+|   Queueing a release's deltas runs a transaction of its own, so it happens after
+|   the release commits: a failed nested `Repo.transact` rolls back the outer
+  one too, even when its result is ignored. So a release that will queue deltas
+  starts `:preparing` (`DeploymentRelease.hold_for_deltas/2`) until the
+  recalculation after the queueing settles it, and the group's orchestrator
+  settles any left behind on its two-minute tick
+  (`ManagedDeployments.settle_delta_statuses/1`).
   A product's settings are three LiveViews, General (`live/product/settings.ex`),
   Device health (`live/product/health_profiles.ex`) and API keys
-  (`live/product/api_keys.ex`), sharing their title, tabs and dialog from
+  (`live/product/api_keys.ex`), sharing their title and tabs from
   `components/product_settings.ex`. General is titled cards in two columns,
   like the device page's Settings tab, and draws its toggles with
   `components/switch.ex`. Anything there that changes every device, or can't
-  be undone, asks first in a dialog that one assign drives (`@confirm` on
-  General, `@dialog` on API keys, which uses the same component for its
-  create form, for deactivating a key and for the one-time key); each event
-  that opens one checks the same permission as the event that acts. The
-  dialog is 480px with its own footer bar, so it passes `width_class` and a
-  cleared `body_class` to `CoreComponents.modal`, whose defaults suit every
-  other modal. One without Cancel, such as the one-time key, also turns off
-  the modal's Escape, click outside and close button (`dismissible`), so a
-  stray click can't throw the key away. The dialog must not clip, because the
-  API keys role picker is a popover that hangs past the footer. Device health
-  edits one profile at a time as a draft, saved whole by
+  be undone, asks first in a `Dialog.confirm/1` that one assign drives
+  (`@confirm` on General, `@dialog` on API keys); each event that opens one
+  checks the same permission as the event that acts. API keys uses it for its
+  create form and deactivating a key too, and for the one-time key, which sets
+  `dismissible` to false: no Cancel, and Escape and a click outside do
+  nothing, so a stray click can't throw the key away. The dialog must not
+  clip, because the API keys role picker is a popover that hangs past the
+  footer. Device health edits one profile at a time as a draft, saved whole by
   `HealthProfiles.save_metrics/2`. While there are unsaved changes it shows
   what saving would do to the profile's devices: today's `device_health`
   counts, moved by the difference between ClickHouse previews of the saved
   and edited metrics (`HealthProfiles.preview_counts/5`), which judge every
   device the way `HealthEvaluation` does but leave out readings still in the
   analytics buffer.
-- `controllers/` — JSON API (`controllers/api/`) and others.
+- `controllers/` — JSON API (`controllers/api/`) and others. The API's
+  devices list casts its filters with `DeviceFiltering.cast_filters/1`, as
+  the web UI casts them with `parse_filters/1`, but answers a key that isn't
+  a filter, or a value its filter can't take, with a 422 rather than dropping
+  it; the scripts list does the same with `ScriptFiltering.filters/0`. So a
+  new filter is taken by the API at once, and `api_spec_test.exs` fails until
+  the spec documents it.
 - `plugs/`, `router.ex`, `endpoint.ex`, `device_endpoint.ex`,
   `health_check_endpoint.ex`, `auth*.ex`.
 
@@ -400,12 +652,14 @@ when adding or removing one.
   with `for` set to the upload's ref.
 - **Fonts:** Inter (the sans) and JetBrains Mono (`--font-mono`) are vendored
   in `priv/static/fonts/`, each straight from its upstream release with its OFL
-  license, and declared with `@font-face` in `assets/css/app.css`. The
-  maintenance page declares Inter in its own inline CSS (`MaintenanceEndpoint`
-  serves `fonts` for it). JetBrains Mono has no variable woff2, so only the
-  weights mono text uses are there (400, 500, 600); a heavier or italic mono
-  style needs its file added. xterm and chart.js draw on a canvas, so they name
-  the font themselves in `assets/js` and wait for it with `whenFontsLoaded`.
+  license, and declared with `@font-face` in `assets/css/app.css`. `@theme`
+  sets `--font-sans` to Inter, so `font-sans` (stepping back out of mono) is
+  Inter rather than Tailwind's system-ui stack. The maintenance page declares
+  Inter in its own inline CSS (`MaintenanceEndpoint` serves `fonts` for it).
+  JetBrains Mono has no variable woff2, so only the weights mono text uses are
+  there (400, 500, 600); a heavier or italic mono style needs its file added.
+  xterm and chart.js draw on a canvas, so they name the font themselves in
+  `assets/js` and wait for it with `whenFontsLoaded`.
   Self-hosted instances may have no internet access, so don't load fonts or
   other assets from a third-party CDN.
 - **Type sizes and card corners:** sizes off Tailwind's scale are named in the
@@ -423,6 +677,13 @@ when adding or removing one.
   `rounded-t-card` header and `rounded-b-card` footer. Controls keep
   `rounded`, menus `rounded-md`, meters `rounded-full`, and checkboxes and
   legend swatches `rounded-xs`.
+- **The instance's name:** NervesHub also runs under other names
+  (NervesCloud), so text a person reads, on a page, in a flash or an error, or
+  in a message sent to Slack, Teams or Discord, names the instance with
+  `NervesHub.Branding.friendly_platform_name()` (`FRIENDLY_PLATFORM_NAME`), not
+  "NervesHub". Call it as the text is built, never in a module attribute, which
+  would fix the name at compile time. Docs, API spec descriptions, user agents
+  and links to the NervesHub documentation keep the name.
 - **Boundaries:** contexts (`lib/nerves_hub/`) hold business logic; web modules
   stay thin and call into them. Match the surrounding module's conventions,
   error handling, and naming rather than importing your own.
@@ -448,6 +709,19 @@ when adding or removing one.
   `require_membership`, or `plug(:require_no_permission, :reason)` for
   sign-in pages and requests that prove themselves (a Slack signature). A
   refusal raises `NervesHubWeb.UnauthorizedError` everywhere.
+- **Async work in LiveViews is traced.** `use NervesHubWeb, :live_view`,
+  `:live_component` and `tab_component:` import `start_async` and
+  `assign_async` from `NervesHub.Telemetry.AsyncTrace` in place of
+  `Phoenix.LiveView`'s, so a task's queries join the trace of the callback
+  that started it. Call them bare: `Phoenix.LiveView.start_async` written
+  out, or a module that imports `Phoenix.LiveView` itself, runs untraced.
+  The span is named for what the async is, so put which one after a `:` in
+  a string name (`"load_chart:#{key}"`) or after the first element of a
+  tuple (`{:send_test, id}`). There's no traced `stream_async`, since
+  nothing uses one. A LiveComponent's `update` runs during the render, after
+  the callback's span has ended, so `NervesHub.Telemetry.ComponentTrace`
+  opens a span for it under the callback that rendered it. Its handlers have
+  to be attached before `OpentelemetryPhoenix`'s.
 - Never weaken a test, disable a lint, or add a suppression to get green — if
   you're blocked, say so.
 
@@ -497,6 +771,18 @@ moment a consumer changed.
   - `NervesHubWeb.ChannelCase` — channel tests.
   - `NervesHub.Fixtures` for fixtures; `SocketClient` simulates a real device
     connection.
+- **The OpenAPI spec is checked against real responses.**
+  `test/nerves_hub_web/api_spec_test.exs` checks that every documented path is
+  routed, every schema example fits its schema, and no two schemas share a
+  title (the spec keys them by title, so one would replace the other). It also
+  sends real requests through
+  `NervesHubWeb.APISpecAssertions.assert_documented_response/2`, which fails
+  on an undocumented status code, a field sent but not documented, or one
+  documented but never sent. A change to an API response or status code
+  updates the spec in the same PR, and a new endpoint adds a case there.
+  Record timestamps (`inserted_at`, `updated_at`) are naive and go out with
+  no offset, so their schemas use `SchemaHelpers.naive_timestamp/1`, not
+  `format: :"date-time"`.
 - **UI / LiveView tests use [`PhoenixTest`](https://hexdocs.pm/phoenix_test).**
   Browser-style tests (`use NervesHubWeb.ConnCase.Browser`) drive the app through
   one high-level, page-oriented API that behaves the same on dead and live views,
@@ -511,6 +797,12 @@ moment a consumer changed.
   thing PhoenixTest doesn't cover, `unwrap(fn view -> … end)` drops down to
   `Phoenix.LiveViewTest` (both are imported by `ConnCase.Browser`) — reach for it
   only for the gaps.
+- **Tracing tests** capture spans by pointing the SDK's own batch processor at
+  the test process (`:otel_batch_processor.set_exporter(:otel_exporter_pid,
+  self())`), then in `on_exit` at an exporter that declines to start. Every
+  test shares that processor, so these modules can't be async. `config/test.exs`
+  lifts its queue limit: with the limit, the spans the rest of the suite makes
+  fill the buffer, and the processor drops the tracing test's own.
 - **Known-flaky / environment-dependent (not code smells):**
   - **ClickHouse is eventually consistent.** Connection-history and Insights
     tests assert with `assert_eventually`; under a loaded runner they can fail

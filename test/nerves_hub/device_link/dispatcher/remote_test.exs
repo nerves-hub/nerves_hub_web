@@ -8,18 +8,50 @@ defmodule NervesHub.DeviceLink.Dispatcher.RemoteTest do
   and that difference would only show up in production.
   """
 
-  use ExUnit.Case, async: false
+  # Not async: a call runs in a process erpc starts, which only reaches the
+  # database through the shared sandbox.
+  use NervesHub.DataCase, async: false
 
+  alias NervesHub.DeviceLink
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.DeviceLink.Dispatcher.Local
   alias NervesHub.DeviceLink.Dispatcher.NoHandlersError
   alias NervesHub.DeviceLink.Dispatcher.Remote
   alias NervesHub.DeviceLink.Handlers
+  alias NervesHub.DeviceLink.Session
+  alias NervesHub.Devices.Connections
+  alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Extensions.Geo
+  alias NervesHub.Fixtures
+
+  require OpenTelemetry.Tracer, as: Tracer
+  require Record
+
+  Record.defrecordp(:span, Record.extract(:span, from_lib: "opentelemetry/include/otel_span.hrl"))
+
+  # An exporter that declines to start, which puts the span processor back the
+  # way it starts when no exporter is configured: off, and holding nothing.
+  defmodule NoExporter do
+    @moduledoc false
+    def init(_config), do: :ignore
+  end
 
   @versions %{"health" => "0.0.1", "geo" => "0.0.1", "local_shell" => "0.0.1"}
 
-  defp device_info(device_id \\ 4242) do
+  defp device_info(device_id \\ 4242)
+
+  defp device_info(%Device{} = device) do
+    %DeviceInfo{
+      allowed_extensions: [:health, :geo, :local_shell],
+      device_id: device.id,
+      device_identifier: device.identifier,
+      org_id: device.org_id,
+      product_id: device.product_id
+    }
+  end
+
+  defp device_info(device_id) do
     %DeviceInfo{
       allowed_extensions: [:health, :geo, :local_shell],
       connection_ref: "d3d1a1f0-0000-4000-8000-000000000001",
@@ -110,33 +142,158 @@ defmodule NervesHub.DeviceLink.Dispatcher.RemoteTest do
     end
   end
 
-  describe "route_key / call dispatch coverage" do
-    test "verify_peer routes by DER bytes (hashes the cert)" do
-      # :verify_peer routes by :erlang.phash2(der) — just call it and observe
-      # it either raises (platform error) or succeeds, but doesn't crash routing
-      der = <<0, 1, 2, 3>>
-      assert catch_error(Remote.call(:verify_peer, [der, :new]))
+  # Spans come to this process through the SDK's own span processor, which every
+  # tracer already reports to. Other tests' spans arrive too, so each test looks
+  # only at its own trace.
+  describe "the trace a call is made in" do
+    setup do
+      :ok = :otel_batch_processor.set_exporter(:otel_exporter_pid, self())
+      on_exit(fn -> :ok = :otel_batch_processor.set_exporter(NoExporter, []) end)
     end
 
-    test "connect routes by device_id" do
-      info = device_info(9999)
-      assert catch_error(Remote.call(:connect, [info]))
+    test "carries on in a span the platform opens for the call" do
+      caller =
+        Tracer.with_span "Channels.DeviceChannel.handle_in" do
+          assert is_boolean(Remote.call(:shared_secrets_enabled?, []))
+          Tracer.current_span_ctx()
+        end
+
+      caller_span_id = OpenTelemetry.Span.span_id(caller)
+
+      assert [span(name: "DeviceLink.shared_secrets_enabled?", parent_span_id: ^caller_span_id, kind: :server)] =
+               caller |> OpenTelemetry.Span.trace_id() |> exported() |> Enum.reject(&(span(&1, :name) =~ "Channels."))
     end
 
-    test "device_join routes by device_id" do
-      info = device_info(8888)
-      assert catch_error(Remote.call(:device_join, [info, @versions]))
+    test "a trace the caller kept is kept, with Sentry's decision in the trace state" do
+      trace_id = continue_trace(sampled?: true)
+
+      assert is_boolean(Remote.call(:shared_secrets_enabled?, []))
+
+      assert [span(name: "DeviceLink.shared_secrets_enabled?", tracestate: tracestate)] = exported(trace_id)
+      assert :otel_tracestate.get("sentry-sampled", tracestate) == "true"
     end
 
-    test "extensions_device_id extracted from extensions map" do
+    test "says which device a call is about, and what about it" do
+      trace_id = continue_trace(sampled?: true)
+
+      {_attach_list, extensions} = Remote.call(:extensions_join, [device_info(), @versions])
+      assert Remote.call(:extension_message, [extensions, "nope:hello", %{}]) == :unknown
+
+      spans = for span(name: name, attributes: attributes) <- exported(trace_id), into: %{}, do: {name, attributes}
+      device = %{"nerves_hub.device.id": 4242, "nerves_hub.product.id": 2, "nerves_hub.org.id": 1}
+
+      assert :otel_attributes.map(spans["DeviceLink.extensions_join"]) == device
+
+      assert :otel_attributes.map(spans["DeviceLink.extension_message"]) ==
+               Map.put(device, :"nerves_hub.channel.event", "nope:hello")
+    end
+
+    test "a trace the caller dropped is dropped" do
+      trace_id = continue_trace(sampled?: false)
+
+      assert is_boolean(Remote.call(:shared_secrets_enabled?, []))
+
+      assert exported(trace_id) == []
+    end
+  end
+
+  # How other applications' nodes call this one. They can't be checked from here,
+  # so this pins what they rely on.
+  describe "run/3, as another node calls it" do
+    test "answers as the DeviceLink function does" do
+      assert :erpc.call(node(), Remote, :run, [[], :shared_secrets_enabled?, []]) ==
+               DeviceLink.shared_secrets_enabled?()
+    end
+
+    test "raises what the DeviceLink function raises, unchanged" do
+      # No clause takes a status update without a status. Rescued and raised again
+      # on the way, it would come back as a FunctionClauseError instead.
+      assert catch_error(Local.call(:status_update, [nil, %{}])) == :function_clause
+
+      assert {:exception, :function_clause, _stack} =
+               catch_error(:erpc.call(node(), Remote, :run, [[], :status_update, [nil, %{}]]))
+    end
+  end
+
+  # One node handles every call here, so which node a call lands on can't be
+  # seen. What can is that each kind of argument the router reads a device from
+  # gets through it, and the call is then carried out for that device, as
+  # DeviceLink itself would carry it out.
+  describe "routing each kind of call" do
+    test "a handshake routes by its certificate" do
+      # Not a certificate, which the handler finds out when it decodes it.
+      assert {:exception, {:badmatch, {:error, {:asn1, _reason}}}, _stack} =
+               catch_error(Remote.call(:verify_peer, [<<0, 1, 2, 3>>, :new]))
+    end
+
+    test "connect routes by the device it is given", %{tmp_dir: tmp_dir} do
+      device = device_fixture(tmp_dir)
+
+      assert {:ok, %DeviceInfo{connection_ref: ref}} = Remote.call(:connect, [device_info(device)])
+      assert %DeviceConnection{id: ^ref} = Connections.get_latest_for_device(device.id)
+    end
+
+    test "device_join routes by the device it is given", %{tmp_dir: tmp_dir} do
+      device = device_fixture(tmp_dir)
+      {:ok, %DeviceInfo{connection_ref: ref} = device_info} = Remote.call(:connect, [device_info(device)])
+      device_id = device.id
+
+      assert {:ok, %Session{device_info: %DeviceInfo{device_id: ^device_id, connection_ref: ^ref}}, _effects} =
+               Remote.call(:device_join, [device_info, %{"device_api_version" => "2.2.0"}])
+    end
+
+    test "an extension message routes by the device its extensions belong to" do
       {_attach_list, extensions} = Remote.call(:extensions_join, [device_info(7777), @versions])
 
-      assert catch_error(Remote.call(:extension_message, [extensions, "health", "foo", %{}]))
+      assert Remote.call(:extension_message, [extensions, "health:hello", %{}]) ==
+               Local.call(:extension_message, [extensions, "health:hello", %{}])
     end
 
-    test "extensions_device_id returns nil for non-matching map" do
-      # Route key for extension_message with empty map should not raise (falls back to nil routing)
-      assert catch_error(Remote.call(:extension_message, [%{}, "health", "foo", %{}]))
+    test "an extension message with no device in its extensions is still carried out" do
+      assert Remote.call(:extension_message, [%{}, "health:hello", %{}]) == :unknown
+    end
+  end
+
+  defp device_fixture(tmp_dir) do
+    user = Fixtures.user_fixture()
+    org = Fixtures.org_fixture(user)
+    product = Fixtures.product_fixture(user, org)
+    org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+    firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+
+    Fixtures.device_fixture(org, product, firmware)
+  end
+
+  # Joins a trace as a caller holds it once its own sampler has decided. Sentry's
+  # sampler writes its decision into the trace state, and a span continuing the
+  # trace inherits it from there.
+  defp continue_trace(sampled?: sampled?) do
+    trace_id = :rand.uniform(2 ** 128 - 1)
+    span_id = :rand.uniform(2 ** 64 - 1)
+    flags = if sampled?, do: "01", else: "00"
+
+    _token =
+      :otel_propagator_text_map.extract([
+        {"traceparent", "00-#{hex(trace_id, 32)}-#{hex(span_id, 16)}-#{flags}"},
+        {"tracestate", "sentry-sampled=#{sampled?}"}
+      ])
+
+    trace_id
+  end
+
+  defp hex(id, length), do: id |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(length, "0")
+
+  defp exported(trace_id) do
+    :otel_tracer_provider.force_flush()
+    collect_exported(trace_id, [])
+  end
+
+  defp collect_exported(trace_id, spans) do
+    receive do
+      {:span, span(trace_id: ^trace_id) = span} -> collect_exported(trace_id, [span | spans])
+      {:span, _other} -> collect_exported(trace_id, spans)
+    after
+      200 -> Enum.reverse(spans)
     end
   end
 

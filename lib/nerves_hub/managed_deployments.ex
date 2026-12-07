@@ -3,6 +3,7 @@ defmodule NervesHub.ManagedDeployments do
 
   alias Ecto.Changeset
   alias NervesHub.Accounts.User
+  alias NervesHub.Archives.Archive
   alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.DeploymentGroupTemplates
   alias NervesHub.AuditLogs.DeviceTemplates
@@ -18,6 +19,7 @@ defmodule NervesHub.ManagedDeployments do
   alias NervesHub.ManagedDeployments.DeploymentWorkflowStep
   alias NervesHub.ManagedDeployments.Orchestrator
   alias NervesHub.ManagedDeployments.WorkflowEvents
+  alias NervesHub.Products.ApiKey
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias Phoenix.Channel.Server, as: PhoenixChannelServer
@@ -155,21 +157,44 @@ defmodule NervesHub.ManagedDeployments do
   def get_by_product_and_name!(product, name, with_device_count \\ false)
 
   def get_by_product_and_name!(product, name, true) do
+    product
+    |> by_product_query()
+    |> where(name: ^name)
+    |> with_device_count()
+    |> Repo.one!()
+  end
+
+  def get_by_product_and_name!(product, name, false) do
+    product
+    |> by_product_query()
+    |> where(name: ^name)
+    |> Repo.one!()
+  end
+
+  @doc """
+  The group with `id` in `product`, loaded as `get_by_product_and_name!/3`
+  loads it with its device count. A page with a group open reloads it this
+  way, so it keeps the group when someone renames it.
+  """
+  @spec get_by_product_and_id!(Product.t(), pos_integer()) :: DeploymentGroup.t()
+  def get_by_product_and_id!(product, id) do
+    product
+    |> by_product_query()
+    |> where(id: ^id)
+    |> with_device_count()
+    |> Repo.one!()
+  end
+
+  defp with_device_count(query) do
     subquery =
       Device
       |> select([d], %{device_count: count()})
       |> Repo.exclude_deleted()
       |> where([d], d.deployment_id == parent_as(:deployment_group).id)
 
-    get_by_product_and_name_query(product, name)
+    query
     |> join(:left_lateral, [d], dev in subquery(subquery), on: true, as: :devices)
     |> select_merge([_f, devices: devices], %{device_count: devices.device_count})
-    |> Repo.one!()
-  end
-
-  def get_by_product_and_name!(product, name, false) do
-    get_by_product_and_name_query(product, name)
-    |> Repo.one!()
   end
 
   @spec get_by_product_and_platforms(Product.t(), [binary()]) :: [DeploymentGroup.t()]
@@ -199,14 +224,15 @@ defmodule NervesHub.ManagedDeployments do
   @spec get_deployment_group_by_name(Product.t(), String.t()) ::
           {:ok, DeploymentGroup.t()} | {:error, :not_found}
   def get_deployment_group_by_name(product, name) do
-    get_by_product_and_name_query(product, name)
+    product
+    |> by_product_query()
+    |> where(name: ^name)
     |> Repo.fetch()
   end
 
-  defp get_by_product_and_name_query(%Product{id: product_id}, name) do
+  defp by_product_query(%Product{id: product_id}) do
     DeploymentGroup
     |> from(as: :deployment_group)
-    |> where(name: ^name)
     |> where(product_id: ^product_id)
     |> join(:left, [deployment_group: d], p in assoc(d, :product), as: :product)
     |> join_current_release(true)
@@ -320,22 +346,29 @@ defmodule NervesHub.ManagedDeployments do
     Repo.transact(fn ->
       with {:ok, deployment_group} <- Repo.update(changeset),
            :ok <- create_audit_logs!(deployment_group, changeset) do
-        {:ok, _} = maybe_trigger_delta_generation(deployment_group, changeset)
-
-        deployment_group = load_current_release(deployment_group, force: true)
-
-        {:ok, _releases} = recalculate_release_delta_statuses(deployment_group)
-
         {:ok, deployment_group}
       end
     end)
     |> case do
       {:ok, deployment_group} ->
+        # After the commit, so a failed delta can't undo the change (turning
+        # delta updates on included), and before the broadcast, so the
+        # orchestrator sees the releases waiting on the deltas that were queued.
+        _ =
+          queue_deltas_after_commit(deployment_group, changeset, fn ->
+            recalculate_release_delta_statuses(deployment_group)
+          end)
+
+        deployment_group = load_current_release(deployment_group, force: true)
+
         :ok = broadcast(deployment_group, "deployments/update")
 
         if Map.has_key?(changeset.changes, :is_active) do
           if deployment_group.is_active do
             :ok = deployment_activated_event(deployment_group)
+            # A paused group sent its devices nothing, so resuming sends each
+            # the components its release carries.
+            :ok = broadcast(deployment_group, "components/updated")
           else
             :ok = deployment_deactivated_event(deployment_group)
           end
@@ -353,44 +386,101 @@ defmodule NervesHub.ManagedDeployments do
     Repo.preload(deployment_group, [current_release: [:firmware, :archive, :steps]], force: force)
   end
 
+  @doc """
+  Who made a release: the user, or the product API key when one made it. Nil
+  when neither is recorded, as for releases made before authors were recorded.
+  """
+  @spec release_author(DeploymentRelease.t()) :: User.t() | ApiKey.t() | nil
+  def release_author(%DeploymentRelease{} = release) do
+    case Repo.preload(release, [:created_by, :created_by_api_key]) do
+      %{created_by: %User{} = user} -> user
+      %{created_by_api_key: %ApiKey{} = api_key} -> api_key
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Makes a release of `firmware` (and `archive`, if any) the deployment group's
+  current release, checked by `DeploymentRelease.new_changeset/6`.
+
+  `opts`:
+    * `:component_artifacts` - the component artifacts it carries, already
+      found (none by default), or `:current` for those the group's current
+      release carries
+    * `:audit` - whether to write the audit log entry (default `true`)
+    * `:broadcast` - whether to tell the group's devices and pages (default
+      `true`)
+  """
+  @spec create_deployment_release(
+          DeploymentGroup.t(),
+          Firmware.t() | nil,
+          Archive.t() | nil,
+          User.t() | ApiKey.t() | nil,
+          map(),
+          keyword()
+        ) :: {:ok, {DeploymentRelease.t(), DeploymentGroup.t()}} | {:error, Changeset.t() | String.t()}
   def create_deployment_release(deployment_group, firmware, archive, actor, params, opts \\ []) do
     Repo.transact(fn ->
       deployment_group = lock_current_release(deployment_group)
-      dr_changeset = DeploymentRelease.new_changeset(deployment_group, firmware, archive, params, actor)
+      component_artifacts = release_component_artifacts(deployment_group, Keyword.get(opts, :component_artifacts, []))
+
+      dr_changeset =
+        DeploymentRelease.new_changeset(deployment_group, firmware, archive, params, actor, component_artifacts)
 
       previous_release_id = deployment_group.current_deployment_release_id
+      previous_firmware_id = get_in(deployment_group.current_release.firmware_id)
 
       with {:ok, release} <- Repo.insert(dr_changeset),
            :ok <- WorkflowEvents.release_replaced(previous_release_id, release),
            {:ok, deployment_group} = recalculate_current_release(deployment_group),
            deployment_group = load_current_release(deployment_group, force: true),
-           :ok <- maybe_audit_new_deployment_release(actor, deployment_group, opts),
-           {:ok, _} <- maybe_trigger_delta_generation(deployment_group, release),
-           {:ok, release} <- recalculate_release_delta_status(release) do
-        {:ok, {release, deployment_group}}
+           :ok <- maybe_audit_new_deployment_release(actor, deployment_group, opts) do
+        {:ok, {release, deployment_group, previous_firmware_id}}
       else
         {:error, _} = error -> error
         {:update_deployment, _} -> {:error, "could not update deployment group current release information"}
       end
     end)
     |> case do
-      {:ok, {_release, deployment_group}} = result ->
-        if Keyword.get(opts, :broadcast, true) do
-          :ok = broadcast(deployment_group, "deployments/update")
-        end
-
-        archive = get_in(deployment_group.current_release.archive)
-
-        _ =
-          if Keyword.get(opts, :broadcast, true) && archive do
-            broadcast(deployment_group, "archives/updated", %{archive_id: archive.id})
+      {:ok, {release, deployment_group, previous_firmware_id}} ->
+        # Before the broadcast, so the orchestrator sees the release waiting on
+        # the deltas that were queued. `queue_deltas_after_commit/3` says why
+        # it's after the commit.
+        release =
+          deployment_group
+          |> queue_deltas_after_commit(release, fn -> recalculate_release_delta_status(release) end)
+          |> case do
+            {:ok, recalculated} -> recalculated
+            _ -> release
           end
 
-        result
+        if Keyword.get(opts, :broadcast, true) do
+          :ok = broadcast_new_release(deployment_group, release, previous_firmware_id)
+        end
+
+        {:ok, {release, deployment_group}}
 
       error ->
         error
     end
+  end
+
+  # Tells the group's devices and pages about its new release.
+  defp broadcast_new_release(deployment_group, release, previous_firmware_id) do
+    :ok = broadcast(deployment_group, "deployments/update")
+
+    # Devices already run a release's firmware when it doesn't change, so
+    # they're sent its components now. A release with new firmware sends them
+    # as each device joins on it.
+    if previous_firmware_id && release.firmware_id == previous_firmware_id do
+      :ok = broadcast(deployment_group, "components/updated")
+    end
+
+    if archive = get_in(deployment_group.current_release.archive) do
+      :ok = broadcast(deployment_group, "archives/updated", %{archive_id: archive.id})
+    end
+
+    :ok
   end
 
   # A new release is checked against the current one, which the caller's copy of
@@ -409,6 +499,18 @@ defmodule NervesHub.ManagedDeployments do
     |> Map.put(:current_deployment_release_id, current_deployment_release_id)
     |> load_current_release(force: true)
   end
+
+  # Read once the current release is locked, so they're what the release
+  # being made replaces.
+  defp release_component_artifacts(%DeploymentGroup{current_release: %DeploymentRelease{} = current}, :current) do
+    current
+    |> Repo.preload(release_component_artifacts: :component_artifact)
+    |> Map.fetch!(:release_component_artifacts)
+    |> Enum.map(& &1.component_artifact)
+  end
+
+  defp release_component_artifacts(_deployment_group, :current), do: []
+  defp release_component_artifacts(_deployment_group, component_artifacts), do: component_artifacts
 
   defp maybe_audit_new_deployment_release(actor, deployment_group, opts) do
     if Keyword.get(opts, :audit, true) do
@@ -442,6 +544,30 @@ defmodule NervesHub.ManagedDeployments do
   def recalculate_release_delta_statuses(%DeploymentGroup{} = deployment_group) do
     releases_devices_are_headed_for_query()
     |> where([deployment_group: dg], dg.id == ^deployment_group.id)
+    |> Repo.all()
+    |> recalculate_delta_statuses()
+  end
+
+  @doc """
+  Recalculate every release of a deployment group that reads `:preparing`.
+
+  A release starts `:preparing` when saving it queues deltas
+  (`DeploymentRelease.hold_for_deltas/2`), and the recalculation after the
+  queueing settles it. One whose recalculation never ran, because the node
+  went down between the two, would hold its devices back for good, so the
+  group's orchestrator calls this on its two-minute tick. A release whose
+  deltas are still building stays `:preparing`, and one no device is headed
+  for becomes `:ready`.
+
+  A release changed in the last minute is left for the next tick. It may be
+  one whose deltas are being queued right now, and settling it before they are
+  would find nothing to wait for and send its devices whole firmware.
+  """
+  @spec settle_delta_statuses(DeploymentGroup.t()) :: {:ok, [DeploymentRelease.t()]}
+  def settle_delta_statuses(%DeploymentGroup{id: deployment_group_id}) do
+    DeploymentRelease
+    |> where([r], r.deployment_group_id == ^deployment_group_id and r.delta_status == :preparing)
+    |> where([r], r.updated_at < ago(1, "minute"))
     |> Repo.all()
     |> recalculate_delta_statuses()
   end
@@ -680,6 +806,34 @@ defmodule NervesHub.ManagedDeployments do
        ), do: trigger_delta_generation_for_deployment_group(deployment_group)
 
   defp maybe_trigger_delta_generation(_deployment_group, _changeset), do: {:ok, :no_deltas_started}
+
+  # Queues the deltas a change asks for, then records what they did with
+  # `recalculate`, once the change has committed. Both run outside the
+  # transaction, so a failure in either can't undo the change, and it mustn't
+  # stop the caller either: the broadcast after this is what tells the group's
+  # orchestrator about the change, and without it the orchestrator keeps
+  # working from the group as it was. So a raise is logged and reported, and
+  # `:error` returned. A release left `:preparing` by it is settled on the
+  # orchestrator's next tick (`settle_delta_statuses/1`), and devices with no
+  # delta are sent the whole firmware.
+  defp queue_deltas_after_commit(deployment_group, subject, recalculate) do
+    _ = maybe_trigger_delta_generation(deployment_group, subject)
+    recalculate.()
+  rescue
+    exception ->
+      Logger.error("Could not queue a deployment group's deltas: " <> Exception.message(exception),
+        deployment_id: deployment_group.id
+      )
+
+      _ =
+        Sentry.capture_exception(exception,
+          stacktrace: __STACKTRACE__,
+          tags: %{deployment_id: deployment_group.id},
+          result: :none
+        )
+
+      :error
+  end
 
   @spec trigger_delta_generation_for_deployment_group(DeploymentGroup.t()) ::
           {:ok, :deltas_started | :deltas_already_generated | :some_deltas_started | :no_delta_support}
@@ -925,34 +1079,60 @@ defmodule NervesHub.ManagedDeployments do
   end
 
   @doc """
-  Mark or unmark a release as required.
+  Change what can still change on a release once it's made: whether it's
+  required, its connecting code, and where that code runs.
 
-  Changing it changes which firmware some devices are sent next, so the deltas
-  those devices need are queued, the group's status is recalculated against them,
-  and the orchestrator is told to look again.
+  Each change is audited on its own, and only if it changed. Marking or
+  unmarking a release required changes which firmware some devices are sent
+  next, so the deltas those devices need are queued, the group's status is
+  recalculated against them, and the orchestrator is told to look again. A new
+  connecting code reaches devices the next time they connect.
+
+  `actor` is who made the change, a user or a product API key, and is who the
+  audit log names.
   """
-  @spec set_deployment_release_required(DeploymentRelease.t(), boolean(), User.t()) ::
+  @spec update_deployment_release(DeploymentRelease.t(), map(), AuditLogs.actor()) ::
           {:ok, DeploymentRelease.t()} | {:error, Changeset.t() | :not_found}
-  def set_deployment_release_required(%DeploymentRelease{} = release, required, %User{} = user)
-      when is_boolean(required) do
-    Repo.transact(fn ->
-      with {:ok, release} <- Repo.update(DeploymentRelease.required_changeset(release, required)),
-           {:ok, deployment_group} <- get_deployment_group(release.deployment_group_id),
-           :ok <- DeploymentGroupTemplates.audit_release_required_changed(user, deployment_group, release) do
-        # Queueing the deltas can fail on its own, and says so in the log and in
-        # Sentry. The release is still required either way, devices that have no
-        # delta are sent the whole firmware, and the group's status below reports
-        # whatever the deltas did.
-        _ = maybe_trigger_delta_generation(deployment_group, release)
+  def update_deployment_release(%DeploymentRelease{} = release, params, actor)
+      when is_struct(actor, User) or is_struct(actor, ApiKey) do
+    release
+    |> DeploymentRelease.edit_changeset(params)
+    |> save_release_changes(actor)
+  end
 
-        {:ok, _releases} = recalculate_release_delta_statuses(deployment_group)
+  defp save_release_changes(%Changeset{} = changeset, actor) do
+    required_changed? = Changeset.changed?(changeset, :required)
+
+    code_changed? =
+      Changeset.changed?(changeset, :connecting_code) or Changeset.changed?(changeset, :connecting_code_mode)
+
+    Repo.transact(fn ->
+      with {:ok, deployment_group} <- get_deployment_group(changeset.data.deployment_group_id),
+           {:ok, release} <- changeset |> DeploymentRelease.hold_for_deltas(deployment_group) |> Repo.update() do
+        if required_changed? do
+          :ok = DeploymentGroupTemplates.audit_release_required_changed(actor, deployment_group, release)
+        end
+
+        if code_changed? do
+          :ok = DeploymentGroupTemplates.audit_release_connecting_code_changed(actor, deployment_group, release)
+        end
 
         {:ok, {release, deployment_group}}
       end
     end)
     |> case do
       {:ok, {release, deployment_group}} ->
-        :ok = broadcast(deployment_group, "deployments/update")
+        if required_changed? do
+          # After the commit, so a failed delta can't undo marking it required;
+          # see `queue_deltas_after_commit/3`.
+          _ =
+            queue_deltas_after_commit(deployment_group, release, fn ->
+              recalculate_release_delta_statuses(deployment_group)
+            end)
+
+          :ok = broadcast(deployment_group, "deployments/update")
+        end
+
         {:ok, release}
 
       {:error, _} = error ->
@@ -961,36 +1141,44 @@ defmodule NervesHub.ManagedDeployments do
   end
 
   @doc """
-  Change the code a release's devices run when they connect, and where it runs
-  relative to the deployment group's connecting code.
-
-  Devices get the change the next time they connect.
-  """
-  @spec update_deployment_release_connecting_code(DeploymentRelease.t(), map(), User.t()) ::
-          {:ok, DeploymentRelease.t()} | {:error, Changeset.t()}
-  def update_deployment_release_connecting_code(%DeploymentRelease{} = release, params, %User{} = user) do
-    Repo.transact(fn ->
-      with {:ok, release} <- Repo.update(DeploymentRelease.connecting_code_changeset(release, params)) do
-        deployment_group = Repo.get!(DeploymentGroup, release.deployment_group_id)
-        :ok = DeploymentGroupTemplates.audit_release_connecting_code_changed(user, deployment_group, release)
-
-        {:ok, release}
-      end
-    end)
-  end
-
-  @doc """
   List all deployment releases for a deployment group, ordered by most recent first.
   """
   @spec list_deployment_releases(DeploymentGroup.t()) :: [DeploymentRelease.t()]
   def list_deployment_releases(%DeploymentGroup{id: deployment_group_id}) do
+    deployment_group_id
+    |> releases_query()
+    |> order_by([r], desc: r.inserted_at, desc: r.id)
+    |> Repo.all()
+  end
+
+  @doc """
+  Fetches a deployment group's release by its number, which counts up from 1
+  within the group.
+
+  Preloads the authors, the archive, and the firmware with who deleted it, the
+  same as `list_deployment_releases/1`.
+  """
+  @spec get_deployment_release_by_number(DeploymentGroup.t(), integer()) ::
+          {:ok, DeploymentRelease.t()} | {:error, :not_found}
+  def get_deployment_release_by_number(%DeploymentGroup{id: deployment_group_id}, number) when is_integer(number) do
+    deployment_group_id
+    |> releases_query()
+    |> where([r], r.number == ^number)
+    |> Repo.fetch()
+  end
+
+  defp releases_query(deployment_group_id) do
     DeploymentRelease
     |> where([r], r.deployment_group_id == ^deployment_group_id)
-    |> order_by([r], desc: r.inserted_at, desc: r.id)
     # `deleted_by` because release history outlives the firmware it names: a
     # deleted release firmware is badged with who retired it.
-    |> preload([:created_by, :created_by_api_key, :archive, firmware: :deleted_by])
-    |> Repo.all()
+    |> preload([
+      :created_by,
+      :created_by_api_key,
+      :archive,
+      firmware: :deleted_by,
+      release_component_artifacts: :component_artifact
+    ])
   end
 
   @spec broadcast(DeploymentGroup.t() | atom(), String.t(), map()) :: :ok | {:error, term()}
@@ -1114,6 +1302,27 @@ defmodule NervesHub.ManagedDeployments do
       device.firmware_metadata.architecture != deployment_group.architecture -> "mismatched architecture"
       true -> nil
     end
+  end
+
+  @doc """
+  How many of the group's devices don't meet `version_requirement`. Were it
+  the group's requirement, with membership unlocked, each would leave the
+  group the next time it connects. An empty requirement matches every
+  version.
+  """
+  @spec count_version_mismatches(DeploymentGroup.t(), String.t() | nil) :: non_neg_integer()
+  def count_version_mismatches(_deployment_group, requirement) when requirement in [nil, ""], do: 0
+
+  def count_version_mismatches(%DeploymentGroup{id: id}, version_requirement) do
+    Device
+    |> Repo.exclude_deleted()
+    |> where([d], d.deployment_id == ^id and not is_nil(d.firmware_metadata))
+    |> group_by([d], d.firmware_metadata["version"])
+    |> select([d], {d.firmware_metadata["version"], count()})
+    |> Repo.all()
+    |> Enum.reduce(0, fn {version, count}, total ->
+      if version_mismatch?(version, version_requirement), do: total + count, else: total
+    end)
   end
 
   defp version_mismatch?(_device_version, ""), do: false
