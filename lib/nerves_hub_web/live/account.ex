@@ -2,12 +2,17 @@ defmodule NervesHubWeb.Live.Account do
   use NervesHubWeb, :live_view
 
   alias NervesHub.Accounts
+  alias NervesHub.Accounts.Invite
   alias NervesHub.Accounts.TwoFactor
+  alias NervesHub.Accounts.UserNotifier
   alias NervesHub.Accounts.UserToken
   alias NervesHub.Integrations.Slack.Users, as: SlackUsers
   alias NervesHubWeb.Auth
   alias NervesHubWeb.Components.DateTimes
+  alias NervesHubWeb.Components.Dialog
+  alias NervesHubWeb.Components.Fleet
   alias NervesHubWeb.Components.OAuthLinks
+  alias NervesHubWeb.Components.Utils
   alias NervesHubWeb.CoreComponents
   alias NervesHubWeb.Plugs.Attack
 
@@ -55,6 +60,16 @@ defmodule NervesHubWeb.Live.Account do
     |> assign(:access_token_form, to_form(Ecto.Changeset.change(%UserToken{})))
     |> assign(:new_token, nil)
     |> render_with(&tokens_template/1)
+  end
+
+  # The invitations waiting on the account's email address, to join or
+  # decline without the link they were emailed.
+  defp apply_action(socket, :invitations, _params) do
+    socket
+    |> page_title("Invitations")
+    |> assign(:declining, nil)
+    |> put_invites()
+    |> render_with(&invitations_template/1)
   end
 
   defp apply_action(socket, :delete, _params) do
@@ -301,6 +316,53 @@ defmodule NervesHubWeb.Live.Account do
     end
   end
 
+  # An invitation is looked up again by id for each event, among the ones
+  # addressed to this account and still waiting, so a stale page or a made-up
+  # id can't act on any other.
+  @decorate requires_no_permission()
+  def handle_event("join-invite", %{"invite_id" => id}, socket) do
+    user = socket.assigns.current_scope.user
+
+    with {:ok, invite} <- fetch_invite(user, id),
+         {:ok, org_user} <- Accounts.accept_invite(invite, user) do
+      _ = UserNotifier.deliver_all_tell_org_user_added(invite.org, invite.invited_by, org_user.user)
+
+      socket
+      |> put_flash(:info, "Welcome to #{invite.org.name}!")
+      |> push_navigate(to: ~p"/org/#{invite.org}")
+      |> noreply()
+    else
+      _ -> socket |> invite_gone() |> noreply()
+    end
+  end
+
+  @decorate requires_no_permission()
+  def handle_event("ask-decline-invite", %{"invite_id" => id}, socket) do
+    case fetch_invite(socket.assigns.current_scope.user, id) do
+      {:ok, invite} -> socket |> assign(:declining, invite) |> noreply()
+      {:error, _} -> socket |> invite_gone() |> noreply()
+    end
+  end
+
+  @decorate requires_no_permission()
+  def handle_event("cancel-decline-invite", _params, socket) do
+    socket |> assign(:declining, nil) |> noreply()
+  end
+
+  @decorate requires_no_permission()
+  def handle_event("decline-invite", %{"invite_id" => id}, socket) do
+    with {:ok, invite} <- fetch_invite(socket.assigns.current_scope.user, id),
+         {:ok, _invite} <- Accounts.decline_invite(invite) do
+      socket
+      |> assign(:declining, nil)
+      |> put_invites()
+      |> put_flash(:info, "You declined the invitation to #{invite.org.name}.")
+      |> noreply()
+    else
+      _ -> socket |> invite_gone() |> noreply()
+    end
+  end
+
   attr(:id, :string, required: true)
   attr(:open, :boolean, default: false, doc: "whether to show `inner_block` under the row")
   slot(:icon)
@@ -336,6 +398,63 @@ defmodule NervesHubWeb.Live.Account do
     </div>
     """
   end
+
+  # The invitations waiting on the account, and their count in the scope, which
+  # the avatar's dot, the menu and the tab read.
+  defp put_invites(socket) do
+    invites = Accounts.list_pending_invites_for_user(socket.assigns.current_scope.user)
+
+    socket
+    |> assign(:invites, invites)
+    |> assign(:current_scope, %{socket.assigns.current_scope | pending_invites: length(invites)})
+  end
+
+  defp fetch_invite(user, id) do
+    case Ecto.Type.cast(:id, id) do
+      {:ok, id} -> Accounts.get_pending_invite_for_user(user, id)
+      :error -> {:error, :invite_not_found}
+    end
+  end
+
+  # Expired, withdrawn, or answered in another tab since the page loaded, or
+  # it couldn't be accepted.
+  defp invite_gone(socket) do
+    socket
+    |> assign(:declining, nil)
+    |> put_invites()
+    |> put_flash(:error, "That invitation can't be used any more. Ask whoever sent it for a new one.")
+  end
+
+  # The account that sent it may since have been deleted.
+  defp inviter_name(%Invite{invited_by: %{name: name}}), do: name
+  defp inviter_name(%Invite{}), do: "Someone"
+
+  # With less than this long left, the expiry is coloured as a warning.
+  @expires_soon_minutes 6 * 60
+
+  attr(:invite, Invite, required: true)
+
+  # "expires in 46 hours", counted from when it was last sent.
+  defp invite_expiry(assigns) do
+    expires_at =
+      assigns.invite.updated_at
+      |> DateTime.from_naive!("Etc/UTC")
+      |> DateTime.add(Accounts.invite_validity_seconds())
+
+    minutes = max(DateTime.diff(expires_at, DateTime.utc_now(), :minute), 0)
+    assigns = assign(assigns, minutes: minutes, soon?: minutes < @expires_soon_minutes)
+
+    ~H"""
+    <span class={@soon? && "font-medium text-warning-content"}>
+      expires in {expires_in(@minutes)}
+    </span>
+    """
+  end
+
+  defp expires_in(minutes) when minutes >= 120, do: "#{div(minutes, 60)} hours"
+  defp expires_in(minutes) when minutes >= 60, do: "1 hour"
+  defp expires_in(minutes) when minutes > 1, do: "#{minutes} minutes"
+  defp expires_in(_minutes), do: "a minute"
 
   defp with_recent_sign_in(socket, fun) do
     if Auth.recently_authenticated?(socket.assigns.auth_session) do

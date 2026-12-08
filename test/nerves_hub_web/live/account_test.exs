@@ -5,6 +5,9 @@ defmodule NervesHubWeb.Live.AccountTest do
   import Swoosh.TestAssertions
 
   alias NervesHub.Accounts
+  alias NervesHub.Accounts.Invite
+  alias NervesHub.Fixtures
+  alias NervesHub.Repo
   alias NervesHubWeb.Plugs.Attack
 
   describe "update" do
@@ -161,10 +164,10 @@ defmodule NervesHubWeb.Live.AccountTest do
     end
   end
 
-  test "has two tabs, with everything but access tokens on Profile", %{conn: conn} do
+  test "has three tabs, with everything but access tokens and invitations on Profile", %{conn: conn} do
     conn
     |> visit("/account")
-    |> assert_has("#account-tabs a", count: 2)
+    |> assert_has("#account-tabs a", count: 3)
     |> assert_has("#account-tabs a[aria-current]", text: "Profile")
     |> assert_has("#details-form")
     |> assert_has("#sign-in-methods")
@@ -206,6 +209,99 @@ defmodule NervesHubWeb.Live.AccountTest do
       |> click_button("I understand the consequences, delete this account")
       |> assert_path("/login")
       |> assert_has("div", text: "Your account has successfully been deleted")
+    end
+  end
+
+  describe "invitations" do
+    setup %{user: user} do
+      admin = Fixtures.user_fixture(%{name: "Ana Ruiz"})
+      org = Fixtures.org_fixture(admin, %{name: "Halcyon"})
+      {:ok, invite} = Accounts.invite(%{"email" => user.email, "role" => "manage"}, org, admin)
+
+      %{invite: invite, inviting_org: org}
+    end
+
+    test "lists them, and marks the avatar and the menu while there are any", %{conn: conn, invite: invite} do
+      conn
+      |> visit("/orgs")
+      |> assert_has("#user-menu-toggle .invites-dot")
+      |> assert_has("#user-menu-toggle", text: "Your profile, 1 invitation")
+      |> assert_has("#theme-invitations", text: "Invitations")
+      |> click_link("#theme-invitations", "Invitations")
+      |> assert_path("/account/invitations")
+      |> assert_has("#account-tabs a[aria-current=page]", text: "Invitations")
+      |> assert_has("#account-tabs a[aria-current=page]", text: "1")
+      |> within("#invite-#{invite.id}", fn session ->
+        session
+        |> assert_has("h3", text: "Halcyon")
+        |> assert_has("p", text: "Ana Ruiz invited you as Manage")
+        |> assert_has("p", text: "expires in 47 hours")
+      end)
+    end
+
+    test "shows none, and no dot, once there aren't any", %{conn: conn, invite: invite} do
+      {:ok, _} = Accounts.decline_invite(invite)
+
+      conn
+      |> visit("/account/invitations")
+      |> assert_has("#no-invitations", text: "No invitations right now")
+      |> refute_has(".invites-dot")
+      |> refute_has("#theme-invitations")
+    end
+
+    test "joining one adds the user to the org", %{conn: conn, invite: invite, inviting_org: org, user: user} do
+      conn
+      |> visit("/account/invitations")
+      |> within("#invite-#{invite.id}", &click_button(&1, "Join"))
+      |> assert_path("/org/Halcyon")
+      |> assert_has("div", text: "Welcome to Halcyon!")
+
+      assert {:ok, _org_user} = Accounts.get_org_user(org, user)
+      assert Repo.reload(invite).accepted
+    end
+
+    test "declining one asks first", %{conn: conn, invite: invite} do
+      conn
+      |> visit("/account/invitations")
+      |> within("#invite-#{invite.id}", &click_button(&1, "Decline"))
+      |> assert_has("#decline-invite-dialog", text: "Decline the invitation to Halcyon?")
+      |> click_button("#decline-invite-dialog button", "Decline invitation")
+      |> assert_has("div", text: "You declined the invitation to Halcyon.")
+      |> assert_has("#no-invitations")
+      |> refute_has(".invites-dot")
+
+      assert Repo.reload(invite).declined_at
+    end
+
+    test "one withdrawn since the page loaded can't be joined", %{
+      conn: conn,
+      invite: invite,
+      inviting_org: org,
+      user: user
+    } do
+      session = visit(conn, "/account/invitations")
+
+      {:ok, _} = Accounts.delete_invite(org, invite.token)
+
+      session
+      |> within("#invite-#{invite.id}", &click_button(&1, "Join"))
+      |> assert_path("/account/invitations")
+      |> assert_has("div", text: "That invitation can't be used any more.")
+      |> assert_has("#no-invitations")
+
+      assert Accounts.get_org_user(org, user) == {:error, :not_found}
+    end
+
+    test "one addressed to someone else can't be acted on by its id", %{conn: conn, inviting_org: org} do
+      admin = Repo.preload(org, :users).users |> hd()
+      {:ok, theirs} = Accounts.invite(%{"email" => "someone.else@test.org", "role" => "view"}, org, admin)
+
+      conn
+      |> visit("/account/invitations")
+      |> unwrap(fn view -> render_click(view, "decline-invite", %{"invite_id" => to_string(theirs.id)}) end)
+      |> assert_has("div", text: "That invitation can't be used any more.")
+
+      refute Repo.get!(Invite, theirs.id).declined_at
     end
   end
 

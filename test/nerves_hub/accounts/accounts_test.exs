@@ -524,6 +524,89 @@ defmodule NervesHub.AccountsTest do
     end
   end
 
+  describe "invitations waiting on a user" do
+    setup %{user: admin} do
+      %{invitee: Fixtures.user_fixture(%{email: "invitee@test.org"}), admin: admin}
+    end
+
+    test "are the pending invites to their address, newest first, whatever its case", %{admin: admin, invitee: invitee} do
+      first = Fixtures.org_fixture(admin, %{name: "First"})
+      second = Fixtures.org_fixture(admin, %{name: "Second"})
+
+      {:ok, older} = Accounts.invite(%{"email" => "Invitee@Test.org", "role" => "manage"}, first, admin)
+      {:ok, newer} = Accounts.invite(%{"email" => "invitee@test.org", "role" => "view"}, second, admin)
+      set_invite_sent_at(older, NaiveDateTime.add(NaiveDateTime.utc_now(:second), -1, :hour))
+
+      assert [listed_newer, listed_older] = Accounts.list_pending_invites_for_user(invitee)
+      assert listed_newer.id == newer.id
+      assert listed_older.id == older.id
+      assert listed_newer.org.name == "Second"
+      assert listed_newer.invited_by.id == admin.id
+
+      assert Accounts.count_pending_invites_for_user(invitee) == 2
+    end
+
+    test "leave out invites that were answered, expired, or are from orgs that are gone or already joined", %{
+      admin: admin,
+      invitee: invitee
+    } do
+      invite_from = fn name ->
+        org = Fixtures.org_fixture(admin, %{name: name})
+        {:ok, invite} = Accounts.invite(%{"email" => invitee.email, "role" => "view"}, org, admin)
+        {org, invite}
+      end
+
+      {_org, accepted} = invite_from.("Accepted")
+      {:ok, _} = Accounts.accept_invite(accepted, invitee)
+
+      {_org, declined} = invite_from.("Declined")
+      {:ok, _} = Accounts.decline_invite(declined)
+
+      {_org, expired} = invite_from.("Expired")
+      set_invite_sent_at(expired, NaiveDateTime.add(NaiveDateTime.utc_now(:second), -49, :hour))
+
+      {deleted_org, _invite} = invite_from.("Deleted")
+      deleted_org |> Changeset.change(deleted_at: DateTime.utc_now(:second)) |> Repo.update!()
+
+      {joined_org, _invite} = invite_from.("Joined")
+      {:ok, _} = Accounts.add_org_user(joined_org, invitee, %{role: :view})
+
+      other_org = Fixtures.org_fixture(admin, %{name: "Other"})
+      {:ok, _} = Accounts.invite(%{"email" => "someone.else@test.org", "role" => "view"}, other_org, admin)
+
+      assert Accounts.list_pending_invites_for_user(invitee) == []
+      assert Accounts.count_pending_invites_for_user(invitee) == 0
+    end
+
+    test "are none for an account that hasn't confirmed its address", %{admin: admin, invitee: invitee} do
+      org = Fixtures.org_fixture(admin, %{name: "Halcyon"})
+      {:ok, invite} = Accounts.invite(%{"email" => invitee.email, "role" => "view"}, org, admin)
+
+      unconfirmed = invitee |> Changeset.change(confirmed_at: nil) |> Repo.update!()
+
+      assert Accounts.list_pending_invites_for_user(unconfirmed) == []
+      assert Accounts.count_pending_invites_for_user(unconfirmed) == 0
+      assert Accounts.get_pending_invite_for_user(unconfirmed, invite.id) == {:error, :invite_not_found}
+    end
+
+    test "can be looked up by id only by the user they're addressed to", %{admin: admin, invitee: invitee} do
+      org = Fixtures.org_fixture(admin, %{name: "Halcyon"})
+      {:ok, invite} = Accounts.invite(%{"email" => invitee.email, "role" => "view"}, org, admin)
+
+      assert {:ok, %Invite{org: %Org{name: "Halcyon"}}} = Accounts.get_pending_invite_for_user(invitee, invite.id)
+
+      someone_else = Fixtures.user_fixture()
+      assert Accounts.get_pending_invite_for_user(someone_else, invite.id) == {:error, :invite_not_found}
+    end
+
+    defp set_invite_sent_at(invite, at) do
+      {1, _} =
+        Invite
+        |> where([i], i.id == ^invite.id)
+        |> Repo.update_all(set: [inserted_at: at, updated_at: at])
+    end
+  end
+
   test "can create a valid base 62 encoded user token", %{user: user} do
     assert <<"nhu_", token::binary>> =
              Accounts.create_user_api_token(user, "Test token")

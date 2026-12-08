@@ -90,6 +90,26 @@ defmodule NervesHubWeb.ProductSidebarTest do
       |> assert_has("#user-menu a[href='/orgs']", text: "Organizations")
       |> assert_has("#user-menu a[href='/logout']", text: "Log out")
       |> assert_has("#user-menu button[data-theme-option='system']")
+      |> refute_has(".invites-dot")
+      |> refute_has("#user-menu a[href='/account/invitations']")
+    end
+
+    test "marks the avatar and leads with the invitations waiting on the user", %{
+      conn: conn,
+      user: user,
+      org: org,
+      product: product
+    } do
+      admin = Fixtures.user_fixture()
+      inviting_org = Fixtures.org_fixture(admin, %{name: "Halcyon"})
+      {:ok, _} = Accounts.invite(%{"email" => user.email, "role" => "view"}, inviting_org, admin)
+
+      conn
+      |> visit_product(org, product)
+      |> assert_has("#user-menu-toggle .invites-dot")
+      |> assert_has("#phone-user-menu-toggle[aria-label='Your profile, 1 invitation'] .invites-dot")
+      |> assert_has("#user-menu a[href='/account/invitations']", text: "Invitations")
+      |> assert_has("#phone-user-menu a[href='/account/invitations']", text: "Invitations")
     end
   end
 

@@ -1257,6 +1257,73 @@ defmodule NervesHub.Accounts do
   end
 
   @doc """
+  The invitations waiting on a user, most recently sent first, with the org,
+  who sent each one and any custom role it offers.
+
+  An invitation is waiting on a user when it is pending and addressed to their
+  email, from an org that still exists and that they aren't already a member
+  of. An address that was never confirmed could be someone else's, so an
+  account that hasn't confirmed its email has none.
+  """
+  @spec list_pending_invites_for_user(User.t()) :: [Invite.t()]
+  def list_pending_invites_for_user(%User{} = user) do
+    user
+    |> pending_invites_for_user()
+    |> order_by([i], desc: i.updated_at, desc: i.id)
+    |> preload([:org, :invited_by, :org_role])
+    |> Repo.all()
+  end
+
+  @doc """
+  How many invitations are waiting on a user, counted as
+  `list_pending_invites_for_user/1` lists them.
+  """
+  @spec count_pending_invites_for_user(User.t()) :: non_neg_integer()
+  def count_pending_invites_for_user(%User{} = user) do
+    user
+    |> pending_invites_for_user()
+    |> Repo.aggregate(:count)
+  end
+
+  @doc """
+  One of the invitations waiting on a user, by its id, preloaded as
+  `list_pending_invites_for_user/1` preloads them.
+
+  An invite addressed to someone else is as missing as one that never existed,
+  so a user can't learn of other people's invites by guessing ids.
+  """
+  @spec get_pending_invite_for_user(User.t(), integer()) ::
+          {:ok, Invite.t()} | {:error, :invite_not_found}
+  def get_pending_invite_for_user(%User{} = user, id) when is_integer(id) do
+    user
+    |> pending_invites_for_user()
+    |> where([i], i.id == ^id)
+    |> preload([:org, :invited_by, :org_role])
+    |> Repo.one()
+    |> case do
+      nil -> {:error, :invite_not_found}
+      invite -> {:ok, invite}
+    end
+  end
+
+  defp pending_invites_for_user(%User{confirmed_at: nil}), do: where(Invite, false)
+
+  defp pending_invites_for_user(%User{} = user) do
+    member =
+      OrgUser
+      |> where([ou], ou.org_id == parent_as(:invite).org_id)
+      |> where([ou], ou.user_id == ^user.id)
+      |> where([ou], is_nil(ou.deleted_at))
+
+    from(i in Invite, as: :invite)
+    |> where([i], i.email == ^user.email)
+    |> pending()
+    |> join(:inner, [i], o in assoc(i, :org))
+    |> where([_i, o], is_nil(o.deleted_at))
+    |> where(not exists(member))
+  end
+
+  @doc """
   Rotates an outstanding invite's token so it can be sent again.
 
   The previous link stops working, and the 48 hour window starts over - which
