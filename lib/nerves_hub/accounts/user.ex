@@ -39,6 +39,15 @@ defmodule NervesHub.Accounts.User do
 
     field(:confirmed_at, :naive_datetime)
 
+    # When the user last proved they read mail sent to the account's current
+    # address (`prove_email/1`). `confirmed_at` isn't that proof: every account
+    # that existed when it was added got one, and until email changes needed
+    # confirming an address could be moved onto an account without one. So
+    # whatever trusts the address without a link emailed to it, as the Account
+    # page's invitations do, checks this. Anything that changes the email
+    # without that proof has to clear it.
+    field(:email_verified_at, :naive_datetime)
+
     field(:deleted_at, :utc_datetime)
 
     # TODO: look into removing :password
@@ -91,7 +100,7 @@ defmodule NervesHub.Accounts.User do
     |> validate_required([:google_id])
     |> unique_constraint(:google_id)
     |> put_change(:google_last_synced_at, now)
-    |> maybe_add_confirmed_at()
+    |> prove_email()
   end
 
   def update_selected_default_columns_changeset(user, column_set, selected_columns) do
@@ -105,16 +114,24 @@ defmodule NervesHub.Accounts.User do
   end
 
   @doc """
-  Confirms the account in `changeset` if it isn't confirmed yet, for changes
-  that prove the user can read mail sent to its address.
+  Records that the user has proved they read mail sent to the address in
+  `changeset` (`email_verified_at`), and confirms the account if it isn't
+  confirmed yet. Only for changes that prove it: following a link emailed to
+  the address, or Google vouching for it.
   """
-  def maybe_add_confirmed_at(%{data: %{confirmed_at: confirmed_at}} = changeset) when is_nil(confirmed_at) do
+  @spec prove_email(Changeset.t()) :: Changeset.t()
+  def prove_email(changeset) do
     now = NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
 
-    put_change(changeset, :confirmed_at, now)
+    changeset
+    |> put_change(:email_verified_at, now)
+    |> maybe_add_confirmed_at(now)
   end
 
-  def maybe_add_confirmed_at(changeset), do: changeset
+  defp maybe_add_confirmed_at(%{data: %{confirmed_at: nil}} = changeset, now),
+    do: put_change(changeset, :confirmed_at, now)
+
+  defp maybe_add_confirmed_at(changeset, _now), do: changeset
 
   defp validate_name(changeset, _opts) do
     changeset
@@ -255,11 +272,12 @@ defmodule NervesHub.Accounts.User do
   end
 
   @doc """
-  Confirms the account by setting `confirmed_at`.
+  Confirms the account by setting `confirmed_at`, from the link emailed to its
+  address, which proves the address too.
   """
   def confirm_changeset(user) do
     now = NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
-    change(user, confirmed_at: now)
+    change(user, confirmed_at: now, email_verified_at: now)
   end
 
   @doc """
@@ -276,13 +294,13 @@ defmodule NervesHub.Accounts.User do
 
   @doc """
   Changes the email to an address whose confirmation link the user has
-  followed, which also confirms the account if it wasn't already.
+  followed, which proves it and also confirms the account if it wasn't already.
   """
   def email_changeset(%User{} = user, email) do
     user
     |> cast(%{email: email}, [:email])
     |> validate_email([])
-    |> maybe_add_confirmed_at()
+    |> prove_email()
   end
 
   @doc """

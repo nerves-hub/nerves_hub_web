@@ -480,12 +480,16 @@ when adding or removing one.
   shared by the sidebar's footer, that avatar and the header of pages without
   a sidebar, so a new link goes there once. While invitations to join an
   organization wait on the user (`Accounts.list_pending_invites_for_user/1`:
-  pending, to their confirmed address, from an org they aren't in), every
+  pending, to their address, from an org they aren't in), every
   avatar that opens the menu carries a dot and the menu leads with an
   Invitations row. Both read the scope's `pending_invites`, which
   `NervesHubWeb.Mounts.PendingInvites` counts as each page mounts, and lead
   to the Account page's Invitations tab, where the user joins or declines
-  without the emailed link. A button that opens a menu points
+  without the emailed link. Joining without the link trusts the account's
+  address, so only an account that has proved it reads that address's mail
+  (`users.email_verified_at`, set by `User.prove_email/1`) has any: every
+  older account has a `confirmed_at` without that proof, and gets its
+  invitations by email only. A button that opens a menu points
   its chevron the way the menu opens (up in the footer, down for the product
   switcher) and flips it while open, read from its `aria-expanded`.
   Every detail, new and edit page draws its breadcrumb with

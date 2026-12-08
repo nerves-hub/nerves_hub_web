@@ -1262,8 +1262,11 @@ defmodule NervesHub.Accounts do
 
   An invitation is waiting on a user when it is pending and addressed to their
   email, from an org that still exists and that they aren't already a member
-  of. An address that was never confirmed could be someone else's, so an
-  account that hasn't confirmed its email has none.
+  of. Joining from this list takes no invite link, so it trusts the account's
+  address, and an account that hasn't proved it reads mail sent there
+  (`User.prove_email/1`) has none. That includes accounts confirmed before the
+  proof was recorded, since an address could once be moved onto an account
+  without confirming it. Their invitations still reach them by email.
   """
   @spec list_pending_invites_for_user(User.t()) :: [Invite.t()]
   def list_pending_invites_for_user(%User{} = user) do
@@ -1306,7 +1309,7 @@ defmodule NervesHub.Accounts do
     end
   end
 
-  defp pending_invites_for_user(%User{confirmed_at: nil}), do: where(Invite, false)
+  defp pending_invites_for_user(%User{email_verified_at: nil}), do: where(Invite, false)
 
   defp pending_invites_for_user(%User{} = user) do
     member =
@@ -1511,6 +1514,7 @@ defmodule NervesHub.Accounts do
   and not linked to a Google account already, and the Google sign-in was in the
   last ten minutes. The time limit stops a Google sign-in left behind on a
   shared computer from being claimed by the next person to sign in there.
+  Linking records the address as proven (`User.prove_email/1`).
   """
   @spec link_google_account(User.t(), map()) ::
           {:ok, User.t()}
@@ -1539,6 +1543,7 @@ defmodule NervesHub.Accounts do
         user
         |> Changeset.change(google_id: google_id, google_hd: google_hd)
         |> Changeset.unique_constraint(:google_id)
+        |> User.prove_email()
         |> Repo.update()
     end
   end
@@ -1562,7 +1567,7 @@ defmodule NervesHub.Accounts do
 
     changeset =
       if Keyword.get(opts, :email_confirmed, false) do
-        %User{} |> User.registration_changeset(user_params) |> User.maybe_add_confirmed_at()
+        %User{} |> User.registration_changeset(user_params) |> User.prove_email()
       else
         User.registration_changeset(%User{}, user_params)
       end
@@ -1991,7 +1996,7 @@ defmodule NervesHub.Accounts do
     tokens = select(UserToken.by_user_and_contexts_query(user, :all), [t], %{context: t.context, token: t.token})
 
     Ecto.Multi.new()
-    |> Ecto.Multi.update(:user, user |> User.password_changeset(attrs) |> User.maybe_add_confirmed_at())
+    |> Ecto.Multi.update(:user, user |> User.password_changeset(attrs) |> User.prove_email())
     |> Ecto.Multi.delete_all(:tokens, tokens)
     |> Repo.transact()
     |> case do

@@ -204,8 +204,7 @@ defmodule NervesHubWeb.Layouts do
   end
 
   # Each icon is spelled out in full, regular and bold, so Tailwind finds the
-  # class names in this file. Invitations counts those waiting, while there
-  # are any.
+  # class names in this file.
   defp account_tabs(scope) do
     [
       %{

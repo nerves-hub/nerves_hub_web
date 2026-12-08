@@ -292,6 +292,28 @@ defmodule NervesHubWeb.Live.AccountTest do
       assert Accounts.get_org_user(org, user) == {:error, :not_found}
     end
 
+    test "an account that hasn't proved its address is told they arrive by email", %{
+      conn: conn,
+      invite: invite,
+      inviting_org: org,
+      user: user
+    } do
+      user |> Ecto.Changeset.change(email_verified_at: nil) |> Repo.update!()
+
+      conn
+      |> visit("/orgs")
+      |> refute_has(".invites-dot")
+      |> refute_has("#theme-invitations")
+      |> visit("/account/invitations")
+      |> assert_has("#invitations-by-email", text: "Invitations arrive by email")
+      |> refute_has("#invite-#{invite.id}")
+      |> refute_has("#no-invitations")
+      |> unwrap(fn view -> render_click(view, "join-invite", %{"invite_id" => to_string(invite.id)}) end)
+      |> assert_has("div", text: "That invitation can't be used any more.")
+
+      assert Accounts.get_org_user(org, user) == {:error, :not_found}
+    end
+
     test "one addressed to someone else can't be acted on by its id", %{conn: conn, inviting_org: org} do
       admin = Repo.preload(org, :users).users |> hd()
       {:ok, theirs} = Accounts.invite(%{"email" => "someone.else@test.org", "role" => "view"}, org, admin)

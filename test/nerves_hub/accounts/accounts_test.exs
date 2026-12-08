@@ -578,15 +578,19 @@ defmodule NervesHub.AccountsTest do
       assert Accounts.count_pending_invites_for_user(invitee) == 0
     end
 
-    test "are none for an account that hasn't confirmed its address", %{admin: admin, invitee: invitee} do
+    test "are none for an account that hasn't proved its address", %{admin: admin, invitee: invitee} do
       org = Fixtures.org_fixture(admin, %{name: "Halcyon"})
       {:ok, invite} = Accounts.invite(%{"email" => invitee.email, "role" => "view"}, org, admin)
 
-      unconfirmed = invitee |> Changeset.change(confirmed_at: nil) |> Repo.update!()
+      # Confirmed before proving an address was recorded, as every older account was
+      older = invitee |> Changeset.change(email_verified_at: nil) |> Repo.update!()
+      unconfirmed = older |> Changeset.change(confirmed_at: nil) |> Repo.update!()
 
-      assert Accounts.list_pending_invites_for_user(unconfirmed) == []
-      assert Accounts.count_pending_invites_for_user(unconfirmed) == 0
-      assert Accounts.get_pending_invite_for_user(unconfirmed, invite.id) == {:error, :invite_not_found}
+      for user <- [older, unconfirmed] do
+        assert Accounts.list_pending_invites_for_user(user) == []
+        assert Accounts.count_pending_invites_for_user(user) == 0
+        assert Accounts.get_pending_invite_for_user(user, invite.id) == {:error, :invite_not_found}
+      end
     end
 
     test "can be looked up by id only by the user they're addressed to", %{admin: admin, invitee: invitee} do
@@ -604,6 +608,69 @@ defmodule NervesHub.AccountsTest do
         Invite
         |> where([i], i.id == ^invite.id)
         |> Repo.update_all(set: [inserted_at: at, updated_at: at])
+    end
+  end
+
+  describe "proving an account's address" do
+    # An account from before proving an address was recorded: confirmed, but
+    # nothing shows it reads the address's mail.
+    setup do
+      older = Fixtures.user_fixture(%{email: "jane@person.com"})
+      %{older: older |> Changeset.change(email_verified_at: nil) |> Repo.update!()}
+    end
+
+    test "is recorded by the confirmation link", %{older: older} do
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.confirm_user(older)
+    end
+
+    test "is recorded by the link that changes the address", %{older: older} do
+      {:ok, _user, _new_email} =
+        Accounts.update_user(
+          older,
+          %{"email" => "new@example.com", "current_password" => "test_password"},
+          &confirm_url/1
+        )
+
+      assert_received {:confirm_email_token, token}
+
+      assert {:ok, %User{email: "new@example.com", email_verified_at: %NaiveDateTime{}}} =
+               Accounts.update_user_email(older, token)
+    end
+
+    test "is recorded by a password reset", %{older: older} do
+      password = "a new long password"
+
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} =
+               Accounts.reset_user_password(older, %{password: password, password_confirmation: password})
+    end
+
+    test "is recorded by signing in with Google", %{older: older} do
+      auth = Fixtures.ueberauth_google_success_fixture()
+      older |> Changeset.change(google_id: auth.uid) |> Repo.update!()
+
+      assert {:ok, %User{id: id, email_verified_at: %NaiveDateTime{}}} =
+               Accounts.update_or_create_user_from_ueberauth(auth)
+
+      assert id == older.id
+    end
+
+    test "is recorded by linking a Google account", %{older: older} do
+      pending = Accounts.pending_google_link(Fixtures.ueberauth_google_success_fixture())
+
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.link_google_account(older, pending)
+    end
+
+    test "is recorded by registering from the invite link emailed to the address, not a copied one", %{user: admin} do
+      org = Fixtures.org_fixture(admin)
+      params = %{"password" => "password123456", "name" => "Invited"}
+      {:ok, emailed} = Accounts.invite(%{"email" => "emailed@test.org", "role" => "view"}, org, admin)
+      {:ok, copied} = Accounts.invite(%{"email" => "copied@test.org", "role" => "view"}, org, admin)
+
+      {:ok, _} = Accounts.create_user_from_invite(emailed, org, params, email_confirmed: true)
+      {:ok, _} = Accounts.create_user_from_invite(copied, org, params)
+
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.get_user_by_email("emailed@test.org")
+      assert {:ok, %User{email_verified_at: nil}} = Accounts.get_user_by_email("copied@test.org")
     end
   end
 

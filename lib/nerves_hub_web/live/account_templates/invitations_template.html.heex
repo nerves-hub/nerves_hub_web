@@ -4,9 +4,23 @@
       Organizations that invited {@user.email}. Each invitation lasts 48 hours. After that, ask whoever sent it for a new one.
     </NervesHubWeb.Layouts.org_heading>
 
-    <div :if={@invites == []} id="no-invitations" class="flex flex-col items-center gap-1 rounded-card border border-dashed border-line-default px-5 py-8 text-center">
+    <div
+      :if={@invites == [] and not is_nil(@user.email_verified_at)}
+      id="no-invitations"
+      class="flex flex-col items-center gap-1 rounded-card border border-dashed border-line-default px-5 py-8 text-center"
+    >
       <p class="text-sm/4.5 font-medium text-content-body">No invitations right now</p>
       <p class="text-ui/4.5 text-content-muted">When an organization invites {@user.email}, it shows up here.</p>
+    </div>
+
+    <%!-- Nothing has proved this account reads the address's mail, so its invitations aren't listed (`Accounts.list_pending_invites_for_user/1`) --%>
+    <div
+      :if={is_nil(@user.email_verified_at)}
+      id="invitations-by-email"
+      class="flex flex-col items-center gap-1 rounded-card border border-dashed border-line-default px-5 py-8 text-center"
+    >
+      <p class="text-sm/4.5 font-medium text-content-body">Invitations arrive by email</p>
+      <p class="text-ui/4.5 text-content-muted">To join an organization that invited {@user.email}, follow the link in its email.</p>
     </div>
 
     <ul :if={@invites != []} class="divide-y divide-line-subtle rounded-card border border-line-default bg-surface-raised shadow-card">
