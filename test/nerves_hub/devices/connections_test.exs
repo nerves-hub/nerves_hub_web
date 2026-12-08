@@ -289,6 +289,51 @@ defmodule NervesHub.Devices.ConnectionsTest do
     end
   end
 
+  describe "merge_update_metadata/2" do
+    setup %{device: device} do
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      %{connection: connection}
+    end
+
+    test "merges into what's stored", %{connection: connection} do
+      :ok = Connections.merge_update_metadata(connection.id, %{"a" => "1"})
+      :ok = Connections.merge_update_metadata(connection.id, %{"b" => 2})
+
+      assert %{"a" => "1", "b" => 2} = Repo.reload!(connection).metadata
+    end
+
+    test "refuses what jsonb can't hold rather than raising", %{connection: connection} do
+      :ok = Connections.merge_update_metadata(connection.id, %{"a" => "1"})
+
+      for bad <- [
+            %{"a" => "nul\0byte"},
+            %{"a" => <<0xFF, 0xFE>>},
+            %{"a" => DateTime.utc_now()},
+            %{location: "atom key"}
+          ] do
+        assert {:error, :not_storable} = Connections.merge_update_metadata(connection.id, bad)
+      end
+
+      assert Repo.reload!(connection).metadata == %{"a" => "1"}
+    end
+
+    test "leaves the row alone when the merge would make it too large", %{connection: connection} do
+      :ok = Connections.merge_update_metadata(connection.id, %{"a" => String.duplicate("x", 10_000)})
+
+      assert {:error, :too_large} =
+               Connections.merge_update_metadata(connection.id, %{"b" => String.duplicate("y", 10_000)})
+
+      assert Map.keys(Repo.reload!(connection).metadata) == ["a"]
+
+      # Replacing a key counts the size after the merge, not before.
+      :ok = Connections.merge_update_metadata(connection.id, %{"a" => String.duplicate("z", 10_000)})
+    end
+
+    test "says when there's no connection" do
+      assert {:error, :not_found} = Connections.merge_update_metadata(Ecto.UUID.generate(), %{"a" => "1"})
+    end
+  end
+
   describe "clean_stale_connections/0" do
     test "marks stale connected connections as disconnected", %{device: device} do
       {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
