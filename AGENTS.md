@@ -395,11 +395,13 @@ when adding or removing one.
   whole write, MsgPack can decode a non-string key or a struct, and a raise
   in a device's channel takes the channel down, so a device that sends it
   on every join loops through crash and reconnect. A connection's `metadata`
-  is checked again where it's written (`Connections.merge_update_metadata/2`
-  refuses it, and caps the row at 16 KiB), and metadata the device reports
-  about itself (`Devices.ReportedMetadata`) can't replace the keys other
+  is checked again where it's written: `Connections.merge_update_metadata/2`
+  refuses it and caps the row at 16 KiB. Metadata the device reports about
+  itself is trimmed by `Devices.ReportedMetadata`, which drops the keys other
   messages write there (`location`, `connection_types`,
-  `device_api_version`).
+  `device_api_version`), and written by `Connections.merge_reported_metadata/4`,
+  which caps the row at 32 of the device's keys, each with a short name and
+  value, rather than by size.
 
 ### `lib/nerves_hub_web/` (web)
 
