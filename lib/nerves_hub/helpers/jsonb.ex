@@ -1,7 +1,7 @@
 defmodule NervesHub.Helpers.JSONB do
   @moduledoc """
   Whether a value a device sent can be written to a PostgreSQL `jsonb` column,
-  and how big it is once it is.
+  and whether it fits a size limit as JSON.
 
   A device decodes to whatever its serializer allows, and one value
   PostgreSQL refuses fails the whole write. A write that raises in a device's

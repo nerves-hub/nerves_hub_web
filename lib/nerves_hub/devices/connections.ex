@@ -349,11 +349,12 @@ defmodule NervesHub.Devices.Connections do
 
   Much of what's merged comes from the device, so metadata `jsonb` can't hold
   (see `NervesHub.Helpers.JSONB.storable?/1`) is refused with
-  `{:error, :not_storable}` rather than failing the write, and a merge that
-  would take the row past #{@max_metadata_bytes} bytes of JSON leaves it as
-  it was and returns an error.
+  `{:error, :not_storable}` rather than failing the write. A merge that would
+  take the row past #{@max_metadata_bytes} bytes of JSON leaves it as it was
+  and returns `{:error, :too_large}`, and `{:error, :not_found}` means there's
+  no connection `ref_id`.
   """
-  @spec merge_update_metadata(Ecto.UUID.t(), map()) :: :ok | {:error, any()}
+  @spec merge_update_metadata(Ecto.UUID.t(), map()) :: :ok | {:error, :not_storable | :too_large | :not_found}
   def merge_update_metadata(ref_id, new_metadata) do
     if JSONB.storable?(new_metadata) do
       DeviceConnection
@@ -370,8 +371,12 @@ defmodule NervesHub.Devices.Connections do
       |> update([dc], set: [metadata: fragment("? || ?::jsonb", dc.metadata, ^new_metadata)])
       |> Repo.update_all([])
       |> case do
-        {1, _} -> :ok
-        result -> {:error, result}
+        {1, _} ->
+          :ok
+
+        # The size check is in the same `where`, so tell the two apart after.
+        {0, _} ->
+          if Repo.exists?(where(DeviceConnection, id: ^ref_id)), do: {:error, :too_large}, else: {:error, :not_found}
       end
     else
       {:error, :not_storable}

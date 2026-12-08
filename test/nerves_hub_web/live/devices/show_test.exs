@@ -903,7 +903,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> assert_has("h1", text: device.identifier)
       |> assert_has("div", text: "Location")
-      |> assert_has("div", text: "An error occurred during location resolution : BOOP")
+      |> assert_has("div", text: "An error occurred during location resolution: BOOP")
       |> assert_has("div", text: "BEEP")
     end
 

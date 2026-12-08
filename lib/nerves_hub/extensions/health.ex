@@ -212,8 +212,9 @@ defmodule NervesHub.Extensions.Health do
 
   # Merged rather than replaced, so a report that carries only part of what the
   # device knows does not blank the rest. A report with no metadata at all
-  # leaves the connection alone; an error only means the connection row has
-  # already moved on, which the next report will correct. An entry `jsonb`
+  # leaves the connection alone. A merge that fails is logged and the report
+  # goes on: a connection row that has gone is replaced at the next join, and
+  # a row at its size limit keeps what it has. An entry `jsonb`
   # can't hold, or with a reserved key, is dropped, and metadata over
   # @max_metadata_bytes is dropped whole, so a device can't crash its own
   # channel or grow the row without end.

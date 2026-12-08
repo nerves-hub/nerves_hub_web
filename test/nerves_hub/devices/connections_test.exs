@@ -320,12 +320,17 @@ defmodule NervesHub.Devices.ConnectionsTest do
     test "leaves the row alone when the merge would make it too large", %{connection: connection} do
       :ok = Connections.merge_update_metadata(connection.id, %{"a" => String.duplicate("x", 10_000)})
 
-      assert {:error, _} = Connections.merge_update_metadata(connection.id, %{"b" => String.duplicate("y", 10_000)})
+      assert {:error, :too_large} =
+               Connections.merge_update_metadata(connection.id, %{"b" => String.duplicate("y", 10_000)})
 
       assert Map.keys(Repo.reload!(connection).metadata) == ["a"]
 
       # Replacing a key counts the size after the merge, not before.
       :ok = Connections.merge_update_metadata(connection.id, %{"a" => String.duplicate("z", 10_000)})
+    end
+
+    test "says when there's no connection" do
+      assert {:error, :not_found} = Connections.merge_update_metadata(Ecto.UUID.generate(), %{"a" => "1"})
     end
   end
 

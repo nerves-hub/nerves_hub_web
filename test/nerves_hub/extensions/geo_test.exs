@@ -79,6 +79,7 @@ defmodule NervesHub.Extensions.GeoTest do
         log = capture_log(fn -> assert {^state, []} = Geo.handle_in("location:update", bad, state) end)
 
         assert log =~ "[Geo] dropped a location"
+        refute log =~ "-41.3"
         assert location(device) == @location
         refute_received %Broadcast{event: "location:updated"}
       end
@@ -92,7 +93,7 @@ defmodule NervesHub.Extensions.GeoTest do
       too_big = %{"source" => String.duplicate("a", 2048 - 12)}
 
       log = capture_log(fn -> Geo.handle_in("location:update", too_big, state) end)
-      assert log =~ "[Geo] dropped a location"
+      assert log =~ ~s(over 2048 bytes, keys ["source"])
       assert location(device) == @location
 
       Geo.handle_in("location:update", fits, state)

@@ -880,7 +880,8 @@ defmodule NervesHub.DeviceLink do
     is_binary(value) and value != "" and byte_size(value) <= @max_connection_type_bytes and JSONB.storable?(value)
   end
 
-  @spec update_connection_metadata(reference_id :: String.t(), metadata :: map()) :: :ok | {:error, any()}
+  @spec update_connection_metadata(reference_id :: String.t(), metadata :: map()) ::
+          :ok | {:error, :not_storable | :too_large | :not_found}
   def update_connection_metadata(reference_id, metadata) do
     Connections.merge_update_metadata(reference_id, metadata)
   end

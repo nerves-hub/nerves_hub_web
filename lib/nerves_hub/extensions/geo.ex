@@ -1,3 +1,5 @@
+max_location_bytes = 2048
+
 defmodule NervesHub.Extensions.Geo do
   @moduledoc """
   The device's location, which the platform asks for as the extension
@@ -17,7 +19,7 @@ defmodule NervesHub.Extensions.Geo do
   kept, unless it is an object `jsonb` can store
   (`NervesHub.Helpers.JSONB.storable?/1`: string keys, valid UTF-8 with no
   NUL character, no MsgPack extension types) and is at most
-  2048 bytes as JSON.
+  #{max_location_bytes} bytes as JSON.
   """
 
   @behaviour NervesHub.Extensions
@@ -29,8 +31,7 @@ defmodule NervesHub.Extensions.Geo do
 
   require Logger
 
-  # The moduledoc gives this too.
-  @max_location_bytes 2048
+  @max_location_bytes max_location_bytes
 
   @impl NervesHub.Extensions
   def description() do
@@ -80,11 +81,9 @@ defmodule NervesHub.Extensions.Geo do
       end
     else
       # A device on a wrong or broken client shouldn't take its own
-      # connection down over this, so log it and keep the last location.
-      Logger.warning(
-        "[Geo] dropped a location #{device_info.device_identifier} sent: " <>
-          inspect(location, limit: 5, printable_limit: 64)
-      )
+      # connection down over this, so log it and keep the last location. Only
+      # why and the key names: the values may be where the device is.
+      Logger.warning("[Geo] dropped a location #{device_info.device_identifier} sent: #{drop_reason(location)}")
     end
 
     {state, []}
@@ -100,10 +99,16 @@ defmodule NervesHub.Extensions.Geo do
   `jsonb` can store, at most #{@max_location_bytes} bytes as JSON.
   """
   @spec location?(term()) :: boolean()
-  def location?(location) when is_map(location) and not is_struct(location),
-    do: JSONB.fits?(location, @max_location_bytes)
+  def location?(location) when is_map(location), do: JSONB.fits?(location, @max_location_bytes)
 
   def location?(_location), do: false
+
+  defp drop_reason(location) when not is_map(location) or is_struct(location), do: "not an object"
+
+  defp drop_reason(location) do
+    why = if JSONB.storable?(location), do: "over #{@max_location_bytes} bytes", else: "not storable in jsonb"
+    "#{why}, keys #{inspect(Map.keys(location), limit: 10, printable_limit: 32)}"
+  end
 
   defp geo_interval_minutes() do
     extension_config = Application.get_env(:nerves_hub, :extension_config)

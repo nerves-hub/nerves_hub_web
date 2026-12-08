@@ -72,7 +72,7 @@ defmodule NervesHubWeb.Components.DeviceLocation do
     <.location_header note="Announced by the device after it connects" />
 
     <.map_placeholder>
-      <p class="text-ui font-medium text-content-strong">An error occurred during location resolution : {@error_code}</p>
+      <p class="text-ui font-medium text-content-strong">An error occurred during location resolution: {@error_code}</p>
       <p :if={@error_description} class="text-ui text-content-muted">{@error_description}</p>
     </.map_placeholder>
     """
