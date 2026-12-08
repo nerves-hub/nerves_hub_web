@@ -882,7 +882,12 @@ defmodule NervesHubWeb.CoreComponents do
   end
 
   # All other inputs text, datetime-local, url, password, etc. are handled here...
+  #
+  # A read-only one is the design system's read-only field: a muted fill, a
+  # quiet edge all round and a lock, so it doesn't pass for one you can type in.
   def input(assigns) do
+    assigns = assign(assigns, :readonly, Map.get(assigns.rest, :readonly) not in [nil, false])
+
     ~H"""
     <div>
       <.label :if={@label_action == []} for={@id}>{@label}</.label>
@@ -890,18 +895,28 @@ defmodule NervesHubWeb.CoreComponents do
         <.label for={@id}>{@label}</.label>
         {render_slot(@label_action)}
       </div>
-      <input
-        type={@type}
-        name={@name}
-        id={@id}
-        value={Phoenix.HTML.Form.normalize_value(@type, @value)}
-        class={[
-          "mt-2 block w-full rounded bg-surface-raised px-2 py-1.5 text-content-muted focus:ring-2 sm:text-sm",
-          @errors == [] && "border-line-control border-b-line-strong focus:ring-focus-ring",
-          @errors != [] && "border-alert focus:ring-alert"
-        ]}
-        {@rest}
-      />
+      <div class="relative mt-2">
+        <input
+          type={@type}
+          name={@name}
+          id={@id}
+          value={Phoenix.HTML.Form.normalize_value(@type, @value)}
+          class={[
+            "block w-full rounded px-2 py-1.5 text-content-muted focus:ring-2 sm:text-sm",
+            !@readonly && "bg-surface-raised",
+            @readonly && "bg-surface-muted pr-7.5",
+            @errors == [] && !@readonly && "border-line-control border-b-line-strong focus:ring-focus-ring",
+            @errors == [] && @readonly && "border-line-default focus:ring-focus-ring",
+            @errors != [] && "border-alert focus:ring-alert"
+          ]}
+          {@rest}
+        />
+        <span
+          :if={@readonly}
+          class="pointer-events-none absolute top-1/2 right-2 lucide-lock--bold size-3.5 -translate-y-1/2 text-content-faint"
+          aria-hidden="true"
+        ></span>
+      </div>
       <p :if={assigns[:hint]} class="mt-1 text-xs text-content-muted">{@hint}</p>
       <.error :for={msg <- @errors}>{msg}</.error>
     </div>
