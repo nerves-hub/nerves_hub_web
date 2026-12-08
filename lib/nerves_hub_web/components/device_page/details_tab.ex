@@ -1442,8 +1442,12 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
       word when word in ~w(api ip id url uuid) -> String.upcase(word)
       word -> word
     end)
-    |> String.split_at(1)
-    |> then(fn {first, rest} -> String.upcase(first) <> rest end)
+    |> then(fn label ->
+      case String.next_grapheme(label) do
+        {first, rest} -> String.upcase(first) <> rest
+        nil -> label
+      end
+    end)
   end
 
   defp health_docs(), do: "https://github.com/nerves-hub/nerves_hub_link?tab=readme-ov-file#configure-health"

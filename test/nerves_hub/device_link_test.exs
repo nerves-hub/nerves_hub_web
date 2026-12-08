@@ -24,6 +24,8 @@ defmodule NervesHub.DeviceLinkTest do
   alias NervesHub.Repo
   alias Phoenix.Socket.Broadcast
 
+  doctest DeviceLink, only: [connection_types: 1]
+
   setup %{tmp_dir: tmp_dir} do
     user = Fixtures.user_fixture()
     org = Fixtures.org_fixture(user)
@@ -796,6 +798,75 @@ defmodule NervesHub.DeviceLinkTest do
     end
   end
 
+  describe "device_message/3 connection_types" do
+    setup %{device: device} do
+      device_info = connected_device_info(device)
+      :ok = Connections.device_connected(device_info.connection_ref)
+
+      {:ok, %{session: %Session{device_info: device_info}}}
+    end
+
+    test "stores the types the device is connected over", %{device: device, session: session} do
+      assert {_session, []} =
+               DeviceLink.device_message(session, "connection_types", %{"values" => ["ethernet", "wifi"]})
+
+      assert connection_types(device) == ["ethernet", "wifi"]
+    end
+
+    test "drops entries jsonb can't hold, keeping the rest, without raising", %{device: device, session: session} do
+      for bad <- ["wi\0fi", <<0xFF, 0xFE>>, %Msgpax.Ext{type: 1, data: "x"}, ~U[2026-12-07 00:00:00Z]] do
+        log =
+          capture_log(fn ->
+            assert {_session, []} =
+                     DeviceLink.device_message(session, "connection_types", %{"values" => ["cellular", bad]})
+          end)
+
+        assert log =~ "dropped 1 of the connection types"
+        assert connection_types(device) == ["cellular"]
+      end
+    end
+
+    test "drops entries that aren't short, non-empty strings", %{device: device, session: session} do
+      values = ["wifi", "", String.duplicate("a", 33), 5, nil, %{"a" => "b"}, ["ethernet"]]
+
+      capture_log(fn -> DeviceLink.device_message(session, "connection_types", %{"values" => values}) end)
+
+      assert connection_types(device) == ["wifi"]
+    end
+
+    test "keeps the first eight distinct types", %{device: device, session: session} do
+      values = ["wifi", "wifi"] ++ Enum.map(1..20, &"type#{&1}")
+
+      capture_log(fn -> DeviceLink.device_message(session, "connection_types", %{"values" => values}) end)
+
+      assert connection_types(device) == ["wifi" | Enum.map(1..7, &"type#{&1}")]
+    end
+
+    test "a report that isn't a list leaves the last one alone", %{device: device, session: session} do
+      DeviceLink.device_message(session, "connection_types", %{"values" => ["wifi"]})
+
+      for bad <- ["wifi", %{"a" => "wifi"}, %Msgpax.Ext{type: 1, data: "x"}, nil, String.duplicate("a", 10_000)] do
+        log =
+          capture_log(fn ->
+            assert {_session, []} = DeviceLink.device_message(session, "connection_types", %{"values" => bad})
+          end)
+
+        assert log =~ "connection types that aren't a list"
+        assert connection_types(device) == ["wifi"]
+      end
+    end
+
+    test "an empty list is stored, since the device may have no network to name", %{
+      device: device,
+      session: session
+    } do
+      DeviceLink.device_message(session, "connection_types", %{"values" => ["wifi"]})
+      DeviceLink.device_message(session, "connection_types", %{"values" => []})
+
+      assert connection_types(device) == []
+    end
+  end
+
   describe "disconnect/2" do
     setup %{device: device} do
       device_info = connected_device_info(device)
@@ -1096,6 +1167,10 @@ defmodule NervesHub.DeviceLinkTest do
   defp assert_ended(device, outcome) do
     assert [%DeviceUpdateAttempt{status: ^outcome, ended_at: %DateTime{}}] =
              Repo.all(where(DeviceUpdateAttempt, device_id: ^device.id))
+  end
+
+  defp connection_types(device) do
+    Connections.get_latest_for_device(device.id).metadata["connection_types"]
   end
 
   # `after_join/2` reaches for the org, the allowed extension list and a live

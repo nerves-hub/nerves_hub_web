@@ -28,6 +28,7 @@ defmodule NervesHub.DeviceLink do
   alias NervesHub.Firmwares.UpdateTool
   alias NervesHub.Firmwares.UpdateTool.Fwup
   alias NervesHub.FirmwareUpdates
+  alias NervesHub.Helpers.JSONB
   alias NervesHub.Helpers.Logging
   alias NervesHub.ManagedDeployments
   alias NervesHub.ProductNotifications
@@ -174,8 +175,34 @@ defmodule NervesHub.DeviceLink do
     {session, []}
   end
 
-  defp do_device_message(session, "connection_types", %{"values" => types}) do
-    :ok = update_connection_metadata(session.device_info.connection_ref, %{"connection_types" => types})
+  # The kinds of network the device is connected over ("ethernet", "wifi",
+  # "cellular"), stored in the connection's `metadata`.
+  defp do_device_message(session, "connection_types", %{"values" => values}) do
+    case connection_types(values) do
+      {:ok, types, dropped} ->
+        if dropped > 0 do
+          Logger.warning(
+            "[DeviceLink] dropped #{dropped} of the connection types #{session.device_info.device_identifier} sent"
+          )
+        end
+
+        case update_connection_metadata(session.device_info.connection_ref, %{"connection_types" => types}) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            Logger.warning(
+              "[DeviceLink] couldn't store the connection types #{session.device_info.device_identifier} sent: " <>
+                inspect(reason)
+            )
+        end
+
+      :error ->
+        Logger.warning(
+          "[DeviceLink] #{session.device_info.device_identifier} sent connection types that aren't a list: " <>
+            inspect(values, limit: 5, printable_limit: 64)
+        )
+    end
 
     {session, []}
   end
@@ -822,7 +849,48 @@ defmodule NervesHub.DeviceLink do
   defp order_release_connecting_code(release_code, :first, group_code), do: [release_code, group_code]
   defp order_release_connecting_code(release_code, :last, group_code), do: [group_code, release_code]
 
-  @spec update_connection_metadata(reference_id :: String.t(), metadata :: map()) :: :ok | {:error, any()}
+  @max_connection_types 8
+  @max_connection_type_bytes 32
+
+  @doc """
+  The connection types worth keeping from a device's `connection_types`
+  message, and how many were dropped.
+
+  `values` must be a list. Each entry kept is a non-empty string of at most
+  #{@max_connection_type_bytes} bytes that `jsonb` can store
+  (`NervesHub.Helpers.JSONB.storable?/1`); anything else in the list is
+  dropped. A type sent twice is kept once, and at most
+  #{@max_connection_types} are kept, in the order sent. `:error` if `values`
+  isn't a list.
+
+      iex> NervesHub.DeviceLink.connection_types(["ethernet", "wifi"])
+      {:ok, ["ethernet", "wifi"], 0}
+
+      iex> NervesHub.DeviceLink.connection_types(["wifi", "wifi", 4, "bad\\0"])
+      {:ok, ["wifi"], 3}
+
+      iex> NervesHub.DeviceLink.connection_types("wifi")
+      :error
+  """
+  @spec connection_types(term()) :: {:ok, [String.t()], dropped :: non_neg_integer()} | :error
+  def connection_types(values) when is_list(values) do
+    types =
+      values
+      |> Enum.filter(&connection_type?/1)
+      |> Enum.uniq()
+      |> Enum.take(@max_connection_types)
+
+    {:ok, types, length(values) - length(types)}
+  end
+
+  def connection_types(_values), do: :error
+
+  defp connection_type?(value) do
+    is_binary(value) and value != "" and byte_size(value) <= @max_connection_type_bytes and JSONB.storable?(value)
+  end
+
+  @spec update_connection_metadata(reference_id :: String.t(), metadata :: map()) ::
+          :ok | {:error, :not_storable | :too_large | :not_found}
   def update_connection_metadata(reference_id, metadata) do
     Connections.merge_update_metadata(reference_id, metadata)
   end

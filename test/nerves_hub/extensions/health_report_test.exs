@@ -111,6 +111,43 @@ defmodule NervesHub.Extensions.HealthReportTest do
     assert [{"HighTemp", "too hot", %DateTime{}}] = Alarms.current_alarms_for_device(device)
   end
 
+  test "metadata can't replace keys other messages write", %{device: device, state: state} do
+    :ok = Connections.merge_update_metadata(state.device_info.connection_ref, %{"location" => %{"latitude" => 1}})
+
+    :ok =
+      report(state, %{
+        "metadata" => %{
+          "location" => "the lab",
+          "connection_types" => ["x"],
+          "device_api_version" => "9.9.9",
+          "serial_number" => "SN-1234"
+        }
+      })
+
+    assert %{metadata: metadata} = Connections.get_latest_for_device(device.id)
+    assert metadata["location"] == %{"latitude" => 1}
+    assert metadata["serial_number"] == "SN-1234"
+    refute Map.has_key?(metadata, "connection_types")
+    refute Map.has_key?(metadata, "device_api_version")
+  end
+
+  test "entries jsonb can't hold are dropped and the rest kept", %{device: device, state: state} do
+    :ok =
+      report(state, %{
+        "metadata" => %{
+          "nul" => "a\0b",
+          "invalid" => <<0xFF>>,
+          "struct" => %Msgpax.Ext{type: 1, data: "x"},
+          1 => "integer key",
+          "" => "empty key",
+          "serial_number" => "SN-1234"
+        }
+      })
+
+    assert %{metadata: %{"serial_number" => "SN-1234"} = metadata} = Connections.get_latest_for_device(device.id)
+    assert map_size(metadata) == 1
+  end
+
   test "a report carrying neither alarms nor metadata still records status", %{device: device, state: state} do
     :ok = report(state, %{"metrics" => %{"cpu_usage_percent" => 12.0}})
 

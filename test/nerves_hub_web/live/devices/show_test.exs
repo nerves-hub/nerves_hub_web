@@ -100,13 +100,12 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> assert_has(~s(button#copy-metadata-serial_number[phx-hook="CopyToClipboard"][data-copy-value="SN-1234"]))
     end
 
-    test "even when a metadata key is empty", %{conn: conn, org: org, product: product, device: device} do
-      # Stored before empty keys were dropped, so a row may still hold one.
+    test "a metadata key that's empty doesn't break the page", %{conn: conn, org: org, product: product, device: device} do
       _ = Fixtures.device_connection_fixture(device, %{metadata: %{"" => "x", "serial_number" => "SN-1234"}})
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
-      |> assert_has(~s(button#copy-metadata-serial_number))
+      |> assert_has("span", text: "Serial number")
     end
   end
 
@@ -912,8 +911,52 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> assert_has("h1", text: device.identifier)
       |> assert_has("div", text: "Location")
-      |> assert_has("div", text: "An error occurred during location resolution : BOOP")
+      |> assert_has("div", text: "An error occurred during location resolution: BOOP")
       |> assert_has("div", text: "BEEP")
+    end
+
+    test "a location with no source still shows its map", %{conn: conn, org: org, product: product, device: device} do
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      :ok = Connections.device_connected(connection.id)
+      :ok = Connections.merge_update_metadata(connection.id, %{"location" => %{"latitude" => 1.5, "longitude" => 2.5}})
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has(~s(div#device-location-map[data-center-lat="1.5"]))
+      |> assert_has("div", text: "1.5000° N, 2.5000° E")
+    end
+
+    test "a location whose fields aren't text or numbers doesn't break the page", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      :ok = Connections.device_connected(connection.id)
+
+      for location <- [
+            %{"latitude" => %{"a" => 1}, "longitude" => [2], "source" => "gps"},
+            %{"latitude" => Integer.pow(10, 400), "longitude" => 2, "source" => "gps"},
+            %{"latitude" => 1.5, "longitude" => 2.5, "source" => %{"a" => 1}},
+            %{"somewhere" => true}
+          ] do
+        :ok = Connections.merge_update_metadata(connection.id, %{"location" => location})
+
+        conn
+        |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+        |> assert_has("h1", text: device.identifier)
+        |> assert_has("h2", text: "Location")
+      end
+
+      :ok =
+        Connections.merge_update_metadata(connection.id, %{
+          "location" => %{"error_code" => %{"a" => 1}, "error_description" => ["b"]}
+        })
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("div", text: "An error occurred during location resolution")
     end
 
     test "the happy path", %{conn: conn, org: org, product: product, device: device} do

@@ -1,5 +1,168 @@
 # Changelog
 
+## v2.6.1
+
+A security release with one fix, for CVE-2026-141264. A device connecting with a shared secret could make the server create atoms until the node stopped, and build a struct of its choosing and inspect it. Anyone holding a device's or a product's shared secret could do that, and any user who can create a product can make one. Instances with `DEVICE_SHARED_SECRETS_ENABLED=true` are affected and should upgrade. It is off by default. Nothing else has changed since 2.6.0.
+
+### Upgrading
+
+- **A shared secret token has to hold a string identifier.** The token a device signs must hold `{identifier, signed_at_ms, max_age}`: a non-empty UTF-8 identifier and two non-negative integers. NervesHubLink, nerves-hub-link-agent, nerves-hub-link-esp32 and the AtomVM client send that and need no change. A client that sends anything else, such as the two element payload of Plug.Crypto 1.1, is refused as an invalid signature. (CVE-2026-141264, [GHSA-wqmq-2fr6-3c3f](https://github.com/nerves-hub/nerves_hub_web/security/advisories/GHSA-wqmq-2fr6-3c3f))
+
+### Security
+
+- Medium: A device connecting with a shared secret could hand the server any Erlang term as its identifier. The token was verified with `Plug.Crypto.verify/4`, which decodes the signed payload once the HMAC matches, and the key behind that HMAC is the shared secret the device holds. Each connection attempt created every atom the payload named, and atoms are never collected, so the node stopped once the atom table was full. With a product key, a struct sent as the identifier reached the device lookup and was inspected in an unhandled `Ecto.Query.CastError`. Command execution through that was not demonstrated. The token is now read straight from its bytes, so no term is built and no atom is created. Affects 2.0.0 to 2.6.0 when `DEVICE_SHARED_SECRETS_ENABLED=true`. (CVE-2026-141264, [GHSA-wqmq-2fr6-3c3f](https://github.com/nerves-hub/nerves_hub_web/security/advisories/GHSA-wqmq-2fr6-3c3f))
+
+## v2.6.0
+
+Devices can report the components attached to them, such as microcontrollers, Zigbee nodes and containers, and a release can update those components. Every firmware update attempt is now kept as one record in PostgreSQL, which the penalty box, update history and a device's new firmware timeline all read. Products get API keys of their own for automation, and the API gains endpoints for deployment group releases. Battery devices can say they're going to sleep and show as asleep instead of offline. Every product page in the web UI has been rebuilt to its design.
+
+Read Upgrading first. One migration copies update history out of ClickHouse before the first node serves anything, custom roles and API clients are held to stricter rules, and agents that put updates off have to send the delay in minutes.
+
+### Upgrading
+
+- **A migration copies update history from ClickHouse.** `inflight_updates` becomes `device_update_attempts`, which keeps each attempt after it ends. A migration then copies the outcomes in ClickHouse's `device_update_history` into it, as far back as `UPDATE_ATTEMPTS_DAYS_TO_KEEP` days (365 by default). The copy runs on the first node to boot, before it serves anything, and the other nodes wait for it. `SELECT count() FROM device_update_history` shows how many rows it reads. With analytics on, a ClickHouse it can't reach fails the migration. With analytics off it copies nothing. Don't drop `device_update_history`, which is still written. (#3409, #3414)
+- **Finish the rolling deploy quickly.** Nodes still on 2.5.4 read and write `inflight_updates` through a view of the updates in progress. Until they're replaced, a status report from a device with no update in progress fails on them, and so does scheduling two updates for one device at once. Not every outcome they record during the rollout reaches the new history. They also don't wait out the new pause after an unanswered update, and a device whose update succeeds on one keeps counting the failures it had since the migration. (#3409, #3410, #3412, #3414)
+- **Every device's penalty box count starts again from the migration.** Failures are now counted from update attempts. An update the device never answers counts once it expires, where it used to count only after the device reported on it, and an attempt counts from when it ended. (#3410)
+- **Hard-deleting a device deletes its update history.** ClickHouse kept it. Ended attempts are deleted after `UPDATE_ATTEMPTS_DAYS_TO_KEEP` days. (#3409, #3414)
+- **Agents that put an update off must send `delay_for` in minutes.** A `rescheduled` status report's `delay_for` was read as milliseconds and is now read as minutes, as NervesHubLink sends it and as `update_rejected` uses it. Builds of nerves-hub-link-esp32, nerves_hub_link_atomvm_esp32 and nerves-hub-link-agent from before 25 November 2026 send milliseconds, so a one minute delay (60,000) would hold the device back for about 41 days. Update those agents first. (#3367)
+- **Custom roles need `deployment_group:release:manage` to work with releases.** Creating and editing releases, approving, skipping and retrying workflow steps, and retrying or deleting deltas need it, in the web UI, Slack and the API. `deployment_group:update` now covers only a group's settings. Manage and Admin have the new permission, and a migration gives it to every custom role that has `deployment_group:update`. Creating a deployment group needs it as well as `deployment_group:create`, so a role with create but not update can't create groups until an admin adds it. Saving a custom role on a node still on 2.5.4 drops the permission. If roles might be edited during the rollout, run this afterwards: `UPDATE org_roles SET permissions = ARRAY(SELECT DISTINCT p FROM unnest(permissions || ARRAY['deployment_group:release:manage']) AS p ORDER BY p) WHERE 'deployment_group:update' = ANY(permissions) AND NOT 'deployment_group:release:manage' = ANY(permissions)`. (#3338)
+- **Custom roles need each bulk action's own permission.** The devices list's bulk actions check `device:push-update`, `device:set-deployment-group`, `device:toggle-updates` and `device:clear-penalty-box`, as the device page does. `device:update` alone used to be enough. Turning a deployment group's delta updates on or off in the web UI needs `deployment_group:toggle_delta_updates`, as it already did in the API. The built-in roles can do what they did before. (#3285, #3312)
+- **The API's devices and support scripts lists refuse what they used to ignore.** A page holds at most 100 records, and a larger `pagination[page_size]` is lowered to 100, so a client that stops at the first page shorter than it asked for stops early. A page or page size that's zero, negative or not a whole number gets a 422, as does a filter key the list doesn't take, a value its filter doesn't have, an unknown `sort`, or a `sort_direction` other than `asc` or `desc`. `filters[display_deleted]=include` and `only` now list soft-deleted devices, as the spec always said. (#3373, #3379, #3382)
+- **A throttled CLI sign-in request gets a 429.** It carries `Retry-After` and the API's JSON error body, where it used to be a plain-text 403. Polling a sign-in after its token has been collected answers `200 {"status": "collected"}`, where it used to be a 404. (#3336)
+- **Webhooks subscribed to `device.disconnected` get more events.** A device that reconnects before the server notices its old connection has gone now raises one for the old connection, with the reason `Reconnected`. The event goes out as the new connection starts, and its `disconnected_at` is when the old connection was last seen. (#3297)
+- **`device.firmware_update.finished` arrives later for `expired` and `abandoned`.** These outcomes are recorded once the device has had its pause to report late, so by default the webhook comes up to 20 minutes after the attempt ended. (#3412)
+- **Sentry tracing keeps every web request and Oban job by default.** They were sampled at `SENTRY_TRACING_RATE` (5%). Lower `SENTRY_REQUEST_TRACING_RATE` or `SENTRY_JOB_TRACING_RATE` if that's more than you want sent. A rate that isn't a number from 0 to 1, such as `5%`, now stops the node at boot. (#3318)
+- **Applications that call NervesHub through `Dispatcher.Remote` can deploy before or after.** A NervesHub node on 2.5.4 answers the new traced call with `:undef` and the caller falls back to the old one. For device traces to be kept or dropped as a whole, the calling application has to send its sampling decision in the trace state. `get_devices_by_org_id_and_product_id_with_pager/3` now honours `display_deleted`, as the API does. (#3319, #3332, #3382)
+- **Duplicate device pins are deleted.** A migration keeps the oldest of each user's pins of the same device and adds a unique index. (#3378)
+
+### Themes
+
+- **Device Components**: An early release. Devices report what's attached to them, with readings and state, and releases carry the files and container images to update them
+- **Update Attempts**: One record per firmware update attempt, kept in PostgreSQL, with an ID that devices send back in their reports
+- **Automation**: Product API keys, and an API for deployment group releases
+- **Sleeping Devices**: Devices that sleep show as asleep, and every connection records why it ended
+- **Web UI**: Devices, firmware, archives, deployment groups, Insights, errors, notifications and product settings rebuilt to their designs, with phone layouts
+- **API**: Lists that are paged, sorted and filtered strictly, and a spec tested against what the server sends
+- **Tracing**: A page load, a device message and a health evaluation each arrive in Sentry as one trace
+
+### Security
+
+- A CLI sign-in's API token stayed in every web node's cache after the CLI collected it, until the sign-in expired. A node that hadn't yet heard it was collected would hand it out again to anyone with the session token, and a Confirm submitted twice could create two tokens on two nodes. The token is now handed out once and then dropped from every node, and each sign-in's changes go through one web node. A CLI that misses the response carrying the token has to sign in again. (#3336, #3340)
+- `POST /api/orgs/:org_name/products/:product_name/devices/auth` matched a certificate against devices in every product of the org, so a caller asking about one product got back devices from the others. It now matches only devices in that product. (#3337)
+- A member with `device:update` but not `device:tags` could change a device's tags through the API by sending them inside a `device` object. Only a custom role could be in that position. (#3334)
+- Two API actions checked nothing beyond a valid token: listing an org's products, and creating a CA certificate verification token. Both now require membership of the org. Every LiveView callback and controller action has to declare its authorization, or the build fails. (#3285)
+- `pagination[page]=0` on the API's devices list skipped the limit and returned every device in the product, and any page size was accepted (#3373)
+- A device could get a metric name of any size into a product notification, and the webhook and chat messages sent for it, by padding the name with combining marks. The example a notification keeps is now cut by bytes. (#3432)
+- flop, db_connection, ex_aws and ex_aws_s3 are updated for security advisories, among them CVE-2026-130411 in flop. NervesHub never passes Flop a pagination cursor, so that one wasn't reachable from a request. (#3358)
+
+### Added
+
+- Product API keys, for automation that shouldn't borrow a person's token. A key belongs to one product, holds the View or Manage role or one of the organization's custom roles, and works with the JSON API and the event stream. It can't hold a role that grants more than its creator's. A URL naming another product or organization gets a 404. Keys are made and deactivated on a new API keys tab in product settings, and the audit log names the key for everything it does. (#3303, #3313, #3315)
+- An API for deployment group releases, at `/api/orgs/:org_name/products/:product_name/deployments/:name/releases`: list them, read one, create one, and change whether one is required or what its connecting code is. `PUT /deployments/:name` with `firmware` or `archive` still makes a release. (#3338)
+- Device components, as an early release. With the new `components` extension a device reports what's attached to it, such as a microcontroller, a Zigbee or Z-Wave node or a USB peripheral, each with the version of everything it holds. The device page has a Components tab and each product a Components page, and a component left out of a report shows as missing until it returns or someone forgets it. The extension is off by default for products. See `docs/components.md`. (#3353)
+- Components can report readings, such as temperature or battery, and named states, such as a lock being unlocked. The web UI shows the latest of each, with a sparkline per reading and a timeline per state. (#3354)
+- Linux devices can report their Docker or Podman containers as components. See `docs/containers.md`. (#3417)
+- Component artifacts: the files a product's components are updated to. Each component model has a page listing the versions uploaded beside the versions devices report. Zigbee OTA and UF2 files are read on upload and checked against the model, and anything else is a plain file. Uploading and deleting need the new `component_artifact:upload` and `component_artifact:delete` permissions, which Manage has. These files aren't signed. (#3419)
+- A container model's versions can be container images, uploaded as an OCI archive or looked up in their registry and pinned to the digest found (#3426)
+- A deployment release can carry component artifacts, picked in the New release dialog or named by UUID in the releases API. A release that changes only components skips the group's workflow and goes to every device on its firmware at once. `GET /api/orgs/:org_name/products/:product_name/component_artifacts` lists a product's artifacts. (#3422)
+- NervesHub sends a release's component artifacts to each device that runs the release's firmware, and records the status the device reports for each component. The device picks which components need each artifact and installs them. A deployment group's Overview shows how each artifact is going, and a model's page lists the updates that failed, with Retry all. (#3424, #3425)
+- A device can say it's going to sleep, by pushing `sleeping` with an optional mode and duration. It then shows as asleep with when it's due back, or as overdue, in the devices list, the device page and the side panel, and the Connection filter has an Asleep choice. Sleeps, reboots and other planned disconnects no longer count toward flapping or the disconnects health metric. The API's devices have a `sleep` field, and `device.disconnected` webhooks gain `reason_code` and `expected_wake_at`. See `docs/device_sleep.md`. (#3349)
+- Each update is sent with an `update_id`. A client that sends it back with `fwup_progress`, `update_progress` and `status_update` has its reports applied to that attempt or to none, and one that sends `current_update_id` when it joins carries on with that update. `device.firmware_update.finished` webhooks carry `update_id`. Older clients ignore it and are handled as before. (#3413)
+- A device that reports on an update after the server gave up on it picks that attempt back up, instead of starting one with no firmware. After an update expires or is abandoned, the deployment group waits before sending the device anything new: 15 minutes by default, set from 0 to 60 as `unanswered_update_pause_minutes` in the group's settings or the API. (#3412)
+- Telemetry events `[:nerves_hub, :devices, :update, :reopened]` and `[:nerves_hub, :devices, :update, :report_ignored]`, logged and counted in StatsD, show which clients go quiet during an update (#3412, #3413)
+- `UPDATE_ATTEMPTS_DAYS_TO_KEEP` sets how long an ended update attempt is kept, 365 days by default (#3409)
+- The product sidebar shows what needs attention on each page: unhealthy devices, releases waiting for approval, open errors and notifications. Its header counts the devices online, and the product name opens a switcher that searches the organization's products. Below `xl` it collapses to a rail of icons. (#3288)
+- The account page lists the ways an account signs in. Google can be connected or disconnected, and a password set, changed or removed, though never the last way in. An account that signs in only with Google can turn on two-factor authentication without a password. Changing how an account signs in, and turning on two-factor authentication, need a sign-in in the last ten minutes. Access tokens move to their own tab at `/account/tokens`. (#3289)
+- Add a device from a dialog over the devices list. It can use the product's shared secret, make the device a secret of its own, or take its certificate, and it names the deployment groups the device's tags match. `/devices/new` opens the dialog. (#3309)
+- A device's Health tab shows when it was connected: a lane of its online and offline time over the span the charts show, with why each connection ended (#3351)
+- Sending a file to a device's console shows how it's going, up to the server and then to the device. A device with console 2.1.0 acknowledges each chunk it saves. (#3361)
+- A deployment group has a Stats tab: for one release or all of them, what the updates downloaded, how attempts ended and how long they took (#3312)
+- `SENTRY_REQUEST_TRACING_RATE` and `SENTRY_JOB_TRACING_RATE` set the share of traces kept for web requests and for Oban jobs (#3318)
+
+### Changed
+
+- The device page's Firmware History tab is one timeline: every update sent to the device, with the firmware it installed inside it. Three or more unsuccessful attempts in a row at the same firmware fold into one entry. It replaces the Installed firmware / Update attempts switch. (#3415)
+- Update history is read from PostgreSQL. A device's update attempts, the firmware page's failed installs, a deployment group's Stats tab and Insights' update outcomes and adoption trends no longer need ClickHouse. A firmware change no update sent, such as a revert, counts toward adoption but not as an update. An attempt reopened after it expired counts once, as it finally ended. (#3414)
+- New design for a product's devices list. It has tabs for All, Online, Needs attention, Updating and Offline, a side panel for any device, Filters and Columns panels, a bar of bulk actions for selected devices, and a phone layout. Health, connection, connection type and firmware version filters take several choices. (#3292)
+- New design for the firmware list and firmware page. The list says which builds are in use and where. A firmware's page shows the devices running it, updating to it and failing to install it, the deployment groups releasing it, and its deltas. (#3290)
+- New design for the archives list and archive page. The list says which deployment groups deliver each archive, and an archive's page shows how many devices get it. An archive any release has used can't be deleted, and the pages say so before anyone tries. (#3295)
+- New design for the deployment group pages. The list puts groups waiting on someone first. A group's page has Overview, Releases, Stats, Activity and Settings tabs, and New release and Edit release open in dialogs. The workflow diagram is gone. Pause, Resume and moving devices in or out ask first. (#3312, #3316)
+- The Insights page is rebuilt. It opens on what the fleet is made of, counted from PostgreSQL so it shows with analytics off, then trends over 24 hours, 14 days, 4 weeks or 90 days, then the devices that need a look. Each bar segment and table cell links to the devices list filtered to what it counts. (#3291)
+- Insights' Stands out card judges health only on devices seen in the last 7 days, and names a version only when at least 3 of its devices aren't healthy. It used to name old versions for devices that went offline long ago. (#3307)
+- A device with no connection on record reads "Last seen unknown" instead of "Never connected", and counts as not seen in 14 days. These are devices that last connected before 2.5.0 began recording each device's latest connection. (#3307)
+- New design for a product's settings page. Each extension shows how many devices have it on. Turning an extension off, deactivating a shared secret, and allowing or revoking device-managed updates for every device ask first. Deleting a product asks for its name, and the web UI refuses while the product has devices. The API's delete is unchanged. (#3296)
+- New design for a product's Device health settings. A profile is edited as one draft and saved in one transaction, with a preview of how many devices saving would move between healthy, warning and unhealthy. Each metric shows the fleet's median and p95, and can suggest thresholds from a week of readings. (#3300, #3317)
+- New design for a product's errors list and error page. The list has Unresolved, Muted and Resolved tabs with search and a firmware filter, and Resolve and Mute can be undone. The error page charts events since the error was last resolved and shows events by firmware and the devices hit most. (#3298)
+- New design for a product's notifications. Each is a card under the day it last happened, linked to the device, deployment group or integration it's about. A problem on many devices is one card that opens to them. Notifications have a `kind`, and their text is written when shown, so wording changes reach old notifications. (#3299)
+- The sidebar's user menu is one component everywhere it appears, with Account, Access tokens, Organizations, Documentation, a theme control and Log out (#3352)
+- Text fields, selects, tooltips, dialogs and the sidebar match the design system. The sidebar is 280px wide, form fields and dialogs are white in light mode, dark menus sit lighter than the cards under them, and faint text in light mode has more contrast. (#3305, #3308)
+- The sign-in and registration pages have the marketing site's circuit board as their backdrop (#3294)
+- The web UI calls the instance by `FRIENDLY_PLATFORM_NAME` wherever it said NervesHub, including upload errors the API returns (#3347)
+- The penalty box counts a device's failed updates from its update attempts: those that ended `failed`, `expired`, `abandoned` or `ignored` since the device's attempts were last reset. A `rescheduled` attempt doesn't count. (#3410)
+- A reschedule's `delay_for` is read in minutes, with a minimum of 5. Putting an update off no longer counts toward the penalty box, where three reschedules used to put a device in it. (#3367)
+- A refused LiveView event raises instead of showing a flash, so the page reconnects. Installing the Slack app without the permission gets a 401 on an instance with no Slack app, where it was a 404. (#3285)
+- The device import API refuses a manifest it can't read with a 422 that lists every bad entry. A missing or empty `header.uniqueId` is a 422 too. (#3337)
+- Polling a CLI sign-in has its own rate limit of 120 requests a minute per address on each web node. It shared 30 a minute with everything else, which one `nh` sign-in used up by polling every two seconds. The general IP throttle, which nothing else reached, is removed. (#3336, #3339)
+- With Sentry tracing on, traces are sampled by the kind of work that starts them. Health checks, static files, device heartbeats, Oban's polling queries and lone `begin`, `commit` and `rollback` traces are never sent. Extension reports, update progress reports, health evaluations and analytics buffer flushes are kept at `SENTRY_TRACING_RATE` or 1%, whichever is lower. (#3318, #3326, #3327, #3333, #3394)
+- A page load in the web UI is one trace: the request, the LiveView's connected mount, and the async loads and component updates that follow. A `DeviceLink` call to another node carries the caller's trace and its sampling decision. Health evaluations and ClickHouse queries are traced, and device spans carry the device, product and organization IDs. (#3319, #3326, #3327, #3328, #3330, #3332, #3372, #3376)
+- The web UI's and the API's devices lists are built on one query, page before they load associations, and use a new index on `devices (product_id, identifier)`. A page of the API's list of a 12,000-device product went from 396 ms to 48 ms. Given no sort, both sort by identifier. (#3368, #3371, #3380)
+- A deployment group's orchestrator rules out devices already on the release before it looks up their firmware. On a large group whose rollout had finished, the query took 7 to 14 seconds a run. (#3311)
+- Insights' fleet composition, the sidebar's device counts, the organization pages' device counts, and the firmware version lists behind the devices filters each scan a product's devices once. They took seconds on a product of 565,000 devices. (#3324, #3350)
+- `pinned_devices` is indexed by user and by device (#3370)
+- A finished update is no longer broadcast to every device in its deployment group. A rollout to N devices made about N × N calls that did nothing. (#3393)
+
+### Fixed
+
+- A device told to update by its deployment group could answer before the update was committed, which crashed its channel and could abandon the update (#3310)
+- A device that reconnected before the server noticed its old connection had gone left that connection open in its history for up to an hour, with no disconnect webhook. The old connection is now closed when the new one starts, as of when it was last seen. (#3297)
+- An archive download no longer leaves a device looking like it's updating. For up to 30 minutes the device was refused every update, its deployment group skipped it, and the download counted as an update attempt. (#3366)
+- The device page crashed for a device with an update in progress that has no firmware. A page left open also kept an ended update's version and start time and showed them for the next update. (#3397)
+- Saving a release or a group's settings failed with a 500 when one of its deltas couldn't be queued. Deltas are now queued after the save, and a release waiting on them starts as `preparing` so it isn't sent as whole firmware. (#3338)
+- The device import API answered 201 and then imported nothing when one entry of the manifest couldn't be read (#3337)
+- `devices/auth` returned a 500 for a body without a `certificate` string. It's now a 422. (#3337)
+- The API's devices and support scripts lists returned a 500 for an unknown filter, a page that wasn't a whole number, or a `metrics_value` that wasn't a number, and quietly dropped some filters. `filters[only_updating]=true` was ignored and `filters[has_no_tags]=false` still filtered. (#3373, #3379)
+- `filters[display_deleted]` on the API's devices list did nothing: `include` acted as `exclude`, and `only` returned nothing (#3382)
+- Paging through either devices list sorted by last seen, connected since or tags could show one device twice and another never (#3381)
+- The OpenAPI spec at `/api/openapi` describes what the API sends. It had device create at a route that doesn't exist, wrong status codes, fields no endpoint sends and others it didn't list. Record timestamps are no longer called `date-time`, since they carry no offset. No response changed. (#3335)
+- The devices list's Pinned only filter has done nothing since 2.3.0 (#3375)
+- Pinning a device from two tabs added it twice, after which it couldn't be unpinned (#3378)
+- The avatars of the people viewing a device all showed the picture of whoever was looking at the page (#3356)
+- An organization page whose session was no longer valid crashed instead of sending the browser to sign in (#3421)
+- An account that signs in only with Google couldn't save its name, was shown password fields, and crashed the account page when its email was changed (#3289)
+- An "identifier already in use" notification is cleared once a device with that identifier connects. Counts on the Notifications page have thousands separators, and a soft-deleted device links to its page. (#3304)
+- Dropping a file on a device's console held up typing until the device had saved every 1 KB chunk. Files go in 64 KB chunks, and a drop that also carried text or a link no longer throws. (#3361)
+
+### Dependencies
+
+- **bandit**: 1.14.1 -> 1.15.0 (#3323)
+- **bcrypt_elixir**: 3.3.2 -> 4.0.0 (#3392)
+- **ch**: 0.9.2 -> 0.9.4 (#3428)
+- **comeonin**: removed (#3392, #3431)
+- **db_connection**: 2.10.2 -> 2.10.3 (#3358)
+- **ecto**: 3.14.3 -> 3.15.0 (#3428)
+- **ecto_ch**: 0.11.1 -> 0.11.2 (#3428)
+- **ecto_sql**: 3.14.0 -> 3.15.0 (#3428)
+- **eqrcode**: 0.2.1 -> 0.3.0 (#3400)
+- **ex_aws**: 2.7.0 -> 2.8.3 (#3358, #3403, #3406)
+- **ex_aws_s3**: 2.5.9 -> 2.6.1 (#3358, #3406)
+- **finch**: 0.24.0 -> 0.25.0 (#3342)
+- **flop**: 0.29.1 -> 0.29.2 (#3358)
+- **group**: 0.3.1 -> 0.3.2 (#3345)
+- **hackney**: 4.10.2 -> 4.12.5 (#3344, #3403)
+- **hammer**: 7.5.1 -> 7.6.0 (#3360)
+- **igniter**: 0.8.5 -> 0.9.0 (#3360, #3402)
+- **lazy_html**: 0.1.14 -> 0.1.16 (#3359, #3401)
+- **libcluster**: 3.6.0 -> 3.6.1 (#3405)
+- **live_flow**: removed (#3312)
+- **lucide**: 1.70.0 -> 1.84.0 (#3279, #3302, #3391, #3420)
+- **opentelemetry_api**: 1.5.0 -> 1.5.1 (#3402)
+- **phoenix**: 1.8.16 -> 1.8.17 (#3346)
+- **phoenix_live_view**: 1.2.13 -> 1.2.15 (#3346, #3359)
+- **plug**: 1.20.3 -> 1.20.4 (#3322)
+- **postgrex**: 0.22.4 -> 0.23.0 (#3364)
+- **sentry**: 14.0.1 -> 14.1.0 (#3402)
+- **swoosh**: 1.29.3 -> 1.30.0 (#3344)
+
 ## v2.5.4
 
 A security release, with two new features: organizations can define their own roles, and users can turn on two-factor authentication, which an organization can require. The security fix stops a device certificate from an unregistered CA tying up a device node and the database forever. Anyone holding a client certificate from a public CA could do that, without an account. Every instance should upgrade. Read Upgrading first: once a member has a custom role, you can't go back to 2.5.3.

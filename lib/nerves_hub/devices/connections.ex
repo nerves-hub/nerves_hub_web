@@ -12,6 +12,7 @@ defmodule NervesHub.Devices.Connections do
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DisconnectReason
+  alias NervesHub.Helpers.JSONB
   alias NervesHub.Integrations
   alias NervesHub.Products.Product
   alias NervesHub.Repo
@@ -339,21 +340,49 @@ defmodule NervesHub.Devices.Connections do
     end
   end
 
+  # How large a connection's `metadata` may grow, as JSON. Every key in it
+  # comes from the device.
+  @max_metadata_bytes 16_384
+
   @doc """
   Updates the connection `metadata` by merging in new metadata.
+
+  Much of what's merged comes from the device, so metadata `jsonb` can't hold
+  (see `NervesHub.Helpers.JSONB.storable?/1`) is refused with
+  `{:error, :not_storable}` rather than failing the write. A merge that would
+  take the row past #{@max_metadata_bytes} bytes of JSON leaves it as it was
+  and returns `{:error, :too_large}`, and `{:error, :not_found}` means no
+  connection has that `ref_id`.
 
   Only a map: anything else cast to `jsonb` and concatenated would replace the
   column with an array.
   """
-  @spec merge_update_metadata(Ecto.UUID.t(), map()) :: :ok | {:error, any()}
+  @spec merge_update_metadata(Ecto.UUID.t(), map()) :: :ok | {:error, :not_storable | :too_large | :not_found}
   def merge_update_metadata(ref_id, new_metadata) when is_map(new_metadata) do
-    DeviceConnection
-    |> where(id: ^ref_id)
-    |> update([dc], set: [metadata: fragment("? || ?::jsonb", dc.metadata, ^new_metadata)])
-    |> Repo.update_all([])
-    |> case do
-      {1, _} -> :ok
-      result -> {:error, result}
+    if JSONB.storable?(new_metadata) do
+      DeviceConnection
+      |> where(id: ^ref_id)
+      |> where(
+        [dc],
+        fragment(
+          "octet_length((coalesce(?, '{}'::jsonb) || ?::jsonb)::text) <= ?",
+          dc.metadata,
+          ^new_metadata,
+          ^@max_metadata_bytes
+        )
+      )
+      |> update([dc], set: [metadata: fragment("? || ?::jsonb", dc.metadata, ^new_metadata)])
+      |> Repo.update_all([])
+      |> case do
+        {1, _} ->
+          :ok
+
+        # The size check is in the same `where`, so tell the two apart after.
+        {0, _} ->
+          if Repo.exists?(where(DeviceConnection, id: ^ref_id)), do: {:error, :too_large}, else: {:error, :not_found}
+      end
+    else
+      {:error, :not_storable}
     end
   end
 

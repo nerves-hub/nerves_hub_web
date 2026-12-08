@@ -4,6 +4,12 @@ defmodule NervesHubWeb.Components.DeviceLocation do
   alias NervesHub.Accounts.User.DisplayPreferences
   alias Phoenix.LiveView.JS
 
+  # A latitude or longitude to center the map on: a number within -180..180,
+  # or non-empty text, which some resolvers send. The bound also keeps an
+  # integer too large for a float away from `format_coordinate/3`.
+  defguardp is_coordinate(value)
+            when (is_number(value) and value >= -180 and value <= 180) or (is_binary(value) and value != "")
+
   attr(:location, :any)
   attr(:enable_location_editor, :boolean)
   attr(:map_style, :atom, default: nil, doc: "the user's map style, or nil to follow the theme")
@@ -57,38 +63,33 @@ defmodule NervesHubWeb.Components.DeviceLocation do
     """
   end
 
-  # TODO: is this an API we need to document in link?
+  # The location is what the device sent (`NervesHub.Extensions.Geo`), so any
+  # field may be missing or hold something other than text or a number. Such
+  # a field is treated as missing rather than rendered.
+
   def render(%{location: %{"error_code" => _} = location}) do
-    assigns = %{location: location}
+    assigns = %{error_code: text(location["error_code"]), error_description: text(location["error_description"])}
 
     ~H"""
     <.location_header note="Announced by the device after it connects" />
 
     <.map_placeholder>
-      <p class="text-ui font-medium text-content-strong">An error occurred during location resolution : {@location["error_code"]}</p>
-      <p :if={@location["error_description"]} class="text-ui text-content-muted">{@location["error_description"]}</p>
-    </.map_placeholder>
-    """
-  end
-
-  def render(%{location: %{"latitude" => latitude, "longitude" => longitude}} = assigns)
-      when is_nil(latitude) or latitude == "" or is_nil(longitude) or longitude == "" do
-    ~H"""
-    <.location_header />
-
-    <.map_placeholder>
-      <p class="text-ui font-medium text-content-strong">The location coordinates are invalid and can't be displayed.</p>
+      <p class="text-ui font-medium text-content-strong">An error occurred during location resolution: {@error_code}</p>
+      <p :if={@error_description} class="text-ui text-content-muted">{@error_description}</p>
     </.map_placeholder>
     """
   end
 
   # yay, we have a location and map key, lets display a map
-  def render(%{location: location} = assigns) do
+  def render(%{location: %{"latitude" => latitude, "longitude" => longitude} = location} = assigns)
+      when is_coordinate(latitude) and is_coordinate(longitude) do
+    source = if is_binary(location["source"]), do: location["source"]
+
     assigns = %{
-      lat: location["latitude"],
-      lng: location["longitude"],
-      source: location["source"],
-      zoom: if(String.downcase(location["source"]) == "gps", do: 15, else: 13),
+      lat: latitude,
+      lng: longitude,
+      source: source,
+      zoom: if(String.downcase(to_string(source)) == "gps", do: 15, else: 13),
       mapbox_access_token: assigns.mapbox_access_token,
       map_style: assigns.map_style,
       target: assigns[:target],
@@ -96,11 +97,12 @@ defmodule NervesHubWeb.Components.DeviceLocation do
     }
 
     source_information =
-      case String.downcase(to_string(location["source"])) do
+      case String.downcase(to_string(source)) do
+        "" -> nil
         "manual" -> "Set by hand"
         "geoip" -> "Approximate, from GeoIP"
         "gps" -> "From GPS"
-        _other -> "From #{location["source"]}"
+        _other -> "From #{source}"
       end
 
     assigns = Map.put(assigns, :source_information, source_information)
@@ -184,6 +186,16 @@ defmodule NervesHubWeb.Components.DeviceLocation do
     """
   end
 
+  def render(assigns) do
+    ~H"""
+    <.location_header />
+
+    <.map_placeholder>
+      <p class="text-ui font-medium text-content-strong">The location coordinates are invalid and can't be displayed.</p>
+    </.map_placeholder>
+    """
+  end
+
   attr(:note, :string, default: nil)
   slot(:inner_block)
 
@@ -209,6 +221,9 @@ defmodule NervesHubWeb.Components.DeviceLocation do
     </div>
     """
   end
+
+  defp text(value) when is_binary(value) or is_number(value), do: value
+  defp text(_value), do: nil
 
   defp format_coordinate(value, positive, negative) when is_number(value) do
     hemisphere = if value < 0, do: negative, else: positive

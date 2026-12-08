@@ -33,6 +33,7 @@ defmodule NervesHub.Devices.ReportedMetadata do
 
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Connections
+  alias NervesHub.Helpers.JSONB
   alias NervesHub.Helpers.Logging
   alias NervesHub.Helpers.UTF8
   alias NervesHub.ProductNotifications
@@ -125,7 +126,7 @@ defmodule NervesHub.Devices.ReportedMetadata do
     {reserved, rest} = Enum.split_with(metadata, fn {key, _value} -> key in @reserved_keys end)
     {unnamed, rest} = Enum.split_with(rest, fn {key, _value} -> key == "" end)
 
-    {not_text, rest} = Enum.split_with(rest, fn {key, value} -> not storable?(%{key => value}) end)
+    {not_text, rest} = Enum.split_with(rest, fn {key, value} -> not JSONB.storable?(%{key => value}) end)
 
     {too_long, rest} = Enum.split_with(rest, fn {key, value} -> not fits?(key, value) end)
     {kept, too_many} = rest |> Enum.sort_by(fn {key, _value} -> key end) |> Enum.split(@max_keys)
@@ -142,27 +143,8 @@ defmodule NervesHub.Devices.ReportedMetadata do
      }}
   end
 
-  # What `jsonb` can hold: text that is valid UTF-8 with no NUL (which
-  # PostgreSQL refuses as `\u0000`, failing the whole write), under keys that
-  # are strings. A MsgPack device can send a key of any type, and a value
-  # that decodes to a struct (`Msgpax.Ext`, `DateTime`).
-  defp storable?(value) when is_binary(value), do: String.valid?(value) and not String.contains?(value, <<0>>)
-
-  defp storable?(%_{}), do: false
-
-  defp storable?(value) when is_map(value),
-    do: Enum.all?(value, fn {key, value} -> is_binary(key) and storable?(key) and storable?(value) end)
-
-  defp storable?(value) when is_list(value), do: Enum.all?(value, &storable?/1)
-  defp storable?(value) when is_number(value) or is_boolean(value) or is_nil(value), do: true
-  defp storable?(_value), do: false
-
   defp fits?(key, value) do
-    byte_size(key) <= @max_key_bytes and
-      case Jason.encode(value) do
-        {:ok, json} -> byte_size(json) <= @max_value_bytes
-        {:error, _reason} -> false
-      end
+    byte_size(key) <= @max_key_bytes and JSONB.fits?(value, @max_value_bytes)
   end
 
   # An empty key has nothing to show, so the first key with a name is the
