@@ -20,7 +20,11 @@
       class="flex flex-col items-center gap-1 rounded-card border border-dashed border-line-default px-5 py-8 text-center"
     >
       <p class="text-sm/4.5 font-medium text-content-body">Invitations arrive by email</p>
-      <p class="text-ui/4.5 text-content-muted">To join an organization that invited {@user.email}, follow the link in its email.</p>
+      <p class="max-w-md text-ui/4.5 text-content-muted">
+        To join an organization that invited {@user.email}, follow the link in its email. To see them here too,
+        <.link navigate={~p"/account"} class="font-medium text-content-body underline underline-offset-2">verify your email address</.link>
+        on your profile.
+      </p>
     </div>
 
     <ul :if={@invites != []} class="divide-y divide-line-subtle rounded-card border border-line-default bg-surface-raised shadow-card">

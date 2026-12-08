@@ -212,6 +212,65 @@ defmodule NervesHubWeb.Live.AccountTest do
     end
   end
 
+  describe "verifying the email address" do
+    setup %{user: user} do
+      %{user: user |> Ecto.Changeset.change(email_verified_at: nil) |> Repo.update!()}
+    end
+
+    test "emails a link from the profile that verifies it and shows the invitations waiting", %{conn: conn, user: user} do
+      admin = Fixtures.user_fixture(%{name: "Ana Ruiz"})
+      org = Fixtures.org_fixture(admin, %{name: "Halcyon"})
+      {:ok, invite} = Accounts.invite(%{"email" => user.email, "role" => "manage"}, org, admin)
+
+      conn
+      |> visit("/account")
+      |> assert_has("#verify-email", text: "Verify your email address.")
+      |> click_button("#verify-email button", "Send link")
+      |> assert_has("div", text: "We've emailed a link to #{user.email}.")
+      |> assert_has("#verify-email button", text: "Send again")
+
+      send_queued_emails()
+
+      [_, token] =
+        assert_email_sent(fn email ->
+          assert {_name, address} = hd(email.to)
+          assert address == user.email
+          assert email.subject =~ "Verify your email address"
+          Regex.run(~r{/account/verify-email/(nhu_\w+)}, email.text_body)
+        end)
+
+      conn
+      |> visit("/account/verify-email/#{token}")
+      |> assert_path("/account/invitations")
+      |> assert_has("div", text: "#{user.email} is verified.")
+      |> assert_has("#invite-#{invite.id}")
+      |> visit("/account")
+      |> refute_has("#verify-email")
+    end
+
+    test "refuses a link that isn't valid", %{conn: conn, user: user} do
+      conn
+      |> visit("/account/verify-email/nhu_notarealtoken")
+      |> assert_path("/account")
+      |> assert_has("div", text: "That link is invalid or has expired.")
+
+      refute Repo.reload(user).email_verified_at
+    end
+
+    test "sends three links at most in ten minutes", %{conn: conn, user: user} do
+      for _ <- 1..3, do: Attack.email_verification_throttle(user.id)
+
+      conn
+      |> visit("/account")
+      |> click_button("#verify-email button", "Send link")
+      |> assert_has("div", text: "We've sent a few links already.")
+      |> assert_has("#verify-email button", text: "Send link")
+
+      send_queued_emails()
+      refute_email_sent()
+    end
+  end
+
   describe "invitations" do
     setup %{user: user} do
       admin = Fixtures.user_fixture(%{name: "Ana Ruiz"})

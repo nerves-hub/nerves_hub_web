@@ -487,11 +487,13 @@ when adding or removing one.
   to the Account page's Invitations tab, where the user joins or declines
   without the emailed link. Joining without the link trusts the account's
   address, so only an account that has proved it reads that address's mail
-  (`users.email_verified_at`, set by `User.prove_email/1`) has any: every
-  older account has a `confirmed_at` without that proof, and gets its
-  invitations by email only. Anyone can sign up with someone else's address,
-  so a confirmation link proves it only in a browser that is signed in to the
-  account, or signs in to it within ten minutes
+  (`users.email_verified_at`, set by `User.prove_email/1`) has any. Every
+  older account has a `confirmed_at` without that proof, so until the account
+  is proven, its invitations arrive by email only, and the Profile tab offers
+  a link that proves it (`Accounts.deliver_email_verification/2`, followed
+  signed in at `/account/verify-email/:token`). Anyone can sign up with someone
+  else's address, so a confirmation link proves it only in a browser that is
+  signed in to the account, or signs in to it within ten minutes
   (`Accounts.prove_pending_email/2`). A button that opens a menu points
   its chevron the way the menu opens (up in the footer, down for the product
   switcher) and flips it while open, read from its `aria-expanded`.

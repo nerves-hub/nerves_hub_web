@@ -1662,6 +1662,54 @@ defmodule NervesHub.Accounts do
   defp change_email_context(%User{email: email}), do: "change:#{email}"
 
   @doc """
+  Emails the user a link (made by `url_fun` from a token) that verifies their
+  address when they follow it signed in, see `verify_user_email/2`.
+
+  For an account that hasn't proved its address yet (`User.prove_email/1`),
+  such as one that was confirmed before proving it was recorded.
+  """
+  @spec deliver_email_verification(User.t(), (String.t() -> String.t())) ::
+          {:ok, Oban.Job.t()} | {:error, :already_verified}
+  def deliver_email_verification(%User{email_verified_at: nil} = user, url_fun) when is_function(url_fun, 1) do
+    {encoded_token, user_token} = UserToken.build_hashed_token(user, verify_email_context(user), nil)
+    Repo.insert!(%{user_token | sent_to: user.email})
+
+    UserNotifier.deliver_email_verification(user, url_fun.(encoded_token))
+  end
+
+  def deliver_email_verification(%User{}, _url_fun), do: {:error, :already_verified}
+
+  @doc """
+  Records the address as proven, from a link `deliver_email_verification/2`
+  emailed to it.
+
+  `user` is whoever is signed in. The link only works for the account it was
+  sent for, and only while that account still has the address, so reading the
+  address's mail and holding the account go together.
+  """
+  @spec verify_user_email(User.t(), String.t()) :: {:ok, User.t()} | {:error, :invalid_token | Changeset.t()}
+  def verify_user_email(%User{id: user_id} = user, token) do
+    context = verify_email_context(user)
+
+    with {:ok, query} <- UserToken.verify_email_verification_token_query(token, context),
+         {%User{id: ^user_id}, user_token} <- Repo.one(query),
+         true <- UserToken.token_still_valid?(:verify_email, user_token) do
+      Multi.new()
+      |> Multi.update(:user, user |> Changeset.change() |> User.prove_email())
+      |> Multi.delete_all(:tokens, UserToken.by_user_and_contexts_query(user, [context]))
+      |> Repo.transact()
+      |> case do
+        {:ok, %{user: user}} -> {:ok, user}
+        {:error, :user, changeset, _} -> {:error, changeset}
+      end
+    else
+      _ -> {:error, :invalid_token}
+    end
+  end
+
+  defp verify_email_context(%User{email: email}), do: "verify_email:#{email}"
+
+  @doc """
   Accepts an invite on behalf of a user who already has an account.
 
   The invite is only accepted if it was addressed to that user's email.

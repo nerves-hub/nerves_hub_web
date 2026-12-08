@@ -611,6 +611,47 @@ defmodule NervesHub.AccountsTest do
     end
   end
 
+  describe "verifying an address by email" do
+    # An account from before proving an address was recorded.
+    setup do
+      older = Fixtures.user_fixture(%{email: "jane@person.com"})
+      %{older: older |> Changeset.change(email_verified_at: nil) |> Repo.update!()}
+    end
+
+    test "proves it from a link followed by the account it was sent for, once", %{older: older} do
+      {:ok, _job} = Accounts.deliver_email_verification(older, &verify_url/1)
+      assert_received {:verify_email_token, token}
+
+      assert Accounts.verify_user_email(Fixtures.user_fixture(), token) == {:error, :invalid_token}
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.verify_user_email(older, token)
+      assert Accounts.verify_user_email(older, token) == {:error, :invalid_token}
+    end
+
+    test "won't use a link once the address has changed", %{older: older} do
+      {:ok, _job} = Accounts.deliver_email_verification(older, &verify_url/1)
+      assert_received {:verify_email_token, token}
+
+      moved = older |> Changeset.change(email: "moved@person.com") |> Repo.update!()
+
+      assert Accounts.verify_user_email(moved, token) == {:error, :invalid_token}
+    end
+
+    test "won't use a link older than a day", %{older: older} do
+      {:ok, _job} = Accounts.deliver_email_verification(older, &verify_url/1)
+      assert_received {:verify_email_token, token}
+
+      two_days_ago = NaiveDateTime.add(NaiveDateTime.utc_now(:second), -2, :day)
+      Repo.update_all(UserToken.by_user_and_contexts_query(older, :all), set: [inserted_at: two_days_ago])
+
+      assert Accounts.verify_user_email(older, token) == {:error, :invalid_token}
+    end
+
+    test "sends nothing to an address already proven" do
+      assert Accounts.deliver_email_verification(Fixtures.user_fixture(), &verify_url/1) == {:error, :already_verified}
+      refute_received {:verify_email_token, _token}
+    end
+  end
+
   describe "proving an account's address" do
     # An account from before proving an address was recorded: confirmed, but
     # nothing shows it reads the address's mail.
@@ -914,6 +955,11 @@ defmodule NervesHub.AccountsTest do
 
       assert {:ok, %User{confirmed_at: %NaiveDateTime{}}} = Accounts.update_user_email(user, token)
     end
+  end
+
+  defp verify_url(token) do
+    send(self(), {:verify_email_token, token})
+    "http://localhost/account/verify-email/#{token}"
   end
 
   defp confirm_url(token) do

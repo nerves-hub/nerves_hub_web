@@ -1,4 +1,27 @@
 <NervesHubWeb.Layouts.account flash={@flash} current_scope={@current_scope} tab={:profile}>
+  <%!-- Nothing has proved this account reads its address's mail, so its invitations aren't listed (`Accounts.list_pending_invites_for_user/1`) --%>
+  <div
+    :if={is_nil(@user.email_verified_at)}
+    id="verify-email"
+    role="status"
+    class="flex items-center gap-3 rounded-card bg-surface-muted p-3 max-sm:flex-col max-sm:items-stretch"
+  >
+    <div class="flex min-w-0 flex-1 items-start gap-2.5">
+      <span class="mt-px lucide-mail-check size-4 flex-none text-content-muted" aria-hidden="true"></span>
+      <p class="text-ui/4.5 text-content-body">
+        <span class="font-semibold text-content-strong">Verify your email address.</span>
+        <%= if @verification_sent? do %>
+          We've emailed a link to {@user.email}. Follow it, signed in, and the organizations that invite you show up under Invitations.
+        <% else %>
+          We'll email a link to {@user.email}. Follow it, signed in, and the organizations that invite you show up under Invitations.
+        <% end %>
+      </p>
+    </div>
+    <.button style={if @verification_sent?, do: "secondary", else: "primary"} size="sm" phx-click="send-email-verification" class="shrink-0">
+      {if @verification_sent?, do: "Send again", else: "Send link"}
+    </.button>
+  </div>
+
   <section id="profile" class="flex flex-col gap-3">
     <NervesHubWeb.Layouts.org_heading title="Your details">
       Shown to people in your organizations and in the audit log.

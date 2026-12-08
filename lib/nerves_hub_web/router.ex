@@ -326,6 +326,10 @@ defmodule NervesHubWeb.Router do
     # Behind sign in so only the account that asked for the change can use it
     get("/account/confirm-email/:token", AccountController, :confirm_email)
 
+    # Behind sign in too, so following it ties reading the address's mail to
+    # holding the account
+    get("/account/verify-email/:token", AccountController, :verify_email)
+
     # Confirming it's you before a change that needs a recent sign-in
     get("/account/confirm", ConfirmIdentityController, :new)
     post("/account/confirm", ConfirmIdentityController, :create)

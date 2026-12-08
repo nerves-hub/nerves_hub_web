@@ -50,6 +50,7 @@ defmodule NervesHubWeb.Live.Account do
     |> assign(:totp, TwoFactor.get(socket.assigns.user))
     |> assign(:recent_until, Auth.recently_authenticated_until(socket.assigns.auth_session))
     |> assign(:slack_links, SlackUsers.list_links(socket.assigns.user))
+    |> assign(:verification_sent?, false)
     |> render_with(&profile_template/1)
   end
 
@@ -94,6 +95,32 @@ defmodule NervesHubWeb.Live.Account do
     |> assign(:slack_links, SlackUsers.list_links(user))
     |> put_flash(:info, "The Slack account was unlinked.")
     |> noreply()
+  end
+
+  # Emails a link that proves the account reads its address's mail, which the
+  # Invitations tab needs (`Accounts.list_pending_invites_for_user/1`).
+  @decorate requires_no_permission()
+  def handle_event("send-email-verification", _params, socket) do
+    user = socket.assigns.user
+    verify_url = &url(~p"/account/verify-email/#{&1}")
+
+    with {:allow, _data} <- Attack.email_verification_throttle(user.id),
+         {:ok, _job} <- Accounts.deliver_email_verification(user, verify_url) do
+      socket
+      |> assign(:verification_sent?, true)
+      |> put_flash(:info, "We've emailed a link to #{user.email}. Follow it to verify the address.")
+      |> noreply()
+    else
+      {:block, _data} ->
+        socket
+        |> put_flash(:error, "We've sent a few links already. Check your email, or try again in ten minutes.")
+        |> noreply()
+
+      {:error, :already_verified} ->
+        socket
+        |> put_flash(:info, "Your email address is already verified.")
+        |> noreply()
+    end
   end
 
   @decorate requires_no_permission()
