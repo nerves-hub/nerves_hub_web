@@ -1666,7 +1666,8 @@ defmodule NervesHub.Accounts do
   address when they follow it signed in, see `verify_user_email/2`.
 
   For an account that hasn't proved its address yet (`User.prove_email/1`),
-  such as one that was confirmed before proving it was recorded.
+  such as one that was confirmed before proving it was recorded. Sends nothing
+  and returns `{:error, :already_verified}` for an account that has.
   """
   @spec deliver_email_verification(User.t(), (String.t() -> String.t())) ::
           {:ok, Oban.Job.t()} | {:error, :already_verified}
@@ -1961,8 +1962,8 @@ defmodule NervesHub.Accounts do
   the account's password: anyone can sign up with someone else's address. So
   the address is only recorded as proven (`User.prove_email/1`) with
   `proves_email: true`, for a link followed in a session already signed in to
-  the account. Otherwise `pending_email_proof/1` waits in the session for a
-  sign-in to the account there.
+  the account. Otherwise the caller keeps `pending_email_proof/1` in the
+  session for a sign-in to the account there.
   """
   @spec confirm_user(User.t(), keyword()) :: {:ok, User.t()} | :error
   def confirm_user(user, opts \\ []) do
