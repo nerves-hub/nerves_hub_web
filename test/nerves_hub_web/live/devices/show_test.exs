@@ -937,6 +937,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
 
       for location <- [
             %{"latitude" => %{"a" => 1}, "longitude" => [2], "source" => "gps"},
+            %{"latitude" => Integer.pow(10, 400), "longitude" => 2, "source" => "gps"},
             %{"latitude" => 1.5, "longitude" => 2.5, "source" => %{"a" => 1}},
             %{"somewhere" => true}
           ] do

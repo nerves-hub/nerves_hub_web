@@ -4,9 +4,11 @@ defmodule NervesHubWeb.Components.DeviceLocation do
   alias NervesHub.Accounts.User.DisplayPreferences
   alias Phoenix.LiveView.JS
 
-  # A latitude or longitude to center the map on: a number, or non-empty
-  # text, which some resolvers send.
-  defguardp is_coordinate(value) when is_number(value) or (is_binary(value) and value != "")
+  # A latitude or longitude to center the map on: a number within -180..180,
+  # or non-empty text, which some resolvers send. The bound also keeps an
+  # integer too large for a float away from `format_coordinate/3`.
+  defguardp is_coordinate(value)
+            when (is_number(value) and value >= -180 and value <= 180) or (is_binary(value) and value != "")
 
   attr(:location, :any)
   attr(:enable_location_editor, :boolean)

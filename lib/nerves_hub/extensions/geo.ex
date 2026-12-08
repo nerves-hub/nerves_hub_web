@@ -1,5 +1,3 @@
-max_location_bytes = 2048
-
 defmodule NervesHub.Extensions.Geo do
   @moduledoc """
   The device's location, which the platform asks for as the extension
@@ -18,8 +16,8 @@ defmodule NervesHub.Extensions.Geo do
   The object replaces the last one whole. It is dropped, and the last one
   kept, unless it is an object `jsonb` can store
   (`NervesHub.Helpers.JSONB.storable?/1`: string keys, valid UTF-8 with no
-  NUL character, no MsgPack extension types) and is at most
-  #{max_location_bytes} bytes as JSON.
+  NUL character, no MsgPack extension types) within the size `location?/1`
+  allows.
   """
 
   @behaviour NervesHub.Extensions
@@ -31,7 +29,7 @@ defmodule NervesHub.Extensions.Geo do
 
   require Logger
 
-  @max_location_bytes max_location_bytes
+  @max_location_bytes 2048
 
   @impl NervesHub.Extensions
   def description() do

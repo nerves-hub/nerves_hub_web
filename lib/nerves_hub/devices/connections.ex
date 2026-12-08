@@ -351,8 +351,8 @@ defmodule NervesHub.Devices.Connections do
   (see `NervesHub.Helpers.JSONB.storable?/1`) is refused with
   `{:error, :not_storable}` rather than failing the write. A merge that would
   take the row past #{@max_metadata_bytes} bytes of JSON leaves it as it was
-  and returns `{:error, :too_large}`, and `{:error, :not_found}` means there's
-  no connection `ref_id`.
+  and returns `{:error, :too_large}`, and `{:error, :not_found}` means no
+  connection has that `ref_id`.
   """
   @spec merge_update_metadata(Ecto.UUID.t(), map()) :: :ok | {:error, :not_storable | :too_large | :not_found}
   def merge_update_metadata(ref_id, new_metadata) do
