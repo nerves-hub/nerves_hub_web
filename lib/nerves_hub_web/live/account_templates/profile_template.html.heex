@@ -10,11 +10,7 @@
       <span class="mt-px lucide-mail-check size-4 flex-none text-content-muted" aria-hidden="true"></span>
       <p class="text-ui/4.5 text-content-body">
         <span class="font-semibold text-content-strong">Verify your email address.</span>
-        <%= if @verification_sent? do %>
-          We've emailed a link to {@user.email}. Follow it, signed in, and the organizations that invite you show up under Invitations.
-        <% else %>
-          We'll email a link to {@user.email}. Follow it, signed in, and the organizations that invite you show up under Invitations.
-        <% end %>
+        {if @verification_sent?, do: "We've emailed", else: "We'll email"} a link to {@user.email}. Follow it, signed in, and the organizations that invite you show up under Invitations.
       </p>
     </div>
     <.button style={if @verification_sent?, do: "secondary", else: "primary"} size="sm" phx-click="send-email-verification" class="shrink-0">
