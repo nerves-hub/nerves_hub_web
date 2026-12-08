@@ -340,8 +340,7 @@ defmodule NervesHub.Devices.Connections do
     end
   end
 
-  # How large a connection's `metadata` may grow, as JSON. Every key in it
-  # comes from the device.
+  # Every key in it comes from the device.
   @max_metadata_bytes 16_384
 
   @doc "How large a connection's `metadata` may grow, in bytes of JSON."
