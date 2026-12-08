@@ -254,12 +254,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
     |> assert_has("canvas", count: length(@charted_keys), timeout: 100)
     |> unwrap(fn view ->
       assert {:ok, 8} = record_metrics(device, Map.put(@metrics, "fan_rpm", 1200), reported_at)
-
-      send(view.pid, %Broadcast{
-        topic: "internal:device:#{device.id}",
-        event: "health_check_report",
-        payload: %{}
-      })
+      send_health_report(view, device)
 
       html = render(view)
       assert html =~ ~s(data-metrics="#{reading}")
@@ -268,6 +263,40 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
     |> assert_has("#fan_rpm-chart")
     |> assert_has("canvas", count: length(@charted_keys) + 1)
     |> refute_has("span", text: "No metrics for fan_rpm found for the selected period.")
+  end
+
+  test "a metric that comes back is charted from the report that brings it back", %{
+    conn: conn,
+    org: org,
+    product: product,
+    device: device
+  } do
+    now = DateTime.now!("Etc/UTC")
+    assert {:ok, 8} = record_metrics(device, Map.put(@metrics, "fan_rpm", 1000), DateTime.add(now, -120))
+
+    # Just the returning reading: not the history the page loaded with, which
+    # stops where the chart was first drawn.
+    reading =
+      ~s([{"x":#{DateTime.to_unix(now, :millisecond)},"y":1200}])
+      |> html_escape()
+      |> safe_to_string()
+
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
+    |> assert_has("#fan_rpm-chart", timeout: 100)
+    |> unwrap(fn view ->
+      assert {:ok, 7} = record_metrics(device, @metrics, DateTime.add(now, -60))
+      send_health_report(view, device)
+      refute render(view) =~ "fan_rpm-chart"
+
+      assert {:ok, 8} = record_metrics(device, Map.put(@metrics, "fan_rpm", 1200), now)
+      send_health_report(view, device)
+
+      html = render(view)
+      assert html =~ ~s(data-metrics="#{reading}")
+      html
+    end)
+    |> assert_has("#fan_rpm-chart")
   end
 
   test "memory used is shown without a percentage", %{
@@ -674,6 +703,16 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
   end
 
   defp save_metrics_with_timestamp(device, timestamp), do: record_metrics(device, @metrics, timestamp)
+
+  # What `NervesHub.Devices.HealthEvaluation` broadcasts once it has recorded a
+  # device's report.
+  defp send_health_report(view, device) do
+    send(view.pid, %Broadcast{
+      topic: "internal:device:#{device.id}",
+      event: "health_check_report",
+      payload: %{}
+    })
+  end
 
   defp to_device_info(device) do
     %DeviceInfo{

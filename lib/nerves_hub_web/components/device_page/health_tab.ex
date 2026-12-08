@@ -284,6 +284,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   def hooked_info(%Broadcast{event: "health_check_report"}, %{assigns: %{device: device}} = socket) do
     latest_metrics = Metrics.get_latest_metric_set(device.id)
+    charted = metrics_to_chart(socket.assigns.latest_metrics)
 
     socket =
       socket
@@ -293,14 +294,13 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
     bounds = time_frame_bounds(socket)
 
-    # A chart is drawn for each key of this report, which needn't be the keys
-    # the page loaded with: before its first report a device has none, a
-    # metric can come and go between reports, and a report without the 15
-    # minute load average brings back the 1 and 5 minute charts. A key with no
-    # chart yet gets one built from this report rather than from reading its
-    # history back, since the write is buffered and a read this soon would
-    # miss the reading that just arrived. Its earlier history, if it has any,
-    # shows once the time frame changes.
+    # A report's keys can differ from those charted: a device has none before
+    # its first report, a metric can come and go, and a report without the 15
+    # minute load average brings back the 1 and 5 minute charts. A key not
+    # charted gets its chart from this report. Its history would miss this
+    # reading (the write is buffered), and leftover `:chart_data` lacks the
+    # readings pushed since it was drawn. Its history shows once the time
+    # frame changes.
     latest_metrics
     |> metrics_to_chart()
     |> Enum.reduce(socket, fn key, socket ->
@@ -309,12 +309,14 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         y: latest_metrics[key]
       }
 
-      if Map.has_key?(socket.assigns.chart_data, key) do
-        push_event(socket, "add-data-point", Map.merge(%{key: key, data: data}, bounds))
-      else
-        put_chart_data(socket, key, AsyncResult.ok([data]))
-      end
-      |> put_has_chart_data(key, true)
+      socket =
+        if key in charted do
+          push_event(socket, "add-data-point", Map.merge(%{key: key, data: data}, bounds))
+        else
+          put_chart_data(socket, key, AsyncResult.ok([data]))
+        end
+
+      put_has_chart_data(socket, key, true)
     end)
     |> halt()
   end
