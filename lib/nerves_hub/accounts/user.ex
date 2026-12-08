@@ -115,9 +115,12 @@ defmodule NervesHub.Accounts.User do
 
   @doc """
   Records that the user has proved they read mail sent to the address in
-  `changeset` (`email_verified_at`), and confirms the account if it isn't
-  confirmed yet. Only for changes that prove it: following a link emailed to
-  the address, or Google vouching for it.
+  `changeset`, setting `email_verified_at`, and `confirmed_at` if it isn't set.
+
+  Only for changes that prove it, which tie whoever reads the address's mail
+  to whoever holds the account: a link emailed to the address that is followed
+  in a browser signed in to the account (or soon signed in to it), or that
+  sets the account's password, or Google vouching for the address.
   """
   @spec prove_email(Changeset.t()) :: Changeset.t()
   def prove_email(changeset) do
@@ -272,12 +275,11 @@ defmodule NervesHub.Accounts.User do
   end
 
   @doc """
-  Confirms the account by setting `confirmed_at`, from the link emailed to its
-  address, which proves the address too.
+  Confirms the account by setting `confirmed_at`.
   """
   def confirm_changeset(user) do
     now = NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
-    change(user, confirmed_at: now, email_verified_at: now)
+    change(user, confirmed_at: now)
   end
 
   @doc """

@@ -619,8 +619,23 @@ defmodule NervesHub.AccountsTest do
       %{older: older |> Changeset.change(email_verified_at: nil) |> Repo.update!()}
     end
 
-    test "is recorded by the confirmation link", %{older: older} do
-      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.confirm_user(older)
+    test "is recorded by the confirmation link only in a session signed in to the account", %{older: older} do
+      assert {:ok, %User{email_verified_at: nil}} = Accounts.confirm_user(older)
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.confirm_user(older, proves_email: true)
+    end
+
+    test "is recorded by signing in soon after the confirmation link was followed", %{older: older} do
+      pending = Accounts.pending_email_proof(older)
+
+      assert Accounts.prove_pending_email(Fixtures.user_fixture(), pending) == {:error, :invalid}
+
+      expired = %{pending | "confirmed_at" => pending["confirmed_at"] - 11 * 60}
+      assert Accounts.prove_pending_email(older, expired) == {:error, :expired}
+
+      moved = %{pending | "email" => "elsewhere@example.com"}
+      assert Accounts.prove_pending_email(older, moved) == {:error, :email_mismatch}
+
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.prove_pending_email(older, pending)
     end
 
     test "is recorded by the link that changes the address", %{older: older} do

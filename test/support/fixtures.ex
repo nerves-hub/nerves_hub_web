@@ -222,7 +222,7 @@ defmodule NervesHub.Fixtures do
       |> Enum.into(user_params())
       |> Accounts.create_user()
 
-    {:ok, user} = Accounts.confirm_user(user)
+    {:ok, user} = Accounts.confirm_user(user, proves_email: true)
 
     user
   end

@@ -1906,13 +1906,19 @@ defmodule NervesHub.Accounts do
   end
 
   @doc """
-  Confirms a user by the given token.
+  Confirms a user who followed the link emailed to their address, and deletes
+  their confirmation tokens.
 
-  If the token matches, the user account is marked as confirmed
-  and the token is deleted.
+  The link proves whoever followed it reads the address, not that they chose
+  the account's password: anyone can sign up with someone else's address. So
+  the address is only recorded as proven (`User.prove_email/1`) with
+  `proves_email: true`, for a link followed in a session already signed in to
+  the account. Otherwise `pending_email_proof/1` waits in the session for a
+  sign-in to the account there.
   """
-  def confirm_user(user) do
-    confirm_user_multi(user)
+  @spec confirm_user(User.t(), keyword()) :: {:ok, User.t()} | :error
+  def confirm_user(user, opts \\ []) do
+    confirm_user_multi(user, Keyword.get(opts, :proves_email, false))
     |> Repo.transact()
     |> case do
       {:ok, %{user: user}} ->
@@ -1923,11 +1929,60 @@ defmodule NervesHub.Accounts do
     end
   end
 
-  defp confirm_user_multi(user) do
+  defp confirm_user_multi(user, proves_email?) do
+    changeset = User.confirm_changeset(user)
+    changeset = if proves_email?, do: User.prove_email(changeset), else: changeset
+
     Ecto.Multi.new()
-    |> Ecto.Multi.update(:user, User.confirm_changeset(user))
+    |> Ecto.Multi.update(:user, changeset)
     |> Ecto.Multi.delete_all(:tokens, UserToken.by_user_and_contexts_query(user, ["confirm"]))
   end
+
+  @pending_email_proof_seconds 10 * 60
+
+  @doc """
+  What to keep in the session when someone not signed in to the account
+  follows its confirmation link, for `prove_pending_email/2`.
+  """
+  @spec pending_email_proof(User.t()) :: map()
+  def pending_email_proof(%User{} = user) do
+    %{"user_id" => user.id, "email" => user.email, "confirmed_at" => System.system_time(:second)}
+  end
+
+  @doc """
+  Records `user`'s address as proven once they sign in where its confirmation
+  link was followed, from the `pending_email_proof/1` left there.
+
+  Signing in shows the account is theirs, and following the link in the same
+  browser shows they read its mail, so the two together prove the address.
+  As with a pending Google link, only within ten minutes of following the
+  link, so a link followed on a shared computer can't be claimed by the next
+  person to sign in there, and only while the account still has the address.
+  """
+  @spec prove_pending_email(User.t(), map()) ::
+          {:ok, User.t()} | {:error, :expired | :email_mismatch | :invalid | Changeset.t()}
+  def prove_pending_email(%User{id: user_id, email: email} = user, %{
+        "user_id" => user_id,
+        "email" => pending_email,
+        "confirmed_at" => confirmed_at
+      })
+      when is_binary(pending_email) and is_integer(confirmed_at) do
+    cond do
+      System.system_time(:second) - confirmed_at > @pending_email_proof_seconds ->
+        {:error, :expired}
+
+      String.downcase(pending_email) != String.downcase(email) ->
+        {:error, :email_mismatch}
+
+      true ->
+        user
+        |> Changeset.change()
+        |> User.prove_email()
+        |> Repo.update()
+    end
+  end
+
+  def prove_pending_email(%User{}, _pending), do: {:error, :invalid}
 
   ## Reset password
 
