@@ -159,6 +159,40 @@ defmodule NervesHub.ProductNotificationsTest do
     assert notification.occurrence_count == 1
   end
 
+  describe "create_invalid_device_metadata_notification!/4" do
+    test "counts a report up, and raises another for different reasons, with the card counting devices", %{
+      product: product
+    } do
+      device_info = %DeviceInfo{product_id: product.id, device_identifier: "metadata-1"}
+
+      for _ <- 1..2 do
+        NervesHub.ProductNotifications.create_invalid_device_metadata_notification!(device_info, [:full], 1, "zzz")
+      end
+
+      # After a reconnect the connection has room again, so the same device is
+      # trimmed for something else and the rest of its report is stored.
+      notification =
+        NervesHub.ProductNotifications.create_invalid_device_metadata_notification!(
+          device_info,
+          [:reserved],
+          1,
+          "location"
+        )
+
+      assert notification.metadata.reasons == ["reserved"]
+      assert notification.message =~ "the rest was kept"
+
+      assert [%{reasons: ["full"], count: 2}, %{reasons: ["reserved"], count: 1}] =
+               Notification
+               |> Repo.all()
+               |> Enum.map(&%{reasons: &1.metadata["reasons"], count: &1.occurrence_count})
+               |> Enum.sort_by(& &1.reasons)
+
+      {[card], _meta, nil} = NervesHub.ProductNotifications.list_cards(product)
+      assert %{key: "invalid_device_metadata", devices: 1} = card
+    end
+  end
+
   describe "create_connecting_code_failure_notification!/3" do
     test "names the device and the reason", %{product: product} do
       device_info = %DeviceInfo{product_id: product.id, device_identifier: "connecting-code-1"}

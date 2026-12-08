@@ -174,6 +174,13 @@ when adding or removing one.
   stored as a string), and a device that says it is going to sleep is shown
   as asleep until it is due back rather than offline; see
   [docs/device_sleep.md](docs/device_sleep.md).
+  The metadata a device reports about itself (where it was installed, its
+  board revision) is merged into its connection's `metadata` column by
+  `Devices.ReportedMetadata.merge/2`, so a reconnect resets it. It arrives
+  as the device channel's `report_device_metadata` message, or in health
+  reports from older firmware, and both must keep going through that one
+  function, which drops keys the platform writes there itself and anything
+  over its size limits; see [docs/device_metadata.md](docs/device_metadata.md).
   The web UI's devices list (`Devices.filter/3`), the API's
   (`get_devices_by_org_id_and_product_id_with_pager/3`) and
   `Devices.list_summaries/3`, which other applications in the cluster call for
@@ -388,10 +395,12 @@ when adding or removing one.
   whole write, MsgPack can decode a non-string key or a struct, and a raise
   in a device's channel takes the channel down, so a device that sends it
   on every join loops through crash and reconnect. A connection's `metadata`
-  is checked again where it's written (`Connections.merge_update_metadata/2`
-  refuses it, and caps the row at 16 KiB), and a health report can't replace
-  the keys other messages write there (`location`, `connection_types`,
-  `device_api_version`).
+  is checked again where it's written: `Connections.merge_update_metadata/2`
+  refuses it and caps the row at 16 KiB. Metadata the device reports about
+  itself is trimmed by `Devices.ReportedMetadata`, which drops the keys other
+  messages write there (`location`, `connection_types`,
+  `device_api_version`), and written by `Connections.merge_reported_metadata/4`,
+  which caps the row at 32 of the device's keys as well as at 16 KiB.
 
 ### `lib/nerves_hub_web/` (web)
 

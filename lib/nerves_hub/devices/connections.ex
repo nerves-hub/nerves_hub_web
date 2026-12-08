@@ -340,9 +340,11 @@ defmodule NervesHub.Devices.Connections do
     end
   end
 
-  # How large a connection's `metadata` may grow, as JSON. Every key in it
-  # comes from the device, and a health report can add new keys each time.
+  # Every key in it comes from the device.
   @max_metadata_bytes 16_384
+
+  @doc "How large a connection's `metadata` may grow, in bytes of JSON."
+  def max_metadata_bytes(), do: @max_metadata_bytes
 
   @doc """
   Updates the connection `metadata` by merging in new metadata.
@@ -353,9 +355,12 @@ defmodule NervesHub.Devices.Connections do
   take the row past #{@max_metadata_bytes} bytes of JSON leaves it as it was
   and returns `{:error, :too_large}`, and `{:error, :not_found}` means no
   connection has that `ref_id`.
+
+  Only a map: anything else cast to `jsonb` and concatenated would replace the
+  column with an array.
   """
   @spec merge_update_metadata(Ecto.UUID.t(), map()) :: :ok | {:error, :not_storable | :too_large | :not_found}
-  def merge_update_metadata(ref_id, new_metadata) do
+  def merge_update_metadata(ref_id, new_metadata) when is_map(new_metadata) do
     if JSONB.storable?(new_metadata) do
       DeviceConnection
       |> where(id: ^ref_id)
@@ -380,6 +385,62 @@ defmodule NervesHub.Devices.Connections do
       end
     else
       {:error, :not_storable}
+    end
+  end
+
+  @doc """
+  Merges metadata a device reported about itself into its connection, unless
+  the connection would then hold more than `max_keys` keys other than
+  `platform_keys`, or more than #{@max_metadata_bytes} bytes of JSON.
+
+  Each report is trimmed on its own, so this is what stops a device adding new
+  keys message after message until it reconnects. The size limit is the one
+  `merge_update_metadata/2` keeps, so the platform's own writes still fit: a
+  report within every per-key limit can still be far larger once PostgreSQL
+  prints it (an escaped control character, a float written out in full).
+  Returns `{:error, {:full, new_keys}}`, naming the keys of the report the
+  connection doesn't hold yet, when the report would go over either limit,
+  and `{:error, :not_found}` when the connection row has moved on.
+  """
+  @spec merge_reported_metadata(Ecto.UUID.t(), map(), non_neg_integer(), [String.t()]) ::
+          :ok | {:error, {:full, [String.t()]} | :not_found}
+  def merge_reported_metadata(ref_id, metadata, max_keys, platform_keys) when is_map(metadata) do
+    DeviceConnection
+    |> where(id: ^ref_id)
+    |> where(
+      [dc],
+      fragment(
+        "(SELECT count(*) FROM jsonb_object_keys(? || ?::jsonb) AS key WHERE key <> ALL(?)) <= ?",
+        dc.metadata,
+        ^metadata,
+        type(^platform_keys, {:array, :string}),
+        ^max_keys
+      )
+    )
+    |> where(
+      [dc],
+      fragment(
+        "octet_length((coalesce(?, '{}'::jsonb) || ?::jsonb)::text) <= ?",
+        dc.metadata,
+        ^metadata,
+        ^@max_metadata_bytes
+      )
+    )
+    |> update([dc], set: [metadata: fragment("? || ?::jsonb", dc.metadata, ^metadata)])
+    |> Repo.update_all([])
+    |> case do
+      {1, _} ->
+        :ok
+
+      {0, _} ->
+        case Repo.one(from(dc in DeviceConnection, where: dc.id == ^ref_id, select: [dc.metadata])) do
+          nil ->
+            {:error, :not_found}
+
+          [stored] ->
+            stored = stored || %{}
+            {:error, {:full, metadata |> Map.keys() |> Enum.reject(&Map.has_key?(stored, &1))}}
+        end
     end
   end
 
