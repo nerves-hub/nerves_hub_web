@@ -651,7 +651,7 @@ defmodule NervesHub.DeviceLinkTest do
       assert %DeviceConnection{metadata: %{"placement" => "the shed"}} = Connections.get_latest_for_device(device.id)
     end
 
-    test "a malformed payload is ignored without taking the link down", %{device: device, session: session} do
+    test "a malformed payload stores nothing and leaves the link up", %{device: device, session: session} do
       DeviceLink.device_message(session, "report_device_metadata", %{"metadata" => %{"placement" => "the shed"}})
 
       for payload <- [
