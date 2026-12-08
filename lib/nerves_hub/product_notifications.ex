@@ -388,9 +388,17 @@ defmodule NervesHub.ProductNotifications do
 
   `reasons` is what `NervesHub.Devices.ReportedMetadata.trim/1` gives, `:full`
   when the report would take the connection past its key or size limit, or
-  `:not_an_object`; `count` is how many keys were dropped. What was kept is stored, so without this nothing
-  says the device page is missing some of the device's metadata. Deduplicated on
-  the device, for the reason `create_oversized_metric_keys_notification!/4` gives.
+  `:not_an_object`; `count` is how many keys were dropped. What was kept is
+  stored, so without this nothing says the device page is missing some of the
+  device's metadata.
+
+  Deduplicated on the device and the reasons, not on the keys dropped, which a
+  device could make endless. The reasons are in the key because
+  `insert_and_notify!/1` doesn't update the metadata of a notification raised
+  again, and they change with the connection: one raised for `full` says none
+  of the report was stored, which stops being true once the device
+  reconnects. There are only so many sets of reasons, so a device gets only so
+  many rows. The card counts devices, not rows.
   """
   @spec create_invalid_device_metadata_notification!(
           DeviceInfo.t(),
@@ -409,7 +417,7 @@ defmodule NervesHub.ProductNotifications do
         count: count,
         example_key: example_key
       },
-      "invalid_device_metadata-#{device_info.device_identifier}"
+      "invalid_device_metadata-#{Enum.join(reasons, "+")}-#{device_info.device_identifier}"
     )
   end
 
