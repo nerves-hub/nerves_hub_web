@@ -175,9 +175,7 @@ defmodule NervesHub.DeviceLink do
   end
 
   # The kinds of network the device is connected over ("ethernet", "wifi",
-  # "cellular"), stored in the connection's `metadata`. Only short strings are
-  # kept (`connection_types/1`), so a device can't grow the row or send what
-  # `jsonb` refuses; a report that isn't a list leaves the row alone.
+  # "cellular"), stored in the connection's `metadata`.
   defp do_device_message(session, "connection_types", %{"values" => values}) do
     case connection_types(values) do
       {:ok, types, dropped} ->
@@ -187,7 +185,16 @@ defmodule NervesHub.DeviceLink do
           )
         end
 
-        :ok = update_connection_metadata(session.device_info.connection_ref, %{"connection_types" => types})
+        case update_connection_metadata(session.device_info.connection_ref, %{"connection_types" => types}) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            Logger.warning(
+              "[DeviceLink] couldn't store the connection types #{session.device_info.device_identifier} sent: " <>
+                inspect(reason)
+            )
+        end
 
       :error ->
         Logger.warning(

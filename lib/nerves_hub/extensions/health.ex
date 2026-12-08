@@ -38,6 +38,7 @@ defmodule NervesHub.Extensions.Health do
   alias NervesHub.Extensions.Jitter
   alias NervesHub.Extensions.PubSub
   alias NervesHub.Extensions.State
+  alias NervesHub.Helpers.JSONB
   alias NervesHub.Integrations
   alias NervesHub.Webhooks.Payloads
 
@@ -202,24 +203,56 @@ defmodule NervesHub.Extensions.Health do
   defp sync_alarms(device_info, %{"alarms" => alarms}, now), do: Alarms.sync(device_info, alarms || %{}, now)
   defp sync_alarms(_device_info, _device_report, _now), do: :ok
 
+  # Keys of the connection's metadata that other messages write, which a health
+  # report doesn't get to replace.
+  @reserved_metadata_keys ["connection_types", "device_api_version", "location"]
+
+  # How much metadata one report may carry, as JSON.
+  @max_metadata_bytes 4096
+
   # Merged rather than replaced, so a report that carries only part of what the
   # device knows does not blank the rest. A report with no metadata at all
   # leaves the connection alone; an error only means the connection row has
-  # already moved on, which the next report will correct.
+  # already moved on, which the next report will correct. An entry `jsonb`
+  # can't hold, or with a reserved key, is dropped, and metadata over
+  # @max_metadata_bytes is dropped whole, so a device can't crash its own
+  # channel or grow the row without end.
   defp merge_metadata(_device_info, metadata) when metadata == %{}, do: :ok
 
-  defp merge_metadata(device_info, metadata) when is_map(metadata) do
-    case Connections.merge_update_metadata(device_info.connection_ref, metadata) do
-      :ok ->
+  defp merge_metadata(device_info, metadata) when is_map(metadata) and not is_struct(metadata) do
+    kept = Map.filter(metadata, fn {key, value} -> metadata_entry?(key, value) end)
+    dropped = map_size(metadata) - map_size(kept)
+
+    if dropped > 0 do
+      Logger.warning("[Health] dropped #{dropped} metadata entries #{device_info.device_identifier} sent")
+    end
+
+    cond do
+      kept == %{} ->
         :ok
 
-      {:error, reason} ->
-        Logger.warning("[Health] failed to merge connection metadata: #{inspect(reason)}")
-        :ok
+      not JSONB.fits?(kept, @max_metadata_bytes) ->
+        Logger.warning(
+          "[Health] dropped metadata #{device_info.device_identifier} sent: over #{@max_metadata_bytes} bytes"
+        )
+
+      true ->
+        case Connections.merge_update_metadata(device_info.connection_ref, kept) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            Logger.warning("[Health] failed to merge connection metadata: #{inspect(reason)}")
+            :ok
+        end
     end
   end
 
   defp merge_metadata(_device_info, _absent_or_not_a_map), do: :ok
+
+  defp metadata_entry?(key, value) do
+    is_binary(key) and key not in @reserved_metadata_keys and JSONB.storable?(key) and JSONB.storable?(value)
+  end
 
   defp health_interval_minutes() do
     case config([:health, :interval_minutes]) do

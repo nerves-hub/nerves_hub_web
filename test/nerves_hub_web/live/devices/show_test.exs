@@ -918,8 +918,6 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> assert_has("div", text: "1.5000° N, 2.5000° E")
     end
 
-    # A device sends its location as it likes, and a field that isn't text or
-    # a number can't be rendered.
     test "a location whose fields aren't text or numbers doesn't break the page", %{
       conn: conn,
       org: org,

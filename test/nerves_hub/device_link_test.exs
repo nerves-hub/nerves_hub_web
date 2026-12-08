@@ -975,12 +975,12 @@ defmodule NervesHub.DeviceLinkTest do
              Repo.all(where(DeviceUpdateAttempt, device_id: ^device.id))
   end
 
-  # `after_join/2` reaches for the org, the allowed extension list and a live
-  # connection, none of which the minimal `to_device_info/1` above populates.
   defp connection_types(device) do
     Connections.get_latest_for_device(device.id).metadata["connection_types"]
   end
 
+  # `after_join/2` reaches for the org, the allowed extension list and a live
+  # connection, none of which the minimal `to_device_info/1` above populates.
   defp connected_device_info(device) do
     {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
 

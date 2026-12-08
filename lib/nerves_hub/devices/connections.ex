@@ -12,6 +12,7 @@ defmodule NervesHub.Devices.Connections do
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DisconnectReason
+  alias NervesHub.Helpers.JSONB
   alias NervesHub.Integrations
   alias NervesHub.Products.Product
   alias NervesHub.Repo
@@ -339,18 +340,41 @@ defmodule NervesHub.Devices.Connections do
     end
   end
 
+  # How large a connection's `metadata` may grow, as JSON. Every key in it
+  # comes from the device, and a health report can add new keys each time.
+  @max_metadata_bytes 16_384
+
   @doc """
   Updates the connection `metadata` by merging in new metadata.
+
+  Much of what's merged comes from the device, so metadata `jsonb` can't hold
+  (see `NervesHub.Helpers.JSONB.storable?/1`) is refused with
+  `{:error, :not_storable}` rather than failing the write, and a merge that
+  would take the row past #{@max_metadata_bytes} bytes of JSON leaves it as
+  it was and returns an error.
   """
   @spec merge_update_metadata(Ecto.UUID.t(), map()) :: :ok | {:error, any()}
   def merge_update_metadata(ref_id, new_metadata) do
-    DeviceConnection
-    |> where(id: ^ref_id)
-    |> update([dc], set: [metadata: fragment("? || ?::jsonb", dc.metadata, ^new_metadata)])
-    |> Repo.update_all([])
-    |> case do
-      {1, _} -> :ok
-      result -> {:error, result}
+    if JSONB.storable?(new_metadata) do
+      DeviceConnection
+      |> where(id: ^ref_id)
+      |> where(
+        [dc],
+        fragment(
+          "octet_length((coalesce(?, '{}'::jsonb) || ?::jsonb)::text) <= ?",
+          dc.metadata,
+          ^new_metadata,
+          ^@max_metadata_bytes
+        )
+      )
+      |> update([dc], set: [metadata: fragment("? || ?::jsonb", dc.metadata, ^new_metadata)])
+      |> Repo.update_all([])
+      |> case do
+        {1, _} -> :ok
+        result -> {:error, result}
+      end
+    else
+      {:error, :not_storable}
     end
   end
 

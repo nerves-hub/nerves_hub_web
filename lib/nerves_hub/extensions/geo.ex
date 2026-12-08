@@ -71,14 +71,13 @@ defmodule NervesHub.Extensions.Geo do
     device_info = state.device_info
 
     if location?(location) do
-      :ok = Connections.merge_update_metadata(device_info.connection_ref, %{location: location})
+      case Connections.merge_update_metadata(device_info.connection_ref, %{"location" => location}) do
+        :ok ->
+          _ = PubSub.broadcast(device_info.device_id, "location:updated", location)
 
-      _ =
-        PubSub.broadcast(
-          device_info.device_id,
-          "location:updated",
-          location
-        )
+        {:error, reason} ->
+          Logger.warning("[Geo] couldn't store the location #{device_info.device_identifier} sent: #{inspect(reason)}")
+      end
     else
       # A device on a wrong or broken client shouldn't take its own
       # connection down over this, so log it and keep the last location.
