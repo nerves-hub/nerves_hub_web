@@ -235,6 +235,41 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
     end)
   end
 
+  test "a report with a metric the page loaded without adds its chart", %{
+    conn: conn,
+    org: org,
+    product: product,
+    device: device
+  } do
+    assert {:ok, 7} = save_metrics_with_timestamp(device, DateTime.add(DateTime.now!("Etc/UTC"), -60))
+    reported_at = DateTime.now!("Etc/UTC")
+
+    reading =
+      ~s([{"x":#{DateTime.to_unix(reported_at, :millisecond)},"y":1200}])
+      |> html_escape()
+      |> safe_to_string()
+
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
+    |> assert_has("canvas", count: length(@charted_keys), timeout: 100)
+    |> unwrap(fn view ->
+      assert {:ok, 8} = record_metrics(device, Map.put(@metrics, "fan_rpm", 1200), reported_at)
+
+      send(view.pid, %Broadcast{
+        topic: "internal:device:#{device.id}",
+        event: "health_check_report",
+        payload: %{}
+      })
+
+      html = render(view)
+      assert html =~ ~s(data-metrics="#{reading}")
+      html
+    end)
+    |> assert_has("#fan_rpm-chart")
+    |> assert_has("canvas", count: length(@charted_keys) + 1)
+    |> refute_has("span", text: "No metrics for fan_rpm found for the selected period.")
+  end
+
   test "memory used is shown without a percentage", %{
     conn: conn,
     org: org,
