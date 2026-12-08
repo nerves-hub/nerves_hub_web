@@ -4,6 +4,7 @@ defmodule NervesHub.Devices.ConnectionsTest do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.PubSub
+  alias NervesHub.Devices.ReportedMetadata
   alias NervesHub.Fixtures
   alias Phoenix.Socket.Broadcast
 
@@ -331,6 +332,43 @@ defmodule NervesHub.Devices.ConnectionsTest do
 
     test "says when there's no connection" do
       assert {:error, :not_found} = Connections.merge_update_metadata(Ecto.UUID.generate(), %{"a" => "1"})
+    end
+  end
+
+  describe "merge_reported_metadata/4" do
+    setup %{device: device} do
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      %{connection: connection}
+    end
+
+    test "refuses a report that would take the row past the size limit", %{connection: connection} do
+      :ok = Connections.merge_update_metadata(connection.id, %{"location" => String.duplicate("x", 16_000)})
+
+      assert {:error, {:full, ["b"]}} =
+               Connections.merge_reported_metadata(connection.id, %{"b" => String.duplicate("y", 500)}, 32, [])
+
+      assert Map.keys(Repo.reload!(connection).metadata) == ["location"]
+
+      # So the platform's own writes still have the room they had.
+      :ok = Connections.merge_update_metadata(connection.id, %{"location" => String.duplicate("z", 16_000)})
+    end
+
+    test "measures the row as PostgreSQL writes it, not as the device sent it", %{connection: connection} do
+      # Within every per-key limit, but each control character is written
+      # out as `\u0001`, six bytes for one.
+      metadata =
+        Map.new(1..ReportedMetadata.max_keys(), fn n ->
+          key = String.duplicate("\u0001", ReportedMetadata.max_key_bytes() - 2) <> String.pad_leading("#{n}", 2, "0")
+          {key, String.duplicate("\u0001", 40)}
+        end)
+
+      assert {^metadata, %{count: 0}} = ReportedMetadata.trim(metadata)
+
+      assert {:error, {:full, new_keys}} =
+               Connections.merge_reported_metadata(connection.id, metadata, ReportedMetadata.max_keys(), [])
+
+      assert length(new_keys) == ReportedMetadata.max_keys()
+      assert Repo.reload!(connection).metadata == %{}
     end
   end
 

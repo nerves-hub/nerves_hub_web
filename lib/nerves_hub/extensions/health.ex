@@ -32,17 +32,14 @@ defmodule NervesHub.Extensions.Health do
   @behaviour NervesHub.Extensions
 
   alias NervesHub.Devices.Alarms
-  alias NervesHub.Devices.Connections
   alias NervesHub.Devices.HealthEvaluation.Queue, as: HealthEvaluationQueue
   alias NervesHub.Devices.Metrics
+  alias NervesHub.Devices.ReportedMetadata
   alias NervesHub.Extensions.Jitter
   alias NervesHub.Extensions.PubSub
   alias NervesHub.Extensions.State
-  alias NervesHub.Helpers.JSONB
   alias NervesHub.Integrations
   alias NervesHub.Webhooks.Payloads
-
-  require Logger
 
   @default_interval_minutes 60
   @default_ui_polling_seconds 60
@@ -105,8 +102,10 @@ defmodule NervesHub.Extensions.Health do
     # followed soon by a fresh report (`attach/1` sends a check ahead of the
     # timer). Straight away if somebody has the device's page open, which is
     # the only place connection metadata is read; within the first check
-    # window otherwise.
-    :ok = merge_metadata(device_info, device_report["metadata"])
+    # window otherwise. Firmware from nerves_hub_link 3.0 on sends it on the
+    # device channel instead (`report_device_metadata`) and leaves it out of
+    # here; both end in the same column. See docs/device_metadata.md.
+    :ok = ReportedMetadata.merge(device_info, device_report["metadata"])
 
     in_hand = for {key, value} <- metrics, is_number(value), do: {key, now, value}
 
@@ -202,60 +201,6 @@ defmodule NervesHub.Extensions.Health do
   # map is still "none", and still resolves everything.
   defp sync_alarms(device_info, %{"alarms" => alarms}, now), do: Alarms.sync(device_info, alarms || %{}, now)
   defp sync_alarms(_device_info, _device_report, _now), do: :ok
-
-  # Keys of the connection's metadata that other messages write, which a health
-  # report doesn't get to replace.
-  @reserved_metadata_keys ["connection_types", "device_api_version", "location"]
-
-  # How much metadata one report may carry, as JSON.
-  @max_metadata_bytes 4096
-
-  # Merged rather than replaced, so a report that carries only part of what the
-  # device knows does not blank the rest. A report with no metadata at all
-  # leaves the connection alone. A merge that fails is logged and the report
-  # goes on: a connection row that has gone is replaced at the next join, and
-  # a row at its size limit keeps what it has. An entry with an empty or
-  # reserved key, or that `jsonb` can't hold, is dropped, and metadata over
-  # @max_metadata_bytes is dropped whole, so a device can't crash its own
-  # channel, break its page (an empty key has no label) or grow the row
-  # without end.
-  defp merge_metadata(_device_info, metadata) when metadata == %{}, do: :ok
-
-  defp merge_metadata(device_info, metadata) when is_map(metadata) and not is_struct(metadata) do
-    kept = Map.filter(metadata, fn {key, value} -> metadata_entry?(key, value) end)
-    dropped = map_size(metadata) - map_size(kept)
-
-    if dropped > 0 do
-      Logger.warning("[Health] dropped #{dropped} metadata entries #{device_info.device_identifier} sent")
-    end
-
-    cond do
-      kept == %{} ->
-        :ok
-
-      not JSONB.fits?(kept, @max_metadata_bytes) ->
-        Logger.warning(
-          "[Health] dropped metadata #{device_info.device_identifier} sent: over #{@max_metadata_bytes} bytes"
-        )
-
-      true ->
-        case Connections.merge_update_metadata(device_info.connection_ref, kept) do
-          :ok ->
-            :ok
-
-          {:error, reason} ->
-            Logger.warning("[Health] failed to merge connection metadata: #{inspect(reason)}")
-            :ok
-        end
-    end
-  end
-
-  defp merge_metadata(_device_info, _absent_or_not_a_map), do: :ok
-
-  defp metadata_entry?(key, value) do
-    is_binary(key) and key != "" and key not in @reserved_metadata_keys and JSONB.storable?(key) and
-      JSONB.storable?(value)
-  end
 
   defp health_interval_minutes() do
     case config([:health, :interval_minutes]) do

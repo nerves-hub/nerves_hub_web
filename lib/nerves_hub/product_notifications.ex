@@ -383,6 +383,44 @@ defmodule NervesHub.ProductNotifications do
     )
   end
 
+  @doc """
+  Raises that a device reported metadata that couldn't all be stored.
+
+  `reasons` is what `NervesHub.Devices.ReportedMetadata.trim/1` gives, `:full`
+  when the report would take the connection past its key or size limit, or
+  `:not_an_object`; `count` is how many keys were dropped. What was kept is
+  stored, so without this nothing says the device page is missing some of the
+  device's metadata.
+
+  Deduplicated on the device and the reasons, not on the keys dropped, which a
+  device could make endless. The reasons are in the key because
+  `insert_and_notify!/1` doesn't update the metadata of a notification raised
+  again, and they change with the connection: one raised for `full` says none
+  of the report was stored, which stops being true once the device
+  reconnects. There are only so many sets of reasons, so a device gets only so
+  many rows. The card counts devices, not rows.
+  """
+  @spec create_invalid_device_metadata_notification!(
+          DeviceInfo.t(),
+          [atom()],
+          non_neg_integer(),
+          String.t() | nil
+        ) :: Notification.t()
+  def create_invalid_device_metadata_notification!(device_info, reasons, count, example_key) do
+    raise!(
+      %Product{id: device_info.product_id},
+      :invalid_device_metadata,
+      :warning,
+      %{
+        identifier: device_info.device_identifier,
+        reasons: Enum.map(reasons, &Atom.to_string/1),
+        count: count,
+        example_key: example_key
+      },
+      "invalid_device_metadata-#{Enum.join(reasons, "+")}-#{device_info.device_identifier}"
+    )
+  end
+
   @spec create_missing_firmware_metadata_notification!(device :: Device.t()) :: Notification.t()
   def create_missing_firmware_metadata_notification!(device) do
     raise!(
