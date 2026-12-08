@@ -80,9 +80,7 @@ defmodule NervesHub.Extensions.Geo do
           Logger.warning("[Geo] couldn't store the location #{device_info.device_identifier} sent: #{inspect(reason)}")
       end
     else
-      # A device on a wrong or broken client shouldn't take its own
-      # connection down over this, so log it and keep the last location. Only
-      # why and the key names: the values may be where the device is.
+      # Only why and the key names: the values may be where the device is.
       Logger.warning("[Geo] dropped a location #{device_info.device_identifier} sent: #{drop_reason(location)}")
     end
 

@@ -132,12 +132,13 @@ defmodule NervesHub.Extensions.HealthReportTest do
               "invalid" => <<0xFF>>,
               "struct" => %Msgpax.Ext{type: 1, data: "x"},
               1 => "integer key",
+              "" => "empty key",
               "serial_number" => "SN-1234"
             }
           })
       end)
 
-    assert log =~ "dropped 4 metadata entries"
+    assert log =~ "dropped 5 metadata entries"
     assert %{metadata: %{"serial_number" => "SN-1234"} = metadata} = Connections.get_latest_for_device(device.id)
     assert map_size(metadata) == 1
   end

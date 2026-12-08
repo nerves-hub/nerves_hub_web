@@ -252,7 +252,8 @@ defmodule NervesHub.Extensions.Health do
   defp merge_metadata(_device_info, _absent_or_not_a_map), do: :ok
 
   defp metadata_entry?(key, value) do
-    is_binary(key) and key not in @reserved_metadata_keys and JSONB.storable?(key) and JSONB.storable?(value)
+    is_binary(key) and key != "" and key not in @reserved_metadata_keys and JSONB.storable?(key) and
+      JSONB.storable?(value)
   end
 
   defp health_interval_minutes() do
