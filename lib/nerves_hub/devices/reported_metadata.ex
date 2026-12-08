@@ -80,10 +80,11 @@ defmodule NervesHub.Devices.ReportedMetadata do
   Merges `metadata` into the device's connection, within the limits above.
 
   `nil`, an empty map, and a map with nothing left after trimming leave the
-  connection alone. A report refused because the connection already holds its
-  limit of keys is raised like any other drop, in the same notification. Any
-  other write error only means the connection row has already moved on, which
-  the next report will correct, so it is logged. `:ok` is returned either way.
+  connection alone. A report refused because it would take the connection past
+  its key or size limit is raised like any other drop, in the same
+  notification. Any other write error only means the connection row has
+  already moved on, which the next report will correct, so it is logged. `:ok`
+  is returned either way.
   """
   @spec merge(DeviceInfo.t(), term()) :: :ok
   def merge(_device_info, nil), do: :ok

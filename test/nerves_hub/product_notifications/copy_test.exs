@@ -168,7 +168,7 @@ defmodule NervesHub.ProductNotifications.CopyTest do
       metadata = %{identifier: "sp-0042", reasons: ["full"], count: 2, example_key: "extra"}
 
       assert Copy.card(notification(:invalid_device_metadata, metadata)).message ==
-               "It sent metadata with more than its connection holds (32 of its keys, or 16 KiB). " <>
+               "It sent metadata with more than its connection holds (at most 32 of its keys and 16 KiB). " <>
                  "2 keys were dropped, such as 'extra', and none of that report was stored."
     end
 

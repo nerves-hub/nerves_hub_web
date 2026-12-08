@@ -387,8 +387,8 @@ defmodule NervesHub.ProductNotifications do
   Raises that a device reported metadata that couldn't all be stored.
 
   `reasons` is what `NervesHub.Devices.ReportedMetadata.trim/1` gives, `:full`
-  when the connection already holds its key limit, or `:not_an_object`; `count`
-  is how many keys were dropped. What was kept is stored, so without this nothing
+  when the report would take the connection past its key or size limit, or
+  `:not_an_object`; `count` is how many keys were dropped. What was kept is stored, so without this nothing
   says the device page is missing some of the device's metadata. Deduplicated on
   the device, for the reason `create_oversized_metric_keys_notification!/4` gives.
   """

@@ -317,7 +317,8 @@ defmodule NervesHub.ProductNotifications.Copy do
       message:
         "#{platform()} drops keys it sets itself, empty or overlong names, text it can't store, " <>
           "values too long to store, and keys past the first #{ReportedMetadata.max_keys()}, and stores the rest. " <>
-          "A connection holds #{ReportedMetadata.max_keys()} of a device's keys, or #{max_metadata_kib()} KiB, and refuses what won't fit. " <>
+          "A connection holds at most #{ReportedMetadata.max_keys()} of a device's keys and #{max_metadata_kib()} KiB, " <>
+          "and refuses what won't fit. " <>
           "Metadata that isn't an object isn't stored."
     }
   end
@@ -396,7 +397,9 @@ defmodule NervesHub.ProductNotifications.Copy do
         ["more than #{ReportedMetadata.max_keys()} keys"]
 
       "full" ->
-        ["more than its connection holds (#{ReportedMetadata.max_keys()} of its keys, or #{max_metadata_kib()} KiB)"]
+        [
+          "more than its connection holds (at most #{ReportedMetadata.max_keys()} of its keys and #{max_metadata_kib()} KiB)"
+        ]
 
       _unknown ->
         []
