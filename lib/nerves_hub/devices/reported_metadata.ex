@@ -21,9 +21,10 @@ defmodule NervesHub.Devices.ReportedMetadata do
       is dropped.
     * At most 32 keys are kept, the first in sorted order, so a device over
       the limit loses the same keys every time.
-    * A report whose new keys would take the connection past 32 of the
-      device's keys (the platform's own aren't counted) is dropped whole, so
-      a device can't grow the row message by message.
+    * A report that would take the connection past 32 of the device's keys
+      (the platform's own aren't counted), or past the 16 KiB the column may
+      hold, is dropped whole, so a device can't grow the row message by
+      message.
     * Metadata that isn't a map is dropped whole.
 
   Whatever is left is still stored, and the product's operators are told what

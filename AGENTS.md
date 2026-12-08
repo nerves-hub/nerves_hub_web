@@ -400,8 +400,7 @@ when adding or removing one.
   itself is trimmed by `Devices.ReportedMetadata`, which drops the keys other
   messages write there (`location`, `connection_types`,
   `device_api_version`), and written by `Connections.merge_reported_metadata/4`,
-  which caps the row at 32 of the device's keys, each with a short name and
-  value, rather than by size.
+  which caps the row at 32 of the device's keys as well as at 16 KiB.
 
 ### `lib/nerves_hub_web/` (web)
 
