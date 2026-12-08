@@ -708,7 +708,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
   # device's report.
   defp send_health_report(view, device) do
     send(view.pid, %Broadcast{
-      topic: "internal:device:#{device.id}",
+      topic: "device:#{device.id}:extensions",
       event: "health_check_report",
       payload: %{}
     })
