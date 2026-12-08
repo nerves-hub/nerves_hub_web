@@ -284,8 +284,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   def hooked_info(%Broadcast{event: "health_check_report"}, %{assigns: %{device: device}} = socket) do
     latest_metrics = Metrics.get_latest_metric_set(device.id)
-
-    chart_keys = metrics_to_chart(socket.assigns.latest_metrics)
+    charted = metrics_to_chart(socket.assigns.latest_metrics)
 
     socket =
       socket
@@ -295,23 +294,30 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
     bounds = time_frame_bounds(socket)
 
-    # No charts yet, so this report is what creates them.
-    if Enum.empty?(chart_keys) do
-      seed_charts(socket, latest_metrics)
-    else
-      latest_metrics
-      |> metrics_to_chart()
-      |> Enum.reduce(socket, fn key, socket ->
-        data = %{
-          x: DateTime.to_unix(latest_metrics["timestamp"], :millisecond),
-          y: latest_metrics[key]
-        }
+    # A report's keys can differ from those charted: a device has none before
+    # its first report, a metric can come and go, and a report without the 15
+    # minute load average brings back the 1 and 5 minute charts. A key not
+    # charted gets its chart from this report. Its history would miss this
+    # reading (the write is buffered), and leftover `:chart_data` lacks the
+    # readings pushed since it was drawn. Its history shows once the time
+    # frame changes.
+    latest_metrics
+    |> metrics_to_chart()
+    |> Enum.reduce(socket, fn key, socket ->
+      data = %{
+        x: DateTime.to_unix(latest_metrics["timestamp"], :millisecond),
+        y: latest_metrics[key]
+      }
 
-        socket
-        |> push_event("add-data-point", Map.merge(%{key: key, data: data}, bounds))
-        |> put_has_chart_data(key, true)
-      end)
-    end
+      socket =
+        if key in charted do
+          push_event(socket, "add-data-point", Map.merge(%{key: key, data: data}, bounds))
+        else
+          put_chart_data(socket, key, AsyncResult.ok([data]))
+        end
+
+      put_has_chart_data(socket, key, true)
+    end)
     |> halt()
   end
 
@@ -737,26 +743,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       |> put_chart_data(key, AsyncResult.loading())
       |> put_has_chart_data(key, false)
       |> start_async("load_chart:#{key}", fn -> formatted_metrics(device, key, time_frame) end)
-    end)
-  end
-
-  # Builds the charts out of the report that has just arrived, rather than
-  # reading the history back for them.
-  #
-  # Two reasons, and either alone would be enough. The write is buffered, so a
-  # read this soon comes back empty and the chart would say there was nothing
-  # for the period -- of the reading the user just watched arrive. And there is
-  # nothing to read anyway: no charts means the latest set was empty when the
-  # page loaded, which means the device had never reported.
-  defp seed_charts(socket, latest_metrics) do
-    x = DateTime.to_unix(latest_metrics["timestamp"], :millisecond)
-
-    latest_metrics
-    |> metrics_to_chart()
-    |> Enum.reduce(socket, fn key, socket ->
-      socket
-      |> put_chart_data(key, AsyncResult.ok(chart_data(socket, key), [%{x: x, y: latest_metrics[key]}]))
-      |> put_has_chart_data(key, true)
     end)
   end
 
