@@ -391,7 +391,9 @@ defmodule NervesHub.ProductNotifications.Copy do
         ["text it can't store, such as a NUL character"]
 
       "too_long" ->
-        ["names over #{ReportedMetadata.max_key_bytes()} bytes or values over #{ReportedMetadata.max_value_bytes()}"]
+        [
+          "names over #{ReportedMetadata.max_key_bytes()} bytes or values over #{ReportedMetadata.max_value_bytes()} bytes as JSON"
+        ]
 
       "too_many" ->
         ["more than #{ReportedMetadata.max_keys()} keys"]
