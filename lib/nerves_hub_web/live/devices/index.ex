@@ -2240,7 +2240,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   defp empty_tab_detail("outliers"),
     do:
-      "Devices show here when a metric sits far from the others on their firmware and memory size for most of the last day."
+      "Devices show here when a metric sits far from the others on their firmware and memory size in at least half the hours they reported over the last day."
 
   # How many filters the Filters panel has applied, for the count on its button.
   defp filter_count(filters), do: length(DeviceFilters.applied(filters))
