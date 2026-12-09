@@ -137,7 +137,9 @@ defmodule NervesHubWeb.API.Schemas.ComponentArtifactSchemas do
       type: :object,
       anyOf: [ChangesetErrorResponse, ErrorResponse],
       example: %{
-        "errors" => %{"detail" => "The index isn't the digest in reference. Send it exactly as the registry serves it."}
+        "errors" => %{
+          "detail" => "The index doesn't match the digest in the reference. Send it exactly as the registry serves it."
+        }
       }
     })
   end

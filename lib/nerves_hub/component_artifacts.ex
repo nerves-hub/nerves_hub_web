@@ -378,14 +378,14 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   @doc """
-  Reads `body`, an image's index as somebody who can read the registry saved
-  it, as an image of the container model `model`, with the architectures the
-  model's devices run that it has no platform for. For a private image,
-  which `look_up_image/4` can't read. It sends nothing.
+  Reads `body`, an image's index as somebody who can pull it saved it, as an
+  image of the container model `model`, with the architectures the model's
+  devices run that it has no platform for.
 
-  `input` is what `parse_image_reference/2` reads, for its tag and to check
-  its digest against the one worked out from `body`, or `""` for neither.
-  See `ImageRegistry.read_index/2`.
+  It sends nothing, so it serves the private images `look_up_image/4` can't
+  read. `input` is what `parse_image_reference/2` reads, for its tag and to
+  check its digest against the one worked out from `body`, or `""` for
+  neither. See `ImageRegistry.read_index/2`.
   """
   @spec image_from_index(Product.t(), model(), String.t(), binary()) ::
           {:ok, image_info()} | {:error, ImageRegistry.error() | :not_an_index}
@@ -443,7 +443,6 @@ defmodule NervesHub.ComponentArtifacts do
     end
   end
 
-  # A version an API key added is the key's creator's.
   defp put_uploader(artifact, %ApiKey{} = api_key), do: %{artifact | uploaded_by_id: api_key.created_by_id}
   defp put_uploader(artifact, %User{} = user), do: %{artifact | uploaded_by_id: user.id}
 

@@ -3,8 +3,8 @@ defmodule NervesHubWeb.API.ComponentArtifactController do
   The component artifacts uploaded to a product, which a deployment release can carry by UUID.
 
   A file is uploaded on its model's page in the web UI. A container image can
-  be added here from its index (`create`), which is how CI adds a private
-  image NervesHub can't read from its registry (`create_image`).
+  be added here from its index (`create_image`), which is how CI adds a
+  private image NervesHub can't read from its registry.
   """
   use NervesHubWeb, :api_controller
   use OpenApiSpex.ControllerSpecs

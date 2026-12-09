@@ -280,18 +280,16 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
   def max_manifest_size(), do: @max_body
 
   @doc """
-  Reads an image from its index as given, `body` being the exact bytes the
-  registry serves for it (`docker buildx imagetools inspect <ref> --raw`),
-  without asking the registry anything. For a private image, which
-  `lookup/2` can't read.
+  Reads an image from `body`, the exact bytes its registry serves for its
+  index (`docker buildx imagetools inspect <ref> --raw`), without asking the
+  registry anything.
 
-  The digest is worked out from `body`, so it is right for whatever bytes
-  were given: a manifest rewritten or saved with a newline added has a
-  digest no registry serves. A digest in `reference` must match it.
-
-  Only an index is taken. A single manifest names its platform in its
-  config, which is in the registry, so it is `:not_an_index`. The size
-  needs each platform's manifest, so it is `nil`.
+  It serves private images, which `lookup/2` can't read. The digest is worked
+  out from `body`, so a manifest rewritten or saved with a newline added has a
+  digest no registry serves; a digest in `reference` must match it. Only an
+  index is taken: a single manifest names its platform in its config, which
+  is in the registry, so it is `:not_an_index`. The size needs each
+  platform's manifest, so it is `nil`.
   """
   @spec read_index(image_reference(), binary()) :: {:ok, image()} | {:error, error() | :not_an_index}
   def read_index(%{host: host, repository: repository} = reference, body) when is_binary(body) do
