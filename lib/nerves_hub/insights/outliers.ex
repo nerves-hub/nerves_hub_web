@@ -249,10 +249,11 @@ defmodule NervesHub.Insights.Outliers do
   The window is the devices list's Outliers tab's, so the two agree. Returns
   its group, each metric it reported with its median and the group's, the
   metrics it's an outlier on (as `find/3` gives them), and each metric hour
-  by hour (`band/5`). The group is the one the device's latest reading puts
-  it in: a device that changed firmware in the window is compared on the
-  firmware it runs now. Nil when the device reported no metrics with a
-  firmware in the window.
+  by hour (`band/5`). Only hours when at least `min_group/0` of the group
+  reported count, so a group too small to compare has no metrics or hours.
+  The group is the one the device's latest reading puts it in: a device that
+  changed firmware in the window is compared on the firmware it runs now.
+  Nil when the device reported no metrics with a firmware in the window.
 
   Needs analytics: callers check that it's enabled first.
   """

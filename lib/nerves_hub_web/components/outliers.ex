@@ -633,7 +633,16 @@ defmodule NervesHubWeb.Components.Outliers do
           </p>
           <p :if={!@result} class="text-xs text-content-muted">A group is a firmware and a memory size</p>
         </div>
-        <div id="outliers-period" role="group" aria-label="Period" class="flex shrink-0 overflow-clip rounded-md border border-line-control max-sm:w-full">
+        <div
+          id="outliers-period"
+          role="group"
+          aria-label="Period"
+          aria-busy={@found.loading && "true"}
+          class={[
+            "flex shrink-0 overflow-clip rounded-md border border-line-control max-sm:w-full",
+            @found.loading && "pointer-events-none opacity-60"
+          ]}
+        >
           <FleetComposition.segment
             :for={period <- Outliers.periods()}
             phx-click="set-outliers-period"
@@ -667,7 +676,7 @@ defmodule NervesHubWeb.Components.Outliers do
 
           <.strips_skeleton :if={!@spread.ok? && !@spread.failed} />
           <div :if={@spread.failed && !@spread.ok?} class="rounded-card border border-line-default bg-surface-raised px-5 py-6 text-xs text-content-muted">
-            This group's devices couldn't be read just now.
+            This group's devices couldn't be read just now. Open the page again to try once more.
           </div>
           <ul
             :if={@spread.ok?}

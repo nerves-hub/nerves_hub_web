@@ -102,9 +102,13 @@ defmodule NervesHubWeb.Live.Product.Insights do
     |> noreply()
   end
 
+  # One search at a time: a newer one doesn't stop the one before, whose
+  # query ClickHouse keeps running, and a week of a product's readings
+  # takes seconds. The period buttons are dimmed until it ends.
   @decorate requires_membership()
   def handle_event("set-outliers-period", %{"value" => period}, socket) do
-    if period in Outliers.periods() and period != socket.assigns.outliers_period do
+    if period in Outliers.periods() and period != socket.assigns.outliers_period and
+         not searching?(socket.assigns.outliers) do
       socket
       |> assign(:outliers_period, period)
       |> maybe_find_outliers()
@@ -154,6 +158,13 @@ defmodule NervesHubWeb.Live.Product.Insights do
       if OutliersView.compared?(found, socket.assigns.outlier_group),
         do: socket.assigns.outlier_group,
         else: OutliersView.default_group(found)
+
+    # A different group's strips start empty, rather than show the last
+    # group's devices under it until its own arrive.
+    socket =
+      if group == socket.assigns.outlier_group,
+        do: socket,
+        else: assign(socket, :outlier_spread, AsyncResult.loading())
 
     socket
     |> assign(:outliers, AsyncResult.ok(socket.assigns.outliers, found))
@@ -222,6 +233,9 @@ defmodule NervesHubWeb.Live.Product.Insights do
       assign(socket, :outliers, nil)
     end
   end
+
+  defp searching?(%AsyncResult{loading: loading}), do: not is_nil(loading)
+  defp searching?(_outliers), do: false
 
   # A device's Health tab links to its own group's strips. One that wasn't
   # compared is passed over once the outliers are found.
