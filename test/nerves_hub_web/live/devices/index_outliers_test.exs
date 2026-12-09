@@ -3,6 +3,7 @@ defmodule NervesHubWeb.Live.Devices.IndexOutliersTest do
   use NervesHubWeb.ConnCase.Browser, async: false
 
   alias NervesHub.Accounts
+  alias NervesHub.Devices
   alias NervesHub.Fixtures
 
   # Eleven devices that agree and one pinned at 80% CPU, all on one firmware,
@@ -48,6 +49,20 @@ defmodule NervesHubWeb.Live.Devices.IndexOutliersTest do
     |> assert_has("#outliers-method", text: "same firmware and memory size")
   end
 
+  test "a metric no device is out on lists none of them", %{conn: conn, org: org, product: product, busy: busy} do
+    # As Insights' View link can, from a search of its own.
+    conn
+    |> visit(devices_path(org, product) <> "?state=outliers&reason=memory")
+    |> assert_has("#empty-tab", text: "No devices are unlike their peers on memory", timeout: 2_000)
+    |> refute_has("#device-row-#{busy.id}")
+  end
+
+  test "a metric family it doesn't know lists every outlier", %{conn: conn, org: org, product: product, busy: busy} do
+    conn
+    |> visit(devices_path(org, product) <> "?state=outliers&reason=fan_speed")
+    |> assert_has("#device-row-#{busy.id}", timeout: 2_000)
+  end
+
   test "an outlier's peek says how it's unlike its peers", %{conn: conn, org: org, product: product, busy: busy} do
     conn
     |> visit(devices_path(org, product) <> "?state=outliers")
@@ -70,14 +85,18 @@ defmodule NervesHubWeb.Live.Devices.IndexOutliersTest do
     conn: conn,
     org: org,
     product: product,
-    user: user
+    user: user,
+    busy: busy
   } do
     role = Fixtures.org_role_fixture(org, %{name: "Support", device_tags: ["support"], permissions: ["device:update"]})
     {:ok, org_user} = Accounts.get_org_user(org, user)
     {:ok, _} = Accounts.change_org_user_role(org_user, role)
+    # A device they can see, so the tabs stay once the list loads.
+    {:ok, _} = Devices.update_device(busy, %{tags: ["support"]})
 
     conn
     |> visit(devices_path(org, product))
+    |> assert_has("#device-row-#{busy.id}", timeout: 2_000)
     |> assert_has("#state-tabs")
     |> refute_has("#state-tab-outliers")
   end

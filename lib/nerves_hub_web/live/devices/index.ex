@@ -167,7 +167,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   @decorate requires_membership()
   def handle_params(unsigned_params, _uri, %{assigns: %{product: product}} = socket) do
-    filters = DeviceFiltering.parse_filters(unsigned_params)
+    filters = unsigned_params |> DeviceFiltering.parse_filters() |> known_outlier_family()
     sort = DeviceFiltering.parse_sort(unsigned_params)
     changes = pagination_changes(unsigned_params)
     pagination_opts = Map.merge(@default_pagination, changes)
@@ -323,12 +323,21 @@ defmodule NervesHubWeb.Live.Devices.Index do
   end
 
   # The devices the Outliers tab lists: all those found, or those out on
-  # the family picked. Nothing until they're found, or if they couldn't be.
-  defp outlier_ids(%AsyncResult{ok?: true, result: outliers}, reason) do
-    Map.get(outliers.families, reason, outliers.ids)
-  end
+  # the family picked, which may be none. Nothing until they're found, or if
+  # they couldn't be.
+  defp outlier_ids(%AsyncResult{ok?: true, result: outliers}, ""), do: outliers.ids
+
+  defp outlier_ids(%AsyncResult{ok?: true, result: outliers}, reason), do: Map.get(outliers.families, reason, [])
 
   defp outlier_ids(_outliers, _reason), do: []
+
+  # A family the Outliers tab doesn't know, from an old or edited link, is
+  # dropped, as the list drops any filter it can't use.
+  defp known_outlier_family(%{state: "outliers", reason: reason} = filters) when reason != "" do
+    if reason in Outliers.families(), do: filters, else: %{filters | reason: ""}
+  end
+
+  defp known_outlier_family(filters), do: filters
 
   # The Outliers tab and its families, counted with the other tabs.
   defp outlier_counts(%AsyncResult{ok?: true, result: outliers}) do
@@ -1448,11 +1457,19 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   def handle_async(:load_peek_comparison, {:ok, _stale}, socket), do: noreply(socket)
 
-  def handle_async(:load_peek_comparison, {:exit, reason}, socket) do
+  # A peek moved to a device the comparison isn't for drops it, but not the
+  # task, which may still fail.
+  def handle_async(
+        :load_peek_comparison,
+        {:exit, reason},
+        %{assigns: %{peek_comparison: %AsyncResult{} = comparison}} = socket
+      ) do
     socket
-    |> assign(:peek_comparison, AsyncResult.failed(socket.assigns.peek_comparison, {:exit, reason}))
+    |> assign(:peek_comparison, AsyncResult.failed(comparison, {:exit, reason}))
     |> noreply()
   end
+
+  def handle_async(:load_peek_comparison, {:exit, _reason}, socket), do: noreply(socket)
 
   def handle_async(:load_peek, {:ok, {id, data}}, %{assigns: %{peek_device_id: id}} = socket) do
     socket

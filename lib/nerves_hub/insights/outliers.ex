@@ -147,7 +147,7 @@ defmodule NervesHub.Insights.Outliers do
 
   @doc "The windows a product's outliers can be found over, shortest first."
   @spec periods() :: [String.t()]
-  def periods(), do: ~w(24h 7d)
+  def periods(), do: @periods |> Map.keys() |> Enum.sort_by(&Map.fetch!(@periods, &1))
 
   @spec default_period() :: String.t()
   def default_period(), do: @default_period

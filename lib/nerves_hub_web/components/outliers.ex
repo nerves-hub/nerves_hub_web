@@ -455,8 +455,8 @@ defmodule NervesHubWeb.Components.Outliers do
     """
   end
 
-  # The scale a chart or strip draws on: 0 to 100 for a percentage, and
-  # otherwise from what it shows, with room above.
+  # The scale the band draws on: 0 to 100 for a percentage, and otherwise
+  # from what it shows, with room above.
   defp domain(key, hours) do
     if unit(key) == "%" do
       {0.0, 100.0}
@@ -632,13 +632,13 @@ defmodule NervesHubWeb.Components.Outliers do
         </div>
         <div id="outliers-period" role="group" aria-label="Period" class="flex shrink-0 overflow-clip rounded-md border border-line-control max-sm:w-full">
           <FleetComposition.segment
-            :for={{period, label} <- [{"24h", "24 hours"}, {"7d", "7 days"}]}
+            :for={period <- Outliers.periods()}
             phx-click="set-outliers-period"
             value={period}
             selected={@period == period}
             class="h-7 max-sm:flex-1"
           >
-            {label}
+            {period_label(period)}
           </FleetComposition.segment>
         </div>
       </div>
@@ -864,6 +864,9 @@ defmodule NervesHubWeb.Components.Outliers do
 
   defp window("24h"), do: "over the last day"
   defp window("7d"), do: "over the last week"
+
+  defp period_label("24h"), do: "24 hours"
+  defp period_label("7d"), do: "7 days"
 
   # A strip for each everyday metric the group reports, then one for each
   # other metric one of its devices is out on. Each device is marked once
