@@ -125,6 +125,43 @@ defmodule NervesHub.Insights.OutliersTest do
              Enum.find(result.groups, &(&1.firmware_uuid == "test-build"))
   end
 
+  test "a device that changed firmware is listed once, on the firmware it reported last", context do
+    %{product: product, firmware: firmware, now: now} = context
+    earlier = DateTime.add(now, -@hours, :hour)
+    [updated | rest] = devices(context, 21)
+    {before_update, after_update} = Enum.split(rest, 10)
+
+    # Far from its group on the old build, then far from its group on the new
+    # one: an outlier in both.
+    for device <- before_update,
+        do: Fixtures.hourly_metrics_fixture(device, firmware.uuid, earlier, @hours, %{"cpu_usage_percent" => 1.0})
+
+    for device <- after_update,
+        do: Fixtures.hourly_metrics_fixture(device, "new-build", now, @hours, %{"cpu_usage_percent" => 1.0})
+
+    Fixtures.hourly_metrics_fixture(updated, firmware.uuid, earlier, @hours, %{"cpu_usage_percent" => 50.0})
+    Fixtures.hourly_metrics_fixture(updated, "new-build", now, @hours, %{"cpu_usage_percent" => 50.0})
+
+    assert [%{id: id, firmware_uuid: "new-build"}] = Outliers.find(product, "24h", now).devices
+    assert id == updated.id
+    assert %{group: %{firmware_uuid: "new-build"}} = Outliers.compare(product, updated.id, now)
+  end
+
+  test "a device that's an outlier only on the firmware it ran before isn't listed", context do
+    %{product: product, firmware: firmware, now: now} = context
+    earlier = DateTime.add(now, -@hours, :hour)
+    [updated | group] = devices(context, 11)
+
+    for device <- group,
+        do: Fixtures.hourly_metrics_fixture(device, firmware.uuid, earlier, @hours, %{"cpu_usage_percent" => 1.0})
+
+    Fixtures.hourly_metrics_fixture(updated, firmware.uuid, earlier, @hours, %{"cpu_usage_percent" => 50.0})
+    # Its new build has no group to judge it in, as its Health tab would show.
+    Fixtures.hourly_metrics_fixture(updated, "new-build", now, 2, %{"cpu_usage_percent" => 50.0})
+
+    assert Outliers.find(product, "24h", now).devices == []
+  end
+
   test "deleted devices and readings outside the period are left out", context do
     %{product: product, firmware: firmware, now: now} = context
     group = devices(context, 10)

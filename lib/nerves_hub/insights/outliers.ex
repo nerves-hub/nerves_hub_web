@@ -32,7 +32,7 @@ defmodule NervesHub.Insights.Outliers do
 
   A device's metric is an **outlier** when its score is 4 or more, in one
   direction, in at least half of the hours it reported, and it reported in
-  at least 6 of them: the same "most of the window" rule health
+  at least 6 of them: the same "at least half the window" rule health
   evaluation uses, so one strange hour is one vote, not a flag.
 
   Metrics that describe a device's size rather than what it's doing
@@ -47,7 +47,9 @@ defmodule NervesHub.Insights.Outliers do
   medians are built once and the group statistics come from window
   functions over them. A product's week is every reading it took that week,
   so this is for a page somebody opens, not for every device report, and the
-  devices list runs it once when it opens rather than on every page.
+  devices list runs it once when it opens rather than on every page. A third
+  query reads only the devices found, for the firmware each reported last,
+  which is the one it's judged on.
   `compare/3`, `band/5` and `spread/4` read one group's readings only.
   """
 
@@ -210,7 +212,7 @@ defmodule NervesHub.Insights.Outliers do
 
   defp find_since(product, period, since) do
     groups = groups(product, since)
-    rows = outlying_metrics(product, since, [])
+    rows = product |> outlying_metrics(since, []) |> on_latest_firmware(product, since)
 
     devices = devices(product, rows |> Enum.map(& &1.device_id) |> Enum.uniq())
 
@@ -349,6 +351,30 @@ defmodule NervesHub.Insights.Outliers do
 
   # The firmware and memory size the device's latest readings in the window
   # put it in, as `hourly_readings/3` would find them.
+  # Each device's outlying metrics in the group it reported in last, as
+  # `compare/3` judges it: a device that changed firmware in the window has
+  # rows for each build, and would otherwise be listed once for each, or for
+  # a build it no longer runs. Its memory size is the latest in the window
+  # whichever build it read on, so firmware is all that can differ.
+  defp on_latest_firmware([], _product, _since), do: []
+
+  defp on_latest_firmware(rows, %Product{id: product_id}, since) do
+    device_ids = rows |> Enum.map(& &1.device_id) |> Enum.uniq()
+
+    latest =
+      from(m in DeviceMetric,
+        where:
+          m.product_id == ^product_id and m.device_id in ^device_ids and m.timestamp >= ^since and
+            m.firmware_uuid != "",
+        group_by: m.device_id,
+        select: {m.device_id, fragment("argMax(?, ?)", m.firmware_uuid, m.timestamp)}
+      )
+      |> AnalyticsRepo.all()
+      |> Map.new()
+
+    Enum.filter(rows, &(&1.firmware_uuid == latest[&1.device_id]))
+  end
+
   defp group_of(%Product{id: product_id}, device_id, since) do
     from(m in DeviceMetric,
       where: m.product_id == ^product_id and m.device_id == ^device_id and m.timestamp >= ^since,
