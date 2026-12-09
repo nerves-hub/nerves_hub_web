@@ -2,8 +2,6 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
   # Not async: one describe turns analytics off for the whole node.
   use NervesHubWeb.ConnCase.Browser, async: false
 
-  alias NervesHub.AnalyticsRepo
-  alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Fixtures
 
   # Three groups on one firmware, told apart by memory: twelve 2 GB devices,
@@ -98,20 +96,10 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
   # A CPU reading in each of the eight hours before `until`, beside the
   # device's memory size, which puts it in its group.
   defp record(device, firmware_uuid, until, memory, cpu) do
-    rows =
-      for hour <- 1..8,
-          {key, value} <- [{"mem_size_mb", memory}, {"cpu_usage_percent", cpu}, {"mem_used_percent", 30.0}] do
-        %{
-          timestamp: until |> DateTime.add(-hour, :hour) |> DateTime.add(5, :minute),
-          org_id: device.org_id,
-          product_id: device.product_id,
-          device_id: device.id,
-          key: key,
-          value: value / 1,
-          firmware_uuid: firmware_uuid
-        }
-      end
-
-    {_count, _} = AnalyticsRepo.insert_all(DeviceMetric, rows)
+    Fixtures.hourly_metrics_fixture(device, firmware_uuid, until, 8, %{
+      "mem_size_mb" => memory,
+      "cpu_usage_percent" => cpu,
+      "mem_used_percent" => 30.0
+    })
   end
 end

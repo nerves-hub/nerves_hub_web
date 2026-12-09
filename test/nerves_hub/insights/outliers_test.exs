@@ -4,7 +4,6 @@ defmodule NervesHub.Insights.OutliersTest do
 
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices
-  alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Fixtures
   alias NervesHub.Insights.Outliers
 
@@ -31,15 +30,23 @@ defmodule NervesHub.Insights.OutliersTest do
     [busy, cold, blip] = devices(context, 3)
 
     for {device, i} <- Enum.with_index(group) do
-      record(device, firmware.uuid, now, fn _hour -> %{"cpu_usage_percent" => 1.0 + i * 0.01, "cpu_temp" => 46.0} end)
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _hour ->
+        %{"cpu_usage_percent" => 1.0 + i * 0.01, "cpu_temp" => 46.0}
+      end)
     end
 
     # Pinned all day: an outlier on CPU, high.
-    record(busy, firmware.uuid, now, fn _hour -> %{"cpu_usage_percent" => 35.0, "cpu_temp" => 46.0} end)
+    Fixtures.hourly_metrics_fixture(busy, firmware.uuid, now, @hours, fn _hour ->
+      %{"cpu_usage_percent" => 35.0, "cpu_temp" => 46.0}
+    end)
+
     # Cold: an outlier on temperature, low.
-    record(cold, firmware.uuid, now, fn _hour -> %{"cpu_usage_percent" => 1.0, "cpu_temp" => 20.0} end)
+    Fixtures.hourly_metrics_fixture(cold, firmware.uuid, now, @hours, fn _hour ->
+      %{"cpu_usage_percent" => 1.0, "cpu_temp" => 20.0}
+    end)
+
     # Busy for two hours of eight: one strange hour is one vote, not a flag.
-    record(blip, firmware.uuid, now, fn hour ->
+    Fixtures.hourly_metrics_fixture(blip, firmware.uuid, now, @hours, fn hour ->
       %{"cpu_usage_percent" => if(hour <= 2, do: 35.0, else: 1.0), "cpu_temp" => 46.0}
     end)
 
@@ -70,13 +77,13 @@ defmodule NervesHub.Insights.OutliersTest do
     # the 2 GB boards would sit 20 spreads out from the 8 GB majority; apart,
     # neither group's devices stand out from their own.
     for device <- devices(context, 18) do
-      record(device, firmware.uuid, now, fn _ ->
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
         %{"mem_size_mb" => 8143.0, "mem_used_mb" => 500.0, "mem_used_percent" => 6.0}
       end)
     end
 
     for device <- devices(context, 10) do
-      record(device, firmware.uuid, now, fn _ ->
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
         %{"mem_size_mb" => 1784.0, "mem_used_mb" => 485.0, "mem_used_percent" => 27.0}
       end)
     end
@@ -91,17 +98,24 @@ defmodule NervesHub.Insights.OutliersTest do
     %{product: product, firmware: firmware, now: now} = context
     [big_card | rest] = devices(context, 10)
 
-    record(big_card, firmware.uuid, now, fn _ -> %{"disk_available_kb" => 9_000_000.0, "disk_total_kb" => 6.0e7} end)
+    Fixtures.hourly_metrics_fixture(big_card, firmware.uuid, now, @hours, fn _ ->
+      %{"disk_available_kb" => 9_000_000.0, "disk_total_kb" => 6.0e7}
+    end)
 
     for device <- rest do
-      record(device, firmware.uuid, now, fn _ -> %{"disk_available_kb" => 900_000.0, "disk_total_kb" => 1.5e7} end)
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"disk_available_kb" => 900_000.0, "disk_total_kb" => 1.5e7}
+      end)
     end
 
     # Three devices on a test build: one of them far from the other two, but
     # three is too few to say what's normal.
     [odd | small] = devices(context, 3)
-    record(odd, "test-build", now, fn _ -> %{"cpu_usage_percent" => 90.0} end)
-    for device <- small, do: record(device, "test-build", now, fn _ -> %{"cpu_usage_percent" => 1.0} end)
+    Fixtures.hourly_metrics_fixture(odd, "test-build", now, @hours, fn _ -> %{"cpu_usage_percent" => 90.0} end)
+
+    for device <- small,
+        do:
+          Fixtures.hourly_metrics_fixture(device, "test-build", now, @hours, fn _ -> %{"cpu_usage_percent" => 1.0} end)
 
     result = Outliers.find(product, "24h", now)
 
@@ -116,15 +130,22 @@ defmodule NervesHub.Insights.OutliersTest do
     group = devices(context, 10)
     [deleted, last_week] = devices(context, 2)
 
-    for device <- group, do: record(device, firmware.uuid, now, fn _ -> %{"load_15min" => 0.2} end)
-    record(deleted, firmware.uuid, now, fn _ -> %{"load_15min" => 4.6} end)
+    for device <- group,
+        do: Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ -> %{"load_15min" => 0.2} end)
+
+    Fixtures.hourly_metrics_fixture(deleted, firmware.uuid, now, @hours, fn _ -> %{"load_15min" => 4.6} end)
     {:ok, _} = Devices.delete_device(deleted)
 
     # Busy, but two days ago: inside a week, outside a day.
     for device <- group,
-        do: record(device, firmware.uuid, DateTime.add(now, -2, :day), fn _ -> %{"load_15min" => 0.2} end)
+        do:
+          Fixtures.hourly_metrics_fixture(device, firmware.uuid, DateTime.add(now, -2, :day), @hours, fn _ ->
+            %{"load_15min" => 0.2}
+          end)
 
-    record(last_week, firmware.uuid, DateTime.add(now, -2, :day), fn _ -> %{"load_15min" => 4.6} end)
+    Fixtures.hourly_metrics_fixture(last_week, firmware.uuid, DateTime.add(now, -2, :day), @hours, fn _ ->
+      %{"load_15min" => 4.6}
+    end)
 
     assert Outliers.find(product, "24h", now).devices == []
     assert [%{identifier: identifier}] = Outliers.find(product, "7d", now).devices
@@ -136,7 +157,9 @@ defmodule NervesHub.Insights.OutliersTest do
     [deleted | live] = devices(context, Outliers.min_group())
     {:ok, _} = Devices.delete_device(deleted)
 
-    for device <- live, do: record(device, firmware.uuid, now, fn _ -> %{"cpu_usage_percent" => 1.0} end)
+    for device <- live,
+        do:
+          Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ -> %{"cpu_usage_percent" => 1.0} end)
 
     # Read, these would make a group of nine, listed as too small to compare.
     assert Outliers.find(product, "24h", now) == %{period: "24h", groups: [], devices: []}
@@ -148,12 +171,12 @@ defmodule NervesHub.Insights.OutliersTest do
       [busy | group] = devices(context, 13)
 
       for {device, i} <- Enum.with_index(group) do
-        record(device, firmware.uuid, now, fn _ ->
+        Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
           %{"mem_size_mb" => 1784.0, "cpu_usage_percent" => 10.0 + i, "cpu_temp" => 46.0}
         end)
       end
 
-      record(busy, firmware.uuid, now, fn _ ->
+      Fixtures.hourly_metrics_fixture(busy, firmware.uuid, now, @hours, fn _ ->
         %{"mem_size_mb" => 1784.0, "cpu_usage_percent" => 80.0, "cpu_temp" => 47.0}
       end)
 
@@ -185,8 +208,10 @@ defmodule NervesHub.Insights.OutliersTest do
       %{product: product, firmware: firmware, now: now} = context
       [device | others] = devices(context, 4)
 
-      for other <- others, do: record(other, firmware.uuid, now, fn _ -> %{"cpu_temp" => 46.0} end)
-      record(device, firmware.uuid, now, fn _ -> %{"cpu_temp" => 80.0} end)
+      for other <- others,
+          do: Fixtures.hourly_metrics_fixture(other, firmware.uuid, now, @hours, fn _ -> %{"cpu_temp" => 46.0} end)
+
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ -> %{"cpu_temp" => 80.0} end)
 
       assert %{group: %{devices: 4, compared?: false}, outlying: [], metrics: metrics, series: series} =
                Outliers.compare(product, device.id, now)
@@ -199,7 +224,9 @@ defmodule NervesHub.Insights.OutliersTest do
       %{product: product, firmware: firmware, now: now} = context
       [device] = devices(context, 1)
 
-      record(device, firmware.uuid, DateTime.add(now, -2, :day), fn _ -> %{"cpu_temp" => 46.0} end)
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, DateTime.add(now, -2, :day), @hours, fn _ ->
+        %{"cpu_temp" => 46.0}
+      end)
 
       assert Outliers.compare(product, device.id, now) == nil
     end
@@ -211,11 +238,15 @@ defmodule NervesHub.Insights.OutliersTest do
     large = devices(context, 2)
 
     for {device, i} <- Enum.with_index(small) do
-      record(device, firmware.uuid, now, fn _ -> %{"mem_size_mb" => 1784.0, "mem_used_percent" => 20.0 + i} end)
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 1784.0, "mem_used_percent" => 20.0 + i}
+      end)
     end
 
     for device <- large do
-      record(device, firmware.uuid, now, fn _ -> %{"mem_size_mb" => 8143.0, "mem_used_percent" => 5.0} end)
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 8143.0, "mem_used_percent" => 5.0}
+      end)
     end
 
     assert %{"mem_used_percent" => values} = Outliers.spread(product, {firmware.uuid, 1784}, "24h", now)
@@ -232,24 +263,5 @@ defmodule NervesHub.Insights.OutliersTest do
 
   defp devices(%{org: org, product: product, firmware: firmware}, count) do
     for _ <- 1..count, do: Fixtures.device_fixture(org, product, firmware)
-  end
-
-  # One reading of each metric `values` returns, in each of the @hours hours
-  # before `until`.
-  defp record(device, firmware_uuid, until, values) do
-    rows =
-      for hour <- 1..@hours, {key, value} <- values.(hour) do
-        %{
-          timestamp: until |> DateTime.add(-hour, :hour) |> DateTime.add(5, :minute),
-          org_id: device.org_id,
-          product_id: device.product_id,
-          device_id: device.id,
-          key: key,
-          value: value,
-          firmware_uuid: firmware_uuid
-        }
-      end
-
-    {_count, _} = AnalyticsRepo.insert_all(DeviceMetric, rows)
   end
 end

@@ -3,8 +3,6 @@ defmodule NervesHubWeb.Live.Devices.IndexOutliersTest do
   use NervesHubWeb.ConnCase.Browser, async: false
 
   alias NervesHub.Accounts
-  alias NervesHub.AnalyticsRepo
-  alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Fixtures
 
   # Eleven devices that agree and one pinned at 80% CPU, all on one firmware,
@@ -15,10 +13,16 @@ defmodule NervesHubWeb.Live.Devices.IndexOutliersTest do
     now = DateTime.utc_now()
 
     for {peer, i} <- Enum.with_index(peers) do
-      record(peer, firmware.uuid, now, %{"cpu_usage_percent" => 10.0 + i * 0.1, "mem_used_percent" => 30.0})
+      Fixtures.hourly_metrics_fixture(peer, firmware.uuid, now, 8, %{
+        "cpu_usage_percent" => 10.0 + i * 0.1,
+        "mem_used_percent" => 30.0
+      })
     end
 
-    record(busy, firmware.uuid, now, %{"cpu_usage_percent" => 80.0, "mem_used_percent" => 30.0})
+    Fixtures.hourly_metrics_fixture(busy, firmware.uuid, now, 8, %{
+      "cpu_usage_percent" => 80.0,
+      "mem_used_percent" => 30.0
+    })
 
     %{peers: peers, busy: busy}
   end
@@ -90,23 +94,5 @@ defmodule NervesHubWeb.Live.Devices.IndexOutliersTest do
       |> assert_has("#state-tabs")
       |> refute_has("#state-tab-outliers")
     end
-  end
-
-  # One reading of each of `values` in each of the eight hours before `until`.
-  defp record(device, firmware_uuid, until, values) do
-    rows =
-      for hour <- 1..8, {key, value} <- values do
-        %{
-          timestamp: until |> DateTime.add(-hour, :hour) |> DateTime.add(5, :minute),
-          org_id: device.org_id,
-          product_id: device.product_id,
-          device_id: device.id,
-          key: key,
-          value: value,
-          firmware_uuid: firmware_uuid
-        }
-      end
-
-    {_count, _} = AnalyticsRepo.insert_all(DeviceMetric, rows)
   end
 end
