@@ -9,12 +9,15 @@ defmodule NervesHubWeb.Live.Product.Insights do
   alias NervesHub.Devices.Updates
   alias NervesHub.Helpers.RelativeTime
   alias NervesHub.Insights
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Insights.Trends
   alias NervesHub.ProductNotifications
   alias NervesHub.Products
   alias NervesHubWeb.Components.FleetComposition
   alias NervesHubWeb.Components.FleetTrends
+  alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Mounts.RequireEveryDevice
+  alias Phoenix.LiveView.AsyncResult
 
   on_mount(RequireEveryDevice)
 
@@ -26,7 +29,7 @@ defmodule NervesHubWeb.Live.Product.Insights do
 
   @impl Phoenix.LiveView
   @decorate requires_membership()
-  def mount(_params, _session, %{assigns: %{current_scope: scope}} = socket) do
+  def mount(params, _session, %{assigns: %{current_scope: scope}} = socket) do
     product = Products.load_shared_secret_auth(scope.product)
 
     socket
@@ -38,6 +41,10 @@ defmodule NervesHubWeb.Live.Product.Insights do
     |> assign(:release_annotations, true)
     |> assign(:trends, nil)
     |> update_information()
+    |> assign(:outliers_period, Outliers.default_period())
+    |> assign(:outlier_group, requested_group(params))
+    |> assign(:outlier_spread, AsyncResult.loading())
+    |> maybe_find_outliers()
     |> assign_notifications()
     |> maybe_assign_flapping()
     |> assign(:page_title, "#{scope.product.name} Insights")
@@ -95,6 +102,36 @@ defmodule NervesHubWeb.Live.Product.Insights do
     |> noreply()
   end
 
+  @decorate requires_membership()
+  def handle_event("set-outliers-period", %{"value" => period}, socket) do
+    if period in Outliers.periods() and period != socket.assigns.outliers_period do
+      socket
+      |> assign(:outliers_period, period)
+      |> maybe_find_outliers()
+      |> noreply()
+    else
+      noreply(socket)
+    end
+  end
+
+  # Only a group that was compared can be picked, so its strips have
+  # something to show.
+  @decorate requires_membership()
+  def handle_event("pick-outlier-group", %{"firmware" => firmware_uuid, "ram" => ram}, socket) do
+    with %AsyncResult{result: %{} = result} <- socket.assigns.outliers,
+         {ram_mb, ""} <- Integer.parse(to_string(ram)),
+         group = {firmware_uuid, ram_mb},
+         true <- group != socket.assigns.outlier_group and OutliersView.compared?(result, group) do
+      socket
+      |> assign(:outlier_group, group)
+      |> assign(:outlier_spread, AsyncResult.loading())
+      |> load_outlier_spread()
+      |> noreply()
+    else
+      _ -> noreply(socket)
+    end
+  end
+
   # A value the page never sends changes nothing, as with the period.
   @decorate requires_membership()
   def handle_event(event, _params, socket) when event in ~w(set-adoption-view set-composition-unit), do: noreply(socket)
@@ -109,6 +146,42 @@ defmodule NervesHubWeb.Live.Product.Insights do
   # Trends that failed to load leave the last ones up, or none, rather than
   # taking the page down.
   def handle_async(:trends, {:exit, _reason}, socket), do: noreply(socket)
+
+  # LiveView keeps only the latest of each: what a request since replaced
+  # finds never arrives here.
+  def handle_async(:outliers, {:ok, found}, socket) do
+    group =
+      if OutliersView.compared?(found, socket.assigns.outlier_group),
+        do: socket.assigns.outlier_group,
+        else: OutliersView.default_group(found)
+
+    socket
+    |> assign(:outliers, AsyncResult.ok(socket.assigns.outliers, found))
+    |> assign(:outlier_group, group)
+    |> load_outlier_spread()
+    |> noreply()
+  end
+
+  # Outliers that couldn't be found leave the last ones up, at the period
+  # they were found over, or say so if there were none.
+  def handle_async(:outliers, {:exit, reason}, %{assigns: %{outliers: outliers}} = socket) do
+    socket
+    |> assign(:outliers, AsyncResult.failed(outliers, {:exit, reason}))
+    |> assign(:outliers_period, (outliers.result && outliers.result.period) || socket.assigns.outliers_period)
+    |> noreply()
+  end
+
+  def handle_async(:outlier_spread, {:ok, spread}, socket) do
+    socket
+    |> assign(:outlier_spread, AsyncResult.ok(socket.assigns.outlier_spread, spread))
+    |> noreply()
+  end
+
+  def handle_async(:outlier_spread, {:exit, reason}, socket) do
+    socket
+    |> assign(:outlier_spread, AsyncResult.failed(socket.assigns.outlier_spread, {:exit, reason}))
+    |> noreply()
+  end
 
   @impl Phoenix.LiveView
   def handle_info(:poll_device_counts, socket) do
@@ -127,6 +200,50 @@ defmodule NervesHubWeb.Live.Product.Insights do
     |> assign_composition(product)
     |> assign_failing_updates()
     |> maybe_assign_trends()
+  end
+
+  # Like the devices list, once when the page opens rather than on every
+  # poll: a week of a product's readings is too much to read every minute.
+  # Again only when the period changes, keeping what's shown until the new
+  # ones arrive. The dead render shows where they'll go.
+  defp maybe_find_outliers(%{assigns: %{current_scope: scope}} = socket) do
+    if Application.get_env(:nerves_hub, :analytics_enabled) and socket.assigns.fleet_size > 0 do
+      outliers = socket.assigns[:outliers]
+      socket = assign(socket, :outliers, if(outliers, do: AsyncResult.loading(outliers), else: AsyncResult.loading()))
+
+      if connected?(socket) do
+        product = scope.product
+        period = socket.assigns.outliers_period
+        start_async(socket, :outliers, fn -> Outliers.find(product, period) end)
+      else
+        socket
+      end
+    else
+      assign(socket, :outliers, nil)
+    end
+  end
+
+  # A device's Health tab links to its own group's strips. One that wasn't
+  # compared is passed over once the outliers are found.
+  defp requested_group(%{"firmware" => firmware_uuid, "ram" => ram}) when is_binary(firmware_uuid) and is_binary(ram) do
+    case Integer.parse(ram) do
+      {ram_mb, ""} -> {firmware_uuid, ram_mb}
+      _ -> nil
+    end
+  end
+
+  defp requested_group(_params), do: nil
+
+  # Where each device of the group picked sits, over the same period. A new
+  # group starts from nothing; a new period keeps the old strips up, dimmed.
+  defp load_outlier_spread(%{assigns: %{outlier_group: nil}} = socket), do: socket
+
+  defp load_outlier_spread(%{assigns: %{current_scope: scope, outlier_group: group, outliers_period: period}} = socket) do
+    product = scope.product
+
+    socket
+    |> update(:outlier_spread, &AsyncResult.loading/1)
+    |> start_async(:outlier_spread, fn -> Outliers.spread(product, group, period) end)
   end
 
   # PostgreSQL alone, like the failing updates below, so the composition shows

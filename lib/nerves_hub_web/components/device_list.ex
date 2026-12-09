@@ -40,6 +40,15 @@ defmodule NervesHubWeb.Components.DeviceList do
   @spec tabs() :: [%{state: String.t(), label: String.t(), dot: String.t() | nil}, ...]
   def tabs(), do: @tabs
 
+  @doc """
+  The Outliers tab, after the state tabs for members it's offered to: devices
+  unlike the others on their firmware and memory size
+  (`NervesHub.Insights.Outliers`). It isn't a state, so the API's filters
+  don't take it.
+  """
+  @spec outliers_tab() :: %{state: String.t(), label: String.t(), dot: String.t()}
+  def outliers_tab(), do: %{state: "outliers", label: "Outliers", dot: "bg-outlier"}
+
   attr(:tabs, :list, required: true, doc: "`tabs/0`, each with its `:path`")
   attr(:selected, :string, required: true, doc: "the selected tab's state")
   attr(:counts, :map, default: nil, doc: "`Devices.state_counts/3`, or nil while they load")
@@ -47,11 +56,13 @@ defmodule NervesHubWeb.Components.DeviceList do
   attr(:class, :any, default: nil)
 
   @doc """
-  The tabs above the list: All, Online, Needs attention, Updating, Offline.
+  The tabs above the list: All, Online, Needs attention, Updating, Offline,
+  and Outliers where it's offered.
 
   While the counts load, or are being replaced (`loading`), each shows a
   placeholder in place of its count rather than a number that's about to
-  change.
+  change, as does a tab whose count isn't among them yet (Outliers, until
+  its devices are found).
   """
   def state_tabs(assigns) do
     ~H"""
@@ -75,8 +86,8 @@ defmodule NervesHubWeb.Components.DeviceList do
       >
         <.status_dot :if={tab.dot} class={["size-1.5", tab.dot]} />
         <span>{tab.label}</span>
-        <span :if={@loading or is_nil(@counts)} data-count-pending class="inline-block h-1.5 w-5 animate-pulse rounded-full bg-base-800 motion-reduce:animate-none" aria-hidden="true"></span>
-        <span :if={not @loading and not is_nil(@counts)} class={["font-mono text-xs font-normal", tab_count_colour(tab, @counts)]}>
+        <span :if={!counted?(tab, @counts, @loading)} data-count-pending class="inline-block h-1.5 w-5 animate-pulse rounded-full bg-base-800 motion-reduce:animate-none" aria-hidden="true"></span>
+        <span :if={counted?(tab, @counts, @loading)} class={["font-mono text-xs font-normal", tab_count_colour(tab, @counts)]}>
           {tab_count(tab, @counts)}
         </span>
       </.link>
@@ -84,10 +95,16 @@ defmodule NervesHubWeb.Components.DeviceList do
     """
   end
 
+  defp counted?(_tab, _counts, true), do: false
+  defp counted?(_tab, nil, _loading), do: false
+  defp counted?(%{state: ""}, _counts, _loading), do: true
+  defp counted?(%{state: state}, counts, _loading), do: Map.has_key?(counts, state)
+
   defp tab_count(%{state: ""}, counts), do: delimited(counts["all"])
   defp tab_count(%{state: state}, counts), do: delimited(counts[state])
 
   defp tab_count_colour(%{state: "attention"}, %{"attention" => count}) when count > 0, do: "text-alert-content"
+  defp tab_count_colour(%{state: "outliers"}, %{"outliers" => count}) when count > 0, do: "text-outlier-content"
   defp tab_count_colour(_tab, _counts), do: "text-content-muted"
 
   @reason_tabs [
@@ -101,19 +118,25 @@ defmodule NervesHubWeb.Components.DeviceList do
   @spec reason_tabs() :: [%{reason: String.t(), label: String.t()}, ...]
   def reason_tabs(), do: @reason_tabs
 
-  attr(:tabs, :list, required: true, doc: "`reason_tabs/0`, each with its `:path`")
+  attr(:tabs, :list,
+    required: true,
+    doc: "`reason_tabs/0`, each with its `:path`, and a `:count_key` in `counts` if it isn't the reason"
+  )
+
   attr(:selected, :string, required: true, doc: "the selected reason")
   attr(:counts, :map, default: nil, doc: "`Devices.state_counts/3`, or nil while they load")
+  attr(:label, :string, default: "Why devices need attention")
 
   @doc """
   The Needs attention tab's reasons, a segmented control above its list, or a
-  row of pills that scrolls sideways on a phone.
+  row of pills that scrolls sideways on a phone. The Outliers tab's metric
+  families use it too.
   """
   def reason_tabs(assigns) do
     ~H"""
     <nav
       id="reason-tabs"
-      aria-label="Why devices need attention"
+      aria-label={@label}
       class="flex w-fit max-w-full overflow-x-auto rounded border border-line-control bg-surface-raised max-sm:scrollbar-none max-sm:w-full max-sm:gap-1.5 max-sm:rounded-none max-sm:border-0 max-sm:bg-transparent max-sm:px-4"
     >
       <.link
@@ -140,6 +163,7 @@ defmodule NervesHubWeb.Components.DeviceList do
   end
 
   defp reason_count(_tab, nil), do: "—"
+  defp reason_count(%{count_key: key}, counts), do: delimited(counts[key])
   defp reason_count(%{reason: ""}, counts), do: delimited(counts["attention"])
   defp reason_count(%{reason: reason}, counts), do: delimited(counts[reason])
 

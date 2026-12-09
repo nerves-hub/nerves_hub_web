@@ -153,6 +153,16 @@
   --color-waiting-content: var(--color-sky-400);
   --color-waiting-soft: color-mix(in oklab, var(--color-waiting) 15%, transparent);
 
+  /* Unlike its peers: a device whose metrics sit far from the others on its
+     firmware and memory size (`NervesHub.Insights.Outliers`). Not a problem
+     in itself, so it stays out of the red/amber scale, and fuchsia rather
+     than the chart's blue, which is the device's own line. `outlier` marks a
+     dot, `outlier-mark` a line or a point on a chart. */
+  --color-outlier: var(--color-fuchsia-500);
+  --color-outlier-mark: var(--color-fuchsia-400);
+  --color-outlier-content: var(--color-fuchsia-300);
+  --color-outlier-soft: color-mix(in oklab, var(--color-outlier) 15%, transparent);
+
   /* Danger — solid destructive CTAs (e.g. "Delete account"). Distinct from
      `alert` (red-500 feedback/state): a heavier red-600 fill with white text,
      identical in both themes. */
@@ -370,6 +380,9 @@
   --color-alert-soft: var(--color-red-50);
   --color-waiting-content: var(--color-sky-700);
   --color-waiting-soft: var(--color-sky-50);
+  --color-outlier-mark: var(--color-fuchsia-600);
+  --color-outlier-content: var(--color-fuchsia-800);
+  --color-outlier-soft: var(--color-fuchsia-100);
 
   /* Thin letters read paler than a filled dot, so a step darker on white. */
   --color-status-asleep: var(--color-emerald-600);

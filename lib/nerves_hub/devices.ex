@@ -209,6 +209,10 @@ defmodule NervesHub.Devices do
   match, sorted by `opts[:sort]` (identifier by default), with nothing loaded
   but the devices.
 
+  `opts[:ids]` keeps to those devices, listed in that order before the sort:
+  the devices list's Outliers tab passes the devices it found, furthest out
+  first.
+
   `filter/3` pages it, and the devices list's counts, bulk actions and export
   start from it.
   """
@@ -225,25 +229,34 @@ defmodule NervesHub.Devices do
   list's tabs, keyed `"all"` and by `DeviceFiltering.states/0`, and in each
   of the Needs attention tab's reasons, keyed by `DeviceFiltering.reasons/0`.
 
-  Counted with the rest of `opts`' filters applied but not its `:state` or
-  `:reason`, so every tab and reason shows how many devices it would list if
-  picked. A device can need attention for more than one reason, so the
-  reasons can add up to more than the tab. One query.
+  Counted with the rest of `opts`' filters applied but not its `:state`,
+  `:reason` or `:ids`, so every tab and reason shows how many devices it
+  would list if picked. A device can need attention for more than one
+  reason, so the reasons can add up to more than the tab. One query.
+
+  `opts[:id_counts]` counts more tabs the same way, each a set of device
+  IDs under its own key, as the devices list's Outliers tab does.
   """
   @spec state_counts(Product.t(), User.t(), map()) :: %{String.t() => non_neg_integer()}
   def state_counts(product, user, opts) do
-    opts = Map.update(opts, :filters, %{}, &Map.drop(&1, [:state, :reason]))
+    {id_counts, opts} = Map.pop(opts, :id_counts, %{})
+
+    opts =
+      opts
+      |> Map.delete(:ids)
+      |> Map.update(:filters, %{}, &Map.drop(&1, [:state, :reason]))
 
     product
     |> filter_query(user, opts)
-    |> count_states()
+    |> count_states(id_counts)
   end
 
   # `state_counts/3` of a query built without a tab or reason.
-  defp count_states(query) do
+  defp count_states(query, id_counts) do
     conditions =
       Enum.map(DeviceFiltering.states(), &{&1, DeviceFiltering.state_dynamic(&1)}) ++
-        Enum.map(DeviceFiltering.reasons(), &{&1, DeviceFiltering.reason_dynamic(&1)})
+        Enum.map(DeviceFiltering.reasons(), &{&1, DeviceFiltering.reason_dynamic(&1)}) ++
+        Enum.map(id_counts, fn {key, ids} -> {key, dynamic([device: d], d.id in ^ids)} end)
 
     counts =
       Map.new(conditions, fn {key, condition} ->
@@ -431,9 +444,9 @@ defmodule NervesHub.Devices do
       matching =
         user
         |> list_query()
-        |> filter_list(product.id, Map.put(opts, :filters, filters))
+        |> filter_list(product.id, opts |> Map.delete(:ids) |> Map.put(:filters, filters))
 
-      counts = count_states(matching)
+      counts = count_states(matching, %{})
       total = Map.fetch!(counts, tab)
       {page, page_size} = summaries_page(opts)
 
@@ -606,10 +619,20 @@ defmodule NervesHub.Devices do
 
     query
     |> where([device: d], d.product_id == ^product_id)
+    |> only_ids(opts[:ids])
     |> DeviceFiltering.sort(sort)
     |> DeviceFiltering.build_filters(filters)
     |> AdvancedQuery.apply_to_query(advanced_query, product_id)
     |> break_ties(sort)
+  end
+
+  # The devices `ids` names, in its order.
+  defp only_ids(query, nil), do: query
+
+  defp only_ids(query, ids) do
+    query
+    |> where([device: d], d.id in ^ids)
+    |> order_by([device: d], fragment("array_position(?::bigint[], ?)", ^ids, d.id))
   end
 
   # Postgres returns devices that tie on every sort key in whatever order it
