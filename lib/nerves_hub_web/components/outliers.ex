@@ -61,7 +61,7 @@ defmodule NervesHubWeb.Components.Outliers do
   # a menu.
   @shown_groups 5
 
-  @doc ~s(What a metric is called here: "Memory", "Load, 1 min", or the product's label for one it names itself.)
+  @doc ~s(What a metric is called here: "Memory", "Load, 1 min", or for one a device names itself, its label in `custom_labels`, else a title made from its key.)
   @spec label(String.t(), map() | nil) :: String.t()
   def label(key, custom_labels \\ %{}), do: Map.get(@labels, key) || MetricLabels.label(key, custom_labels)
 
@@ -513,9 +513,12 @@ defmodule NervesHubWeb.Components.Outliers do
   @doc """
   One metric across a group's devices: a dot for each at its median over
   the window, a tick at the group's typical value, and the outliers in
-  fuchsia, named. Dots sit at random heights inside the track so a crowd of
-  them reads as a crowd. Drawn in percentages of the width, so it fills
-  whatever room it gets.
+  fuchsia, named.
+
+  A group of more than 300 devices is drawn from a sample, though outliers
+  are always drawn. Each dot sits at a height inside the track hashed from
+  its device ID, so a crowd reads as a crowd and stays put between renders.
+  Drawn in percentages of the width, so it fills whatever room it gets.
   """
   def strip(assigns) do
     {low, high} = strip_domain(assigns.key, Enum.map(assigns.values, &elem(&1, 1)))

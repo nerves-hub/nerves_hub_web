@@ -7,6 +7,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
+  alias NervesHub.Products
 
   # Eleven 2 GB devices that agree and one pinned at 80% CPU, all on one
   # firmware, for eight hours. Readings are kept to the test's own product,
@@ -21,7 +22,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     record_latest(busy, %{"cpu_usage_percent" => 80.0, "mem_used_percent" => 30.0})
     record_latest(hd(peers), %{"cpu_usage_percent" => 10.0, "mem_used_percent" => 30.0})
 
-    %{busy: busy, peer: hd(peers)}
+    %{busy: busy, peer: hd(peers), peers: peers}
   end
 
   defp health_path(org, product, device), do: "/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health"
@@ -48,6 +49,28 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     |> assert_has("#health-chart-cpu_usage_percent", text: "Unlike its peers")
     |> refute_has("#health-chart-mem_used_percent", text: "Unlike its peers")
     |> assert_has("#cpu_usage_percent-chart[data-peers*='typical']")
+  end
+
+  test "a metric a device names itself goes by the product's label for it", %{
+    conn: conn,
+    org: org,
+    product: product,
+    firmware: firmware,
+    busy: busy,
+    peers: peers
+  } do
+    now = DateTime.utc_now()
+    {:ok, _label} = Products.set_custom_health_metrics_label(product, "fan_rpm", "Fan speed")
+
+    for {peer, i} <- Enum.with_index(peers) do
+      Fixtures.hourly_metrics_fixture(peer, firmware.uuid, now, 8, %{"fan_rpm" => 1000.0 + i})
+    end
+
+    Fixtures.hourly_metrics_fixture(busy, firmware.uuid, now, 8, %{"fan_rpm" => 5000.0})
+
+    conn
+    |> visit(health_path(org, product, busy))
+    |> assert_has("#health-peers", text: "Fan speed has run", timeout: 2_000)
   end
 
   test "a device like its peers shows what they read, and nothing more", %{

@@ -448,7 +448,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           <span class="lucide-chart-scatter size-4 text-outlier-mark" aria-hidden="true"></span>
           <span class="font-medium text-content-strong">Unlike its peers</span>
           <span class="min-w-0 flex-1 text-content-muted max-sm:basis-full">
-            <span :for={{metric, index} <- Enum.with_index(outlying(@peers))}>{if index > 0, do: "; "}<span class="font-medium text-content-body">{OutliersView.label(metric.key)}</span>
+            <span :for={{metric, index} <- Enum.with_index(outlying(@peers))}>{if index > 0, do: "; "}<span class="font-medium text-content-body">{OutliersView.label(metric.key, @custom_health_labels)}</span>
             has run {OutliersView.how_far(metric, "its peers")} {OutliersView.how_long(metric)}</span>
           </span>
           <.link navigate={peers_path(@org, @product, peer_group(@peers))} class="text-xs font-medium text-primary hover:underline light:text-indigo-600">
