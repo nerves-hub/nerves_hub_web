@@ -259,7 +259,7 @@ defmodule NervesHub.Insights.Outliers do
   """
   @spec compare(Product.t(), pos_integer(), DateTime.t()) :: comparison() | nil
   def compare(%Product{} = product, device_id, now \\ DateTime.utc_now()) do
-    since = DateTime.add(now, -Map.fetch!(@periods, "24h"), :hour)
+    since = DateTime.add(now, -Map.fetch!(@periods, @default_period), :hour)
 
     case group_of(product, device_id, since) do
       nil ->

@@ -75,6 +75,45 @@ defmodule NervesHubWeb.Live.Devices.IndexOutliersTest do
     |> assert_has("#peek-peer-metrics", text: "typical 30%")
   end
 
+  test "a peek moved on while a comparison loads compares the device it moved to", %{
+    conn: conn,
+    org: org,
+    product: product,
+    firmware: firmware,
+    busy: busy
+  } do
+    hot = Fixtures.device_fixture(org, product, firmware)
+
+    Fixtures.hourly_metrics_fixture(hot, firmware.uuid, DateTime.utc_now(), 8, %{
+      "cpu_usage_percent" => 90.0,
+      "mem_used_percent" => 30.0
+    })
+
+    conn
+    |> visit(devices_path(org, product) <> "?state=outliers")
+    |> assert_has("#device-row-#{hot.id}", timeout: 2_000)
+    |> unwrap(fn view ->
+      view |> element("#device-row-#{busy.id}") |> render_click()
+      view |> element("#device-row-#{hot.id}") |> render_click()
+    end)
+    |> assert_has("#peek-title", text: hot.identifier)
+    |> assert_has("#peek-peer-metrics", text: "90", timeout: 2_000)
+    |> refute_has("#peek-peer-metrics", text: "80")
+  end
+
+  test "the Filters panel counts only the outliers on the Outliers tab", %{
+    conn: conn,
+    org: org,
+    product: product,
+    busy: busy
+  } do
+    conn
+    |> visit(devices_path(org, product) <> "?state=outliers")
+    |> assert_has("#device-row-#{busy.id}", timeout: 2_000)
+    |> click_button("#sidebar-filter-button", "Filters")
+    |> assert_has("#filter-health_status label", text: "Unknown 1", exact: true, timeout: 2_000)
+  end
+
   test "the Outliers tab sits beside the others, counted", %{conn: conn, org: org, product: product} do
     conn
     |> visit(devices_path(org, product))

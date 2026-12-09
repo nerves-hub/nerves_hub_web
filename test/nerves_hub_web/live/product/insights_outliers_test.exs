@@ -57,6 +57,24 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
     |> assert_has("#outlier-strip-cpu_usage_percent", text: "None")
   end
 
+  test "a group picked while another's strips load is the one shown", %{
+    conn: conn,
+    org: org,
+    product: product,
+    firmware: firmware
+  } do
+    conn
+    |> visit(insights_path(org, product))
+    |> assert_has("#outlier-strips", timeout: 2_000)
+    |> unwrap(fn view ->
+      view |> element("#outlier-groups [role=tab]", "#{firmware.version} · 4 GB") |> render_click()
+      view |> element("#outlier-groups [role=tab]", "#{firmware.version} · 2 GB") |> render_click()
+    end)
+    |> assert_has("#outlier-groups [aria-selected=true]", text: "#{firmware.version} · 2 GB")
+    |> assert_has("#outlier-strip-cpu_usage_percent", text: "typical 11%", timeout: 2_000)
+    |> assert_has("#outlier-strip-cpu_usage_percent", text: "1 device")
+  end
+
   test "opens on the group a device's Health tab links to", %{
     conn: conn,
     org: org,

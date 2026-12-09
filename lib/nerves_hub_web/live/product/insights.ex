@@ -44,6 +44,7 @@ defmodule NervesHubWeb.Live.Product.Insights do
     |> assign(:outliers_period, Outliers.default_period())
     |> assign(:outlier_group, requested_group(params))
     |> assign(:outlier_spread, AsyncResult.loading())
+    |> assign(:outlier_spread_reading, nil)
     |> maybe_find_outliers()
     |> assign_notifications()
     |> maybe_assign_flapping()
@@ -182,16 +183,21 @@ defmodule NervesHubWeb.Live.Product.Insights do
     |> noreply()
   end
 
-  def handle_async(:outlier_spread, {:ok, spread}, socket) do
-    socket
-    |> assign(:outlier_spread, AsyncResult.ok(socket.assigns.outlier_spread, spread))
-    |> noreply()
-  end
+  # A spread is for the group and period `outlier_spread_reading` names. One
+  # for a group or period since left is dropped, and what's picked now is
+  # read in its place.
+  def handle_async(:outlier_spread, result, %{assigns: assigns} = socket) do
+    socket = assign(socket, :outlier_spread_reading, nil)
 
-  def handle_async(:outlier_spread, {:exit, reason}, socket) do
-    socket
-    |> assign(:outlier_spread, AsyncResult.failed(socket.assigns.outlier_spread, {:exit, reason}))
-    |> noreply()
+    if assigns.outlier_spread_reading == {assigns.outlier_group, assigns.outliers_period} do
+      socket
+      |> assign(:outlier_spread, spread_result(assigns.outlier_spread, result))
+      |> noreply()
+    else
+      socket
+      |> load_outlier_spread()
+      |> noreply()
+    end
   end
 
   @impl Phoenix.LiveView
@@ -250,15 +256,27 @@ defmodule NervesHubWeb.Live.Product.Insights do
 
   # Where each device of the group picked sits, over the same period. A new
   # group starts from nothing; a new period keeps the old strips up, dimmed.
+  #
+  # One read at a time: a newer one doesn't stop ClickHouse running the one
+  # before, and a group's week of readings takes a while. A group picked
+  # while one runs waits for it, and then whichever group is picked by then
+  # is read.
   defp load_outlier_spread(%{assigns: %{outlier_group: nil}} = socket), do: socket
+
+  defp load_outlier_spread(%{assigns: %{outlier_spread_reading: {_group, _period}}} = socket),
+    do: update(socket, :outlier_spread, &AsyncResult.loading/1)
 
   defp load_outlier_spread(%{assigns: %{current_scope: scope, outlier_group: group, outliers_period: period}} = socket) do
     product = scope.product
 
     socket
+    |> assign(:outlier_spread_reading, {group, period})
     |> update(:outlier_spread, &AsyncResult.loading/1)
     |> start_async(:outlier_spread, fn -> Outliers.spread(product, group, period) end)
   end
+
+  defp spread_result(spread, {:ok, result}), do: AsyncResult.ok(spread, result)
+  defp spread_result(spread, {:exit, reason}), do: AsyncResult.failed(spread, {:exit, reason})
 
   # PostgreSQL alone, like the failing updates below, so the composition shows
   # whether or not the deployment runs analytics. One query, rerun on every

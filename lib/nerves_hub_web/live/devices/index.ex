@@ -148,6 +148,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> assign(:peek_device_id, nil)
     |> assign(:peek, AsyncResult.loading())
     |> assign(:peek_comparison, nil)
+    |> assign(:peek_comparing, nil)
     |> assign(:outliers, nil)
     |> assign(:outlier_tabs, [])
     |> find_outliers()
@@ -269,7 +270,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
       socket
       |> assign(:outliers, AsyncResult.loading())
-      |> start_async(:find_outliers, fn -> Outliers.find(product, "24h") end)
+      |> start_async(:find_outliers, fn -> Outliers.find(product, Outliers.default_period()) end)
     else
       socket
     end
@@ -1247,7 +1248,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   # starts its counts.
   defp assign_facets(%{assigns: %{filters_open?: true, filters_ready?: true, current_scope: scope} = assigns} = socket) do
     key = facets_key(assigns)
-    opts = %{filters: DeviceFiltering.transform_deployment_filter(assigns.current_filters)}
+    opts = maybe_outlier_ids(%{filters: DeviceFiltering.transform_deployment_filter(assigns.current_filters)}, assigns)
     facets = DeviceFilters.facets(assigns.current_filters, assigns.firmware_versions, assigns.current_alarms)
 
     socket
@@ -1259,7 +1260,9 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   defp assign_facets(socket), do: socket
 
-  defp facets_key(assigns), do: :erlang.phash2(assigns.current_filters)
+  # The Outliers tab counts only the devices found, so its counts are redone
+  # once they are.
+  defp facets_key(assigns), do: :erlang.phash2({assigns.current_filters, maybe_outlier_ids(%{}, assigns)})
 
   # Counts the facets for the filters the list now shows, unless they're
   # already counted (or being counted), as they are after a refresh.
@@ -1450,27 +1453,26 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> noreply()
   end
 
-  def handle_async(:load_peek_comparison, {:ok, {id, comparison}}, %{assigns: %{peek_device_id: id}} = socket) do
-    socket
-    |> assign(:peek_comparison, AsyncResult.ok(comparison))
-    |> noreply()
-  end
-
-  def handle_async(:load_peek_comparison, {:ok, _stale}, socket), do: noreply(socket)
-
-  # A peek moved to a device the comparison isn't for drops it, but not the
-  # task, which may still fail.
+  # A comparison is for the device `peek_comparing` names. One for a device
+  # the peek has since left is dropped, and the device it shows now is
+  # compared in its place.
   def handle_async(
         :load_peek_comparison,
-        {:exit, reason},
-        %{assigns: %{peek_comparison: %AsyncResult{} = comparison}} = socket
+        result,
+        %{assigns: %{peek_comparing: id, peek_device_id: id, peek_comparison: %AsyncResult{} = comparison}} = socket
       ) do
     socket
-    |> assign(:peek_comparison, AsyncResult.failed(comparison, {:exit, reason}))
+    |> assign(:peek_comparing, nil)
+    |> assign(:peek_comparison, comparison_result(comparison, result))
     |> noreply()
   end
 
-  def handle_async(:load_peek_comparison, {:exit, _reason}, socket), do: noreply(socket)
+  def handle_async(:load_peek_comparison, _stale, socket) do
+    socket
+    |> assign(:peek_comparing, nil)
+    |> compare_peeked()
+    |> noreply()
+  end
 
   def handle_async(:load_peek, {:ok, {id, data}}, %{assigns: %{peek_device_id: id}} = socket) do
     socket
@@ -1795,7 +1797,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     socket
     |> assign(:peek_device_id, device.id)
     |> assign(:peek, AsyncResult.loading())
-    |> load_peek_comparison(device)
+    |> load_peek_comparison(device.id)
     |> start_async(:load_peek, fn ->
       {attempts, attempts_page} = UpdateHistory.device_attempts(device, 1, 5)
       {activity, _meta} = AuditLogs.logs_for_feed(device, %{page: 1, page_size: 3})
@@ -1813,17 +1815,37 @@ defmodule NervesHubWeb.Live.Devices.Index do
   # On the Outliers tab the peek compares the device with its group: its
   # furthest metric hour by hour, and its everyday ones. Loaded apart from
   # the rest of the peek, which shouldn't wait for ClickHouse.
-  defp load_peek_comparison(socket, device) do
-    if peek_outlier(socket.assigns.current_filters, socket.assigns.outliers, device.id) do
-      product = socket.assigns.product
+  #
+  # One comparison at a time: a newer one doesn't stop ClickHouse running
+  # the one before, and the arrow keys move the peek faster than its queries
+  # return. A peek that opens while one runs waits for it, and then whichever
+  # device is peeked by then is compared.
+  defp load_peek_comparison(socket, id) do
+    cond do
+      is_nil(peek_outlier(socket.assigns.current_filters, socket.assigns.outliers, id)) ->
+        assign(socket, :peek_comparison, nil)
 
-      socket
-      |> assign(:peek_comparison, AsyncResult.loading())
-      |> start_async(:load_peek_comparison, fn -> {device.id, Outliers.compare(product, device.id)} end)
-    else
-      assign(socket, :peek_comparison, nil)
+      socket.assigns.peek_comparing ->
+        assign(socket, :peek_comparison, AsyncResult.loading())
+
+      true ->
+        product = socket.assigns.product
+
+        socket
+        |> assign(:peek_comparing, id)
+        |> assign(:peek_comparison, AsyncResult.loading())
+        |> start_async(:load_peek_comparison, fn -> Outliers.compare(product, id) end)
     end
   end
+
+  # The device the peek shows, if its comparison is waiting on another's.
+  defp compare_peeked(%{assigns: %{peek_device_id: id, peek_comparison: %AsyncResult{loading: loading}}} = socket)
+       when not is_nil(id) and not is_nil(loading), do: load_peek_comparison(socket, id)
+
+  defp compare_peeked(socket), do: socket
+
+  defp comparison_result(_comparison, {:ok, comparison}), do: AsyncResult.ok(comparison)
+  defp comparison_result(comparison, {:exit, reason}), do: AsyncResult.failed(comparison, {:exit, reason})
 
   # The device's entry in the outliers found, while the Outliers tab shows.
   defp peek_outlier(%{state: "outliers"}, %AsyncResult{ok?: true, result: outliers}, id), do: outliers.by_id[id]
