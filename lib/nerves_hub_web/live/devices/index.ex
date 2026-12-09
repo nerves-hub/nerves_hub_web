@@ -275,18 +275,24 @@ defmodule NervesHubWeb.Live.Devices.Index do
     end
   end
 
-  # Once the outliers are found, the Outliers tab's list, which waited for
-  # them, loads, and so does any other tab's, for its counts of them under its
-  # filters. With none found there's nothing to count, so it doesn't.
-  defp list_outliers(%{assigns: %{current_filters: %{state: state}}} = socket, %{ids: []}) when state != "outliers",
-    do: update(socket, :state_counts, &with_no_outliers(&1, socket.assigns.outliers))
+  # Once the search for outliers ends, the Outliers tab's list, which waited
+  # for it, loads, and so does any other tab's, for its counts of them under
+  # its filters. With none found, or the search failed, there's nothing to
+  # count, so it doesn't.
+  defp list_outliers(%{assigns: %{current_filters: %{state: state}}} = socket, ids)
+       when state != "outliers" and ids in [nil, []],
+       do: update(socket, :state_counts, &with_no_outliers(&1, socket.assigns.outliers))
 
-  defp list_outliers(socket, _outliers), do: assign_display_devices(socket)
+  defp list_outliers(socket, _ids), do: assign_display_devices(socket)
 
-  # Counts of a list loaded before the outliers were found leave them out,
-  # which is right only when none were: their count is 0 whatever the filters.
+  # Counts of a list loaded before the search ended leave the outliers out.
+  # With none found, their count is 0 whatever the filters. With the search
+  # failed, it's unknown: nil, which the tab shows as a dash.
   defp with_no_outliers(counts, %AsyncResult{ok?: true, result: %{ids: []}}) when is_map(counts),
     do: Map.put_new(counts, "outliers", 0)
+
+  defp with_no_outliers(counts, %AsyncResult{failed: failed}) when is_map(counts) and not is_nil(failed),
+    do: Map.put(counts, "outliers", nil)
 
   defp with_no_outliers(counts, _outliers), do: counts
 
@@ -1423,14 +1429,14 @@ defmodule NervesHubWeb.Live.Devices.Index do
     socket
     |> assign(:outliers, AsyncResult.ok(outliers))
     |> assign_state_tabs()
-    |> list_outliers(outliers)
+    |> list_outliers(outliers.ids)
     |> noreply()
   end
 
   def handle_async(:find_outliers, {:exit, reason}, socket) do
     socket
     |> assign(:outliers, AsyncResult.failed(socket.assigns.outliers, {:exit, reason}))
-    |> assign_display_devices()
+    |> list_outliers(nil)
     |> noreply()
   end
 

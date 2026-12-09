@@ -62,7 +62,7 @@ defmodule NervesHubWeb.Components.DeviceList do
   While the counts load, or are being replaced (`loading`), each shows a
   placeholder in place of its count rather than a number that's about to
   change, as does a tab whose count isn't among them yet (Outliers, until
-  its devices are found).
+  its devices are found). Outliers shows a dash if they couldn't be found.
   """
   def state_tabs(assigns) do
     ~H"""
@@ -101,10 +101,14 @@ defmodule NervesHubWeb.Components.DeviceList do
   defp counted?(%{state: state}, counts, _loading), do: Map.has_key?(counts, state)
 
   defp tab_count(%{state: ""}, counts), do: delimited(counts["all"])
+  defp tab_count(%{state: "outliers"}, %{"outliers" => nil}), do: "—"
   defp tab_count(%{state: state}, counts), do: delimited(counts[state])
 
   defp tab_count_colour(%{state: "attention"}, %{"attention" => count}) when count > 0, do: "text-alert-content"
-  defp tab_count_colour(%{state: "outliers"}, %{"outliers" => count}) when count > 0, do: "text-outlier-content"
+
+  defp tab_count_colour(%{state: "outliers"}, %{"outliers" => count}) when is_integer(count) and count > 0,
+    do: "text-outlier-content"
+
   defp tab_count_colour(_tab, _counts), do: "text-content-muted"
 
   @reason_tabs [

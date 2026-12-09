@@ -177,7 +177,7 @@ defmodule NervesHubWeb.Components.Outliers do
   defp firmware_label(%{version: version}, _uuid), do: version
   defp firmware_label(_firmware, uuid), do: String.slice(uuid, 0, 8)
 
-  @doc ~s(A memory size to the nearest gigabyte, as boards are sold: "2 GB", or "512 MB" under one.)
+  @doc ~s(A memory size to the nearest gigabyte, as boards are sold: "2 GB", "512 MB" under one, or "memory unknown" for 0.)
   @spec memory(non_neg_integer()) :: String.t()
   def memory(0), do: "memory unknown"
   def memory(mb) when mb < 1000, do: "#{mb} MB"
@@ -190,9 +190,11 @@ defmodule NervesHubWeb.Components.Outliers do
 
   @doc """
   A device's outlying metrics, one for each family: memory in percent and in
-  megabytes, or the three load averages, say the same thing. Each family
-  keeps the metric `Outliers.families/0` names first, in the order the
-  families first appear.
+  megabytes, or the three load averages, say the same thing.
+
+  Each family keeps its preferred metric (percent before megabytes, the
+  shortest load average first, otherwise the furthest out), and the families
+  come in the order they first appear in `metrics`.
   """
   @spec per_family([map()]) :: [map()]
   def per_family(metrics) do

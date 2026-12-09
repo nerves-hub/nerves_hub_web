@@ -870,7 +870,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   # What a tile's peers read: the metric it's unlike them on, if any, else
   # the one it shows largest. Nothing for a group too small to compare.
   defp peer_for(tile, %AsyncResult{ok?: true, result: %{group: %{compared?: true}} = comparison}) do
-    outlier = Enum.find(outlying(%AsyncResult{ok?: true, result: comparison}), &(&1.key in tile.keys))
+    outlier = Enum.find(OutliersView.per_family(comparison.outlying), &(&1.key in tile.keys))
     key = if tile[:kind] == :load, do: "load_1min", else: tile.key
 
     cond do

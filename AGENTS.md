@@ -358,7 +358,8 @@ when adding or removing one.
   compared (so `find/3` reads nothing for a product with fewer), and sizes
   (memory, disk) aren't judged. Nothing is stored or
   scheduled: `find/3` runs when the devices list or Insights opens (not on
-  every page, filter or poll), `compare/3` when a device's Health tab does.
+  every page, filter or poll), `compare/3` when a device's Health tab or a
+  peek on the Outliers tab opens.
   All of it needs analytics on, and none of it is shown to a member who sees
   only some devices, since every group is drawn from all of them.
 - `scripts.ex` / `scripts/` — support scripts run against a device console.

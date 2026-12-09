@@ -166,6 +166,29 @@ defmodule NervesHubWeb.Components.DeviceListTest do
       html = render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: counts, loading: true)
       assert length(Regex.scan(~r/data-count-pending/, html)) == 5
     end
+
+    test "the Outliers tab waits for its count, and shows a dash if they couldn't be found" do
+      tabs = Enum.map(DeviceList.tabs() ++ [DeviceList.outliers_tab()], &Map.put(&1, :path, "/"))
+      counts = %{"all" => 3, "online" => 1, "attention" => 0, "updating" => 0, "offline" => 2}
+
+      html = render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: counts)
+      assert outliers_tab(html) =~ "data-count-pending"
+
+      html =
+        render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: Map.put(counts, "outliers", nil))
+
+      tab = outliers_tab(html)
+      refute tab =~ "data-count-pending"
+      assert tab =~ "—"
+      refute tab =~ "text-outlier-content"
+    end
+  end
+
+  defp outliers_tab(html) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#state-tab-outliers")
+    |> LazyHTML.to_html()
   end
 
   describe "no_matches/1" do

@@ -162,6 +162,8 @@
       <%= cond do %>
         <% Enum.empty?(devices) && @paginate_opts.page_number > 1 -> %>
           <DeviceList.past_last_page class={loading_dim(@list_loading?)} />
+        <% @current_filters.state == "outliers" && @outliers && @outliers.loading -> %>
+          <DeviceList.attention_skeleton rows={8} />
         <% @current_filters.state == "outliers" && !(@outliers && @outliers.ok?) -> %>
           <div id="empty-tab" class={["flex flex-col items-center gap-1 pt-24 pb-16 text-center", loading_dim(@list_loading?)]}>
             <p class="text-card-title text-content-strong">{if @outliers, do: "Outliers couldn't be found", else: "Outliers aren't available"}</p>
