@@ -5,6 +5,10 @@ defmodule NervesHubWeb.API.ComponentArtifactJSON do
     %{data: for(artifact <- artifacts, do: artifact(artifact))}
   end
 
+  def show(%{component_artifact: artifact}) do
+    %{data: artifact(artifact)}
+  end
+
   defp artifact(artifact) do
     %{
       uuid: artifact.uuid,

@@ -658,6 +658,106 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       end
     end
 
+    test "adds a private image from its index, without asking its registry", context do
+      %{conn: conn, org: org, product: product} = context
+
+      # No registry stub: anything sent to one would fail the test.
+      index =
+        Jason.encode!(
+          %{
+            "schemaVersion" => 2,
+            "mediaType" => "application/vnd.oci.image.index.v1+json",
+            "manifests" => [
+              %{
+                "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+                "digest" => digest("amd64"),
+                "size" => 1000,
+                "platform" => %{"architecture" => "amd64", "os" => "linux"}
+              }
+            ]
+          },
+          pretty: true
+        )
+
+      path = Files.write!("index.json", index)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> click_button("#component-artifact-source-index", "From its index")
+      |> upload("Choose the index", path, exact: false)
+      |> assert_has("#component-artifact-index-filename", text: "index.json")
+      |> assert_has("#component-artifact-image", text: "Read from the index")
+      |> assert_has("#component-artifact-image", text: "linux/amd64")
+      |> fill_in("Tag or digest", with: "2.6.1", exact: false)
+      |> assert_has("input[name='image[label]'][value='2.6.1']")
+      |> fill_in("Tag or digest", with: "@" <> digest("another index"), exact: false)
+      |> assert_has("#component-artifact-index-error", text: "isn't the digest you gave")
+      |> fill_in("Tag or digest", with: "@" <> digest(index), exact: false)
+      |> refute_has("#component-artifact-index-error")
+      |> click_button("#component-artifact-index-form button[type=submit]", "Add version")
+      |> assert_has("#model-versions", text: "pulled from ghcr.io")
+
+      index_digest = digest(index)
+      amd64 = digest("amd64")
+
+      assert [%{format: :image_reference, version: ^index_digest, alternate_versions: [^amd64], label: "2.6.1"}] =
+               ComponentArtifacts.list_for_model(product, @web)
+    end
+
+    test "never adds an image found one way after switching to another", context do
+      %{conn: conn, org: org, product: product} = context
+      stub_registry()
+
+      index =
+        Jason.encode!(%{
+          "manifests" => [
+            %{
+              "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+              "digest" => digest("arm64"),
+              "platform" => %{"architecture" => "arm64", "os" => "linux"}
+            }
+          ]
+        })
+
+      path = Files.write!("index.json", index)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> fill_in("Image reference", with: "2.6.1")
+      |> assert_has("#component-artifact-image", text: "linux/amd64, linux/arm64", timeout: 1_000)
+      # The registry's image isn't carried over to an index not yet picked.
+      |> click_button("#component-artifact-source-index", "From its index")
+      |> refute_has("#component-artifact-image")
+      |> assert_has("#component-artifact-index-form button[type=submit][disabled]")
+      |> upload("Choose the index", path, exact: false)
+      |> assert_has("#component-artifact-image", text: "Read from the index")
+      # Nor is the index's carried back to the registry, which looks up anew.
+      |> click_button("#component-artifact-source-registry", "From its registry")
+      |> refute_has("#component-artifact-image")
+      |> assert_has("input#image_reference[value='']")
+      # And the index picked is read again on the way back to it.
+      |> click_button("#component-artifact-source-index", "From its index")
+      |> assert_has("#component-artifact-image", text: "linux/arm64")
+    end
+
+    test "says when the file is one platform's manifest, not the index", %{conn: conn, org: org, product: product} do
+      manifest =
+        Jason.encode!(%{
+          "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+          "config" => %{"digest" => digest("config"), "size" => 10},
+          "layers" => []
+        })
+
+      path = Files.write!("manifest.json", manifest)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> click_button("#component-artifact-source-index", "From its index")
+      |> upload("Choose the index", path, exact: false)
+      |> assert_has("#component-artifact-index-error", text: "one platform's manifest")
+      |> assert_has("#component-artifact-index-form button[type=submit][disabled]")
+    end
+
     test "adds an image from an uploaded archive", %{conn: conn, org: org, product: product} do
       {archive, digests} = Files.image_archive(store: :containerd)
       path = Files.write!("web-2.6.1.tar.gz", archive)

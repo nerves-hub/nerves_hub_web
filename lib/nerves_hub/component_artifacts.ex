@@ -35,6 +35,7 @@ defmodule NervesHub.ComponentArtifacts do
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.ReleaseComponentArtifact
+  alias NervesHub.Products.ApiKey
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Uploads
@@ -377,8 +378,32 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   @doc """
-  Adds `image`, which `look_up_image/4` found, as a version of the container
-  model `model`, with the label and notes in `params`.
+  Reads `body`, an image's index as somebody who can read the registry saved
+  it, as an image of the container model `model`, with the architectures the
+  model's devices run that it has no platform for. For a private image,
+  which `look_up_image/4` can't read. It sends nothing.
+
+  `input` is what `parse_image_reference/2` reads, for its tag and to check
+  its digest against the one worked out from `body`, or `""` for neither.
+  See `ImageRegistry.read_index/2`.
+  """
+  @spec image_from_index(Product.t(), model(), String.t(), binary()) ::
+          {:ok, image_info()} | {:error, ImageRegistry.error() | :not_an_index}
+  def image_from_index(%Product{} = product, %{namespace: "container"} = model, input, body) when is_binary(body) do
+    input = if String.trim(input) == "", do: "@" <> OCI.digest(body), else: input
+
+    with {:ok, reference} <- parse_image_reference(model, input),
+         {:ok, image} <- ImageRegistry.read_index(reference, body) do
+      architectures = device_architectures(product, model)
+      {:ok, Map.merge(image, %{architectures: architectures, unsupported: unsupported(image.platforms, architectures)})}
+    end
+  end
+
+  @doc """
+  Adds `image`, which `look_up_image/4` or `image_from_index/4` found, as
+  a version of the container model `model`, with the label and notes in
+  `params`, recorded as added by `actor`: a person, or a product API key,
+  whose creator it is recorded as.
 
   It updates `image_digest` to the digest it was looked up as, and each
   platform's manifest digest under it counts too. `{:error, :other_image}`
@@ -386,13 +411,12 @@ defmodule NervesHub.ComponentArtifacts do
   `{:error, :unknown_model}` when no device in `product` reports a component
   of `model`.
   """
-  @spec add_image(Product.t(), User.t(), model(), image_info(), map()) ::
+  @spec add_image(Product.t(), User.t() | ApiKey.t(), model(), image_info(), map()) ::
           {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, :unknown_model | :other_image}
-  def add_image(%Product{} = product, %User{} = user, %{namespace: "container"} = model, image, params) do
+  def add_image(%Product{} = product, actor, %{namespace: "container"} = model, image, params) do
     changeset =
       %ComponentArtifact{
         product_id: product.id,
-        uploaded_by_id: user.id,
         uuid: Ecto.UUID.generate(),
         namespace: model.namespace,
         vendor: model.vendor,
@@ -409,6 +433,7 @@ defmodule NervesHub.ComponentArtifacts do
         },
         size: image.size
       }
+      |> put_uploader(actor)
       |> ComponentArtifact.changeset(Map.drop(params, ["key", "version"]))
 
     cond do
@@ -417,6 +442,10 @@ defmodule NervesHub.ComponentArtifacts do
       true -> Repo.insert(changeset)
     end
   end
+
+  # A version an API key added is the key's creator's.
+  defp put_uploader(artifact, %ApiKey{} = api_key), do: %{artifact | uploaded_by_id: api_key.created_by_id}
+  defp put_uploader(artifact, %User{} = user), do: %{artifact | uploaded_by_id: user.id}
 
   @doc """
   The architectures the devices with `model`'s components run, as container

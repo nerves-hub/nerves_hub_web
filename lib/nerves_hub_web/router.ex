@@ -207,6 +207,7 @@ defmodule NervesHubWeb.Router do
 
       scope "/component_artifacts" do
         get("/", ComponentArtifactController, :index)
+        post("/images", ComponentArtifactController, :create_image)
       end
 
       scope "/deployments" do

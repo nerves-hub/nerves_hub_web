@@ -252,7 +252,9 @@ when adding or removing one.
   `check_model/2` keeps each to the models it can be for. A container model
   can also add an image from its registry (`image_reference`), which is a
   row with no file: `look_up_image/4` reads it from the registry once
-  (`ImageRegistry`, each request checked as a webhook's is) and
+  (`ImageRegistry`, each request checked as a webhook's is), or, for a
+  private image, `image_from_index/4` reads it from its index as given,
+  sending nothing (in the web UI or `POST .../component_artifacts/images`), and
   `add_image/5` pins its digest. An image goes by more than one digest, so
   a component reporting any of `ComponentArtifact.versions/1` (`version`
   plus `alternate_versions`) runs it, wherever done is counted. A deployment
@@ -557,7 +559,8 @@ when adding or removing one.
   the file as soon as it's picked; from the Components page it keeps the
   models the file can be for and asks which when more than one is left. On
   a container model's page it adds an image from its registry, looked up in
-  a task as the reference is typed, or from an uploaded archive.
+  a task as the reference is typed, from its index file (a private image),
+  or from an uploaded archive.
   `components/product_list.ex` holds what the firmware and archive lists
   share: the footer pager, the sort arrow, and how a UUID, a size and an
   upload time are written.

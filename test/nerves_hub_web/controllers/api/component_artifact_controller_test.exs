@@ -3,7 +3,9 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
 
   alias NervesHub.Accounts
   alias NervesHub.AnalyticsRepo
+  alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.Fixtures
+  alias NervesHub.Products.ApiKeys
 
   @lock %{namespace: "zwave", vendor: "0129", model: "lock"}
 
@@ -69,6 +71,153 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
       {:ok, _} = Accounts.add_org_user(org, user2, %{role: :view})
 
       assert [_, _] = json_response(get(conn2, artifacts_path(context)), 200)["data"]
+    end
+  end
+
+  defp images_path(context), do: artifacts_path(context) <> "/images"
+
+  describe "create_image, from an image's index" do
+    setup %{product: product, org: org, user: user, tmp_dir: tmp_dir} do
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{version: "1.0.2", dir: tmp_dir})
+      device = Fixtures.device_fixture(org, product, firmware)
+
+      Fixtures.device_components_fixture(device, [
+        %{"namespace" => "container", "vendor" => "docker.io", "model" => "acme/web", "serial" => "web"}
+      ])
+
+      arm64 = "sha256:" <> String.duplicate("a", 64)
+
+      index =
+        Jason.encode!(%{
+          "schemaVersion" => 2,
+          "mediaType" => "application/vnd.oci.image.index.v1+json",
+          "manifests" => [
+            %{
+              "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+              "digest" => arm64,
+              "size" => 1000,
+              "platform" => %{"architecture" => "arm64", "os" => "linux"}
+            }
+          ]
+        })
+
+      digest = "sha256:" <> Base.encode16(:crypto.hash(:sha256, index), case: :lower)
+
+      %{index: index, digest: digest, arm64: arm64}
+    end
+
+    test "adds it as a version of image_digest", %{conn: conn, index: index, digest: digest, arm64: arm64} = context do
+      body = %{
+        "vendor" => "docker.io",
+        "model" => "acme/web",
+        "index" => index,
+        "reference" => "1.4.0",
+        "label" => "1.4.0"
+      }
+
+      assert %{
+               "namespace" => "container",
+               "key" => "image_digest",
+               "version" => ^digest,
+               "alternate_versions" => [^arm64],
+               "format" => "image_reference",
+               "reference" => reference,
+               "label" => "1.4.0",
+               "filename" => nil
+             } = json_response(post(conn, images_path(context), body), 201)["data"]
+
+      assert reference == "docker.io/acme/web@" <> digest
+
+      assert %{"errors" => %{"version" => ["is already added"]}} =
+               json_response(post(conn, images_path(context), body), 422)
+    end
+
+    test "labels it with the tag unless a label is given", %{conn: conn, index: index} = context do
+      body = %{
+        "vendor" => "docker.io",
+        "model" => "acme/web",
+        "index" => index,
+        "reference" => "docker.io/acme/web:1.4.0"
+      }
+
+      assert %{"label" => "1.4.0"} = json_response(post(conn, images_path(context), body), 201)["data"]
+    end
+
+    test "takes a whole reference pinned at the index's digest",
+         %{conn: conn, index: index, digest: digest} = context do
+      body = %{
+        "vendor" => "docker.io",
+        "model" => "acme/web",
+        "index" => index,
+        "reference" => "docker.io/acme/web@" <> digest
+      }
+
+      assert %{"version" => ^digest, "label" => nil} =
+               json_response(post(conn, images_path(context), body), 201)["data"]
+    end
+
+    test "is recorded as added by the person who made the API key",
+         %{user: user, product: product, index: index} = context do
+      {:ok, api_key, token} = ApiKeys.create(product, user, %{"name" => "ci", "role" => "manage"})
+
+      conn =
+        build_conn()
+        |> put_req_header("accept", "application/json")
+        |> put_req_header("authorization", "Bearer #{token}")
+
+      body = %{"vendor" => "docker.io", "model" => "acme/web", "index" => index}
+      assert %{"uuid" => uuid} = json_response(post(conn, images_path(context), body), 201)["data"]
+
+      artifact = NervesHub.Repo.get_by!(ComponentArtifact, uuid: uuid)
+      assert artifact.uploaded_by_id == user.id
+    end
+
+    test "refuses what it can't add", %{conn: conn, index: index} = context do
+      post_index = fn body ->
+        body = Map.merge(%{"vendor" => "docker.io", "model" => "acme/web", "index" => index}, body)
+        json_response(post(conn, images_path(context), body), 422)["errors"]["detail"]
+      end
+
+      assert post_index.(%{"reference" => "@sha256:" <> String.duplicate("0", 64)}) =~ "doesn't match the digest"
+
+      assert post_index.(%{"index" => index <> "\n", "reference" => "@" <> context.digest}) =~
+               "doesn't match the digest"
+
+      assert post_index.(%{"reference" => "docker.io/acme/other:1"}) =~ "isn't this model's image"
+      assert post_index.(%{"index" => Jason.decode!(index)}) =~ "as a string"
+      assert post_index.(%{"model" => "acme/nobody"}) =~ "No device"
+
+      assert post_index.(%{
+               "index" => ~s({"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{},"layers":[]})
+             }) =~
+               "one platform's manifest"
+
+      assert post_index.(%{"index" => "{}"}) =~ "isn't one"
+      assert post_index.(%{"reference" => 5}) =~ "as a string"
+      assert post_index.(%{"reference" => ["1.0"]}) =~ "as a string"
+
+      attestations_only =
+        Jason.encode!(%{
+          "manifests" => [
+            %{
+              "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+              "digest" => "sha256:" <> String.duplicate("b", 64),
+              "platform" => %{"architecture" => "unknown", "os" => "unknown"}
+            }
+          ]
+        })
+
+      assert post_index.(%{"index" => attestations_only}) =~ "isn't one"
+      assert post_index.(%{"index" => String.duplicate(" ", 4_194_305)}) =~ "isn't one"
+    end
+
+    test "is refused to a member who can only view", %{conn2: conn2, user2: user2, org: org, index: index} = context do
+      {:ok, _} = Accounts.add_org_user(org, user2, %{role: :view})
+      body = %{"vendor" => "docker.io", "model" => "acme/web", "index" => index}
+
+      assert_error_sent(401, fn -> post(conn2, images_path(context), body) end)
+      |> assert_authorization_error(401)
     end
   end
 
