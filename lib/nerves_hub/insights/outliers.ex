@@ -244,15 +244,15 @@ defmodule NervesHub.Insights.Outliers do
   end
 
   @doc """
-  How one device compares with its group over the last 24 hours, the window
-  the devices list's Outliers tab uses, so the two agree: its group, each
-  metric it reported with its median and the group's, the metrics it's an
-  outlier on (as `find/3` gives them), and each metric hour by hour
-  (`band/5`).
+  How one device compares with its group over the last 24 hours.
 
-  The group is the one the device's latest reading puts it in: a device that
-  changed firmware in the window is compared on the firmware it runs now.
-  Nil when the device reported no metrics with a firmware in the window.
+  The window is the devices list's Outliers tab's, so the two agree. Returns
+  its group, each metric it reported with its median and the group's, the
+  metrics it's an outlier on (as `find/3` gives them), and each metric hour
+  by hour (`band/5`). The group is the one the device's latest reading puts
+  it in: a device that changed firmware in the window is compared on the
+  firmware it runs now. Nil when the device reported no metrics with a
+  firmware in the window.
 
   Needs analytics: callers check that it's enabled first.
   """
@@ -349,8 +349,6 @@ defmodule NervesHub.Insights.Outliers do
     |> Enum.group_by(& &1.key, &{&1.device_id, &1.value})
   end
 
-  # The firmware and memory size the device's latest readings in the window
-  # put it in, as `hourly_readings/3` would find them.
   # Each device's outlying metrics in the group it reported in last, as
   # `compare/3` judges it: a device that changed firmware in the window has
   # rows for each build, and would otherwise be listed once for each, or for
@@ -375,6 +373,8 @@ defmodule NervesHub.Insights.Outliers do
     Enum.filter(rows, &(&1.firmware_uuid == latest[&1.device_id]))
   end
 
+  # The firmware and memory size the device's latest readings in the window
+  # put it in, as `hourly_readings/3` would find them.
   defp group_of(%Product{id: product_id}, device_id, since) do
     from(m in DeviceMetric,
       where: m.product_id == ^product_id and m.device_id == ^device_id and m.timestamp >= ^since,

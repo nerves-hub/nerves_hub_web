@@ -831,8 +831,8 @@ defmodule NervesHub.Fixtures do
   end
 
   @doc """
-  The device's metric history in ClickHouse: one reading of each metric in
-  each of the `hours` hours before `until`, five minutes into the hour, on
+  The device's metric history in ClickHouse: one reading of each metric `n`
+  hours less five minutes before `until`, for each `n` from 1 to `hours`, on
   `firmware_uuid`.
 
   `values` maps each metric's key to its value, or is a function of the hour

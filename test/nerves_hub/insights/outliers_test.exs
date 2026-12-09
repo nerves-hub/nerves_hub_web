@@ -24,7 +24,7 @@ defmodule NervesHub.Insights.OutliersTest do
     {:ok, %{org: org, product: product, firmware: firmware, now: DateTime.utc_now()}}
   end
 
-  test "a device far from its group in most hours is an outlier, in its direction", context do
+  test "a device far from its group in at least half its hours is an outlier, in its direction", context do
     %{product: product, firmware: firmware, now: now} = context
     group = devices(context, 12)
     [busy, cold, blip] = devices(context, 3)

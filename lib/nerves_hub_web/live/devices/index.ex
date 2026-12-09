@@ -341,7 +341,8 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   # The Outliers tab and its families, counted with the other tabs.
   defp outlier_counts(%AsyncResult{ok?: true, result: outliers}) do
-    Map.new(outliers.families, fn {family, ids} -> {"outliers:#{family}", ids} end)
+    outliers.families
+    |> Map.new(fn {family, ids} -> {"outliers:#{family}", ids} end)
     |> Map.put("outliers", outliers.ids)
   end
 
