@@ -53,7 +53,7 @@ defmodule NervesHubWeb.API.Schemas.ErrorGroupSchemas do
         first_seen_firmware: firmware(),
         last_seen_firmware: firmware(),
         resolved_at: nullable_timestamp(),
-        resolved_in_firmware_uuid: nullable_string(),
+        resolved_in_firmware: firmware(),
         regressed_at: %Schema{
           type: :string,
           format: :"date-time",
@@ -78,7 +78,7 @@ defmodule NervesHubWeb.API.Schemas.ErrorGroupSchemas do
         "first_seen_firmware" => %{"uuid" => "d9f8c63a-1234-5678-abcd-ef0123456789", "version" => "1.2.0"},
         "last_seen_firmware" => %{"uuid" => "d9f8c63a-1234-5678-abcd-ef0123456789", "version" => "1.2.0"},
         "resolved_at" => nil,
-        "resolved_in_firmware_uuid" => nil,
+        "resolved_in_firmware" => nil,
         "regressed_at" => nil,
         "muted_at" => nil
       }

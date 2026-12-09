@@ -10,6 +10,7 @@ defmodule NervesHubWeb.API.ErrorGroupControllerTest do
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices
   alias NervesHub.ErrorReports
+  alias NervesHub.ErrorReports.ErrorGroup
   alias NervesHub.ErrorReports.ErrorReport
   alias NervesHub.ErrorReports.GroupBuffer
 
@@ -153,6 +154,30 @@ defmodule NervesHubWeb.API.ErrorGroupControllerTest do
       assert [%{"module" => "MyApp.Worker"}] = data["latest_occurrence"]["frames"]
     end
 
+    test "names the firmware a resolved error was fixed in, like the other firmware fields", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device,
+      user: user
+    } do
+      record(device, %{"message" => "fixed"})
+      id = only_id(conn, org, product)
+      group = NervesHub.Repo.get!(ErrorGroup, id)
+      {:ok, _resolved} = ErrorReports.resolve(group, user, "a-firmware-uuid")
+
+      data =
+        conn
+        |> get(errors_url(org, product, "/#{id}"))
+        |> assert_documented_response()
+        |> json_response(200)
+        |> Map.get("data")
+
+      # The product has no firmware with that UUID, so no version, as for the others.
+      assert data["resolved_in_firmware"] == %{"uuid" => "a-firmware-uuid", "version" => nil}
+      refute Map.has_key?(data, "resolved_in_firmware_uuid")
+    end
+
     test "has no latest occurrence once they have aged out", %{conn: conn, org: org, product: product, device: device} do
       record(device, %{})
       id = only_id(conn, org, product)
@@ -238,8 +263,10 @@ defmodule NervesHubWeb.API.ErrorGroupControllerTest do
         |> Map.fetch!("data")
       end
 
-      assert length(page.(0)) == 2
-      assert length(page.(2)) == 1
+      messages = Enum.map(page.(0) ++ page.(2), & &1["message"])
+
+      # Every occurrence once, in the tiebreaker order, whatever ClickHouse reads first.
+      assert messages == ~w(a b c)
       assert page.(3) == []
     end
 

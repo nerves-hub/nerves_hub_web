@@ -40,7 +40,7 @@ defmodule NervesHubWeb.API.ErrorGroupJSON do
       first_seen_firmware: firmware(group.first_seen_firmware_uuid, firmware),
       last_seen_firmware: firmware(group.last_seen_firmware_uuid, firmware),
       resolved_at: group.resolved_at,
-      resolved_in_firmware_uuid: group.resolved_in_firmware_uuid,
+      resolved_in_firmware: firmware(group.resolved_in_firmware_uuid, firmware),
       regressed_at: group.regressed_at,
       muted_at: group.muted_at
     }

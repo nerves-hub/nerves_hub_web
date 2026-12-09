@@ -425,7 +425,10 @@ defmodule NervesHub.ErrorReports do
     |> where([r], r.product_id == ^group.product_id and r.fingerprint == ^group.fingerprint)
     |> filter_device(Keyword.get(opts, :device_id))
     |> filter_before(Keyword.get(opts, :before))
-    |> order_by([r], desc: r.timestamp)
+    # Reports can share a timestamp and the table has no unique column, so the
+    # tiebreakers keep the order the same on every query and offset pages
+    # neither repeat nor skip a row.
+    |> order_by([r], desc: r.timestamp, asc: r.device_id, asc: r.message)
     |> limit(^Keyword.get(opts, :limit, @default_limit))
     |> offset(^Keyword.get(opts, :offset, 0))
     |> AnalyticsRepo.all()

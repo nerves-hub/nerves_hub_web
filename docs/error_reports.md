@@ -238,8 +238,8 @@ A product's errors can be read, with a user token or a product API key, from
   PostgreSQL only.
 - `GET /errors/:id` adds the devices the issue was seen on and its latest
   occurrence.
-- `GET /errors/:id/occurrences` pages back through the occurrences with
-  `limit` and `before`.
+- `GET /errors/:id/occurrences` pages back through the occurrences, newest
+  first, with `limit` and `offset`; `before` only narrows the window.
 
 The last two read the occurrences, so they answer 501 without an analytics
 database. `regressed_at` is what tells a release check that a resolved issue

@@ -1,18 +1,14 @@
 defmodule NervesHubWeb.API.ErrorGroupController do
   @moduledoc """
-  The errors a product's devices have reported: one entry per distinct error,
-  and the occurrences behind it.
+  Read-only API for the errors a product's devices report: one entry per distinct error, and its occurrences.
 
-  Read-only. Reports arrive on the devices' own connections, and resolving or
-  muting an error is done in the web interface.
-
-  The list comes from PostgreSQL, so it answers even without an analytics
-  database. One error's detail and its occurrences are read from ClickHouse,
-  which keeps them for thirty days: an older error is still listed, with no
-  occurrences left to show.
-
-  As in the web interface, a member whose role is limited to tagged devices is
-  refused, since an error is gathered from every device of the product.
+  Reports arrive on the devices' own connections, and errors are resolved or
+  muted in the web interface. The list comes from PostgreSQL, so it works
+  without an analytics database. One error's detail and its occurrences come
+  from ClickHouse, which keeps them for thirty days by default, so an older
+  error is still listed but has no occurrences left. As in the web interface,
+  a member whose role is limited to tagged devices is refused, because an error
+  is gathered from every device of the product.
   """
 
   use NervesHubWeb, :api_controller
@@ -84,7 +80,12 @@ defmodule NervesHubWeb.API.ErrorGroupController do
         )
 
       {groups, meta} = ErrorReports.groups_for_product(product, Map.to_list(opts))
-      uuids = Enum.flat_map(groups, &[&1.first_seen_firmware_uuid, &1.last_seen_firmware_uuid])
+
+      uuids =
+        Enum.flat_map(
+          groups,
+          &[&1.first_seen_firmware_uuid, &1.last_seen_firmware_uuid, &1.resolved_in_firmware_uuid]
+        )
 
       render(conn, :index,
         groups: groups,
@@ -112,7 +113,12 @@ defmodule NervesHubWeb.API.ErrorGroupController do
          :ok <- analytics_enabled() do
       latest = ErrorReports.latest_occurrence(group)
 
-      uuids = [group.first_seen_firmware_uuid, group.last_seen_firmware_uuid, latest && latest.firmware_uuid]
+      uuids = [
+        group.first_seen_firmware_uuid,
+        group.last_seen_firmware_uuid,
+        group.resolved_in_firmware_uuid,
+        latest && latest.firmware_uuid
+      ]
 
       render(conn, :show,
         group: group,
@@ -238,7 +244,7 @@ defmodule NervesHubWeb.API.ErrorGroupController do
   defp before(value) do
     case is_binary(value) and DateTime.from_iso8601(value) do
       {:ok, timestamp, _offset} -> {:ok, timestamp}
-      _other -> invalid("before must be an ISO 8601 timestamp, eg. 2026-08-16T09:14:00Z", value)
+      _other -> invalid("before must be an ISO 8601 timestamp, e.g. 2026-08-16T09:14:00Z", value)
     end
   end
 
