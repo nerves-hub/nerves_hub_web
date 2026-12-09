@@ -183,13 +183,13 @@ defmodule NervesHubWeb.Live.Product.Insights do
     |> noreply()
   end
 
-  # A spread is for the group and period `outlier_spread_reading` names. One
-  # for a group or period since left is dropped, and what's picked now is
-  # read in its place.
+  # A spread is for the group, period and metrics `outlier_spread_reading`
+  # names. One for a group or period since left, or metrics the strips no
+  # longer draw, is dropped, and what's wanted now is read in its place.
   def handle_async(:outlier_spread, result, %{assigns: assigns} = socket) do
     socket = assign(socket, :outlier_spread_reading, nil)
 
-    if assigns.outlier_spread_reading == {assigns.outlier_group, assigns.outliers_period} do
+    if assigns.outlier_spread_reading == spread_wanted(assigns) do
       socket
       |> assign(:outlier_spread, spread_result(assigns.outlier_spread, result))
       |> noreply()
@@ -263,17 +263,30 @@ defmodule NervesHubWeb.Live.Product.Insights do
   # is read.
   defp load_outlier_spread(%{assigns: %{outlier_group: nil}} = socket), do: socket
 
-  defp load_outlier_spread(%{assigns: %{outlier_spread_reading: {_group, _period}}} = socket),
+  defp load_outlier_spread(%{assigns: %{outlier_spread_reading: {_group, _period, _keys}}} = socket),
     do: update(socket, :outlier_spread, &AsyncResult.loading/1)
 
-  defp load_outlier_spread(%{assigns: %{current_scope: scope, outlier_group: group, outliers_period: period}} = socket) do
-    product = scope.product
+  defp load_outlier_spread(%{assigns: %{current_scope: scope}} = socket) do
+    case spread_wanted(socket.assigns) do
+      nil ->
+        socket
 
-    socket
-    |> assign(:outlier_spread_reading, {group, period})
-    |> update(:outlier_spread, &AsyncResult.loading/1)
-    |> start_async(:outlier_spread, fn -> Outliers.spread(product, group, period) end)
+      {group, period, keys} = wanted ->
+        product = scope.product
+
+        socket
+        |> assign(:outlier_spread_reading, wanted)
+        |> update(:outlier_spread, &AsyncResult.loading/1)
+        |> start_async(:outlier_spread, fn -> Outliers.spread(product, group, period, keys) end)
+    end
   end
+
+  # The group, period and metrics the strips draw: only those are read, as
+  # a device names its own metrics. Nil until outliers have been found.
+  defp spread_wanted(%{outliers: %AsyncResult{result: %{} = found}, outlier_group: group, outliers_period: period})
+       when not is_nil(group), do: {group, period, OutliersView.strip_keys(found, group)}
+
+  defp spread_wanted(_assigns), do: nil
 
   defp spread_result(spread, {:ok, result}), do: AsyncResult.ok(spread, result)
   defp spread_result(spread, {:exit, reason}), do: AsyncResult.failed(spread, {:exit, reason})

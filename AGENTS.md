@@ -359,7 +359,7 @@ when adding or removing one.
   (memory, disk) aren't judged. Nothing is stored or
   scheduled: `find/3` runs when the devices list or Insights opens (not on
   every page, filter or poll) and again when Insights' period changes,
-  `spread/4` when Insights picks a group, and `compare/3` when a device's
+  `spread/5` when Insights picks a group, and `compare/3` when a device's
   Health tab or a peek on the Outliers tab opens.
   All of it needs analytics on, and none of it is shown to a member who sees
   only some devices, since every group is drawn from all of them.

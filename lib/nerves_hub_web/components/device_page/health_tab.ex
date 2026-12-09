@@ -206,12 +206,13 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   # A band is for the time frame `peer_bands_reading` names. One for a time
   # frame since left is dropped, and the one shown now is read in its place.
   def hooked_async("load_peer_bands", result, %{assigns: %{peer_bands_reading: time_frame}} = socket) do
+    current = socket.assigns.time_frame
     socket = assign(socket, :peer_bands_reading, nil)
 
-    cond do
-      time_frame != socket.assigns.time_frame -> load_peer_bands(socket)
-      match?({:ok, _series}, result) -> put_peer_bands(socket, elem(result, 1))
-      true -> socket
+    case result do
+      _result when time_frame != current -> load_peer_bands(socket)
+      {:ok, series} -> put_peer_bands(socket, series)
+      {:exit, _reason} -> socket
     end
     |> halt()
   end

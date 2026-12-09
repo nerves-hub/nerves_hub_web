@@ -508,7 +508,7 @@ defmodule NervesHubWeb.Components.Outliers do
   end
 
   attr(:key, :string, required: true)
-  attr(:values, :list, required: true, doc: "`Outliers.spread/4`'s `{device_id, value}` for the metric")
+  attr(:values, :list, required: true, doc: "`Outliers.spread/5`'s `{device_id, value}` for the metric")
   attr(:outliers, :list, required: true, doc: "the group's devices out on this metric, as `{device_id, identifier}`")
 
   @doc """
@@ -612,7 +612,7 @@ defmodule NervesHubWeb.Components.Outliers do
   attr(:found, AsyncResult, required: true, doc: "an `AsyncResult` of `Outliers.find/3`")
   attr(:period, :string, required: true, doc: "one of `Outliers.periods/0`")
   attr(:group, :any, required: true, doc: "the group picked, as `{firmware_uuid, ram_mb}`, or nil")
-  attr(:spread, AsyncResult, required: true, doc: "an `AsyncResult` of `Outliers.spread/4` for the group picked")
+  attr(:spread, AsyncResult, required: true, doc: "an `AsyncResult` of `Outliers.spread/5` for the group picked")
   attr(:devices_path, :string, required: true)
 
   @doc """
@@ -881,21 +881,40 @@ defmodule NervesHubWeb.Components.Outliers do
   defp period_label("24h"), do: "24 hours"
   defp period_label("7d"), do: "7 days"
 
-  # A strip for each everyday metric the group reports, then one for each
-  # other metric one of its devices is out on. Each device is marked once
-  # for each family it's out on (`per_family/1`), as the Outliers tab counts
-  # it.
-  defp strips(result, group, spread) do
+  @doc """
+  The metrics the Insights section can draw a strip for in `group`
+  (`{firmware_uuid, ram_mb}`): the everyday ones, then each other metric
+  one of its devices is out on. What it asks `Outliers.spread/5` for.
+  """
+  @spec strip_keys(Outliers.t(), {String.t(), non_neg_integer()}) :: [String.t()]
+  def strip_keys(result, group) do
+    extra =
+      result
+      |> marks(group)
+      |> Map.keys()
+      |> Enum.reject(&(&1 in @strip_keys))
+      |> Enum.sort_by(&{family_index(&1), &1})
+
+    @strip_keys ++ extra
+  end
+
+  # The group's outliers by metric. Each device is marked once for each
+  # family it's out on (`per_family/1`), as the Outliers tab counts it.
+  defp marks(result, group) do
     marks =
       for device <- result.devices,
           {device.firmware_uuid, device.ram_mb} == group,
           metric <- per_family(device.metrics),
           do: {metric.key, {device.id, device.identifier}}
 
-    marks = Enum.group_by(marks, &elem(&1, 0), &elem(&1, 1))
-    extra = marks |> Map.keys() |> Enum.reject(&(&1 in @strip_keys)) |> Enum.sort_by(&{family_index(&1), &1})
+    Enum.group_by(marks, &elem(&1, 0), &elem(&1, 1))
+  end
 
-    for key <- @strip_keys ++ extra, values = Map.get(spread, key, []), values != [] do
+  # A strip for each of `strip_keys/2` the group reports.
+  defp strips(result, group, spread) do
+    marks = marks(result, group)
+
+    for key <- strip_keys(result, group), values = Map.get(spread, key, []), values != [] do
       %{
         key: key,
         values: values,

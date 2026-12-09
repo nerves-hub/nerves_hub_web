@@ -283,14 +283,14 @@ defmodule NervesHub.Insights.OutliersTest do
     end
   end
 
-  test "spread/4 is where each of a group's devices sits on each metric", context do
+  test "spread/5 is where each of a group's devices sits on each metric asked for", context do
     %{product: product, firmware: firmware, now: now} = context
     small = devices(context, 3)
     large = devices(context, 2)
 
     for {device, i} <- Enum.with_index(small) do
       Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
-        %{"mem_size_mb" => 1784.0, "mem_used_percent" => 20.0 + i}
+        %{"mem_size_mb" => 1784.0, "mem_used_percent" => 20.0 + i, "counter_#{i}" => 1.0}
       end)
     end
 
@@ -300,7 +300,9 @@ defmodule NervesHub.Insights.OutliersTest do
       end)
     end
 
-    assert %{"mem_used_percent" => values} = Outliers.spread(product, {firmware.uuid, 1784}, "24h", now)
+    spread = Outliers.spread(product, {firmware.uuid, 1784}, "24h", ["mem_used_percent"], now)
+    assert %{"mem_used_percent" => values} = spread
+    assert Map.keys(spread) == ["mem_used_percent"]
 
     assert Enum.sort(values) == Enum.sort(for {device, i} <- Enum.with_index(small), do: {device.id, 20.0 + i})
   end

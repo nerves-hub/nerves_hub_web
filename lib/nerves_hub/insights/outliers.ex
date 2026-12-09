@@ -51,7 +51,7 @@ defmodule NervesHub.Insights.Outliers do
   statistics come from window functions over them. A product's week is every
   reading it took that week, so this is for a page somebody opens, not for
   every device report, and the devices list runs it once when it opens
-  rather than on every page. `compare/3`, `band/5` and `spread/4` read one
+  rather than on every page. `compare/3`, `band/5` and `spread/5` read one
   group's readings only.
   """
 
@@ -335,18 +335,19 @@ defmodule NervesHub.Insights.Outliers do
   end
 
   @doc """
-  Where each device in a group sits on each metric over `period`: the median
-  of its hourly readings, by metric, as `{device_id, value}`. What the
-  Insights page draws a group's strips from.
+  Where each device in a group sits on each of `keys` over `period`: the
+  median of its hourly readings, by metric, as `{device_id, value}`. What
+  the Insights page draws a group's strips from, asking for the metrics it
+  draws: a device names its own metrics, so a group's could be any number.
 
   `group` is `{firmware_uuid, ram_mb}`, as a group from `find/3` has them.
   """
-  @spec spread(Product.t(), {String.t(), non_neg_integer()}, String.t(), DateTime.t()) ::
+  @spec spread(Product.t(), {String.t(), non_neg_integer()}, String.t(), [String.t()], DateTime.t()) ::
           %{String.t() => [{pos_integer(), float()}]}
-  def spread(%Product{} = product, group, period, now \\ DateTime.utc_now()) do
+  def spread(%Product{} = product, group, period, keys, now \\ DateTime.utc_now()) do
     since = DateTime.add(now, -Map.fetch!(@periods, period), :hour)
 
-    from(r in subquery(hourly_readings(product, since, group: group)),
+    from(r in subquery(hourly_readings(product, since, group: group, keys: keys)),
       group_by: [r.key, r.device_id],
       select: %{key: r.key, device_id: r.device_id, value: fragment("median(?)", r.value)}
     )
@@ -448,8 +449,8 @@ defmodule NervesHub.Insights.Outliers do
 
   # One row per device, firmware, metric and hour, with the device's memory
   # size alongside: the readings every later stage works from. `:group`
-  # keeps to one `{firmware_uuid, ram_mb}`, and `:until` ends the window
-  # before now.
+  # keeps to one `{firmware_uuid, ram_mb}`, `:keys` to those metrics, and
+  # `:until` ends the window before now.
   defp hourly_readings(%Product{id: product_id}, since, opts) do
     memory =
       from(m in DeviceMetric,
@@ -476,6 +477,7 @@ defmodule NervesHub.Insights.Outliers do
       )
       |> maybe_until(opts[:until])
       |> maybe_firmware(opts[:group])
+      |> maybe_keys(opts[:keys])
 
     # Without a memory reading a device is grouped with the others that have
     # none (ClickHouse fills an unmatched join with 0).
@@ -499,6 +501,9 @@ defmodule NervesHub.Insights.Outliers do
 
   defp maybe_firmware(query, nil), do: query
   defp maybe_firmware(query, {firmware_uuid, _ram_mb}), do: where(query, [m], m.firmware_uuid == ^firmware_uuid)
+
+  defp maybe_keys(query, nil), do: query
+  defp maybe_keys(query, keys), do: where(query, [m], m.key in ^keys)
 
   defp maybe_memory(query, nil), do: query
   defp maybe_memory(query, {_firmware_uuid, ram_mb}), do: where(query, [_h, r], r.ram_mb == ^ram_mb)
