@@ -75,6 +75,21 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
     |> assert_has("#outlier-strip-cpu_usage_percent", text: "1 device")
   end
 
+  test "a device reporting a reading too large to draw doesn't stop the page", %{
+    conn: conn,
+    org: org,
+    product: product,
+    firmware: firmware
+  } do
+    huge = Fixtures.device_fixture(org, product, firmware)
+    record(huge, firmware.uuid, DateTime.utc_now(), 2048, 1.7e308)
+
+    conn
+    |> visit(insights_path(org, product))
+    |> assert_has("#outliers-summary", text: "1 outlier in 1 of the 2 groups compared", timeout: 2_000)
+    |> assert_has("#outlier-strip-cpu_usage_percent", text: "typical 11%", timeout: 2_000)
+  end
+
   test "opens on the group a device's Health tab links to", %{
     conn: conn,
     org: org,

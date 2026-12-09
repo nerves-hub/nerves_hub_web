@@ -122,8 +122,9 @@ defmodule NervesHubWeb.Components.Outliers do
   end
 
   # A multiple only when it's near a whole one: 2.1 times is "about twice",
-  # 2.6 times is better said as the difference.
-  defp ratio(value, typical) when typical > 0 and value > 0 do
+  # 2.6 times is better said as the difference. Not for values so near 0
+  # that dividing by them would overflow.
+  defp ratio(value, typical) when typical > 1.0e-9 and value > 1.0e-9 do
     case value / typical do
       ratio when ratio >= 1.75 and abs(ratio - round(ratio)) <= 0.25 -> "about #{times(round(ratio))}"
       ratio when ratio <= 0.6 and abs(1 / ratio - round(1 / ratio)) <= 0.25 -> "about #{fraction(round(1 / ratio))}"

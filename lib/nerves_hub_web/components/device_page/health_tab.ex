@@ -104,6 +104,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> assign(:offline_periods, [])
     |> assign(:connection_timeline, nil)
     |> assign(:zoom, nil)
+    |> assign(:peer_bands_reading, nil)
     |> async_assign_charts()
     |> load_offline_periods()
     |> load_peers()
@@ -129,7 +130,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       :connection_timeline,
       :zoom,
       :peers,
-      :peer_bands
+      :peer_bands,
+      :peer_bands_reading
     ]
   end
 
@@ -201,13 +203,21 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> halt()
   end
 
-  def hooked_async("load_peer_bands", {:ok, series}, socket) do
-    socket
-    |> put_peer_bands(series)
+  # A band is for the time frame `peer_bands_reading` names. One for a time
+  # frame since left is dropped, and the one shown now is read in its place.
+  def hooked_async("load_peer_bands", result, %{assigns: %{peer_bands_reading: time_frame}} = socket) do
+    socket = assign(socket, :peer_bands_reading, nil)
+
+    cond do
+      time_frame != socket.assigns.time_frame -> load_peer_bands(socket)
+      match?({:ok, _series}, result) -> put_peer_bands(socket, elem(result, 1))
+      true -> socket
+    end
     |> halt()
   end
 
-  def hooked_async("load_peer_bands", {:exit, _reason}, socket), do: halt(socket)
+  # The tab was left while the band loaded.
+  def hooked_async("load_peer_bands", _result, socket), do: halt(socket)
 
   def hooked_async(_name, _async_fun_result, socket), do: {:cont, socket}
 
@@ -817,18 +827,29 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   # The peers' band behind each chart, over the time frame. The comparison
   # already holds the last day, hour by hour, so only a longer time frame
   # reads them again.
+  #
+  # One read at a time: a newer one doesn't stop ClickHouse running the one
+  # before, and a week of the group's readings takes a while. A time frame
+  # picked while one runs waits for it.
   defp load_peer_bands(
          %{assigns: %{peers: %AsyncResult{ok?: true, result: %{group: %{compared?: true}} = comparison}}} = socket
        ) do
     %{charts_from_timestamp: from, charts_until_timestamp: until} = socket.assigns
 
-    if DateTime.diff(until, from, :hour) <= 24 do
-      put_peer_bands(socket, comparison.series)
-    else
-      %{product: product, device: device} = socket.assigns
-      group = {comparison.group.firmware_uuid, comparison.group.ram_mb}
+    cond do
+      DateTime.diff(until, from, :hour) <= 24 ->
+        put_peer_bands(socket, comparison.series)
 
-      start_async(socket, "load_peer_bands", fn -> Outliers.band(product, device.id, group, from, until) end)
+      socket.assigns.peer_bands_reading ->
+        socket
+
+      true ->
+        %{product: product, device: device} = socket.assigns
+        group = {comparison.group.firmware_uuid, comparison.group.ram_mb}
+
+        socket
+        |> assign(:peer_bands_reading, socket.assigns.time_frame)
+        |> start_async("load_peer_bands", fn -> Outliers.band(product, device.id, group, from, until) end)
     end
   end
 
@@ -863,7 +884,13 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp outlying(%AsyncResult{ok?: true, result: %{outlying: outlying}}), do: OutliersView.per_family(outlying)
   defp outlying(_peers), do: []
 
-  defp outlying_key?(peers, key), do: Enum.any?(outlying(peers), &(&1.key == key))
+  # Every metric it's out on, not one per family: a device reporting the 15
+  # minute load average only has that chart drawn, though the 1 minute one
+  # names the family.
+  defp outlying_key?(%AsyncResult{ok?: true, result: %{outlying: outlying}}, key),
+    do: Enum.any?(outlying, &(&1.key == key))
+
+  defp outlying_key?(_peers, _key), do: false
 
   defp peer_bands?(bands), do: Enum.any?(bands, fn {_key, hours} -> hours != [] end)
 

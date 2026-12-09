@@ -38,19 +38,21 @@ defmodule NervesHub.Insights.Outliers do
   Metrics that describe a device's size rather than what it's doing
   (`@size_keys`: memory and disk size, free disk) are left out. They differ
   between boards and cards, not between a well and an unwell device.
-  Readings with no firmware recorded have no group and are left out too.
+  Readings with no firmware recorded have no group and are left out too, as
+  are readings of 10^15 or more either way (`@largest_reading`), which no
+  metric takes and whose arithmetic would overflow a float.
 
   ## Cost
 
-  `find/3` is two ClickHouse queries over the product's readings in the
-  window, pruned by the table's `(product_id, ...)` sort key. The hourly
-  medians are built once and the group statistics come from window
-  functions over them. A product's week is every reading it took that week,
-  so this is for a page somebody opens, not for every device report, and the
-  devices list runs it once when it opens rather than on every page. A third
-  query reads only the devices found, for the firmware each reported last,
-  which is the one it's judged on.
-  `compare/3`, `band/5` and `spread/4` read one group's readings only.
+  `find/3` is three ClickHouse queries: two over the product's readings in
+  the window, pruned by the table's `(product_id, ...)` sort key, and one
+  over only the devices found, for the firmware each reported last, which is
+  the one it's judged on. The hourly medians are built once and the group
+  statistics come from window functions over them. A product's week is every
+  reading it took that week, so this is for a page somebody opens, not for
+  every device report, and the devices list runs it once when it opens
+  rather than on every page. `compare/3`, `band/5` and `spread/4` read one
+  group's readings only.
   """
 
   import Ecto.Query
@@ -64,6 +66,8 @@ defmodule NervesHub.Insights.Outliers do
 
   @periods %{"24h" => 24, "7d" => 7 * 24}
   @default_period "24h"
+
+  @largest_reading 1.0e15
 
   @min_group 10
   @min_hours 6
@@ -381,7 +385,15 @@ defmodule NervesHub.Insights.Outliers do
       where: m.product_id == ^product_id and m.device_id == ^device_id and m.timestamp >= ^since,
       select: %{
         firmware_uuid: fragment("argMaxIf(?, ?, ? != '')", m.firmware_uuid, m.timestamp, m.firmware_uuid),
-        ram_mb: fragment("toUInt32(round(argMaxIf(?, ?, ? = 'mem_size_mb')))", m.value, m.timestamp, m.key)
+        ram_mb:
+          fragment(
+            "toUInt32(round(argMaxIf(?, ?, ? = 'mem_size_mb' and abs(?) < ?)))",
+            m.value,
+            m.timestamp,
+            m.key,
+            m.value,
+            ^@largest_reading
+          )
       }
     )
     |> AnalyticsRepo.one()
@@ -442,6 +454,7 @@ defmodule NervesHub.Insights.Outliers do
     memory =
       from(m in DeviceMetric,
         where: m.product_id == ^product_id and m.timestamp >= ^since and m.key == "mem_size_mb",
+        where: fragment("abs(?) < ?", m.value, ^@largest_reading),
         group_by: m.device_id,
         select: %{device_id: m.device_id, ram_mb: fragment("toUInt32(round(argMax(?, ?)))", m.value, m.timestamp)}
       )
@@ -451,6 +464,7 @@ defmodule NervesHub.Insights.Outliers do
       from(m in DeviceMetric,
         where: m.product_id == ^product_id and m.timestamp >= ^since,
         where: m.key not in ^@size_keys and m.firmware_uuid != "",
+        where: fragment("abs(?) < ?", m.value, ^@largest_reading),
         group_by: [m.device_id, m.firmware_uuid, m.key, fragment("toStartOfHour(?)", m.timestamp)],
         select: %{
           device_id: m.device_id,

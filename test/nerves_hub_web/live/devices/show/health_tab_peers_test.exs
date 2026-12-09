@@ -51,6 +51,31 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     |> assert_has("#cpu_usage_percent-chart[data-peers*='typical']")
   end
 
+  test "the 15 minute load chart is marked when the device is out on both load averages", %{
+    conn: conn,
+    org: org,
+    product: product,
+    firmware: firmware,
+    busy: busy,
+    peers: peers
+  } do
+    now = DateTime.utc_now()
+
+    for {peer, i} <- Enum.with_index(peers) do
+      load = 0.5 + i * 0.01
+      Fixtures.hourly_metrics_fixture(peer, firmware.uuid, now, 8, %{"load_1min" => load, "load_15min" => load})
+    end
+
+    Fixtures.hourly_metrics_fixture(busy, firmware.uuid, now, 8, %{"load_1min" => 4.0, "load_15min" => 4.0})
+    record_latest(busy, %{"load_1min" => 4.0, "load_15min" => 4.0})
+
+    # Only the 15 minute chart is drawn when a device reports both.
+    conn
+    |> visit(health_path(org, product, busy))
+    |> assert_has("#health-chart-load_15min", text: "Unlike its peers", timeout: 2_000)
+    |> refute_has("#health-chart-load_1min")
+  end
+
   test "a metric a device names itself goes by the product's label for it", %{
     conn: conn,
     org: org,

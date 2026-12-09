@@ -189,6 +189,20 @@ defmodule NervesHub.Insights.OutliersTest do
     assert identifier == last_week.identifier
   end
 
+  test "a reading too large to do arithmetic on is left out", context do
+    %{product: product, firmware: firmware, now: now} = context
+    group = devices(context, 11)
+    [huge] = devices(context, 1)
+
+    for device <- group,
+        do: Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, %{"cpu_temp" => 46.0})
+
+    Fixtures.hourly_metrics_fixture(huge, firmware.uuid, now, @hours, %{"cpu_temp" => 1.7e308})
+
+    assert Outliers.find(product, "24h", now).devices == []
+    refute Map.has_key?(Outliers.compare(product, huge.id, now).metrics, "cpu_temp")
+  end
+
   test "a product with fewer devices than a group needs reads no metrics", context do
     %{product: product, firmware: firmware, now: now} = context
     [deleted | live] = devices(context, Outliers.min_group())
