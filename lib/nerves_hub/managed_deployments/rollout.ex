@@ -72,8 +72,8 @@ defmodule NervesHub.ManagedDeployments.Rollout do
   def empty_counts(), do: Map.new([{:total, 0} | Enum.map(@states, &{&1, 0})])
 
   @doc """
-  How far the groups' current releases have come, in two queries however many
-  groups there are.
+  How far the groups' current releases have come, in a fixed number of queries
+  however many groups there are.
 
     * `counts` - how many of each group's devices are in each state, keyed by
       group id. A group with no devices gets `empty_counts/0`.
