@@ -183,7 +183,6 @@ defmodule NervesHub.ManagedDeployments.Rollout do
   defp state(_updated?, _off, _updating, _blocked, true), do: :failed
   defp state(_updated?, _off, _updating, _blocked, _failed), do: :waiting
 
-  # The devices each step of the groups' current releases has claimed.
   defp claimed_counts(deployment_groups, now) do
     ids = Enum.map(deployment_groups, & &1.id)
 
