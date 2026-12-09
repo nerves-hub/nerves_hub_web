@@ -56,7 +56,20 @@ defmodule NervesHub.ManagedDeployments.RolloutTest do
 
   defp in_an_hour(), do: DateTime.utc_now() |> DateTime.add(3600) |> DateTime.truncate(:second)
 
-  describe "counts/1" do
+  defp counts(deployment_groups), do: Rollout.progress(deployment_groups).counts
+
+  defp claim(step, device) do
+    Repo.insert_all("deployment_workflow_steps_devices", [
+      %{
+        deployment_workflow_step_id: step.id,
+        device_id: device.id,
+        inserted_at: NaiveDateTime.utc_now(:second),
+        updated_at: NaiveDateTime.utc_now(:second)
+      }
+    ])
+  end
+
+  describe "progress/1 counts" do
     test "puts every device in exactly one state", context do
       %{deployment_group: deployment_group, old_firmware: old, new_firmware: new} = context
 
@@ -79,7 +92,7 @@ defmodule NervesHub.ManagedDeployments.RolloutTest do
                  failed: 1,
                  waiting: 1
                }
-             } == Rollout.counts([deployment_group])
+             } == counts([deployment_group])
     end
 
     test "leaves out deleted devices and gives a group with none empty counts", context do
@@ -90,11 +103,40 @@ defmodule NervesHub.ManagedDeployments.RolloutTest do
       |> Ecto.Changeset.change(deleted_at: DateTime.truncate(DateTime.utc_now(), :second))
       |> Repo.update!()
 
-      assert Rollout.counts([deployment_group]) == %{deployment_group.id => Rollout.empty_counts()}
+      assert counts([deployment_group]) == %{deployment_group.id => Rollout.empty_counts()}
+    end
+
+    test "counts a device as updating only for an update its own group sent", context do
+      %{deployment_group: deployment_group, old_firmware: old} = context
+
+      manual = device(context, old)
+      {:ok, _} = Fixtures.inflight_update(manual, old)
+
+      assert %{total: 1, updating: 0, waiting: 1} = counts([deployment_group])[deployment_group.id]
+    end
+
+    test "judges each group's devices against that group's release", context do
+      %{deployment_group: deployment_group, old_firmware: old, new_firmware: new, product: product} = context
+
+      other =
+        old
+        |> Fixtures.deployment_group_fixture(%{user: context.user, name: "other-group"})
+        |> reload(product)
+
+      device(context, new)
+
+      context
+      |> Map.put(:deployment_group, other)
+      |> device(new)
+
+      counts = counts([deployment_group, other])
+
+      assert %{total: 1, updated: 1} = counts[deployment_group.id]
+      assert %{total: 1, updated: 0, waiting: 1} = counts[other.id]
     end
   end
 
-  describe "step_counts/1" do
+  describe "progress/1 step_counts" do
     setup context do
       %{deployment_group: deployment_group, user: user, new_firmware: new} = context
 
@@ -119,22 +161,34 @@ defmodule NervesHub.ManagedDeployments.RolloutTest do
 
       [canary, sign_off, catch_all] = Enum.sort_by(deployment_group.current_release.steps, & &1.number)
 
-      for device <- [canary_updated, canary_failed] do
-        Repo.insert_all("deployment_workflow_steps_devices", [
-          %{
-            deployment_workflow_step_id: canary.id,
-            device_id: device.id,
-            inserted_at: NaiveDateTime.utc_now(:second),
-            updated_at: NaiveDateTime.utc_now(:second)
-          }
-        ])
-      end
+      for device <- [canary_updated, canary_failed], do: claim(canary, device)
 
-      counts = Rollout.step_counts([deployment_group])
+      counts = Rollout.progress([deployment_group]).step_counts
 
       assert counts[canary.id] == %{devices: 2, updated: 1, failed: 1}
       assert counts[sign_off.id] == %{devices: 0, updated: 0, failed: 0}
       assert counts[catch_all.id] == %{devices: 2, updated: 1, failed: 0}
+    end
+
+    test "puts a device claimed by an earlier release under the catch-all", context do
+      %{deployment_group: deployment_group, user: user, old_firmware: old, product: product} = context
+
+      [earlier_canary | _] = Enum.sort_by(deployment_group.current_release.steps, & &1.number)
+      claimed = device(context, old, %{tags: ["canary"], updates_blocked_until: in_an_hour()})
+      claim(earlier_canary, claimed)
+
+      newest = Fixtures.firmware_fixture(context.org_key, product, %{version: "1.3.0"})
+
+      {:ok, {_release, deployment_group}} =
+        ManagedDeployments.create_deployment_release(deployment_group, newest, nil, user, %{}, broadcast: false)
+
+      deployment_group = reload(deployment_group, product)
+      [canary, _sign_off, catch_all] = Enum.sort_by(deployment_group.current_release.steps, & &1.number)
+
+      counts = Rollout.progress([deployment_group]).step_counts
+
+      assert counts[canary.id] == %{devices: 0, updated: 0, failed: 0}
+      assert counts[catch_all.id] == %{devices: 1, updated: 0, failed: 1}
     end
   end
 

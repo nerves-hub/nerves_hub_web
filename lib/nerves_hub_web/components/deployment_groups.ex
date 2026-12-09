@@ -114,13 +114,13 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
 
   @doc """
   Loads the counts for deployment groups whose current release was preloaded
-  with its steps, as `ManagedDeployments.get_deployment_groups_by_product/1`
-  and `get_by_product_and_name!/3` do.
+  with its firmware and steps, as
+  `ManagedDeployments.get_deployment_groups_by_product/1` and
+  `get_by_product_and_name!/3` do.
   """
   @spec load([DeploymentGroup.t()], DateTime.t()) :: [entry()]
   def load(deployment_groups, now \\ DateTime.utc_now()) do
-    counts = Rollout.counts(deployment_groups, now)
-    step_counts = Rollout.step_counts(deployment_groups, now)
+    %{counts: counts, step_counts: step_counts} = Rollout.progress(deployment_groups, now)
 
     Enum.map(deployment_groups, fn deployment_group ->
       steps = Enum.sort_by(deployment_group.current_release.steps, & &1.number)
