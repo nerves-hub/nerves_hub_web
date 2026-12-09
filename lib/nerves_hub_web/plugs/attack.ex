@@ -153,6 +153,19 @@ defmodule NervesHubWeb.Plugs.Attack do
   end
 
   @doc """
+  Limits how often one signed in user can have a link that verifies their
+  address emailed to them: three every ten minutes, so the button on the
+  account page can't flood an inbox. Counted on this node only, like
+  `cli_code_throttle/2`.
+  """
+  @spec email_verification_throttle(pos_integer(), keyword()) :: {:allow | :block, {:throttle, keyword()}}
+  def email_verification_throttle(user_id, opts \\ []) do
+    time = opts[:time] || System.system_time(:millisecond)
+
+    do_throttle({:email_verification, user_id}, time: time, limit: 3, period: to_timeout(minute: 10))
+  end
+
+  @doc """
   Limits how often one signed in user can try to prove it's them: five tries
   every ten minutes.
 

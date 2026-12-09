@@ -108,8 +108,21 @@ defmodule NervesHubWeb.Auth do
   defp finish_sign_in(conn, user, params, flash, link_google?) do
     conn = if flash, do: put_flash(conn, :info, flash), else: conn
     conn = if link_google?, do: link_pending_google_account(conn, user), else: conn
+    :ok = prove_pending_email(conn, user)
 
     log_in_user(conn, user, params)
+  end
+
+  # Records the account's address as proven if its confirmation link was
+  # followed in this session while signed out (`SessionController.confirm/2`).
+  # Any sign-in shows the account is theirs, so it doesn't matter how. Signing
+  # in clears the session, so a pending proof is only ever tried once.
+  defp prove_pending_email(conn, %User{} = user) do
+    with %{} = pending <- get_session(conn, :pending_email_proof) do
+      _ = Accounts.prove_pending_email(user, pending)
+    end
+
+    :ok
   end
 
   # Logs the user in, once they have passed two-factor if they have it on.

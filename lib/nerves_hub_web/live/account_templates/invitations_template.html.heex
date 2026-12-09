@@ -1,0 +1,70 @@
+<NervesHubWeb.Layouts.account flash={@flash} current_scope={@current_scope} tab={:invitations}>
+  <section id="invitations" class="flex flex-col gap-3">
+    <NervesHubWeb.Layouts.org_heading title="Invitations">
+      Organizations that invited {@user.email}. Each invitation lasts 48 hours. After that, ask whoever sent it for a new one.
+    </NervesHubWeb.Layouts.org_heading>
+
+    <div
+      :if={@invites == [] and not is_nil(@user.email_verified_at)}
+      id="no-invitations"
+      class="flex flex-col items-center gap-1 rounded-card border border-dashed border-line-default px-5 py-8 text-center"
+    >
+      <p class="text-sm/4.5 font-medium text-content-body">No invitations right now</p>
+      <p class="text-ui/4.5 text-content-muted">When an organization invites {@user.email}, it shows up here.</p>
+    </div>
+
+    <%!-- Nothing has proved this account reads the address's mail, so its invitations aren't listed (`Accounts.list_pending_invites_for_user/1`) --%>
+    <div
+      :if={is_nil(@user.email_verified_at)}
+      id="invitations-by-email"
+      class="flex flex-col items-center gap-1 rounded-card border border-dashed border-line-default px-5 py-8 text-center"
+    >
+      <p class="text-sm/4.5 font-medium text-content-body">Invitations arrive by email</p>
+      <p class="max-w-md text-ui/4.5 text-content-muted">
+        To join an organization that invited {@user.email}, follow the link in its email. To see them here too,
+        <.link navigate={~p"/account"} class="font-medium text-content-body underline underline-offset-2">verify your email address</.link>
+        on your profile.
+      </p>
+    </div>
+
+    <ul :if={@invites != []} class="divide-y divide-line-subtle rounded-card border border-line-default bg-surface-raised shadow-card">
+      <li :for={invite <- @invites} id={"invite-#{invite.id}"} class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:gap-3.5">
+        <div class="flex min-w-0 flex-1 items-center gap-3.5">
+          <span
+            class="flex size-8 shrink-0 items-center justify-center rounded-md border border-line-default bg-surface-raised text-sm/4.5 font-semibold text-content-body shadow-card"
+            aria-hidden="true"
+          >
+            {Fleet.monogram(invite.org.name)}
+          </span>
+          <div class="flex min-w-0 flex-1 flex-col gap-0.75">
+            <h3 class="truncate text-sm/4.5 font-medium text-content-strong">{invite.org.name}</h3>
+            <p class="text-xs/4 text-content-muted">
+              {inviter_name(invite)} invited you as <span class="font-medium text-content-body">{Utils.role_name(invite)}</span>
+              <span class="text-content-faint">·</span>
+              <.invite_expiry invite={invite} />
+            </p>
+          </div>
+        </div>
+        <div class="flex shrink-0 gap-2 sm:w-42 sm:justify-end">
+          <.button size="sm" class="max-sm:flex-1" phx-click="ask-decline-invite" phx-value-invite_id={invite.id} aria-label={"Decline the invitation to #{invite.org.name}"}>
+            Decline
+          </.button>
+          <.button style="primary" size="sm" class="max-sm:flex-1" phx-click="join-invite" phx-value-invite_id={invite.id} aria-label={"Join #{invite.org.name}"}>
+            Join
+          </.button>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <Dialog.confirm :if={@declining} id="decline-invite-dialog" title={"Decline the invitation to #{@declining.org.name}?"} on_cancel={JS.push("cancel-decline-invite")}>
+    <p>
+      {inviter_name(@declining)} invited you as <span class="font-medium text-content-strong">{Utils.role_name(@declining)}</span>. To join later, you'd need someone at {@declining.org.name} to invite you again.
+    </p>
+    <:actions>
+      <.button style="danger" phx-click="decline-invite" phx-value-invite_id={@declining.id}>
+        Decline invitation
+      </.button>
+    </:actions>
+  </Dialog.confirm>
+</NervesHubWeb.Layouts.account>

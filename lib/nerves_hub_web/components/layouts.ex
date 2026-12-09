@@ -45,6 +45,11 @@ defmodule NervesHubWeb.Layouts do
     doc: "display class for the name and email at the top and their rule; hide them when the button already shows them"
   )
 
+  attr(:pending_invites, :integer,
+    default: 0,
+    doc: "the invitations waiting on the user, which head the menu while there are any"
+  )
+
   def user_menu_items(assigns) do
     ~H"""
     <div class={["items-center gap-2.5 px-2 pt-2 pb-2.5", @identity_class]}>
@@ -58,6 +63,16 @@ defmodule NervesHubWeb.Layouts do
       <div class="h-px flex-1 bg-line-subtle"></div>
     </div>
 
+    <.link
+      :if={@pending_invites > 0}
+      id={"#{@theme_id}-invitations"}
+      navigate={~p"/account/invitations"}
+      class={[user_menu_row_class(), "bg-base-800 text-content-strong light:bg-surface-muted"]}
+    >
+      <span class="lucide-mail--bold size-3.5 text-content-muted" aria-hidden="true"></span>
+      <span class="flex-1">Invitations</span>
+      <.badge tone="primary" count>{@pending_invites}</.badge>
+    </.link>
     <.link navigate={~p"/account"} class={user_menu_row_class()}>
       <span class="lucide-user-round--bold size-3.5 text-content-faint group-hover:text-content-muted" aria-hidden="true"></span> Account
     </.link>
@@ -107,6 +122,31 @@ defmodule NervesHubWeb.Layouts do
     """
   end
 
+  attr(:count, :integer, required: true, doc: "the invitations waiting on the user, the scope's `pending_invites`")
+  attr(:class, :any, default: "ring-surface-muted", doc: "the dot's ring, in the colour behind the avatar")
+  slot(:inner_block, required: true, doc: "the avatar")
+
+  # The user's avatar, with a dot on it while invitations are waiting on them.
+  # The avatar clips what's inside it, so the dot sits on a wrapper.
+  defp invites_dot(assigns) do
+    ~H"""
+    <span class="relative inline-flex shrink-0">
+      {render_slot(@inner_block)}
+      <span
+        :if={@count > 0}
+        class={["invites-dot absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 light:bg-indigo-600", @class]}
+        aria-hidden="true"
+      ></span>
+    </span>
+    """
+  end
+
+  # What a screen reader announces for the button that opens the user menu.
+  defp profile_label(%{pending_invites: count}) when count > 0,
+    do: "Your profile, " <> Fleet.count_noun(count, "invitation", "invitations")
+
+  defp profile_label(_scope), do: "Your profile"
+
   defp user_menu_row_class(),
     do:
       "group flex h-8 shrink-0 items-center gap-2 rounded px-2 text-ui/4 text-content-body hover:bg-base-800 hover:text-content-strong light:hover:bg-surface-muted"
@@ -141,7 +181,7 @@ defmodule NervesHubWeb.Layouts do
 
   attr(:flash, :map, required: true)
   attr(:current_scope, :map, required: true)
-  attr(:tab, :atom, required: true, doc: "the selected tab: `:profile` or `:tokens`")
+  attr(:tab, :atom, required: true, doc: "the selected tab: `:profile`, `:tokens` or `:invitations`")
   slot(:inner_block, required: true)
 
   @doc """
@@ -165,21 +205,31 @@ defmodule NervesHubWeb.Layouts do
 
   # Each icon is spelled out in full, regular and bold, so Tailwind finds the
   # class names in this file.
-  defp account_tabs() do
+  defp account_tabs(scope) do
     [
       %{
         key: :profile,
         label: "Profile",
         path: ~p"/account",
         icon: "lucide-user-round",
-        selected_icon: "lucide-user-round--bold"
+        selected_icon: "lucide-user-round--bold",
+        count: nil
       },
       %{
         key: :tokens,
         label: "Access tokens",
         path: ~p"/account/tokens",
         icon: "lucide-key",
-        selected_icon: "lucide-key--bold"
+        selected_icon: "lucide-key--bold",
+        count: nil
+      },
+      %{
+        key: :invitations,
+        label: "Invitations",
+        path: ~p"/account/invitations",
+        icon: "lucide-mail",
+        selected_icon: "lucide-mail--bold",
+        count: if(scope.pending_invites > 0, do: scope.pending_invites)
       }
     ]
   end
