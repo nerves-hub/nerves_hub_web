@@ -114,9 +114,8 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
 
   @doc """
   Loads the counts for deployment groups whose current release was preloaded
-  with its firmware and steps, as
-  `ManagedDeployments.get_deployment_groups_by_product/1` and
-  `get_by_product_and_name!/3` do.
+  with its steps, as `ManagedDeployments.get_deployment_groups_by_product/1`
+  and `get_by_product_and_name!/3` do.
   """
   @spec load([DeploymentGroup.t()], DateTime.t()) :: [entry()]
   def load(deployment_groups, now \\ DateTime.utc_now()) do

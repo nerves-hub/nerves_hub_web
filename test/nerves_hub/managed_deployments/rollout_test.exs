@@ -170,6 +170,29 @@ defmodule NervesHub.ManagedDeployments.RolloutTest do
       assert counts[catch_all.id] == %{devices: 2, updated: 1, failed: 0}
     end
 
+    test "loads a release's firmware and steps when they weren't preloaded", context do
+      %{deployment_group: deployment_group, newer_firmware: newer} = context
+
+      canary_updated = device(context, newer, %{tags: ["canary"]})
+      [canary, _sign_off, catch_all] = Enum.sort_by(deployment_group.current_release.steps, & &1.number)
+      claim(canary, canary_updated)
+
+      unloaded = %{
+        deployment_group
+        | current_release: %{
+            deployment_group.current_release
+            | firmware: %Ecto.Association.NotLoaded{},
+              steps: %Ecto.Association.NotLoaded{}
+          }
+      }
+
+      %{counts: counts, step_counts: step_counts} = Rollout.progress([unloaded])
+
+      assert %{total: 1, updated: 1} = counts[deployment_group.id]
+      assert step_counts[canary.id] == %{devices: 1, updated: 1, failed: 0}
+      assert step_counts[catch_all.id] == %{devices: 0, updated: 0, failed: 0}
+    end
+
     test "puts a device claimed by an earlier release under the catch-all", context do
       %{deployment_group: deployment_group, user: user, old_firmware: old, product: product} = context
 

@@ -84,9 +84,9 @@ defmodule NervesHub.ManagedDeployments.Rollout do
       devices in the penalty box, which is what a step counts against its
       failure tolerance.
 
-  The groups' current releases must be preloaded with their firmware and steps,
-  as `ManagedDeployments.get_deployment_groups_by_product/1` and
-  `ManagedDeployments.get_by_product_and_id!/2` load them.
+  The groups' current releases are loaded with their firmware and steps if they
+  weren't already, as `ManagedDeployments.get_deployment_groups_by_product/1`
+  and `ManagedDeployments.get_by_product_and_id!/2` load them.
   """
   @spec progress([DeploymentGroup.t()], DateTime.t()) :: %{
           counts: %{pos_integer() => counts()},
@@ -97,6 +97,7 @@ defmodule NervesHub.ManagedDeployments.Rollout do
   def progress([], _now), do: %{counts: %{}, step_counts: %{}}
 
   def progress(deployment_groups, now) do
+    deployment_groups = Repo.preload(deployment_groups, current_release: [:firmware, :steps])
     tallies = tallies(deployment_groups, now)
     claimed = claimed_counts(deployment_groups, now)
 
