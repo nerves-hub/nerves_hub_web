@@ -7,7 +7,8 @@ defmodule NervesHubWeb.Components.DevicePeek do
   Its "why" section is about, in order of precedence: an update it keeps
   failing, a warning or unhealthy health report, how long since it was seen,
   or an update it is installing; a device with none of these has no such
-  section. The list owns the device, its connection status and update progress; what
+  section. On the Outliers tab it's about how the device is unlike its peers
+  instead (`NervesHubWeb.Components.Outliers.peek_section/1`). The list owns the device, its connection status and update progress; what
   the panel loads for itself (update attempts, recent activity, the latest
   metrics) arrives in `data`, and its sections show placeholders until then.
   """
@@ -23,6 +24,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Fleet
   alias NervesHubWeb.Components.HealthStatus
+  alias NervesHubWeb.Components.Outliers
   alias Phoenix.LiveView.AsyncResult
   alias Phoenix.LiveView.JS
 
@@ -93,6 +95,13 @@ defmodule NervesHubWeb.Components.DevicePeek do
   attr(:progress, :map, default: nil, doc: "the update in progress the list is tracking, if any")
   attr(:data, AsyncResult, required: true, doc: "`%{attempts:, attempt_count:, activity:, metrics:}`, loading at first")
   attr(:current_scope, :map, required: true)
+
+  attr(:outlier, :map,
+    default: nil,
+    doc: "on the Outliers tab, the device's entry in `NervesHub.Insights.Outliers.find/3`, with its `:group`"
+  )
+
+  attr(:comparison, AsyncResult, default: nil, doc: "with `outlier`, `NervesHub.Insights.Outliers.compare/3`")
 
   attr(:docked, :boolean,
     default: false,
@@ -166,7 +175,8 @@ defmodule NervesHubWeb.Components.DevicePeek do
           </div>
         </header>
 
-        <.why reason={@reason} device={@device} data={@data} />
+        <Outliers.peek_section :if={@outlier} outlier={@outlier} comparison={@comparison || AsyncResult.loading()} />
+        <.why :if={!@outlier} reason={@reason} device={@device} data={@data} />
 
         <div class="flex flex-wrap items-center gap-2 border-b border-line-default px-6 py-4">
           <.button :if={@online? && authorized?(:"device:console", @current_scope)} type="link" size="sm" navigate={"#{@path}/console"}>
@@ -175,7 +185,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
           <.button :if={match?({:failing, _, _}, @reason)} type="link" size="sm" navigate={"#{@path}/firmware_history"}>
             <span class="lucide-list-restart size-3.5" aria-hidden="true"></span> Update attempts
           </.button>
-          <.button :if={match?({:health, _}, @reason)} type="link" size="sm" navigate={"#{@path}/health"}>
+          <.button :if={@outlier || match?({:health, _}, @reason)} type="link" size="sm" navigate={"#{@path}/health"}>
             <span class="lucide-heart-pulse size-3.5" aria-hidden="true"></span> Health history
           </.button>
           <.button

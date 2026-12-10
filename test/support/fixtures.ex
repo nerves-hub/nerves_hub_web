@@ -17,6 +17,7 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
+  alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.NetworkIdentity
   alias NervesHub.Firmwares
@@ -827,6 +828,34 @@ defmodule NervesHub.Fixtures do
     |> DeviceConnectionHistory.from_device_connection_changeset()
     |> Ecto.Changeset.apply_changes()
     |> AnalyticsRepo.insert!()
+  end
+
+  @doc """
+  The device's metric history in ClickHouse: one reading of each metric `n`
+  hours less five minutes before `until`, for each `n` from 1 to `hours`, on
+  `firmware_uuid`.
+
+  `values` maps each metric's key to its value, or is a function of the hour
+  (1 is the latest) that returns such a map.
+  """
+  def hourly_metrics_fixture(%Devices.Device{} = device, firmware_uuid, until, hours, values) do
+    values = if is_function(values, 1), do: values, else: fn _hour -> values end
+
+    rows =
+      for hour <- 1..hours, {key, value} <- values.(hour) do
+        %{
+          timestamp: until |> DateTime.add(-hour, :hour) |> DateTime.add(5, :minute),
+          org_id: device.org_id,
+          product_id: device.product_id,
+          device_id: device.id,
+          key: key,
+          value: value / 1,
+          firmware_uuid: firmware_uuid
+        }
+      end
+
+    {_count, _} = AnalyticsRepo.insert_all(DeviceMetric, rows)
+    :ok
   end
 
   def network_identity_fixture(%Devices.Device{} = device, params \\ %{}) do
