@@ -130,7 +130,7 @@ So a report is trimmed rather than trusted:
   sorted order. So put a counter or a timestamp in the value, never in the
   name. A deployment can change this (`DEVICE_METRICS_MAX_KEYS_PER_DEVICE`).
 
-In every case the rest of the report is stored. For the first three, the
+In every case the rest of the report is stored. For the first two, the
 product's operators get a notification saying what was discarded and by which
 device, and a device that keeps sending such reports raises at most one
 notification a minute. Names past a device's limit are logged instead, at most

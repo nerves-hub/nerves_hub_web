@@ -35,7 +35,8 @@ defmodule NervesHub.Devices.MetricKeys do
   device, so the table is read about once an hour per device rather than once
   per report. An entry can fall behind only when a device's messages move to
   another node and back within its hour; the most that costs is a few names
-  past the limit, until the entry expires.
+  past the limit, held like any other until the device goes 30 days without
+  reporting them.
   """
 
   import Ecto.Query

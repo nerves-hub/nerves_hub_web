@@ -60,9 +60,10 @@ defmodule NervesHub.Devices.MetricKeys.Cache do
   end
 
   @doc """
-  Forget `device_id`, so its next report reads the table. For tests, which
-  stand in for a device whose messages have moved to a node that has never
-  seen it.
+  Forget `device_id`, so its next report reads the table.
+
+  For tests, which stand in for a device whose messages have moved to a node
+  that has never seen it.
   """
   @spec delete(pos_integer()) :: :ok
   def delete(device_id) do
