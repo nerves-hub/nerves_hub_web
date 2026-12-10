@@ -50,7 +50,7 @@ A product's anomaly setting (`products.anomalies`) is one of three modes:
 | Mode | Devices judged | Who sees what's raised |
 | --- | --- | --- |
 | `off` (the default) | No | Nobody. |
-| `preview` | Yes | Server admins only, on the device's Health tab and at `/status/anomalies`. No Activity entries are written. |
+| `preview` | Yes | Server admins on the device's Health tab, and any `server_role` at `/status/anomalies`. No Activity entries are written. |
 | `on` | Yes | The product's members. |
 
 A server admin puts a product into preview, or takes it out, at

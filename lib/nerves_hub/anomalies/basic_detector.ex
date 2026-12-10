@@ -403,7 +403,7 @@ defmodule NervesHub.Anomalies.BasicDetector do
   end
 
   # A range worked out before a dismissal still holds the level the person
-  # called expected, so the series isn't judged until the next one.
+  # dismissed, so the series isn't judged until the next one.
   defp dismissed_after?(nil, _computed_at), do: false
   defp dismissed_after?(dismissed_at, computed_at), do: DateTime.compare(dismissed_at, computed_at) != :lt
 
@@ -482,7 +482,7 @@ defmodule NervesHub.Anomalies.BasicDetector do
 
     cond do
       newest.firmware_uuid != firmware ->
-        moved = quarters |> Enum.reverse() |> Enum.take_while(&(&1.firmware_uuid != firmware)) |> List.last()
+        moved = quarters |> trailing(&(&1.firmware_uuid != firmware)) |> hd()
         {:finish, :reset, %{ended_at: moved.at}}
 
       length(inside) >= @recovery_run ->
