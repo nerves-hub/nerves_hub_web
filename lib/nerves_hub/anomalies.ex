@@ -37,6 +37,7 @@ defmodule NervesHub.Anomalies do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User
   alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.AuditLogs.DeviceTemplates
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.Visibility
@@ -448,7 +449,7 @@ defmodule NervesHub.Anomalies do
     end
   end
 
-  defp insert_suspected(product, _device, attrs) do
+  defp insert_suspected(product, device, attrs) do
     Repo.transact(fn ->
       product
       |> Anomaly.create_changeset(attrs)
@@ -461,6 +462,7 @@ defmodule NervesHub.Anomalies do
           {:error, :already_open}
 
         {:ok, anomaly} ->
+          if product.anomalies == :on, do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
           {:ok, anomaly}
 
         {:error, changeset} ->
@@ -505,7 +507,8 @@ defmodule NervesHub.Anomalies do
     update_open(id, &Anomaly.finish_changeset(&1, reason, attrs), :ended)
   end
 
-  # Locks the open anomaly, so a dismissal and a check can't both end it.
+  # Locks the open anomaly, so a dismissal and a check can't both end it, and
+  # records the change as an Activity entry when the product is on.
   defp update_open(id, change, event) do
     Repo.transact(fn ->
       with {:ok, anomaly} <- lock_open(id),
@@ -548,7 +551,23 @@ defmodule NervesHub.Anomalies do
     |> Repo.fetch()
   end
 
-  defp audit(_event, _anomaly, _user), do: :ok
+  # Activity entries only when the product is on: in preview they'd show its
+  # members what preview hides from them.
+  defp audit(nil, _anomaly, _user), do: :ok
+
+  defp audit(event, anomaly, user) do
+    %Anomaly{device: device, product: product} = Repo.preload(anomaly, [:device, :product])
+
+    if product.anomalies == :on do
+      case event do
+        :confirmed -> DeviceTemplates.audit_anomaly_confirmed(device, anomaly)
+        :ended -> DeviceTemplates.audit_anomaly_ended(device, anomaly)
+        :dismissed -> DeviceTemplates.audit_anomaly_dismissed(user, device, anomaly)
+      end
+    else
+      :ok
+    end
+  end
 
   defp broadcast(%Anomaly{device_id: device_id}) do
     ExtensionsPubSub.broadcast_report(device_id, "anomalies:updated", %{})

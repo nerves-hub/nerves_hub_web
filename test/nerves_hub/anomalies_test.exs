@@ -5,6 +5,7 @@ defmodule NervesHub.AnomaliesTest do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Extensions.PubSub
   alias NervesHub.Firmwares.FirmwareMetadata
@@ -56,6 +57,14 @@ defmodule NervesHub.AnomaliesTest do
 
   defp server_admin(user) do
     user |> Ecto.Changeset.change(server_role: :admin) |> Repo.update!()
+  end
+
+  defp kinds(device) do
+    AuditLog
+    |> where(resource_id: ^device.id)
+    |> where([a], not is_nil(a.kind))
+    |> select([a], a.kind)
+    |> Repo.all()
   end
 
   describe "suspect/2" do
@@ -288,6 +297,58 @@ defmodule NervesHub.AnomaliesTest do
       install.("2.4.1", DateTime.add(now, -2, :day))
       assert Anomalies.update_before(anomaly) == "2.4.1"
       assert id == anomaly.id
+    end
+  end
+
+  describe "Activity entries" do
+    test "are written for each stage while the product is on", %{
+      owner: owner,
+      org: org,
+      product: product,
+      device: device
+    } do
+      set_mode(product, :on)
+      at = DateTime.truncate(DateTime.utc_now(), :second)
+
+      {:ok, %{id: first}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, _} = Anomalies.confirm(first, %{confirmed_at: at})
+      {:ok, _} = Anomalies.record_check(first, %{latest: 1300.0})
+      {:ok, _} = Anomalies.finish(first, :recovered, %{ended_at: at})
+
+      {:ok, %{id: second}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, _} = Anomalies.dismiss(scope(owner, org), second, :not_a_problem, "Just a test")
+
+      assert Enum.sort(kinds(device)) ==
+               Enum.sort([
+                 :anomaly_suspected,
+                 :anomaly_confirmed,
+                 :anomaly_ended,
+                 :anomaly_suspected,
+                 :anomaly_dismissed
+               ])
+
+      descriptions = AuditLog |> where(resource_id: ^device.id) |> select([a], a.description) |> Repo.all()
+
+      assert "Memory anomaly suspected on device #{device.identifier}: 1,302 MB, usually 1,180–1,240 MB" in descriptions
+
+      assert Enum.any?(
+               descriptions,
+               &(&1 =~ "dismissed the memory anomaly on device #{device.identifier} as not a problem: \"Just a test\"")
+             )
+    end
+
+    test "aren't written in preview", %{owner: owner, org: org, product: product, device: device} do
+      set_mode(product, :preview)
+      admin = owner |> server_admin() |> scope(org)
+      at = DateTime.truncate(DateTime.utc_now(), :second)
+
+      {:ok, %{id: first}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, _} = Anomalies.confirm(first, %{confirmed_at: at})
+      {:ok, _} = Anomalies.finish(first, :offline, %{ended_at: at})
+      {:ok, %{id: second}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, _} = Anomalies.dismiss(admin, second, :expected, nil)
+
+      assert kinds(device) == []
     end
   end
 
