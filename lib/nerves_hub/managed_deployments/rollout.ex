@@ -110,8 +110,9 @@ defmodule NervesHub.ManagedDeployments.Rollout do
     }
   end
 
-  defp tally(tallies, deployment_group),
-    do: Map.get(tallies, deployment_group.id, %{counts: empty_counts(), devices: empty_step_counts()})
+  defp tally(tallies, deployment_group), do: Map.get(tallies, deployment_group.id, empty_tally())
+
+  defp empty_tally(), do: %{counts: empty_counts(), devices: empty_step_counts()}
 
   defp step_counts(%{type: :approval_required}, _deployment_group, _tallies, _claimed), do: empty_step_counts()
 
@@ -163,7 +164,7 @@ defmodule NervesHub.ManagedDeployments.Rollout do
       state = state(updated?, off, updating, blocked, failed)
 
       acc
-      |> Map.put_new(id, %{counts: empty_counts(), devices: empty_step_counts()})
+      |> Map.put_new(id, empty_tally())
       |> update_in([id, :counts], &%{&1 | state => &1[state] + n, total: &1.total + n})
       |> update_in([id, :devices], fn devices ->
         %{
