@@ -3,8 +3,9 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
   Where server admins try anomaly detection on a product before its members see it.
 
   It looks a product up, puts it in preview or takes it out, and lists what
-  the detector raises in it (`NervesHub.Anomalies` has the modes). It reaches products in every organization, so it's closed to anyone
-  without a `server_role` (`NervesHubWeb.Plugs.ServerAuth` for the request,
+  the detector raises in it (`NervesHub.Anomalies` has the modes). It reaches
+  products in every organization, so it's closed to anyone without a
+  `server_role` (`NervesHubWeb.Plugs.ServerAuth` for the request,
   `NervesHubWeb.Mounts.RequireServerRole` for the socket). Any server role
   can read it; changing a mode needs `server_role: :admin`. It lists
   anomalies only for a product in preview or on.
@@ -78,7 +79,7 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
     case result do
       {:ok, product} ->
         socket
-        |> assign_product(%{product | org: socket.assigns.product.org})
+        |> assign_product(product)
         |> put_flash(:info, mode_flash(product))
         |> noreply()
 
@@ -280,6 +281,7 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
   defp how(%Anomaly{end_reason: :recovered}), do: "recovered"
   defp how(%Anomaly{end_reason: :reset}), do: "moved to other firmware"
   defp how(%Anomaly{end_reason: :offline}), do: "stopped reporting"
+  defp how(%Anomaly{end_reason: :switched_off}), do: "switched off"
   defp how(%Anomaly{end_reason: :dismissed, feedback: :expected}), do: "dismissed, expected change"
   defp how(%Anomaly{end_reason: :dismissed}), do: "dismissed, not a problem"
 

@@ -68,6 +68,8 @@ defmodule NervesHub.AnomaliesTest do
   end
 
   describe "suspect/2" do
+    setup %{product: product}, do: %{product: set_mode(product, :preview)}
+
     test "raises one anomaly per device, metric and detector", %{product: product, device: device} do
       assert {:ok, %{id: id, stage: :suspected}} = Anomalies.suspect(product.id, attrs(device))
       assert {:error, :already_open} = Anomalies.suspect(product.id, attrs(device))
@@ -98,9 +100,16 @@ defmodule NervesHub.AnomaliesTest do
 
     test "refuses a device that isn't in the product", context do
       %{owner: owner, org: org, device: device} = context
-      other = Fixtures.product_fixture(owner, org, %{name: "Other"})
+      other = owner |> Fixtures.product_fixture(org, %{name: "Other"}) |> set_mode(:preview)
 
       assert {:error, :not_found} = Anomalies.suspect(other.id, attrs(device))
+      assert Repo.aggregate(Anomaly, :count) == 0
+    end
+
+    test "refuses a product that's off, which nothing judges", %{product: product, device: device} do
+      set_mode(product, :off)
+
+      assert {:error, :off} = Anomalies.suspect(product.id, attrs(device))
       assert Repo.aggregate(Anomaly, :count) == 0
     end
 
@@ -114,6 +123,8 @@ defmodule NervesHub.AnomaliesTest do
   end
 
   describe "confirm/2, finish/3 and record_check/2" do
+    setup %{product: product}, do: %{product: set_mode(product, :preview)}
+
     test "confirming sets the stage and when", %{product: product, device: device} do
       {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device))
       at = DateTime.truncate(DateTime.utc_now(), :second)
@@ -163,6 +174,7 @@ defmodule NervesHub.AnomaliesTest do
   describe "a person's reads" do
     test "return nothing unless the product's mode lets the scope see them", context do
       %{owner: owner, product: product, device: device} = context
+      product = set_mode(product, :preview)
       {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device))
       member = scope(owner)
       admin = owner |> server_admin() |> scope()
@@ -170,13 +182,15 @@ defmodule NervesHub.AnomaliesTest do
       until = DateTime.utc_now()
 
       assert Anomalies.open_for_device(member, device) == []
-      assert Anomalies.open_for_device(admin, device) == []
-
-      set_mode(product, :preview)
-      assert Anomalies.open_for_device(member, device) == []
       assert Anomalies.for_device(member, device, from, until) == []
       assert [%Anomaly{id: ^id}] = Anomalies.open_for_device(admin, device)
       assert [%Anomaly{id: ^id}] = Anomalies.for_device(admin, device, from, until)
+
+      # Off hides what was found from everyone. The mode is set directly, as
+      # switching off would also end the anomaly.
+      set_mode(product, :off)
+      assert Anomalies.for_device(member, device, from, until) == []
+      assert Anomalies.for_device(admin, device, from, until) == []
 
       set_mode(product, :on)
       assert [%Anomaly{id: ^id}] = Anomalies.open_for_device(member, device)
@@ -266,9 +280,9 @@ defmodule NervesHub.AnomaliesTest do
     end
 
     test "can't reach an anomaly the scope can't see", %{owner: owner, org: org, product: product, device: device} do
+      set_mode(product, :preview)
       {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device))
 
-      set_mode(product, :preview)
       assert {:error, :not_found} = Anomalies.dismiss(scope(owner, org), id, :expected, nil)
 
       stranger = Fixtures.user_fixture()
@@ -402,6 +416,43 @@ defmodule NervesHub.AnomaliesTest do
       {:ok, _on} = Anomalies.switch(product, :on)
       assert {:error, :on} = Anomalies.set_preview(product, :preview)
       assert Repo.reload!(product).anomalies == :on
+    end
+
+    test "switching off ends the open anomalies, with Activity entries only if it was on", context do
+      %{product: product, device: device} = context
+      {:ok, product} = Anomalies.switch(product, :on)
+      {:ok, %{id: open}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, %{id: recovered}} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_usage_percent"}))
+      {:ok, %{ended_at: recovered_at}} = Anomalies.finish(recovered, :recovered, %{ended_at: DateTime.utc_now()})
+      PubSub.subscribe_reports(device.id)
+
+      assert {:ok, %Product{anomalies: :off} = product} = Anomalies.switch(product, :off)
+
+      assert %Anomaly{end_reason: :switched_off, ended_at: %DateTime{}} = Repo.get!(Anomaly, open)
+      assert %Anomaly{end_reason: :recovered, ended_at: ^recovered_at} = Repo.get!(Anomaly, recovered)
+      assert_receive %Broadcast{event: "anomalies:updated"}
+
+      descriptions = AuditLog |> where(resource_id: ^device.id) |> select([a], a.description) |> Repo.all()
+
+      assert Enum.any?(
+               descriptions,
+               &(&1 =~
+                   "Memory anomaly ended on device #{device.identifier}: anomalies were switched off for its product")
+             )
+
+      # Turning it on again brings nothing back open.
+      {:ok, product} = Anomalies.switch(product, :on)
+      assert Anomalies.open_for_product(product.id, "basic") == []
+
+      # Out of preview, it ends them too, and writes nothing, as preview doesn't.
+      {:ok, product} = Anomalies.switch(product, :off)
+      {:ok, product} = Anomalies.set_preview(product, :preview)
+      {:ok, %{id: previewed}} = Anomalies.suspect(product.id, attrs(device))
+      ended_entries = Enum.count(kinds(device), &(&1 == :anomaly_ended))
+
+      {:ok, _off} = Anomalies.set_preview(product, :off)
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, previewed)
+      assert Enum.count(kinds(device), &(&1 == :anomaly_ended)) == ended_entries
     end
 
     test "get_product/1 finds a product by ID, in any organization, unless it was deleted", context do

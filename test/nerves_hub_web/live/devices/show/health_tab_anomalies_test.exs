@@ -188,7 +188,9 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
   end
 
   test "with the product off, nothing shows", %{conn: conn, org: org, product: product, device: device} do
+    product = set_mode(product, :on)
     id = memory_anomaly(product, device)
+    {:ok, product} = Anomalies.switch(product, :off)
 
     conn
     |> visit(health_path(org, product, device))

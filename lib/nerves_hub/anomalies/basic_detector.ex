@@ -438,11 +438,7 @@ defmodule NervesHub.Anomalies.BasicDetector do
   def judge_new(key, quarters, band) do
     threshold = fire_at(key, band)
 
-    above =
-      quarters
-      |> Enum.reverse()
-      |> Enum.take_while(&(&1.mean > band.high and &1.firmware_uuid == band.firmware_uuid))
-      |> Enum.reverse()
+    above = trailing(quarters, &(&1.mean > band.high and &1.firmware_uuid == band.firmware_uuid))
 
     if longest_run(above, &(&1.mean >= threshold)) >= @run do
       newest = List.last(above)

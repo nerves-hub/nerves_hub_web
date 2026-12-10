@@ -19,7 +19,7 @@ once it has held for 12 hours. It keeps a copy of the range it left (`usual_low`
 `typical`, `usual_high`), so how far it is from usual reads the same however the
 device's range moves afterwards.
 
-It ends in one of four ways (`end_reason`):
+It ends in one of five ways (`end_reason`):
 
 | Reason | When |
 | --- | --- |
@@ -27,6 +27,7 @@ It ends in one of four ways (`end_reason`):
 | `reset` | The device moved to other firmware. It's judged again once the new firmware has a day of readings. |
 | `offline` | The device stopped reporting for two hours. |
 | `dismissed` | A person said what it was (below). |
+| `switched_off` | Its product was switched off, from on or from preview. Nothing judges a product that's off, so it would otherwise stay open. |
 
 A member with `anomaly:dismiss` dismisses an open anomaly from the device's
 Health tab, as either:
@@ -57,6 +58,11 @@ A server admin puts a product into preview, or takes it out, at
 again, is the product's own call, from the Anomalies card on its General settings
 (`product:update`). The card is hidden while the product is in preview, and a
 server admin can't change a product that's on.
+
+Switching a product off ends its open anomalies as `switched_off`, with an
+Activity entry for each if it was on. Once it's off, a detector can't raise
+another there (`suspect/2` returns `{:error, :off}`), even from a check that
+began before the switch.
 
 Every read for a person goes through `Devices.Visibility.where_visible/2`, so a
 member limited to tagged devices sees only those devices' anomalies.

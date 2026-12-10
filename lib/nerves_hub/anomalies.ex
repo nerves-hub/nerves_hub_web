@@ -7,11 +7,13 @@ defmodule NervesHub.Anomalies do
   and from health status, a reading against the product's thresholds. Each
   episode is one `NervesHub.Anomalies.Anomaly`, raised by a detector as
   suspected, confirmed once it has held for 12 hours, and ended by recovering,
-  a firmware change, the device going quiet, or a person dismissing it.
+  a firmware change, the device going quiet, a person dismissing it, or its
+  product being switched off.
 
   A product turns this on with its `anomalies` mode:
 
-    * `:off` (the default): nothing is judged and nothing is shown;
+    * `:off` (the default): nothing is judged and nothing is shown, and
+      switching to it ends every anomaly still open;
     * `:preview`: devices are judged, and only server admins see the results,
       so a detector can be watched on real devices before their owners see it;
     * `:on`: members see the results, and Activity entries are written.
@@ -164,7 +166,9 @@ defmodule NervesHub.Anomalies do
   ## Turning them on
 
   @doc """
-  A product's members switching anomalies `:on` or `:off`.
+  A product's members switching anomalies `:on` or `:off`. Switching off ends
+  the product's open anomalies (`:switched_off`), with an Activity entry for
+  each, since the product was on.
 
   Refused while the product is in preview, which only a server admin ends.
   """
@@ -176,8 +180,10 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   A server admin putting a product into `:preview`, or taking it out to
-  `:off`. Turning it `:on` is the product's own call (`switch/2`), and so is
-  turning it off again once it's on: a product that's on is refused.
+  `:off`, which ends its open anomalies (`:switched_off`) with no Activity
+  entries, as preview writes none. Turning it `:on` is the product's own call
+  (`switch/2`), and so is turning it off again once it's on: a product that's
+  on is refused.
   """
   @spec set_preview(Product.t(), :preview | :off) ::
           {:ok, Product.t()} | {:error, :on | :not_found | Ecto.Changeset.t()}
@@ -187,7 +193,9 @@ defmodule NervesHub.Anomalies do
 
   # Reads the product's mode again under a lock and refuses a change out of
   # `refused`, so a page that loaded the product before someone else changed
-  # its mode can't undo that change.
+  # its mode can't undo that change. The lock also keeps a check that's
+  # running from raising an anomaly as the product is switched off
+  # (`suspect/2`).
   defp change_mode(product, mode, refused, reason) do
     Repo.transact(fn ->
       Product
@@ -196,12 +204,51 @@ defmodule NervesHub.Anomalies do
       |> lock("FOR UPDATE")
       |> Repo.fetch()
       |> case do
-        {:ok, ^refused} -> {:error, reason}
-        {:ok, current} -> %{product | anomalies: current} |> Product.anomalies_changeset(mode) |> Repo.update()
-        {:error, :not_found} -> {:error, :not_found}
+        {:ok, ^refused} ->
+          {:error, reason}
+
+        {:ok, current} ->
+          with {:ok, product} <- %{product | anomalies: current} |> Product.anomalies_changeset(mode) |> Repo.update() do
+            {:ok, {product, end_open(product, current)}}
+          end
+
+        {:error, :not_found} ->
+          {:error, :not_found}
       end
     end)
+    |> case do
+      {:ok, {product, ended}} ->
+        Enum.each(ended, &broadcast/1)
+        {:ok, product}
+
+      error ->
+        error
+    end
   end
+
+  # Nothing judges a product that's off, so an anomaly left open would never
+  # end, and would come back still open, from before, once the product was
+  # judged again. Switching off ends them, with Activity entries if the
+  # product was on.
+  defp end_open(%Product{anomalies: :off} = product, was) do
+    now = DateTime.utc_now(:second)
+
+    {_count, ended} =
+      Anomaly
+      |> where([a], a.product_id == ^product.id and is_nil(a.ended_at))
+      |> select([a], a)
+      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+
+    if was == :on do
+      ended
+      |> Repo.preload(:device)
+      |> Enum.each(&(:ok = DeviceTemplates.audit_anomaly_ended(&1.device, &1)))
+    end
+
+    ended
+  end
+
+  defp end_open(_product, _was), do: []
 
   @doc """
   The product with this ID, with its organization, unless it was deleted.
@@ -458,42 +505,51 @@ defmodule NervesHub.Anomalies do
   Raises a suspected anomaly on a device in the product. `attrs` are the
   fields a detector fills in (`Anomaly.create_changeset/2`).
 
-  The device has to be in the product. One already open for the same device,
-  metric and detector stays as it is, and this returns
-  `{:error, :already_open}`, so a check that runs twice raises nothing new.
+  The device has to be in the product, and the product has to be judged: one
+  that's `:off` is `{:error, :off}`, even for a check that began before it
+  was switched off. One already open for the same device, metric and
+  detector stays as it is, and this returns `{:error, :already_open}`, so a
+  check that runs twice raises nothing new.
   """
-  @spec suspect(pos_integer(), map()) :: {:ok, map()} | {:error, :not_found | :already_open | Ecto.Changeset.t()}
+  @spec suspect(pos_integer(), map()) ::
+          {:ok, map()} | {:error, :not_found | :off | :already_open | Ecto.Changeset.t()}
   def suspect(product_id, attrs) do
     device_id = attrs[:device_id] || attrs["device_id"]
 
-    with {:ok, product} <- fetch_product(product_id),
-         {:ok, device} <- fetch_device(product, device_id),
-         {:ok, anomaly} <- insert_suspected(product, device, attrs) do
-      broadcast(anomaly)
-      {:ok, to_map(anomaly)}
+    Repo.transact(fn ->
+      with {:ok, product} <- lock_judged_product(product_id),
+           {:ok, device} <- fetch_device(product, device_id) do
+        insert_suspected(product, device, attrs)
+      end
+    end)
+    |> case do
+      {:ok, anomaly} ->
+        broadcast(anomaly)
+        {:ok, to_map(anomaly)}
+
+      error ->
+        error
     end
   end
 
   defp insert_suspected(product, device, attrs) do
-    Repo.transact(fn ->
-      product
-      |> Anomaly.create_changeset(attrs)
-      |> Repo.insert(
-        on_conflict: :nothing,
-        conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
-      )
-      |> case do
-        {:ok, %Anomaly{id: nil}} ->
-          {:error, :already_open}
+    product
+    |> Anomaly.create_changeset(attrs)
+    |> Repo.insert(
+      on_conflict: :nothing,
+      conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
+    )
+    |> case do
+      {:ok, %Anomaly{id: nil}} ->
+        {:error, :already_open}
 
-        {:ok, anomaly} ->
-          if product.anomalies == :on, do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
-          {:ok, anomaly}
+      {:ok, anomaly} ->
+        if product.anomalies == :on, do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
+        {:ok, anomaly}
 
-        {:error, changeset} ->
-          {:error, changeset}
-      end
-    end)
+      {:error, changeset} ->
+        {:error, changeset}
+    end
   end
 
   @doc """
@@ -560,11 +616,19 @@ defmodule NervesHub.Anomalies do
     |> Repo.fetch()
   end
 
-  defp fetch_product(product_id) do
+  # The product, unless it was deleted, refused while it's off. The share lock
+  # waits out a switch to `:off` under way (`change_mode/4`), so nothing is
+  # raised in a product that has just ended its open anomalies.
+  defp lock_judged_product(product_id) do
     Product
     |> where(id: ^product_id)
     |> where([p], is_nil(p.deleted_at))
+    |> lock("FOR SHARE")
     |> Repo.fetch()
+    |> case do
+      {:ok, %Product{anomalies: :off}} -> {:error, :off}
+      found -> found
+    end
   end
 
   defp fetch_device(_product, nil), do: {:error, :not_found}

@@ -763,7 +763,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   defp confirm_dialog(%{confirm: %{kind: :anomalies, mode: :off}} = assigns) do
     ~H"""
     <Dialog.confirm id="confirm-dialog" title="Stop watching for anomalies?" on_cancel={JS.push("cancel-confirm")}>
-      <p>Checks stop, and the anomalies already found no longer show. They're kept, and show again if it's turned back on.</p>
+      <p>Checks stop, and any anomaly still open ends. The ones already found no longer show. They're kept, and show again if it's turned back on.</p>
       <:actions>
         <.button style="contrast" phx-click="set-anomalies" phx-value-mode="off">Turn off</.button>
       </:actions>

@@ -374,8 +374,8 @@ when adding or removing one.
 - `anomalies.ex` / `anomalies/` - a device's metric leaving the range it
   usually reads, judged against its own history rather than its peers'. Each
   episode is a row of `device_anomalies` (suspected, confirmed, then ended as
-  recovered, reset, offline or dismissed), one open per device, metric and
-  detector. A product's `anomalies` mode is `off`, `preview` or `on`:
+  recovered, reset, offline, dismissed or switched off), one open per device,
+  metric and detector. A product's `anomalies` mode is `off`, `preview` or `on`:
   `visible?/2` shows preview only to server admins, and every read for a
   person takes their scope and goes through `where_visible/2`. Members switch
   it on and off from the product's settings, server admins put a product in

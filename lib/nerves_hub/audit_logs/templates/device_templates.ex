@@ -82,6 +82,7 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
         :recovered -> "back in its usual range #{lasted} after it began"
         :reset -> "the device moved to other firmware, #{lasted} after it began"
         :offline -> "the device stopped reporting, #{lasted} after it began"
+        :switched_off -> "anomalies were switched off for its product, #{lasted} after it began"
       end
 
     description = "#{anomaly_name(anomaly)} anomaly ended on device #{device.identifier}: #{how}"
