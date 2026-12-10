@@ -6,9 +6,9 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
 
   Only what a registry gives anybody is read: a token is asked for without
   credentials, as `docker pull` does for a public image. A registry that
-  wants credentials is refused. A private image is read from its index
-  instead, as somebody who can read it saved it (`read_index/2`), or
-  uploaded as an archive.
+  wants credentials is refused. A private image is read instead from the
+  index somebody who can pull it saved (`read_index/2`), or uploaded as an
+  archive.
 
   A lookup sends requests to an address somebody typed, from inside
   NervesHub's network, so every one of them goes where a webhook may

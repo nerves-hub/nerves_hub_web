@@ -171,9 +171,9 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("source", _params, socket), do: noreply(socket)
 
-  # The reference is looked up once it stops changing; the label and notes
-  # are only kept. They're hidden while there's no image, so what was typed
-  # in them is kept until there is one.
+  # The reference is looked up once it stops changing. The label and notes
+  # are hidden while there's no image, so what was typed in them is kept
+  # until there is one.
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("look-up", %{"image" => params}, %{assigns: %{source: :registry}} = socket) do
     params = Map.merge(socket.assigns.image_form.params, params)
