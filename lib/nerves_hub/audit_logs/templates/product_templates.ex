@@ -51,8 +51,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   end
 
   @doc """
-  Someone uploaded a file as a version of a component model: a Zigbee OTA
-  file, a UF2 file, an image archive or any other file.
+  Someone uploaded a file as a version of a component model.
   """
   @spec audit_component_artifact_uploaded(AuditLogs.actor(), Product.t(), ComponentArtifact.t()) :: :ok
   def audit_component_artifact_uploaded(actor, product, artifact) do

@@ -448,7 +448,6 @@ defmodule NervesHub.ComponentArtifacts do
     end
   end
 
-  # The row, and the audit entry `audit` writes for it, in one transaction.
   defp insert_audited(changeset, audit) do
     Repo.transact(fn ->
       with {:ok, artifact} <- Repo.insert(changeset) do
