@@ -333,9 +333,12 @@ defmodule NervesHub.ErrorReports do
     where(query, [g], g.last_seen_firmware_uuid in subquery(uuids))
   end
 
-  defp sort_groups(query, :count), do: order_by(query, [g], desc: g.occurrence_count)
-  defp sort_groups(query, :first_seen), do: order_by(query, [g], desc: g.first_seen_at)
-  defp sort_groups(query, _last_seen), do: order_by(query, [g], desc: g.last_seen_at)
+  # Many issues share a count (often 1) or a time, and PostgreSQL keeps no fixed
+  # order among tied rows across offsets: the id makes every sort total, so
+  # walking the pages never shows an issue twice or misses one.
+  defp sort_groups(query, :count), do: order_by(query, [g], desc: g.occurrence_count, desc: g.id)
+  defp sort_groups(query, :first_seen), do: order_by(query, [g], desc: g.first_seen_at, desc: g.id)
+  defp sort_groups(query, _last_seen), do: order_by(query, [g], desc: g.last_seen_at, desc: g.id)
 
   # ---------------------------------------------------------- device read path
 
@@ -426,8 +429,8 @@ defmodule NervesHub.ErrorReports do
     |> filter_device(Keyword.get(opts, :device_id))
     |> filter_before(Keyword.get(opts, :before))
     # Reports can share a timestamp and the table has no unique column, so the
-    # tiebreakers keep the order the same on every query and offset pages
-    # neither repeat nor skip a row.
+    # tiebreakers keep offset pages stable unless two reports from one device
+    # share both timestamp and message.
     |> order_by([r], desc: r.timestamp, asc: r.device_id, asc: r.message)
     |> limit(^Keyword.get(opts, :limit, @default_limit))
     |> offset(^Keyword.get(opts, :offset, 0))
