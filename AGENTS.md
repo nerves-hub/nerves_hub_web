@@ -387,9 +387,9 @@ when adding or removing one.
   quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
   `anomalies` queue). A detector writes through `suspect/2`, `record_check/2`,
   `confirm/2` and `finish/3`, which take and return plain maps. Each stage
-  and dismissal writes an Activity entry (`anomaly_suspected`,
-  `anomaly_confirmed`, `anomaly_ended`, `anomaly_dismissed`) only while the
-  product is on, and announces `anomalies:updated` on the device's topic. See
+  and dismissal announces `anomalies:updated` on the device's topic, and
+  writes an Activity entry (`anomaly_suspected`, `anomaly_confirmed`,
+  `anomaly_ended`, `anomaly_dismissed`) only while the product is on. See
   [docs/anomalies.md](docs/anomalies.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).

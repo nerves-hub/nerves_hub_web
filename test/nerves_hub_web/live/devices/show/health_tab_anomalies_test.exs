@@ -138,6 +138,30 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
       assert Repo.exists?(where(AuditLog, resource_id: ^device.id, kind: :anomaly_dismissed))
     end
 
+    test "the dismiss popover keeps its answer and note when the anomaly changes", context do
+      %{conn: conn, org: org, product: product, device: device} = context
+      product = set_mode(product, :on)
+      id = memory_anomaly(product, device)
+
+      conn
+      |> visit(health_path(org, product, device))
+      |> within("#anomaly-#{id}", &click_button(&1, "Expected change"))
+      |> unwrap(fn view ->
+        view
+        |> form("#anomaly-dismiss-#{id}", %{"feedback" => "not_a_problem", "note" => "Load test"})
+        |> render_change()
+
+        # A check records a new reading, and the tab reads its anomalies again.
+        {:ok, _} = Anomalies.record_check(id, %{latest: 1340.0, latest_at: DateTime.utc_now(:second)})
+        send(view.pid, %Broadcast{topic: "device:#{device.id}:extensions", event: "anomalies:updated", payload: %{}})
+        render(view)
+      end)
+      |> assert_has("#anomaly-#{id}", text: "1,340 MB now")
+      |> assert_has("#anomaly-dismiss-#{id} input[value=not_a_problem][checked]")
+      |> refute_has("#anomaly-dismiss-#{id} input[value=expected][checked]")
+      |> assert_has("#anomaly-dismiss-#{id} textarea", text: "Load test")
+    end
+
     test "a member without anomaly:dismiss sees no buttons, and the event is refused", context do
       %{conn: conn, org: org, user: user, product: product, device: device} = context
       {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)

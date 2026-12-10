@@ -179,11 +179,11 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  A server admin putting a product into `:preview`, or taking it out to
-  `:off`, which ends its open anomalies (`:switched_off`) with no Activity
-  entries, as preview writes none. Turning it `:on` is the product's own call
-  (`switch/2`), and so is turning it off again once it's on: a product that's
-  on is refused.
+  A server admin putting a product into `:preview`, or taking it out to `:off`.
+
+  Taking it out ends its open anomalies (`:switched_off`) with no Activity
+  entries, as preview writes none. A product that's `:on` is refused: turning
+  it on, and off again, is the product's own call (`switch/2`).
   """
   @spec set_preview(Product.t(), :preview | :off) ::
           {:ok, Product.t()} | {:error, :on | :not_found | Ecto.Changeset.t()}

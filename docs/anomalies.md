@@ -143,9 +143,10 @@ K = 3 catches as many changes as K = 2 with about half the alerts, a quarter of
 an hour later. A range from the 5th to 95th percentile caught 13 of 15.
 
 The change it always misses is a second rise of a load average on a device whose
-7-day range already took in the first. A detector that forecasts each device's
-readings, which another application in the cluster can run beside this one,
-catches it.
+7-day range already took in the first. None of the detectors here forecasts a
+device's readings, which is what catching it would take. One could run in another
+application in the cluster, writing through the same functions as the basic
+detector.
 
 Each anomaly names its detector and version (`detector`, `detector_version`).
 The version goes up with any change to the rules, so how often each version's

@@ -338,10 +338,26 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
     if anomaly && feedback in ["expected", "not_a_problem"] do
       socket
-      |> assign(:anomaly_dismiss, %{id: anomaly.id, feedback: feedback})
+      |> assign(:anomaly_dismiss, %{id: anomaly.id, feedback: feedback, note: ""})
       |> halt()
     else
       halt(socket)
+    end
+  end
+
+  # Keeps the answer and the note as they're changed. The page re-renders the
+  # popover whenever its anomaly does, and the browser keeps only the input
+  # in focus, so without this a check confirming it would put back the answer
+  # the button picked and empty the note.
+  @decorate requires_permission(:"anomaly:dismiss")
+  def hooked_event("anomaly-dismiss-change", params, socket) do
+    with %{id: id} = dismissing <- socket.assigns.anomaly_dismiss,
+         true <- params["anomaly_id"] == Integer.to_string(id) do
+      socket
+      |> assign(:anomaly_dismiss, changed_dismissal(dismissing, params))
+      |> halt()
+    else
+      _closed_or_another -> halt(socket)
     end
   end
 
@@ -823,7 +839,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         <.button size="sm" phx-click="anomaly-dismiss-open" phx-value-id={@anomaly.id} phx-value-feedback="not_a_problem">
           Not a problem
         </.button>
-        <.dismiss_popover :if={@dismissing && @dismissing.id == @anomaly.id} anomaly={@anomaly} feedback={@dismissing.feedback} />
+        <.dismiss_popover
+          :if={@dismissing && @dismissing.id == @anomaly.id}
+          anomaly={@anomaly}
+          feedback={@dismissing.feedback}
+          note={@dismissing.note}
+        />
       </div>
     </section>
     """
@@ -831,13 +852,16 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   attr(:anomaly, Anomalies.Anomaly, required: true)
   attr(:feedback, :string, required: true)
+  attr(:note, :string, required: true)
 
   # "What was it?": the answer the button picked, which can be changed, and a
-  # note. A sheet from the bottom on a phone.
+  # note, both kept on the server as they change. A sheet from the bottom on
+  # a phone.
   defp dismiss_popover(assigns) do
     ~H"""
     <form
       id={"anomaly-dismiss-#{@anomaly.id}"}
+      phx-change="anomaly-dismiss-change"
       phx-submit="anomaly-dismiss"
       phx-click-away="anomaly-dismiss-cancel"
       phx-window-keydown="anomaly-dismiss-cancel"
@@ -866,11 +890,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       <div class="px-3.5 pt-1.5 pb-3">
         <textarea
           name="note"
+          phx-debounce="300"
           maxlength={Anomalies.Anomaly.note_max_length()}
           aria-label="Note"
           placeholder="Add a note (optional)"
           class="h-14 w-full resize-none rounded border border-line-control border-b-line-strong bg-surface-raised px-2.5 py-2 text-ui/4.5 text-content-strong placeholder:text-content-faint focus:border-primary focus:ring-3 focus:ring-primary/20 focus:outline-none max-sm:text-base"
-        ></textarea>
+        >{@note}</textarea>
       </div>
       <div class="flex justify-end gap-2 border-t border-line-subtle px-3.5 py-2.5">
         <.button size="sm" phx-click="anomaly-dismiss-cancel">Cancel</.button>
@@ -891,6 +916,13 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp dismiss_feedback("expected"), do: {:ok, :expected}
   defp dismiss_feedback("not_a_problem"), do: {:ok, :not_a_problem}
   defp dismiss_feedback(_other), do: :error
+
+  defp changed_dismissal(dismissing, params) do
+    feedback = if params["feedback"] in ["expected", "not_a_problem"], do: params["feedback"], else: dismissing.feedback
+    note = if is_binary(params["note"]), do: String.slice(params["note"], 0, Anomalies.Anomaly.note_max_length())
+
+    %{dismissing | feedback: feedback, note: note || dismissing.note}
+  end
 
   # One reading in the Now card: a label, the value with its unit, a bar with
   # the thresholds marked on it for a percentage, and under that the
