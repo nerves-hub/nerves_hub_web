@@ -1,6 +1,7 @@
 defmodule NervesHub.ComponentArtifactsTest do
   use NervesHub.DataCase, async: false
 
+  alias NervesHub.Accounts.User
   alias NervesHub.AuditLogs
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
@@ -9,6 +10,7 @@ defmodule NervesHub.ComponentArtifactsTest do
   alias NervesHub.Devices.Components
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
+  alias NervesHub.Products.ApiKey
   alias NervesHub.Support.ComponentArtifactFiles, as: Files
   alias NervesHub.Workers.DeleteComponentArtifact
 
@@ -184,6 +186,40 @@ defmodule NervesHub.ComponentArtifactsTest do
       assert id == artifact.id
     end
 
+    test "records who uploaded it in the product's audit log", %{product: product, user: user} do
+      {info, path} = inspect!("power-1.5.1.uf2", Files.uf2())
+      params = %{"key" => "firmware", "version" => "1.5.1", "label" => "Brown-out fix"}
+
+      assert {:ok, artifact} = ComponentArtifacts.create(product, user, @rp2350, info, path, params)
+      assert artifact.uploaded_by_id == user.id
+
+      assert [entry] = AuditLogs.logs_for(product)
+      assert {entry.actor_type, entry.actor_id} == {User, user.id}
+
+      assert entry.description ==
+               "User #{user.name} uploaded raspberrypi rp2350 firmware 1.5.1 (#{artifact.uuid}) to product #{product.name}"
+
+      # A version refused writes nothing.
+      assert {:error, %Ecto.Changeset{}} = ComponentArtifacts.create(product, user, @rp2350, info, path, params)
+      assert [^entry] = AuditLogs.logs_for(product)
+    end
+
+    test "names a product API key that uploads it, and leaves the uploader empty", %{product: product, user: user} do
+      api_key = Fixtures.api_key_fixture(product, user)
+      {info, path} = inspect!("probe.ota", Files.zigbee_ota())
+
+      assert {:ok, artifact} =
+               ComponentArtifacts.create(product, api_key, @probe, info, path, %{"version" => "0x00001006"})
+
+      assert artifact.uploaded_by_id == nil
+
+      assert [entry] = uploads(product)
+      assert {entry.actor_type, entry.actor_id} == {ApiKey, api_key.id}
+
+      assert entry.description ==
+               "API key #{api_key.name} uploaded 1286 SNZB-02D firmware 0x00001006 (#{artifact.uuid}) to product #{product.name}"
+    end
+
     test "always fills firmware from a Zigbee OTA file", %{product: product, user: user} do
       {info, path} = inspect!("probe.ota", Files.zigbee_ota())
 
@@ -291,13 +327,13 @@ defmodule NervesHub.ComponentArtifactsTest do
     end
   end
 
-  test "delete/1 removes the row, then the file", %{product: product, user: user} do
+  test "delete/3 removes the row, then the file", %{product: product, user: user} do
     {info, path} = inspect!("power.uf2", Files.uf2())
 
     {:ok, artifact} =
       ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.0.0"})
 
-    assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+    assert {:ok, _artifact} = ComponentArtifacts.delete(product, user, artifact)
     assert ComponentArtifacts.list_for_model(product, @rp2350) == []
     assert_enqueued(worker: DeleteComponentArtifact, args: %{storage_key: artifact.storage_key})
 
@@ -305,15 +341,50 @@ defmodule NervesHub.ComponentArtifactsTest do
     refute File.exists?(Path.join(System.tmp_dir(), artifact.storage_key))
   end
 
-  test "delete/1 says when somebody else deleted it first", %{product: product, user: user} do
+  test "delete/3 records who deleted it in the product's audit log", %{product: product, user: user} do
+    {info, path} = inspect!("power.uf2", Files.uf2())
+
+    {:ok, artifact} =
+      ComponentArtifacts.create(product, user, @rp2350, info, path, %{
+        "key" => "firmware",
+        "version" => "1.0.0",
+        "label" => "First build"
+      })
+
+    assert {:ok, _artifact} = ComponentArtifacts.delete(product, user, artifact)
+
+    assert [entry] = deletes(product)
+    assert {entry.actor_type, entry.actor_id} == {User, user.id}
+
+    assert entry.description ==
+             "User #{user.name} deleted raspberrypi rp2350 firmware 1.0.0 (#{artifact.uuid}) from product #{product.name}"
+  end
+
+  test "delete/3 says when somebody else deleted it first", %{product: product, user: user} do
     {info, path} = inspect!("power.uf2", Files.uf2())
 
     {:ok, artifact} =
       ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.0.0"})
 
-    assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
-    assert ComponentArtifacts.delete(artifact) == {:error, :already_deleted}
+    assert {:ok, _artifact} = ComponentArtifacts.delete(product, user, artifact)
+    assert ComponentArtifacts.delete(product, user, artifact) == {:error, :already_deleted}
+    assert [_entry] = deletes(product)
   end
+
+  test "delete/3 only deletes an artifact from its own product", %{product: product, user: user} do
+    {info, path} = inspect!("power.uf2", Files.uf2())
+
+    {:ok, artifact} =
+      ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.0.0"})
+
+    other = Fixtures.product_fixture(user, NervesHub.Repo.preload(product, :org).org, %{name: "other"})
+
+    assert_raise FunctionClauseError, fn -> ComponentArtifacts.delete(other, user, artifact) end
+    assert ComponentArtifacts.get(product, artifact.uuid)
+  end
+
+  defp uploads(product), do: Enum.filter(AuditLogs.logs_for(product), &(&1.description =~ " uploaded "))
+  defp deletes(product), do: Enum.filter(AuditLogs.logs_for(product), &(&1.description =~ " deleted "))
 
   describe "container images" do
     setup %{tmp_dir: tmp_dir, user: user, product: product, device: device} do
@@ -487,8 +558,14 @@ defmodule NervesHub.ComponentArtifactsTest do
       assert ComponentArtifacts.add_image(product, user, %{@web | model: "nerves-hub/other"}, image, %{}) ==
                {:error, :other_image}
 
-      assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+      assert {:ok, _artifact} = ComponentArtifacts.delete(product, user, artifact)
       refute_enqueued(worker: DeleteComponentArtifact)
+
+      assert [entry] = deletes(product)
+      assert entry.actor_id == user.id
+
+      assert entry.description ==
+               "User #{user.name} deleted image #{image.reference} (#{artifact.uuid}) from product #{product.name}"
     end
   end
 

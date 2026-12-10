@@ -24,7 +24,6 @@ defmodule NervesHub.ComponentArtifacts do
 
   import Ecto.Query
 
-  alias NervesHub.Accounts.User
   alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.ProductTemplates
   alias NervesHub.ComponentArtifacts.ComponentArtifact
@@ -261,21 +260,24 @@ defmodule NervesHub.ComponentArtifacts do
 
   @doc """
   Stores the file at `path` as a version of `model` in `product`, uploaded by
-  `user`, with what `params` chose: the `key`, `version`, `label` and
+  `actor`, with what `params` chose: the `key`, `version`, `label` and
   `notes` (`change/3`).
 
   The file is checked against the model again (`check_model/2`), and the
   model must be one the product's components report. The file is stored
   before the row is written, and removed again if the row isn't, whether the
-  insert fails or raises.
+  insert fails or raises. The row and the product's audit entry saying who
+  uploaded it are written together. A person uploading it is recorded as its
+  uploader; a product API key leaves that empty, as
+  `AuditLogs.actor_user_id/1` says.
   """
-  @spec create(Product.t(), User.t(), model(), file_info(), Path.t(), map()) ::
+  @spec create(Product.t(), AuditLogs.actor(), model(), file_info(), Path.t(), map()) ::
           {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, mismatch() | :unknown_model | term()}
-  def create(%Product{} = product, %User{} = user, model, file_info, path, params) do
+  def create(%Product{} = product, actor, model, file_info, path, params) do
     changeset =
       change(file_info, params, %ComponentArtifact{
         product_id: product.id,
-        uploaded_by_id: user.id,
+        uploaded_by_id: AuditLogs.actor_user_id(actor),
         uuid: Ecto.UUID.generate(),
         namespace: model.namespace,
         vendor: model.vendor,
@@ -292,7 +294,7 @@ defmodule NervesHub.ComponentArtifacts do
          {:ok, artifact} <- Ecto.Changeset.apply_action(changeset, :insert),
          storage_key = storage_key(product, artifact),
          :ok <- Uploads.upload(path, storage_key) do
-      insert_or_delete_file(changeset, storage_key)
+      insert_or_delete_file(product, actor, changeset, storage_key)
     end
   end
 
@@ -319,10 +321,10 @@ defmodule NervesHub.ComponentArtifacts do
 
   defp format_fields(_file_info, params), do: {[], params}
 
-  defp insert_or_delete_file(changeset, storage_key) do
+  defp insert_or_delete_file(product, actor, changeset, storage_key) do
     changeset
     |> Ecto.Changeset.put_change(:storage_key, storage_key)
-    |> Repo.insert()
+    |> insert_audited(&ProductTemplates.audit_component_artifact_uploaded(actor, product, &1))
     |> case do
       {:ok, artifact} ->
         {:ok, artifact}
@@ -442,14 +444,14 @@ defmodule NervesHub.ComponentArtifacts do
     cond do
       image.reference != "#{model.vendor}/#{model.model}@#{image.digest}" -> {:error, :other_image}
       not Components.model_reported?(product, model) -> {:error, :unknown_model}
-      true -> insert_image(product, actor, changeset)
+      true -> insert_audited(changeset, &ProductTemplates.audit_component_image_added(actor, product, &1))
     end
   end
 
-  defp insert_image(product, actor, changeset) do
+  defp insert_audited(changeset, audit) do
     Repo.transact(fn ->
       with {:ok, artifact} <- Repo.insert(changeset) do
-        :ok = ProductTemplates.audit_component_image_added(actor, product, artifact)
+        :ok = audit.(artifact)
         {:ok, artifact}
       end
     end)
@@ -738,19 +740,22 @@ defmodule NervesHub.ComponentArtifacts do
   def slot(%{namespace: namespace, vendor: vendor, model: model, key: key}), do: {namespace, vendor, model, key}
 
   @doc """
-  Deletes `artifact`, and its file once the row is gone (a registry image
-  has none).
+  Deletes `artifact` from `product` for `actor`, and its file once the row is
+  gone (an image added by reference has none). The product's audit entry
+  saying who deleted it is written with the delete.
 
   Refused with `{:error, :in_release}` while a deployment release carries
   it: a release keeps naming what it carried. `{:error, :already_deleted}`
-  when somebody else deleted it first.
+  when somebody else deleted it first. Raises `FunctionClauseError` when
+  `artifact` belongs to another product.
   """
-  @spec delete(ComponentArtifact.t()) ::
+  @spec delete(Product.t(), AuditLogs.actor(), ComponentArtifact.t()) ::
           {:ok, ComponentArtifact.t()} | {:error, :in_release | :already_deleted | term()}
-  def delete(%ComponentArtifact{} = artifact) do
+  def delete(%Product{id: product_id} = product, actor, %ComponentArtifact{product_id: product_id} = artifact) do
     Repo.transact(fn ->
       with {:ok, artifact} <- delete_unless_released(ComponentArtifact.delete_changeset(artifact)),
            :ok <- delete_file(artifact) do
+        :ok = ProductTemplates.audit_component_artifact_deleted(actor, product, artifact)
         {:ok, artifact}
       end
     end)
