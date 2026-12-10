@@ -217,7 +217,8 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
         })
 
       assert post_index.(%{"index" => attestations_only}) =~ "isn't one"
-      assert post_index.(%{"index" => String.duplicate(" ", 4_194_305)}) =~ "isn't one"
+      # A valid index, padded past the limit, so only the limit can refuse it.
+      assert post_index.(%{"index" => index <> String.duplicate(" ", 4_194_305)}) =~ "isn't one"
     end
 
     test "is refused to a member who can only view", %{conn2: conn2, user2: user2, org: org, index: index} = context do

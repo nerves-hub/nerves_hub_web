@@ -188,10 +188,10 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("look-up", _params, socket), do: noreply(socket)
 
-  # The tag or digest typed beside an index is only checked against it, so
-  # the index is read again only when that changes: a change to the label
-  # or notes alone would fill in a label just cleared. They're hidden while
-  # the index can't be read, so what was typed in them is kept.
+  # The index is read again only when the tag or digest beside it changes:
+  # reading it on a change to the label or notes alone would fill in a label
+  # just cleared. They're hidden while the index can't be read, so what was
+  # typed in them is kept.
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("index-change", %{"image" => params}, %{assigns: %{source: :index}} = socket) do
     params = Map.merge(socket.assigns.image_form.params, params)

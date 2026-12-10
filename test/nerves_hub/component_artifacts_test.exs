@@ -580,7 +580,13 @@ defmodule NervesHub.ComponentArtifactsTest do
         assert ComponentArtifacts.image_from_index(product, @web, "", body) == {:error, :not_an_image}
       end
 
-      too_large = Jason.encode!(%{"manifests" => [], "pad" => String.duplicate("a", ImageRegistry.max_manifest_size())})
+      # An index read but for its size, so only the limit can refuse it.
+      too_large =
+        Jason.encode!(%{
+          "manifests" => [manifest_entry(sha256("arm64"), %{"architecture" => "arm64", "os" => "linux"})],
+          "pad" => String.duplicate("a", ImageRegistry.max_manifest_size())
+        })
+
       assert ComponentArtifacts.image_from_index(product, @web, "", too_large) == {:error, :not_an_image}
     end
 
