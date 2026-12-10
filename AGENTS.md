@@ -370,7 +370,13 @@ when adding or removing one.
   `spread/5` when Insights picks a group, and `compare/3` when a device's
   Health tab or a peek on the Outliers tab opens.
   All of it needs analytics on, and none of it is shown to a member who sees
-  only some devices, since every group is drawn from all of them.
+  only some devices, since every group is drawn from all of them. The
+  platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`,
+  switched from its General settings) can turn all of it off, and both are
+  on unless they do. `Outliers.enabled?/1` says whether a product has it,
+  analytics included, so a new place that shows outliers or peers asks it
+  before calling `find/3`, `spread/5`, `compare/3` or `band/5`, and reads
+  nothing from ClickHouse when it's off.
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).
 - `audit_logs.ex` / `audit_logs/` - the audit log, written from the templates
@@ -655,7 +661,8 @@ when adding or removing one.
   `components/product_settings.ex`. General is titled cards in two columns,
   like the device page's Settings tab, and draws its toggles with
   `components/switch.ex`. Anything there that changes every device, or can't
-  be undone, asks first in a `Dialog.confirm/1` that one assign drives
+  be undone, or takes something from every member's pages (turning outliers
+  off), asks first in a `Dialog.confirm/1` that one assign drives
   (`@confirm` on General, `@dialog` on API keys); each event that opens one
   checks the same permission as the event that acts. API keys uses it for its
   create form and deactivating a key too, and for the one-time key, which sets
