@@ -229,7 +229,7 @@ defmodule NervesHub.Extensions.Metrics do
   # batch whose every report was skipped is not worth an event.
   defp dispatch_event(device_info, reports) do
     with true <- Integrations.subscribed?(device_info.product_id, "device.metrics_reported"),
-         [_ | _] = stored <- stored_reports(reports) do
+         [_ | _] = stored <- stored_reports(device_info, reports) do
       Integrations.dispatch(device_info.product_id, "device.metrics_reported", fn ->
         Payloads.metrics_reported(device_info, stored)
       end)
@@ -240,11 +240,11 @@ defmodule NervesHub.Extensions.Metrics do
 
   # The batch as the event carries it: the reports `record/2` stored, each with
   # the readings it kept.
-  defp stored_reports(reports) do
+  defp stored_reports(device_info, reports) do
     for %{"metrics" => metrics} = report <- reports,
         is_map(metrics),
         {:ok, timestamp} <- [timestamp(report)],
-        readings <- [Store.storable(metrics)],
+        readings <- [Store.storable(device_info, metrics)],
         readings != %{},
         do: %{timestamp: timestamp, metrics: readings}
   end

@@ -5,11 +5,14 @@ defmodule NervesHub.DeviceMetricsTest do
   use NervesHub.DataCase, async: false
 
   import Ecto.Query
+  import ExUnit.CaptureLog
 
   alias NervesHub.Analytics.Buffer
   alias NervesHub.AnalyticsRepo
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.DeviceMetric
+  alias NervesHub.Devices.DeviceMetricKey
+  alias NervesHub.Devices.MetricKeys
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
   alias NervesHub.Products.Notification
@@ -292,6 +295,140 @@ defmodule NervesHub.DeviceMetricsTest do
     end
   end
 
+  describe "record/3 with more metric names over time than a device may hold" do
+    setup do
+      previous = Application.get_env(:nerves_hub, :device_metrics)
+      Application.put_env(:nerves_hub, :device_metrics, max_keys_per_device: 3)
+      on_exit(fn -> Application.put_env(:nerves_hub, :device_metrics, previous) end)
+
+      :ok
+    end
+
+    test "a device under its limit has every name stored", %{device: device, device_info: device_info} do
+      assert {:ok, 2} = Metrics.record(device_info, %{"fps" => 60, "rssi" => -70}, at(-60))
+      assert {:ok, 3} = Metrics.record(device_info, %{"fps" => 59, "rssi" => -71, "board_temp" => 40})
+
+      assert stored_names(device) == ["board_temp", "fps", "rssi"]
+      assert held_names(device) == ["board_temp", "fps", "rssi"]
+    end
+
+    test "the default names never count towards it", %{device: device, device_info: device_info} do
+      defaults = Map.new(Metrics.default_metrics(), &{&1, 1.0})
+
+      assert {:ok, 14} = Metrics.record(device_info, Map.merge(defaults, %{"a" => 1, "b" => 2, "c" => 3}))
+
+      assert held_names(device) == ["a", "b", "c"]
+    end
+
+    test "a device reporting only default names keeps no names", %{device: device, device_info: device_info} do
+      assert {:ok, 2} = Metrics.record(device_info, %{"cpu_temp" => 41.5, "mem_used_percent" => 30})
+
+      assert held_names(device) == []
+    end
+
+    test "a device at its limit keeps storing the names it holds and drops new ones", %{
+      device: device,
+      device_info: device_info
+    } do
+      assert {:ok, 3} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3}, at(-120))
+
+      capture_log(fn ->
+        assert {:ok, 4} =
+                 Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3, "d" => 4, "cpu_temp" => 40}, at(-60))
+      end)
+
+      assert {:ok, 1} = Metrics.record(device_info, %{"a" => 1})
+
+      assert stored_names(device) == ["a", "b", "c", "cpu_temp"]
+      assert held_names(device) == ["a", "b", "c"]
+      refute Map.has_key?(Metrics.get_latest_metric_set(device.id), "d")
+    end
+
+    test "new names it has room for are taken in sorted order", %{device: device, device_info: device_info} do
+      assert {:ok, 1} = Metrics.record(device_info, %{"m" => 1}, at(-60))
+
+      capture_log(fn ->
+        assert {:ok, 2} = Metrics.record(device_info, %{"z" => 1, "y" => 2, "x" => 3, "w" => 4})
+      end)
+
+      assert held_names(device) == ["m", "w", "x"]
+    end
+
+    test "dropped names are logged once an hour, not once a report", %{device: device, device_info: device_info} do
+      start = System.system_time(:millisecond)
+      assert {:ok, 3} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+
+      set_rate_limit_clock(start)
+      log = capture_log(fn -> Metrics.record(device_info, %{"d" => 4, "e" => 5}) end)
+
+      assert log =~ "device #{device.id} in product #{device.product_id} holds its limit of 3 metric names"
+      assert log =~ ~s(2 new ones were not stored, such as "d")
+
+      set_rate_limit_clock(start + to_timeout(minute: 59))
+      assert capture_log(fn -> Metrics.record(device_info, %{"d" => 4}) end) == ""
+
+      set_rate_limit_clock(start + to_timeout(hour: 1))
+      assert capture_log(fn -> Metrics.record(device_info, %{"d" => 4}) end) =~ "holds its limit"
+    end
+
+    test "the limit holds on a node that has not seen the device", %{device: device, device_info: device_info} do
+      assert {:ok, 3} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+
+      :ok = MetricKeys.Cache.delete(device.id)
+
+      capture_log(fn ->
+        assert {:ok, 1} = Metrics.record(device_info, %{"a" => 1, "d" => 4})
+      end)
+
+      assert held_names(device) == ["a", "b", "c"]
+    end
+
+    test "a name gives its place back once the device has gone 30 days without it", %{
+      device: device,
+      device_info: device_info
+    } do
+      today = Date.utc_today()
+      retention = MetricKeys.retention_days()
+
+      hold(device, "expired", Date.add(today, -(retention + 1)))
+      hold(device, "oldest_kept", Date.add(today, -retention))
+      hold(device, "recent", today)
+
+      assert {:ok, 1} = Metrics.record(device_info, %{"new" => 1})
+
+      # The expired row goes the next time the device's names are read.
+      assert held_names(device) == ["new", "oldest_kept", "recent"]
+    end
+
+    test "a name the device holds is dated again on the first report of a day", %{
+      device: device,
+      device_info: device_info
+    } do
+      today = Date.utc_today()
+      hold(device, "fps", Date.add(today, -3))
+
+      assert {:ok, 1} = Metrics.record(device_info, %{"fps" => 60})
+
+      assert [%{key: "fps", last_reported_on: ^today}] = Repo.all(where(DeviceMetricKey, device_id: ^device.id))
+    end
+
+    test "each device has a limit of its own", %{device: device, device_info: device_info, device_info2: device_info2} do
+      assert {:ok, 3} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+      assert {:ok, 3} = Metrics.record(device_info2, %{"d" => 1, "e" => 2, "f" => 3})
+
+      assert held_names(device) == ["a", "b", "c"]
+    end
+
+    test "storable/2 leaves out the names the device had no room for", %{device_info: device_info} do
+      assert {:ok, 3} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+
+      report = %{"a" => 1, "d" => 4, "cpu_temp" => 40}
+      capture_log(fn -> Metrics.record(device_info, report) end)
+
+      assert Metrics.storable(device_info, report) == %{"a" => 1.0, "cpu_temp" => 40.0}
+    end
+  end
+
   describe "get_device_metrics_by_key/3" do
     test "returns only the given device's readings of that key", %{
       device: device,
@@ -406,6 +543,24 @@ defmodule NervesHub.DeviceMetricsTest do
     |> where(device_id: ^device.id)
     |> order_by(asc: :key, asc: :timestamp)
     |> AnalyticsRepo.all()
+  end
+
+  # Every name the device has a reading of, once each.
+  defp stored_names(device) do
+    device |> analytics_rows() |> Enum.map(& &1.key) |> Enum.uniq()
+  end
+
+  # The names the device holds a place for, as the table has them.
+  defp held_names(device) do
+    DeviceMetricKey
+    |> where(device_id: ^device.id)
+    |> select([k], k.key)
+    |> order_by(asc: :key)
+    |> Repo.all()
+  end
+
+  defp hold(device, name, last_reported_on) do
+    Repo.insert!(%DeviceMetricKey{device_id: device.id, key: name, last_reported_on: last_reported_on})
   end
 
   defp notifications(product) do

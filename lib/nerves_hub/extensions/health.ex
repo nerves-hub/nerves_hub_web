@@ -116,7 +116,7 @@ defmodule NervesHub.Extensions.Health do
 
     :ok =
       Integrations.dispatch(device_info.product_id, "device.health_reported", fn ->
-        Payloads.health_reported(device_info, Metrics.storable(metrics), device_report)
+        Payloads.health_reported(device_info, Metrics.storable(device_info, metrics), device_report)
       end)
 
     {state, []}

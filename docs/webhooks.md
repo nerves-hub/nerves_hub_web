@@ -233,9 +233,10 @@ and is `null` otherwise, including for a sleeping device that gave no time.
 ```
 
 `metrics` are the readings NervesHub stored: numbers only, as floats. Names
-longer than 64 bytes and readings past the instance's per-report limit
-(20 by default) are left out. `alarms` and `metadata` are passed on as the
-device sent them.
+longer than 64 bytes, readings past the instance's per-report limit
+(20 by default), and new names past the device's limit (50 names besides the
+default set, held for 30 days after each was last reported) are left out.
+`alarms` and `metadata` are passed on as the device sent them.
 
 By default, devices send a health report every hour, and every minute while
 somebody has the device's page open.
@@ -254,7 +255,8 @@ somebody has the device's page open.
 Only devices using the metrics extension send these; other devices include
 their metrics in health reports. Each report's `timestamp` is when the device
 took the readings. Reports NervesHub did not store, such as one whose
-timestamp is more than a day from NervesHub's clock, are left out.
+timestamp is more than a day from NervesHub's clock, are left out, and each
+report's `metrics` leave out the readings `device.health_reported` would.
 
 ### `device.health_status_changed`
 

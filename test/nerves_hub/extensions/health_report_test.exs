@@ -7,11 +7,15 @@ defmodule NervesHub.Extensions.HealthReportTest do
 
   use NervesHub.DataCase, async: true
 
+  import ExUnit.CaptureLog
+
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Devices.HealthEvaluation.Queue
+  alias NervesHub.Devices.MetricKeys
+  alias NervesHub.Devices.Metrics
   alias NervesHub.Extensions.Health
   alias NervesHub.Extensions.State
   alias NervesHub.Fixtures
@@ -146,6 +150,32 @@ defmodule NervesHub.Extensions.HealthReportTest do
 
     assert %{metadata: %{"serial_number" => "SN-1234"} = metadata} = Connections.get_latest_for_device(device.id)
     assert map_size(metadata) == 1
+  end
+
+  # At the default limit, since the limit is application config and these tests
+  # run alongside others: reports of new names, one report's worth at a time,
+  # until the device runs out of room partway through one.
+  test "names past the device's limit are left out and the rest of the report stored", %{
+    device: device,
+    state: state
+  } do
+    per_report = Metrics.max_keys_per_report()
+    reports = div(MetricKeys.max_keys_per_device(), per_report) + 1
+
+    capture_log(fn ->
+      for n <- 1..reports do
+        names = Map.new(1..per_report, &{"report_#{n}_metric_#{String.pad_leading(to_string(&1), 2, "0")}", &1})
+
+        :ok = report(state, %{"metrics" => names, "metadata" => %{"report" => n}})
+      end
+    end)
+
+    room = MetricKeys.max_keys_per_device() - (reports - 1) * per_report
+    latest = device.id |> Metrics.get_latest_metric_set() |> Map.delete("timestamp") |> Map.keys()
+
+    assert length(latest) == room
+    assert Enum.all?(latest, &String.starts_with?(&1, "report_#{reports}_"))
+    assert %{metadata: %{"report" => ^reports}} = Connections.get_latest_for_device(device.id)
   end
 
   test "a report carrying neither alarms nor metadata still records status", %{device: device, state: state} do

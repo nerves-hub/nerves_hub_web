@@ -29,12 +29,21 @@ defmodule NervesHub.Devices.Metrics do
       limit loses the same readings every report rather than an arbitrary
       subset that changes shape between them.
     * Values that are not numbers are dropped.
+    * New names past the device's own limit are dropped. Besides
+      `default_metrics/0`, a device may hold `:max_keys_per_device` names (50
+      by default) at a time, each holding its place until the device has gone
+      30 days without reporting it; see `NervesHub.Devices.MetricKeys`. The
+      per-report cap bounds one report, and this bounds what a device adds up
+      to over ClickHouse's 30 days, which a counter in its names would
+      otherwise grow without end.
 
   In each case the rest of the report is stored — a device that gets one metric
-  wrong should not lose the reading it got right — and the operator is told
-  through `NervesHub.ProductNotifications`, throttled per device by
+  wrong should not lose the reading it got right. The operator is told about
+  over-long names and too many in a report through
+  `NervesHub.ProductNotifications`, throttled per device by
   `NervesHub.RateLimit.Metrics` so a permanently broken client costs one
-  notification a minute rather than one per report.
+  notification a minute rather than one per report. Names past a device's own
+  limit are logged, at most once an hour per device.
   """
 
   import Ecto.Query
@@ -45,6 +54,7 @@ defmodule NervesHub.Devices.Metrics do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceLatestMetrics
   alias NervesHub.Devices.DeviceMetric
+  alias NervesHub.Devices.MetricKeys
   alias NervesHub.ProductNotifications
   alias NervesHub.RateLimit.Metrics, as: RateLimit
   alias NervesHub.Repo
@@ -544,6 +554,7 @@ defmodule NervesHub.Devices.Metrics do
       |> Enum.flat_map(&normalize/1)
       |> reject_oversized_keys(device_info)
       |> cap_key_count(device_info)
+      |> MetricKeys.admit(device_info)
 
     :ok = write_analytics(device_info, readings, timestamp)
     :ok = write_latest(device_info, readings, timestamp)
@@ -552,23 +563,25 @@ defmodule NervesHub.Devices.Metrics do
   end
 
   @doc """
-  The readings `record/3` keeps from `metrics`, as `%{name => float}`.
+  The readings `record/3` kept from `metrics`, as `%{name => float}`.
 
   Records nothing and raises none of the notifications `record/3` raises for
   what it drops: this is for passing a report on (to a webhook) as it was
-  stored.
+  stored. Call it after `record/3`: a new name is kept if `record/3` gave it a
+  place, so asking first would leave it out.
   """
-  @spec storable(term()) :: %{optional(String.t()) => float()}
-  def storable(metrics) when is_map(metrics) do
+  @spec storable(DeviceInfo.t(), term()) :: %{optional(String.t()) => float()}
+  def storable(%DeviceInfo{} = device_info, metrics) when is_map(metrics) do
     metrics
     |> Enum.flat_map(&normalize/1)
     |> Enum.filter(fn {key, _value} -> byte_size(key) <= @max_key_bytes end)
     |> Enum.sort_by(&elem(&1, 0))
     |> Enum.take(max_keys_per_report())
+    |> MetricKeys.held(device_info)
     |> Map.new()
   end
 
-  def storable(_not_a_map), do: %{}
+  def storable(%DeviceInfo{}, _not_a_map), do: %{}
 
   # Both PostgreSQL columns are `:utc_datetime_usec`, and the rows are written
   # with `insert_all`/`insert!`, which dump straight to the database rather than
