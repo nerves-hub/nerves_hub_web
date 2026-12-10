@@ -2,7 +2,8 @@ defmodule NervesHub.Insights.Outliers do
   @moduledoc """
   Devices whose metrics sit far from those of the devices like them: the
   devices list's Outliers tab, the section on a product's Insights page, and
-  the comparison on a device's Health tab.
+  the comparison on a device's Health tab. The platform and each product can
+  switch all of it off, and pages ask `enabled?/1` before reading any of it.
 
   A device is compared with its **group**: the devices running the same
   firmware build (`device_metrics.firmware_uuid`, which also separates
@@ -151,6 +152,29 @@ defmodule NervesHub.Insights.Outliers do
 
   @family_names Enum.map(@families, &elem(&1, 0)) ++ ["other"]
 
+  @doc """
+  Whether `product`'s devices are compared with their peers: analytics is
+  on, and neither the platform (`OUTLIERS_ENABLED`, `enabled_on_platform?/0`)
+  nor the product (`outliers_enabled`, from its General settings) has
+  switched it off. Both are on unless switched off.
+
+  Every page that shows outliers or peers asks this before calling `find/3`,
+  `spread/5`, `compare/3` or `band/5`, so a product with it off shows none
+  of them and reads nothing for them from ClickHouse.
+  """
+  @spec enabled?(Product.t()) :: boolean()
+  def enabled?(%Product{outliers_enabled: enabled}) do
+    enabled and enabled_on_platform?() and Application.get_env(:nerves_hub, :analytics_enabled, false)
+  end
+
+  @doc """
+  Whether the platform compares devices with their peers at all
+  (`OUTLIERS_ENABLED`, on unless set otherwise). A product's own setting
+  counts only while this is on.
+  """
+  @spec enabled_on_platform?() :: boolean()
+  def enabled_on_platform?(), do: Application.get_env(:nerves_hub, :outliers_enabled, true)
+
   @doc "The windows a product's outliers can be found over, shortest first."
   @spec periods() :: [String.t()]
   def periods(), do: @periods |> Map.keys() |> Enum.sort_by(&Map.fetch!(@periods, &1))
@@ -191,7 +215,7 @@ defmodule NervesHub.Insights.Outliers do
   A product with fewer devices than a group needs has nothing to compare, so
   its metrics aren't read at all: it finds no devices and no groups.
 
-  Needs analytics: callers check that it's enabled first.
+  Callers check `enabled?/1` first, which covers analytics.
   """
   @spec find(Product.t(), String.t(), DateTime.t()) :: t()
   def find(%Product{} = product, period, now \\ DateTime.utc_now()) do
@@ -259,7 +283,7 @@ defmodule NervesHub.Insights.Outliers do
   changed firmware in the window is compared on the firmware it runs now.
   Nil when the device reported no metrics with a firmware in the window.
 
-  Needs analytics: callers check that it's enabled first.
+  Callers check `enabled?/1` first, which covers analytics.
   """
   @spec compare(Product.t(), pos_integer(), DateTime.t()) :: comparison() | nil
   def compare(%Product{} = product, device_id, now \\ DateTime.utc_now()) do
