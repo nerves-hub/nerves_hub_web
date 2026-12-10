@@ -1,8 +1,8 @@
 defmodule NervesHub.Insights.OutliersTest do
-  # Not async: these tests truncate the shared ClickHouse `device_metrics`.
-  use NervesHub.DataCase, async: false
+  # Every query is scoped to the test's own product, so readings other
+  # tests leave in ClickHouse's `device_metrics` never reach its groups.
+  use NervesHub.DataCase, async: true
 
-  alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices
   alias NervesHub.Fixtures
   alias NervesHub.Insights.Outliers
@@ -17,9 +17,6 @@ defmodule NervesHub.Insights.OutliersTest do
     product = Fixtures.product_fixture(user, org)
     org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
     firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
-
-    AnalyticsRepo.query!("TRUNCATE TABLE device_metrics")
-    on_exit(fn -> AnalyticsRepo.query!("TRUNCATE TABLE device_metrics") end)
 
     {:ok, %{org: org, product: product, firmware: firmware, now: DateTime.utc_now()}}
   end

@@ -885,8 +885,9 @@ defmodule NervesHubWeb.Components.Outliers do
 
   @doc """
   The metrics the Insights section can draw a strip for in `group`
-  (`{firmware_uuid, ram_mb}`): the everyday ones, then each other metric
-  one of its devices is out on. What it asks `Outliers.spread/5` for.
+  (`{firmware_uuid, ram_mb}`): memory, temperature, CPU, 1 minute load and
+  disk, then each other metric one of its devices is out on. What it asks
+  `Outliers.spread/5` for.
   """
   @spec strip_keys(Outliers.t(), {String.t(), non_neg_integer()}) :: [String.t()]
   def strip_keys(result, group) do

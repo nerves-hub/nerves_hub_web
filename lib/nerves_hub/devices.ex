@@ -209,9 +209,9 @@ defmodule NervesHub.Devices do
   match, sorted by `opts[:sort]` (identifier by default), with nothing loaded
   but the devices.
 
-  `opts[:ids]` keeps to those devices, listed in that order before the sort:
-  the devices list's Outliers tab passes the devices it found, furthest out
-  first.
+  `opts[:ids]` keeps to those devices, listed in that order, so `opts[:sort]`
+  has no effect: the devices list's Outliers tab passes the devices it found,
+  furthest out first.
 
   `filter/3` pages it, and the devices list's counts, bulk actions and export
   start from it.
