@@ -1201,8 +1201,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     for key <- metrics_to_chart(latest_metrics), into: %{} do
       bands =
         for anomaly <- anomalies,
-            scale <- [chart_scale(anomaly.key, key, latest_metrics)],
-            scale do
+            scale = chart_scale(anomaly.key, key, latest_metrics) do
           %{
             learned: DateTime.to_unix(DateTime.add(anomaly.started_at, -7, :day), :millisecond),
             from: DateTime.to_unix(anomaly.started_at, :millisecond),

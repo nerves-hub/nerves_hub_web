@@ -198,6 +198,29 @@ defmodule NervesHub.AnomaliesTest do
       assert [%Anomaly{id: ^tagged_id}] = Anomalies.open_for_device(scope(member), tagged)
     end
 
+    test "stay behind when the device moves to another organization", context do
+      %{owner: owner, org: org, product: product, device: device} = context
+      set_mode(product, :on)
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device))
+
+      other_owner = Fixtures.user_fixture()
+      other_org = Fixtures.org_fixture(other_owner)
+      other_product = other_owner |> Fixtures.product_fixture(other_org) |> set_mode(:on)
+
+      moved =
+        device
+        |> Ecto.Changeset.change(org_id: other_org.id, product_id: other_product.id)
+        |> Repo.update!()
+
+      newcomer = scope(other_owner, other_org)
+      assert Anomalies.open_for_device(newcomer, moved) == []
+      assert Anomalies.for_device(newcomer, moved, DateTime.add(DateTime.utc_now(), -1, :day), DateTime.utc_now()) == []
+      assert {:error, :not_found} = Anomalies.dismiss(newcomer, id, :expected, nil)
+
+      # Its old organization doesn't see the device any more either.
+      assert {:error, :not_found} = Anomalies.dismiss(scope(owner, org), id, :expected, nil)
+    end
+
     test "for_device/4 returns the episodes open at any time in the period", context do
       %{product: product, device: device} = context
       set_mode(product, :on)
@@ -367,6 +390,27 @@ defmodule NervesHub.AnomaliesTest do
       {:ok, product} = Anomalies.switch(product, :on)
       assert {:error, :on} = Anomalies.set_preview(product, :off)
       assert {:error, :on} = Anomalies.set_preview(product, :preview)
+    end
+
+    test "go by the product's mode as stored, not the copy a page loaded", %{product: product} do
+      # `product` stays as loaded, off, throughout.
+      {:ok, _preview} = Anomalies.set_preview(product, :preview)
+      assert {:error, :in_preview} = Anomalies.switch(product, :on)
+      assert Repo.reload!(product).anomalies == :preview
+
+      {:ok, _off} = Anomalies.set_preview(product, :off)
+      {:ok, _on} = Anomalies.switch(product, :on)
+      assert {:error, :on} = Anomalies.set_preview(product, :preview)
+      assert Repo.reload!(product).anomalies == :on
+    end
+
+    test "get_product/1 finds a product by ID, in any organization, unless it was deleted", context do
+      %{product: product, org: org} = context
+      assert {:ok, %Product{id: id, org: %{id: org_id}}} = Anomalies.get_product(product.id)
+      assert {id, org_id} == {product.id, org.id}
+
+      product |> Ecto.Changeset.change(deleted_at: DateTime.truncate(DateTime.utc_now(), :second)) |> Repo.update!()
+      assert {:error, :not_found} = Anomalies.get_product(product.id)
     end
 
     test "find_products/1 finds a product by ID or by part of its name, in any organization", context do

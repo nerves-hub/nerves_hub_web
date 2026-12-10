@@ -9,8 +9,8 @@ defmodule NervesHubWeb.Components.DevicePage.AnomalyLane do
   it ended and anything a person said about it. A phone has no hover, so
   tapping a bar opens the same detail under the lane.
 
-  With nothing in the span the lane says so, which shows the detection is
-  running.
+  With nothing in the span the lane says "None in this period" rather than
+  hiding.
   """
 
   use NervesHubWeb, :component

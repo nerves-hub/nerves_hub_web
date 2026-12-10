@@ -168,13 +168,10 @@ defmodule NervesHub.Anomalies do
 
   Refused while the product is in preview, which only a server admin ends.
   """
-  @spec switch(Product.t(), :on | :off) :: {:ok, Product.t()} | {:error, :in_preview | Ecto.Changeset.t()}
-  def switch(%Product{anomalies: :preview}, _mode), do: {:error, :in_preview}
-
+  @spec switch(Product.t(), :on | :off) ::
+          {:ok, Product.t()} | {:error, :in_preview | :not_found | Ecto.Changeset.t()}
   def switch(%Product{} = product, mode) when mode in [:on, :off] do
-    product
-    |> Product.anomalies_changeset(mode)
-    |> Repo.update()
+    change_mode(product, mode, :preview, :in_preview)
   end
 
   @doc """
@@ -182,13 +179,41 @@ defmodule NervesHub.Anomalies do
   `:off`. Turning it `:on` is the product's own call (`switch/2`), and so is
   turning it off again once it's on: a product that's on is refused.
   """
-  @spec set_preview(Product.t(), :preview | :off) :: {:ok, Product.t()} | {:error, :on | Ecto.Changeset.t()}
-  def set_preview(%Product{anomalies: :on}, _mode), do: {:error, :on}
-
+  @spec set_preview(Product.t(), :preview | :off) ::
+          {:ok, Product.t()} | {:error, :on | :not_found | Ecto.Changeset.t()}
   def set_preview(%Product{} = product, mode) when mode in [:preview, :off] do
-    product
-    |> Product.anomalies_changeset(mode)
-    |> Repo.update()
+    change_mode(product, mode, :on, :on)
+  end
+
+  # Reads the product's mode again under a lock and refuses a change out of
+  # `refused`, so a page that loaded the product before someone else changed
+  # its mode can't undo that change.
+  defp change_mode(product, mode, refused, reason) do
+    Repo.transact(fn ->
+      Product
+      |> where([p], p.id == ^product.id)
+      |> select([p], p.anomalies)
+      |> lock("FOR UPDATE")
+      |> Repo.fetch()
+      |> case do
+        {:ok, ^refused} -> {:error, reason}
+        {:ok, current} -> %{product | anomalies: current} |> Product.anomalies_changeset(mode) |> Repo.update()
+        {:error, :not_found} -> {:error, :not_found}
+      end
+    end)
+  end
+
+  @doc """
+  The product with this ID, with its organization, unless it was deleted.
+  For the server-admin page, which reaches products in every organization,
+  so it doesn't take a scope: its caller checks the `server_role`.
+  """
+  @spec get_product(pos_integer()) :: {:ok, Product.t()} | {:error, :not_found}
+  def get_product(id) do
+    Product
+    |> where([p], p.id == ^id and is_nil(p.deleted_at))
+    |> preload(:org)
+    |> Repo.fetch()
   end
 
   @doc """
@@ -254,17 +279,23 @@ defmodule NervesHub.Anomalies do
     end
   end
 
-  # Starts from the device, which `where_visible/2` needs as the first binding,
-  # and keeps to anomalies in a product the scope sees them in. A device that
-  # moved keeps the anomalies it had in its old product, judged by that
-  # product's mode.
   defp device_query(scope, device) do
-    admin? = match?(%Scope{user: %User{server_role: :admin}}, scope)
-
     Device
     |> where([d], d.id == ^device.id)
+    |> visible_anomalies(scope)
+  end
+
+  # The anomalies of `devices` that `scope` can see: on devices it sees
+  # (`where_visible/2` needs the device as the first binding), raised in the
+  # device's organization, in a product whose mode shows them to it. A device
+  # moved to another product keeps the anomalies it had there, judged by that
+  # product's mode; one moved to another organization leaves them behind.
+  defp visible_anomalies(devices, scope) do
+    admin? = match?(%Scope{user: %User{server_role: :admin}}, scope)
+
+    devices
     |> Visibility.where_visible(scope)
-    |> join(:inner, [d], a in Anomaly, on: a.device_id == d.id)
+    |> join(:inner, [d], a in Anomaly, on: a.device_id == d.id and a.org_id == d.org_id)
     |> join(:inner, [_d, a], p in Product, on: p.id == a.product_id)
     |> where([_d, _a, p], p.anomalies == :on or (p.anomalies == :preview and ^admin?))
     |> select([_d, a], a)
@@ -301,16 +332,10 @@ defmodule NervesHub.Anomalies do
   end
 
   defp fetch_open_visible(%Scope{org: %Org{id: org_id}} = scope, id) do
-    admin? = match?(%Scope{user: %User{server_role: :admin}}, scope)
-
     Device
     |> where([d], d.org_id == ^org_id)
-    |> Visibility.where_visible(scope)
-    |> join(:inner, [d], a in Anomaly, on: a.device_id == d.id)
-    |> join(:inner, [_d, a], p in Product, on: p.id == a.product_id)
+    |> visible_anomalies(scope)
     |> where([_d, a], a.id == ^id and is_nil(a.ended_at))
-    |> where([_d, _a, p], p.anomalies == :on or (p.anomalies == :preview and ^admin?))
-    |> select([_d, a], a)
     |> Repo.fetch()
   end
 

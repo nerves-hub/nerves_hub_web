@@ -38,9 +38,9 @@ Health tab, as either:
 
 Either way they can leave a note of up to 280 characters.
 
-Every stage, ending and dismissal is written to the device's Activity, and
-announced on the device's topic as `anomalies:updated` so an open Health tab
-reloads.
+While the product is on, every stage, ending and dismissal is written to the
+device's Activity. In any mode, each is announced on the device's topic as
+`anomalies:updated` so an open Health tab reloads.
 
 ## Who sees them
 
@@ -60,10 +60,6 @@ server admin can't change a product that's on.
 
 Every read for a person goes through `Devices.Visibility.where_visible/2`, so a
 member limited to tagged devices sees only those devices' anomalies.
-
-Only confirmed anomalies will be sent on as notifications (webhooks, Slack,
-Teams, Discord) once those events are added. A suspected one only shows on the
-device's page.
 
 ## The basic detector
 

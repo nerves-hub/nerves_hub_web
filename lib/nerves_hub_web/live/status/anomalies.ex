@@ -1,10 +1,9 @@
 defmodule NervesHubWeb.Live.Status.Anomalies do
   @moduledoc """
-  Where server admins try anomaly detection on a product before its members
-  see it: look a product up, put it in preview or take it out, and read
-  what the detector raises in it. See `NervesHub.Anomalies` for the modes.
+  Where server admins try anomaly detection on a product before its members see it.
 
-  It reaches products in every organization, so it's closed to anyone
+  It looks a product up, puts it in preview or takes it out, and lists what
+  the detector raises in it (`NervesHub.Anomalies` has the modes). It reaches products in every organization, so it's closed to anyone
   without a `server_role` (`NervesHubWeb.Plugs.ServerAuth` for the request,
   `NervesHubWeb.Mounts.RequireServerRole` for the socket). Any server role
   can read it; changing a mode needs `server_role: :admin`. It lists
@@ -36,7 +35,7 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
     product =
       with id when is_binary(id) <- params["product"],
            {id, ""} <- Integer.parse(id),
-           [%Product{id: ^id} = product] <- Anomalies.find_products(Integer.to_string(id)) do
+           {:ok, product} <- Anomalies.get_product(id) do
         product
       else
         _none -> nil
