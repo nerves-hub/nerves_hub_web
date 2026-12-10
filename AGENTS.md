@@ -371,6 +371,26 @@ when adding or removing one.
   Health tab or a peek on the Outliers tab opens.
   All of it needs analytics on, and none of it is shown to a member who sees
   only some devices, since every group is drawn from all of them.
+- `anomalies.ex` / `anomalies/` - a device's metric leaving the range it
+  usually reads, judged against its own history rather than its peers'. Each
+  episode is a row of `device_anomalies` (suspected, confirmed, then ended as
+  recovered, reset, offline or dismissed), one open per device, metric and
+  detector. A product's `anomalies` mode is `off`, `preview` or `on`:
+  `visible?/2` shows preview only to server admins, and every read for a
+  person takes their scope and goes through `where_visible/2`. Members switch
+  it on and off from the product's settings, server admins put a product in
+  preview at `/status/anomalies` (`live/status/anomalies.ex`, its socket
+  guarded by `Mounts.RequireServerRole`), and dismissing one needs
+  `anomaly:dismiss`, checked in the scope's organization. The basic detector
+  (`BasicDetector`) works out each device's usual ranges into ClickHouse's
+  `anomaly_bands` twice a day and checks 15-minute means against them every
+  quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
+  `anomalies` queue). A detector writes through `suspect/2`, `record_check/2`,
+  `confirm/2` and `finish/3`, which take and return plain maps. Each stage
+  and dismissal writes an Activity entry (`anomaly_suspected`,
+  `anomaly_confirmed`, `anomaly_ended`, `anomaly_dismissed`) only while the
+  product is on, and announces `anomalies:updated` on the device's topic. See
+  [docs/anomalies.md](docs/anomalies.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).
 - `audit_logs.ex` / `audit_logs/` - the audit log, written from the templates
@@ -441,7 +461,15 @@ when adding or removing one.
   line under each reading, a row naming what it's unlike them on, and the
   peers' band behind each chart (the `healthPeers` plugin in the `Chart`
   hook). The 3 hour and 1 day charts take their band from the comparison;
-  only 7 days reads it again (`Outliers.band/5`). The Firmware History tab draws
+  only 7 days reads it again (`Outliers.band/5`). Where anomalies are visible
+  (`Anomalies.visible?/2`), the tab reads the device's over the span the charts
+  show, as it opens, when the span changes and on `anomalies:updated`: each
+  open one gets a callout above Now (with Expected change and Not a problem
+  for a member with `anomaly:dismiss`), a chip beside the health badge and a
+  Usual line on its reading, every one in the span gets a bar in the Anomalies
+  lane under the connection lane (`components/device_page/anomaly_lane.ex`),
+  and its chart draws the usual range and where the metric left it (the
+  `healthAnomalies` plugin in the `Chart` hook). The Firmware History tab draws
   `Devices.FirmwareHistory` down a rail; a run's attempts open under it 25 at
   a time and filter by the reason clicked, held per run in the tab's
   `history_runs` assign, and the timeline is read again a second after an
