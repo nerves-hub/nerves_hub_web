@@ -123,7 +123,7 @@ defmodule NervesHub.Insights.Outliers do
 
   @type t() :: %{period: String.t(), groups: [group()], devices: [device()]}
 
-  @typedoc "One hour of a metric: the device's median, and its group's spread."
+  @typedoc "One hour of a metric: the device's median beside its group's median and 10th to 90th percentile."
   @type hour() :: %{
           at: non_neg_integer(),
           value: float() | nil,
@@ -335,12 +335,13 @@ defmodule NervesHub.Insights.Outliers do
   end
 
   @doc """
-  Where each device in a group sits on each of `keys` over `period`: the
-  median of its hourly readings, by metric, as `{device_id, value}`. What
-  the Insights page draws a group's strips from, asking for the metrics it
-  draws: a device names its own metrics, so a group's could be any number.
+  Where each device in a group sits on each of `keys` over `period`.
 
-  `group` is `{firmware_uuid, ram_mb}`, as a group from `find/3` has them.
+  Each value is the median of the device's hourly readings, as
+  `{device_id, value}` by metric. The Insights page asks only for the metrics
+  its strips draw, since a device names its own metrics and a group's could
+  be any number. `group` is `{firmware_uuid, ram_mb}`, as a group from
+  `find/3` has them.
   """
   @spec spread(Product.t(), {String.t(), non_neg_integer()}, String.t(), [String.t()], DateTime.t()) ::
           %{String.t() => [{pos_integer(), float()}]}

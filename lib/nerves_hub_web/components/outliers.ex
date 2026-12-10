@@ -580,7 +580,9 @@ defmodule NervesHubWeb.Components.Outliers do
     if high == low, do: {low, low + step}, else: {low, high}
   end
 
-  defp step(range) when range <= 0, do: 1.0
+  # A range too small to take a power of 10 of without it underflowing to 0
+  # is drawn as none.
+  defp step(range) when range <= 1.0e-9, do: 1.0
 
   defp step(range) do
     magnitude = :math.pow(10, Float.floor(:math.log10(range)))
