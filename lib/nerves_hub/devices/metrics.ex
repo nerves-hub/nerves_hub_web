@@ -29,21 +29,22 @@ defmodule NervesHub.Devices.Metrics do
       limit loses the same readings every report rather than an arbitrary
       subset that changes shape between them.
     * Values that are not numbers are dropped.
-    * New names past the device's own limit are dropped. Besides
-      `default_metrics/0`, a device may hold `:max_keys_per_device` names (50
-      by default) at a time, each holding its place until the device has gone
-      30 days without reporting it; see `NervesHub.Devices.MetricKeys`. The
-      per-report cap bounds one report, and this bounds what a device adds up
-      to over ClickHouse's 30 days, which a counter in its names would
-      otherwise grow without end.
+    * New names past the product's limit are dropped. Besides
+      `default_metrics/0`, a product's devices may hold `:max_keys_per_product`
+      names (50 by default) between them, each holding its place until no
+      device in the product has reported it for 30 days; see
+      `NervesHub.Devices.MetricKeys`. The per-report cap bounds one report, and
+      this bounds what a product adds up to over ClickHouse's 30 days, which a
+      counter in a device's names would otherwise grow without end.
 
   In each case the rest of the report is stored — a device that gets one metric
   wrong should not lose the reading it got right. The operator is told about
   over-long names and too many in a report through
   `NervesHub.ProductNotifications`, throttled per device by
   `NervesHub.RateLimit.Metrics` so a permanently broken client costs one
-  notification a minute rather than one per report. Names past a device's own
-  limit are logged, at most once an hour per device.
+  notification a minute rather than one per report. A product reaching its
+  limit on names raises a notification for the product, spaced by
+  `MetricKeys`.
   """
 
   import Ecto.Query

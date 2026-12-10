@@ -7,8 +7,6 @@ defmodule NervesHub.Extensions.HealthReportTest do
 
   use NervesHub.DataCase, async: true
 
-  import ExUnit.CaptureLog
-
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.Connections
@@ -154,23 +152,21 @@ defmodule NervesHub.Extensions.HealthReportTest do
 
   # At the default limit, since the limit is application config and these tests
   # run alongside others: reports of new names, one report's worth at a time,
-  # until the device runs out of room partway through one.
-  test "names past the device's limit are left out and the rest of the report stored", %{
+  # until the device's product runs out of room partway through one.
+  test "names past the product's limit are left out and the rest of the report stored", %{
     device: device,
     state: state
   } do
     per_report = Metrics.max_keys_per_report()
-    reports = div(MetricKeys.max_keys_per_device(), per_report) + 1
+    reports = div(MetricKeys.max_keys_per_product(), per_report) + 1
 
-    capture_log(fn ->
-      for n <- 1..reports do
-        names = Map.new(1..per_report, &{"report_#{n}_metric_#{String.pad_leading(to_string(&1), 2, "0")}", &1})
+    for n <- 1..reports do
+      names = Map.new(1..per_report, &{"report_#{n}_metric_#{String.pad_leading(to_string(&1), 2, "0")}", &1})
 
-        :ok = report(state, %{"metrics" => names, "metadata" => %{"report" => n}})
-      end
-    end)
+      :ok = report(state, %{"metrics" => names, "metadata" => %{"report" => n}})
+    end
 
-    room = MetricKeys.max_keys_per_device() - (reports - 1) * per_report
+    room = MetricKeys.max_keys_per_product() - (reports - 1) * per_report
     latest = device.id |> Metrics.get_latest_metric_set() |> Map.delete("timestamp") |> Map.keys()
 
     assert length(latest) == room

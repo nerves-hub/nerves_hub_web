@@ -1,24 +1,24 @@
 defmodule NervesHub.Devices.MetricKeys.Cache do
   @moduledoc """
-  Each device's metric names, as `NervesHub.Devices.MetricKeys` last read or
-  wrote them, keyed by device id.
+  Each product's metric names, as `NervesHub.Devices.MetricKeys` last read or
+  wrote them on this node, keyed by product id.
 
-  A device's messages are handled on one node at a time
-  (`NervesHub.DeviceLink.Dispatcher.Remote` routes them on the device, and
-  `NervesHub.DeviceLink.Dispatcher.Local` runs them where its socket is), so
-  the entries on a node are those of the devices it is handling, and each is
-  current for as long as the device stays. Reading the table is then something
-  a device costs once an hour rather than once a report.
+  A product's devices are handled on every node, so each node keeps its own
+  entry for a product and none of them is the whole truth for long: another
+  node may admit a name after this one read the table. `MetricKeys` allows for
+  that, settling any name an entry lacks against the table under a lock, so an
+  entry only ever saves a query, never decides one wrongly. Reading the table
+  is then something a product costs a node about once an hour rather than once
+  a report.
 
-  An entry lasts an hour from when it was last written. That bounds how far
-  behind a node can be about a device whose messages have moved elsewhere and
-  come back, and a swept table keeps only the devices the node has heard from
-  lately. Entries are read straight out of ETS by the calling process, so a
-  read costs no message and serialises against nothing.
+  An entry lasts an hour from when it was last written. That bounds how long a
+  node goes without reading names another node admitted, and a swept table
+  keeps only the products the node has heard from lately. Entries are read
+  straight out of ETS by the calling process, so a read costs no message and
+  serialises against nothing.
 
-  Nothing here has to survive a restart or a device moving between nodes: an
-  entry is derivable from the table at any moment, so an empty cache costs a
-  query per device.
+  Nothing here has to survive a restart: an entry is derivable from the table
+  at any moment, so an empty cache costs a query per product.
   """
 
   use GenServer
@@ -27,31 +27,31 @@ defmodule NervesHub.Devices.MetricKeys.Cache do
   @ttl_ms to_timeout(hour: 1)
   @sweep_interval_ms to_timeout(minute: 5)
 
-  @typedoc "Each name the device holds, with the day it last reported it."
+  @typedoc "Each name the product holds, with the day a device last reported it."
   @type names() :: %{optional(String.t()) => Date.t()}
 
   @doc """
-  The cached names for `device_id`, or `fun.()`, stored under it and returned.
+  The cached names for `product_id`, or `fun.()`, stored under it and returned.
   """
   @spec fetch(pos_integer(), (-> names())) :: names()
-  def fetch(device_id, fun) do
+  def fetch(product_id, fun) do
     now = System.monotonic_time(:millisecond)
 
-    case lookup(device_id) do
-      [{^device_id, names, expires_at}] when expires_at > now ->
+    case lookup(product_id) do
+      [{^product_id, names, expires_at}] when expires_at > now ->
         names
 
       _miss_or_expired ->
         names = fun.()
-        :ok = put(device_id, names)
+        :ok = put(product_id, names)
         names
     end
   end
 
-  @doc "Store `names` for `device_id`, for another hour."
+  @doc "Store `names` for `product_id`, for another hour."
   @spec put(pos_integer(), names()) :: :ok
-  def put(device_id, names) do
-    true = :ets.insert(@table, {device_id, names, System.monotonic_time(:millisecond) + @ttl_ms})
+  def put(product_id, names) do
+    true = :ets.insert(@table, {product_id, names, System.monotonic_time(:millisecond) + @ttl_ms})
     :ok
   rescue
     # The table exists only once the cache has started. Without it every read
@@ -60,14 +60,14 @@ defmodule NervesHub.Devices.MetricKeys.Cache do
   end
 
   @doc """
-  Forget `device_id`, so its next report reads the table.
+  Forget `product_id`, so its next report reads the table.
 
-  For tests, which stand in for a device whose messages have moved to a node
-  that has never seen it.
+  For tests, which stand in for another node: one that has never seen the
+  product, or one whose entry is behind the table.
   """
   @spec delete(pos_integer()) :: :ok
-  def delete(device_id) do
-    true = :ets.delete(@table, device_id)
+  def delete(product_id) do
+    true = :ets.delete(@table, product_id)
     :ok
   rescue
     ArgumentError -> :ok
@@ -104,8 +104,8 @@ defmodule NervesHub.Devices.MetricKeys.Cache do
   # a reason to drop it.
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp lookup(device_id) do
-    :ets.lookup(@table, device_id)
+  defp lookup(product_id) do
+    :ets.lookup(@table, product_id)
   rescue
     ArgumentError -> []
   end

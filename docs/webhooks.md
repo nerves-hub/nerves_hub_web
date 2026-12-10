@@ -234,8 +234,9 @@ and is `null` otherwise, including for a sleeping device that gave no time.
 
 `metrics` are the readings NervesHub stored: numbers only, as floats. Names
 longer than 64 bytes, readings past the instance's per-report limit
-(20 by default), and new names past the device's limit (50 names besides the
-default set, held for 30 days after each was last reported) are left out.
+(20 by default), and new names past the product's limit (50 names besides the
+default set between all its devices, each held for 30 days after a device last
+reported it) are left out.
 `alarms` and `metadata` are passed on as the device sent them.
 
 By default, devices send a health report every hour, and every minute while

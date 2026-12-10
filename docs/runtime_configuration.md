@@ -477,11 +477,11 @@ operators get a notification saying what was dropped.
 
 A device that stays under that limit on every report can still use new names
 every time, by putting a counter or a timestamp in them, and ClickHouse keeps
-30 days of each. So a device may also hold at most
-`DEVICE_METRICS_MAX_KEYS_PER_DEVICE` names besides the default set that
-NervesHubLink sends. A name holds its place until the device has gone 30 days
-without reporting it. New names past the limit are dropped, the rest of the
-report is stored, and the drop is logged at most once an hour per device.
+30 days of each. So a product's devices may also hold at most
+`DEVICE_METRICS_MAX_KEYS_PER_PRODUCT` names between them, besides the default
+set that NervesHubLink sends. A name holds its place until no device in the
+product has reported it for 30 days. New names past the limit are dropped, the
+rest of the report is stored, and the product's operators get a notification.
 
 Names longer than 64 bytes are dropped whatever these are set to. That limit is
 not configurable: it exists to protect a column type, not to express a policy.
@@ -489,7 +489,7 @@ not configurable: it exists to protect a column type, not to express a policy.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `DEVICE_METRICS_MAX_KEYS_PER_REPORT` | `20` | Most metric names stored from one report. Raise it for genuinely wide devices. |
-| `DEVICE_METRICS_MAX_KEYS_PER_DEVICE` | `50` | Most metric names, besides the default set, one device may hold over 30 days. Keep it above the per-report limit, with room for firmware that renames its metrics. |
+| `DEVICE_METRICS_MAX_KEYS_PER_PRODUCT` | `50` | Most metric names, besides the default set, one product's devices may hold between them over 30 days. Keep it above the per-report limit, with room for a firmware release that renames its metrics. |
 
 ## Health evaluation
 

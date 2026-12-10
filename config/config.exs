@@ -147,13 +147,13 @@ config :nerves_hub, Oban,
   ]
 
 # How much of a metric report NervesHub will store, and how many metric names
-# one device may hold over 30 days. Metric names are device-defined, and they
+# one product's devices may hold between them over 30 days. Metric names are device-defined, and they
 # become a `LowCardinality` column in ClickHouse, JSONB keys in PostgreSQL and
 # entries in the advanced-query autosuggest list, so one confused client can
 # widen all three permanently. Overridable in a deployment with
-# `DEVICE_METRICS_MAX_KEYS_PER_REPORT` and `DEVICE_METRICS_MAX_KEYS_PER_DEVICE`;
+# `DEVICE_METRICS_MAX_KEYS_PER_REPORT` and `DEVICE_METRICS_MAX_KEYS_PER_PRODUCT`;
 # see `NervesHub.Devices.Metrics` and `NervesHub.Devices.MetricKeys`.
-config :nerves_hub, :device_metrics, max_keys_per_report: 20, max_keys_per_device: 50
+config :nerves_hub, :device_metrics, max_keys_per_report: 20, max_keys_per_product: 50
 
 config :nerves_hub, :scopes,
   user: [

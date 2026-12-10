@@ -151,7 +151,7 @@ config :nerves_hub,
   device_connection_update_limit: String.to_integer(System.get_env("DEVICE_CONNECTION_UPDATE_LIMIT", "100000")),
   device_metrics: [
     max_keys_per_report: String.to_integer(System.get_env("DEVICE_METRICS_MAX_KEYS_PER_REPORT", "20")),
-    max_keys_per_device: String.to_integer(System.get_env("DEVICE_METRICS_MAX_KEYS_PER_DEVICE", "50"))
+    max_keys_per_product: String.to_integer(System.get_env("DEVICE_METRICS_MAX_KEYS_PER_PRODUCT", "50"))
   ],
   mapbox_access_token: System.get_env("MAPBOX_ACCESS_TOKEN"),
   extension_config: [

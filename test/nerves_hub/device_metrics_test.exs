@@ -5,15 +5,14 @@ defmodule NervesHub.DeviceMetricsTest do
   use NervesHub.DataCase, async: false
 
   import Ecto.Query
-  import ExUnit.CaptureLog
 
   alias NervesHub.Analytics.Buffer
   alias NervesHub.AnalyticsRepo
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.DeviceMetric
-  alias NervesHub.Devices.DeviceMetricKey
   alias NervesHub.Devices.MetricKeys
   alias NervesHub.Devices.Metrics
+  alias NervesHub.Devices.ProductMetricKey
   alias NervesHub.Fixtures
   alias NervesHub.Products.Notification
 
@@ -32,6 +31,8 @@ defmodule NervesHub.DeviceMetricsTest do
 
     {:ok,
      %{
+       org: org,
+       firmware: firmware,
        device: device,
        device2: device2,
        device_info: device_info(device),
@@ -312,154 +313,227 @@ defmodule NervesHub.DeviceMetricsTest do
     end
   end
 
-  describe "record/3 with more metric names over time than a device may hold" do
-    setup do
+  describe "record/3 with more metric names over time than a product may hold" do
+    setup %{org: org, product: product, firmware: firmware} do
       previous = Application.get_env(:nerves_hub, :device_metrics)
-      Application.put_env(:nerves_hub, :device_metrics, max_keys_per_device: 3)
+      Application.put_env(:nerves_hub, :device_metrics, max_keys_per_product: 3)
       on_exit(fn -> Application.put_env(:nerves_hub, :device_metrics, previous) end)
 
-      :ok
+      # Another device in the same product as `device`.
+      sibling = Fixtures.device_fixture(org, product, firmware)
+
+      {:ok, sibling: sibling, sibling_info: device_info(sibling)}
     end
 
-    test "a device under its limit has every name stored", %{device: device, device_info: device_info} do
+    test "a product under its limit has every name stored", %{
+      device: device,
+      device_info: device_info,
+      product: product
+    } do
       assert {:ok, stored} = Metrics.record(device_info, %{"fps" => 60, "rssi" => -70}, at(-60))
       assert map_size(stored) == 2
       assert {:ok, stored} = Metrics.record(device_info, %{"fps" => 59, "rssi" => -71, "board_temp" => 40})
       assert map_size(stored) == 3
 
       assert stored_names(device) == ["board_temp", "fps", "rssi"]
-      assert held_names(device) == ["board_temp", "fps", "rssi"]
+      assert held_names(product) == ["board_temp", "fps", "rssi"]
+      assert notifications(product) == []
     end
 
-    test "the default names never count towards it", %{device: device, device_info: device_info} do
+    test "the default names never count towards it", %{device_info: device_info, product: product} do
       defaults = Map.new(Metrics.default_metrics(), &{&1, 1.0})
 
       assert {:ok, stored} = Metrics.record(device_info, Map.merge(defaults, %{"a" => 1, "b" => 2, "c" => 3}))
       assert map_size(stored) == 14
 
-      assert held_names(device) == ["a", "b", "c"]
+      assert held_names(product) == ["a", "b", "c"]
     end
 
-    test "a device reporting only default names keeps no names", %{device: device, device_info: device_info} do
+    test "a product whose devices report only default names keeps no names", %{
+      device_info: device_info,
+      product: product
+    } do
       assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 41.5, "mem_used_percent" => 30})
       assert map_size(stored) == 2
 
-      assert held_names(device) == []
+      assert held_names(product) == []
     end
 
-    test "a device at its limit keeps storing the names it holds and drops new ones", %{
+    test "a full product keeps storing the names it holds and drops new ones", %{
       device: device,
-      device_info: device_info
+      device_info: device_info,
+      product: product
     } do
       assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3}, at(-120))
       assert map_size(stored) == 3
 
-      capture_log(fn ->
-        assert {:ok, stored} =
-                 Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3, "d" => 4, "cpu_temp" => 40}, at(-60))
+      assert {:ok, stored} =
+               Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3, "d" => 4, "cpu_temp" => 40}, at(-60))
 
-        assert Map.keys(stored) == ["a", "b", "c", "cpu_temp"]
-      end)
+      assert Map.keys(stored) == ["a", "b", "c", "cpu_temp"]
 
-      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1})
-      assert map_size(stored) == 1
+      assert {:ok, %{"a" => 1.0}} = Metrics.record(device_info, %{"a" => 1})
 
       assert stored_names(device) == ["a", "b", "c", "cpu_temp"]
-      assert held_names(device) == ["a", "b", "c"]
+      assert held_names(product) == ["a", "b", "c"]
       refute Map.has_key?(Metrics.get_latest_metric_set(device.id), "d")
     end
 
-    test "new names it has room for are taken in sorted order", %{device: device, device_info: device_info} do
-      assert {:ok, stored} = Metrics.record(device_info, %{"m" => 1}, at(-60))
-      assert map_size(stored) == 1
+    test "new names it has room for are taken in sorted order", %{device_info: device_info, product: product} do
+      assert {:ok, %{"m" => _}} = Metrics.record(device_info, %{"m" => 1}, at(-60))
 
-      capture_log(fn ->
-        assert {:ok, stored} = Metrics.record(device_info, %{"z" => 1, "y" => 2, "x" => 3, "w" => 4})
-        assert map_size(stored) == 2
-      end)
+      assert {:ok, stored} = Metrics.record(device_info, %{"z" => 1, "y" => 2, "x" => 3, "w" => 4})
+      assert Map.keys(stored) == ["w", "x"]
 
-      assert held_names(device) == ["m", "w", "x"]
+      assert held_names(product) == ["m", "w", "x"]
     end
 
-    test "dropped names are logged once an hour, not once a report", %{device: device, device_info: device_info} do
-      start = System.system_time(:millisecond)
-      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
-      assert map_size(stored) == 3
-
-      set_rate_limit_clock(start)
-      log = capture_log(fn -> Metrics.record(device_info, %{"d" => 4, "e" => 5}) end)
-
-      assert log =~ "device #{device.id} in product #{device.product_id} holds its limit of 3 metric names"
-      assert log =~ ~s(2 new ones were not stored, such as "d")
-
-      set_rate_limit_clock(start + to_timeout(minute: 59))
-      assert capture_log(fn -> Metrics.record(device_info, %{"d" => 4}) end) == ""
-
-      set_rate_limit_clock(start + to_timeout(hour: 1))
-      assert capture_log(fn -> Metrics.record(device_info, %{"d" => 4}) end) =~ "holds its limit"
-    end
-
-    test "the limit holds on a node that has not seen the device", %{device: device, device_info: device_info} do
-      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
-      assert map_size(stored) == 3
-
-      :ok = MetricKeys.Cache.delete(device.id)
-
-      capture_log(fn ->
-        assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "d" => 4})
-        assert map_size(stored) == 1
-      end)
-
-      assert held_names(device) == ["a", "b", "c"]
-    end
-
-    test "a name gives its place back once the device has gone 30 days without it", %{
-      device: device,
-      device_info: device_info
+    test "a product's devices share its limit and the names it holds", %{
+      device_info: device_info,
+      sibling_info: sibling_info,
+      product: product
     } do
-      today = Date.utc_today()
-      retention = MetricKeys.retention_days()
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2})
+      assert map_size(stored) == 2
 
-      hold(device, "expired", Date.add(today, -(retention + 1)))
-      hold(device, "oldest_kept", Date.add(today, -retention))
-      hold(device, "recent", today)
+      # One place left between them, and a name either of them reported is
+      # the product's.
+      assert {:ok, stored} = Metrics.record(sibling_info, %{"a" => 5, "c" => 3, "d" => 4})
+      assert Map.keys(stored) == ["a", "c"]
 
-      assert {:ok, stored} = Metrics.record(device_info, %{"new" => 1})
-      assert map_size(stored) == 1
-
-      # The expired row goes the next time the device's names are read.
-      assert held_names(device) == ["new", "oldest_kept", "recent"]
+      assert {:ok, %{"b" => 2.0}} = Metrics.record(sibling_info, %{"b" => 2})
+      assert held_names(product) == ["a", "b", "c"]
     end
 
-    test "a name the device holds is dated again on the first report of a day", %{
-      device: device,
-      device_info: device_info
+    test "each product has a limit of its own", %{
+      device_info: device_info,
+      device_info2: device_info2,
+      product: product,
+      product2: product2
     } do
-      today = Date.utc_today()
-      hold(device, "fps", Date.add(today, -3))
-
-      assert {:ok, stored} = Metrics.record(device_info, %{"fps" => 60})
-      assert map_size(stored) == 1
-
-      assert [%{key: "fps", last_reported_on: ^today}] = Repo.all(where(DeviceMetricKey, device_id: ^device.id))
-    end
-
-    test "each device has a limit of its own", %{device: device, device_info: device_info, device_info2: device_info2} do
       assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
       assert map_size(stored) == 3
       assert {:ok, stored} = Metrics.record(device_info2, %{"d" => 1, "e" => 2, "f" => 3})
       assert map_size(stored) == 3
 
-      assert held_names(device) == ["a", "b", "c"]
+      assert held_names(product) == ["a", "b", "c"]
+      assert held_names(product2) == ["d", "e", "f"]
     end
 
-    test "returns what it stored, without the names the device had no room for", %{device_info: device_info} do
+    test "a full product raises one notification, at most once a minute", %{
+      device: device,
+      device_info: device_info,
+      sibling_info: sibling_info,
+      product: product
+    } do
+      start = System.system_time(:millisecond)
       assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
       assert map_size(stored) == 3
 
-      {result, _log} = with_log(fn -> Metrics.record(device_info, %{"a" => 1, "d" => 4, "cpu_temp" => 40}) end)
+      set_rate_limit_clock(start)
+      assert {:ok, %{}} = Metrics.record(device_info, %{"e" => 5, "d" => 4})
 
-      assert result == {:ok, %{"a" => 1.0, "cpu_temp" => 40.0}}
+      assert [notification] = notifications(product)
+      assert notification.kind == :metric_keys_limit
+      assert notification.event_key == "metric_keys_limit"
+      assert notification.occurrence_count == 1
+      assert notification.metadata == %{"identifier" => device.identifier, "example_key" => "d", "max_keys" => 3}
+
+      # The product's limit, so another of its devices inside the minute
+      # doesn't raise it again.
+      set_rate_limit_clock(start + to_timeout(second: 59))
+      assert {:ok, %{}} = Metrics.record(sibling_info, %{"f" => 6})
+      assert [%{occurrence_count: 1}] = notifications(product)
+
+      set_rate_limit_clock(start + to_timeout(minute: 1))
+      assert {:ok, %{}} = Metrics.record(sibling_info, %{"f" => 6})
+      assert [%{occurrence_count: 2}] = notifications(product)
+    end
+
+    test "names another node admitted count, though this node hasn't seen them", %{
+      device_info: device_info,
+      product: product
+    } do
+      assert {:ok, %{"a" => _}} = Metrics.record(device_info, %{"a" => 1})
+
+      # Another node fills the product while this one's entry still has room.
+      today = Date.utc_today()
+      hold(product, "b", today)
+      hold(product, "c", today)
+
+      assert {:ok, stored} = Metrics.record(device_info, %{"b" => 2, "d" => 4})
+      assert Map.keys(stored) == ["b"]
+
+      assert held_names(product) == ["a", "b", "c"]
+    end
+
+    test "the limit holds on a node that has not seen the product", %{device_info: device_info, product: product} do
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+      assert map_size(stored) == 3
+
+      :ok = MetricKeys.Cache.delete(product.id)
+
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "d" => 4})
+      assert Map.keys(stored) == ["a"]
+
+      assert held_names(product) == ["a", "b", "c"]
+    end
+
+    test "a node that has seen the product full drops new names without reading the table", %{
+      device_info: device_info,
+      product: product
+    } do
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+      assert map_size(stored) == 3
+
+      # Room appears behind this node's back. Only something outside
+      # `MetricKeys` could do that, which is how this shows the entry decided.
+      Repo.delete_all(where(ProductMetricKey, product_id: ^product.id, key: "c"))
+
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "d" => 4})
+      assert Map.keys(stored) == ["a"]
+
+      :ok = MetricKeys.Cache.delete(product.id)
+
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "d" => 4})
+      assert Map.keys(stored) == ["a", "d"]
+    end
+
+    test "a name gives its place back once no device has reported it for 30 days", %{
+      device_info: device_info,
+      product: product
+    } do
+      today = Date.utc_today()
+      retention = MetricKeys.retention_days()
+
+      hold(product, "expired", Date.add(today, -(retention + 1)))
+      hold(product, "oldest_kept", Date.add(today, -retention))
+      hold(product, "recent", today)
+
+      assert {:ok, %{"new" => _}} = Metrics.record(device_info, %{"new" => 1})
+
+      # The expired row goes the next time the product's names are read.
+      assert held_names(product) == ["new", "oldest_kept", "recent"]
+    end
+
+    test "a name the product holds is dated again on the first report of a day", %{
+      sibling_info: sibling_info,
+      product: product
+    } do
+      today = Date.utc_today()
+      hold(product, "fps", Date.add(today, -3))
+
+      assert {:ok, %{"fps" => _}} = Metrics.record(sibling_info, %{"fps" => 60})
+
+      assert [%{key: "fps", last_reported_on: ^today}] = Repo.all(where(ProductMetricKey, product_id: ^product.id))
+    end
+
+    test "returns what it stored, without the names the product had no room for", %{device_info: device_info} do
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+      assert map_size(stored) == 3
+
+      assert Metrics.record(device_info, %{"a" => 1, "d" => 4, "cpu_temp" => 40}) ==
+               {:ok, %{"a" => 1.0, "cpu_temp" => 40.0}}
     end
   end
 
@@ -594,17 +668,19 @@ defmodule NervesHub.DeviceMetricsTest do
     device |> analytics_rows() |> Enum.map(& &1.key) |> Enum.uniq()
   end
 
-  # The names the device holds a place for, as the table has them.
-  defp held_names(device) do
-    DeviceMetricKey
-    |> where(device_id: ^device.id)
+  # The names the product holds a place for, as the table has them.
+  defp held_names(product) do
+    ProductMetricKey
+    |> where(product_id: ^product.id)
     |> select([k], k.key)
     |> order_by(asc: :key)
     |> Repo.all()
   end
 
-  defp hold(device, name, last_reported_on) do
-    Repo.insert!(%DeviceMetricKey{device_id: device.id, key: name, last_reported_on: last_reported_on})
+  # A name written to the table as another node would, without this node's
+  # cache hearing of it.
+  defp hold(product, name, last_reported_on) do
+    Repo.insert!(%ProductMetricKey{product_id: product.id, key: name, last_reported_on: last_reported_on})
   end
 
   defp notifications(product) do
