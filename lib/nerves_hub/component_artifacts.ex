@@ -10,11 +10,12 @@ defmodule NervesHub.ComponentArtifacts do
   `create/6` checks it again.
 
   A container model's versions are images (docs/containers.md): an archive
-  uploaded as a file (`docker_archive`), or an image in its registry, looked
-  up once with `look_up_image/4` and added with `add_image/5`
-  (`image_reference`). Neither has its key or version picked by hand: an
-  archive updates `image_id` to its config digest, and a registry image
-  `image_digest` to the digest it was looked up as.
+  uploaded as a file (`docker_archive`), or an image added with
+  `add_image/5` (`image_reference`), either looked up once in its registry
+  with `look_up_image/4` or, for a private image, read from its index with
+  `image_from_index/4`. Neither has its key or version picked by hand: an
+  archive updates `image_id` to its config digest, and an image reference
+  `image_digest` to the image's digest.
 
   A deployment release carries artifacts along with its firmware
   (`NervesHub.ManagedDeployments.ReleaseComponentArtifact`), picked from
@@ -405,9 +406,9 @@ defmodule NervesHub.ComponentArtifacts do
   a version of the container model `model`, with the label and notes in
   `params`.
 
-  It updates `image_digest` to the digest it was looked up as, and each
-  platform's manifest digest under it counts too. A person adding it is
-  recorded as its uploader; a product API key leaves that empty, as
+  It updates `image_digest` to the image's digest, and each platform's
+  manifest digest under it counts too. A person adding it is recorded as
+  its uploader; a product API key leaves that empty, as
   `AuditLogs.actor_user_id/1` says. Either way the product's audit log
   records who added it. `{:error, :other_image}` when `image` isn't
   `model`'s repository pinned at that digest, and `{:error, :unknown_model}`
