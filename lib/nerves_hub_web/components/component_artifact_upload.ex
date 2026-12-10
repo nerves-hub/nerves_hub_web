@@ -16,16 +16,16 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   go of is removed at once, and a page that shows the dialog calls
   `discard_closed_uploads/0` as it closes.
 
-  A container model's page offers two sources, as docs/containers.md lays
+  A container model's page offers three sources, as docs/containers.md lays
   them out: an image in its registry, looked up as the reference is typed
   (`ComponentArtifacts.look_up_image/4`, run off the LiveView's process, once
   `ComponentArtifacts.parse_image_reference/2` reads it as the model's image)
-  and added with `ComponentArtifacts.add_image/5`, or an uploaded image archive,
-  read as any file is. A private image, which a lookup can't read, is added
-  from its index instead: the file `docker buildx imagetools inspect --raw`
-  saves, read by `ComponentArtifacts.image_from_index/4` without asking
-  the registry anything. Either way the version is the digest the image is
-  checked against, never typed, and the label starts as its tag.
+  and added with `ComponentArtifacts.add_image/5`; an uploaded image archive,
+  read as any file is; or, for a private image a lookup can't read, its
+  index: the file `docker buildx imagetools inspect --raw` saves, read by
+  `ComponentArtifacts.image_from_index/4` without asking the registry
+  anything. Every way, the version is the digest the image is checked
+  against, never typed, and the label starts as its tag.
   """
   use NervesHubWeb, :live_component
 
@@ -92,7 +92,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
       %{fixed_model: true, models: [%{namespace: "container"} = model]} ->
         socket
         |> assign(source: :registry, reference: "", looking_up: nil, image: nil, lookup_error: nil)
-        |> assign(index_body: nil, index_filename: nil, index_error: nil)
+        |> assign(index_body: nil, index_filename: nil, index_error: nil, filled_label: nil)
         |> assign(:running, Components.model_versions(socket.assigns.current_scope.product, model))
         |> assign(:image_form, image_form(nil, %{}, nil))
 
@@ -171,9 +171,11 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   def handle_event("source", _params, socket), do: noreply(socket)
 
   # The reference is looked up once it stops changing; the label and notes
-  # are only kept.
+  # are only kept. They're hidden while there's no image, so what was typed
+  # in them is kept until there is one.
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("look-up", %{"image" => params}, %{assigns: %{source: :registry}} = socket) do
+    params = Map.merge(socket.assigns.image_form.params, params)
     reference = params |> Map.get("reference", "") |> String.trim()
 
     socket
@@ -319,12 +321,9 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
     case result do
       {:ok, image} ->
-        params = socket.assigns.image_form.params
-        label = if blank?(params["label"]), do: ComponentArtifact.label_from_tag(image.tag), else: params["label"]
-
         socket
-        |> assign(image: image, lookup_error: nil, save_error: nil)
-        |> assign(:image_form, image_form(image, Map.put(params, "label", label), nil))
+        |> put_image(image)
+        |> assign(:lookup_error, nil)
         |> noreply()
 
       {:error, reason} ->
@@ -380,7 +379,8 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   end
 
   # An image found one way is never added from another: switching drops it,
-  # and the lookup in flight, keeping only the label and notes typed. An
+  # and the lookup in flight, keeping only the label and notes (a label
+  # filled in from its tag stays only with its image, see `put_image/2`). An
   # index already picked is read again on the way back to it.
   defp switch_source(socket, source) do
     params = Map.take(socket.assigns.image_form.params, ["label", "notes"])
@@ -402,16 +402,39 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
     case ComponentArtifacts.image_from_index(scope.product, model, reference, body) do
       {:ok, image} ->
-        params = socket.assigns.image_form.params
-        label = if blank?(params["label"]), do: ComponentArtifact.label_from_tag(image.tag), else: params["label"]
-
         socket
-        |> assign(image: image, index_error: nil, save_error: nil)
-        |> assign(:image_form, image_form(image, Map.put(params, "label", label), nil))
+        |> put_image(image)
+        |> assign(:index_error, nil)
 
       {:error, reason} ->
         assign(socket, image: nil, index_error: index_error(reason, model))
     end
+  end
+
+  # The label starts as the image's tag. One filled in that way stays with
+  # its image: another image gets its own tag, or no label, so only a label
+  # somebody typed is kept for whichever image is added.
+  defp put_image(socket, image) do
+    %{image_form: %{params: params}, filled_label: filled} = socket.assigns
+    typed? = typed_label?(params, filled)
+
+    label =
+      cond do
+        typed? -> params["label"]
+        image.tag -> ComponentArtifact.label_from_tag(image.tag)
+        filled && filled.digest == image.digest -> filled.label
+        true -> nil
+      end
+
+    filled = if label && !typed?, do: %{label: label, digest: image.digest}
+
+    socket
+    |> assign(image: image, filled_label: filled, save_error: nil)
+    |> assign(:image_form, image_form(image, Map.put(params, "label", label), nil))
+  end
+
+  defp typed_label?(params, filled) do
+    not blank?(params["label"]) and params["label"] != (filled && filled.label)
   end
 
   defp image_form(image, params, action) do

@@ -740,6 +740,39 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> assert_has("#component-artifact-image", text: "linux/arm64")
     end
 
+    test "drops a label filled in from another image's tag, but keeps one typed", context do
+      %{conn: conn, org: org, product: product} = context
+      stub_registry()
+
+      index =
+        Jason.encode!(%{
+          "manifests" => [
+            %{
+              "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+              "digest" => digest("arm64"),
+              "platform" => %{"architecture" => "arm64", "os" => "linux"}
+            }
+          ]
+        })
+
+      path = Files.write!("index.json", index)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> fill_in("Image reference", with: "2.6.1")
+      |> assert_has("input[name='image[label]'][value='2.6.1']", timeout: 1_000)
+      # The index has no tag, so the registry tag's label isn't its.
+      |> click_button("#component-artifact-source-index", "From its index")
+      |> upload("Choose the index", path, exact: false)
+      |> assert_has("#component-artifact-image", text: "Read from the index")
+      |> assert_has("input[name='image[label]']:not([value])")
+      # A label typed is kept for whichever image is added.
+      |> fill_in("Label", with: "kiosk build", exact: false)
+      |> click_button("#component-artifact-source-registry", "From its registry")
+      |> fill_in("Image reference", with: "2.6.1")
+      |> assert_has("input[name='image[label]'][value='kiosk build']", timeout: 1_000)
+    end
+
     test "says when the file is one platform's manifest, not the index", %{conn: conn, org: org, product: product} do
       manifest =
         Jason.encode!(%{

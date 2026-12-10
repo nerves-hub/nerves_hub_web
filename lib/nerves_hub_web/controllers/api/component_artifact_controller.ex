@@ -55,10 +55,10 @@ defmodule NervesHubWeb.API.ComponentArtifactController do
     image. Send the index exactly as the registry serves it, as a string:
     `docker buildx imagetools inspect <image>:<tag> --raw`. Its digest is
     worked out from those bytes, so a file reformatted or with a newline added
-    has a digest no registry serves; give the digest in `reference` to have
-    that refused: in CI, the `containerimage.digest` that
-    `docker buildx build --metadata-file` writes. The label defaults to the
-    tag in `reference`.
+    has a digest no registry serves; give the digest in `reference` (in CI,
+    the `containerimage.digest` that `docker buildx build --metadata-file`
+    writes) to have that refused. The label defaults to the tag in
+    `reference`.
 
     Only an index is taken. An image pushed for one platform only (plain
     `docker push`, or buildx with `--provenance=false`) has a single manifest,
