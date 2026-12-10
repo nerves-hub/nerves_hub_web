@@ -43,6 +43,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.CoreComponents
   alias NervesHubWeb.Plugs.Attack
+  alias Phoenix.HTML.Form
   alias Phoenix.HTML.FormField
 
   @dialog "upload-component-artifact"
@@ -188,17 +189,19 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   def handle_event("look-up", _params, socket), do: noreply(socket)
 
   # The tag or digest typed beside an index is only checked against it, so
-  # the index is read again as it changes. The label and notes are hidden
-  # while the index can't be read, so what was typed in them is kept.
+  # the index is read again only when that changes: a change to the label
+  # or notes alone would fill in a label just cleared. They're hidden while
+  # the index can't be read, so what was typed in them is kept.
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("index-change", %{"image" => params}, %{assigns: %{source: :index}} = socket) do
     params = Map.merge(socket.assigns.image_form.params, params)
     reference = params |> Map.get("reference", "") |> String.trim()
+    changed? = reference != socket.assigns.reference
 
     socket
     |> assign(:image_form, image_form(socket.assigns.image, params, nil))
     |> assign(:reference, reference)
-    |> read_index()
+    |> then(&if(changed?, do: read_index(&1), else: &1))
     |> noreply()
   end
 
@@ -601,7 +604,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
     do: "That isn't an image index #{friendly_platform_name()} can read, or it lists no platform."
 
   defp index_error(:digest_mismatch, _model),
-    do: "That index isn't the digest you gave. It has to be the file exactly as saved, with nothing added."
+    do: "That index doesn't match the digest you gave. It has to be the file exactly as saved, with nothing added."
 
   defp index_error(reason, model), do: lookup_error(reason, model)
 
@@ -854,41 +857,9 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
               once it runs this image, compared as written. <.running_now running={Map.get(@running, "image", [])} />
             </.read_only_version>
 
-            <.field :if={@image} field={f[:label]} label="Label" optional>
-              <:help>
-                <span :if={@image.tag}>From the tag.</span> Shown in place of the digest wherever this version is listed. An update is still checked against the digest.
-              </:help>
-              <input
-                type="text"
-                id={f[:label].id}
-                name={f[:label].name}
-                value={f[:label].value}
-                maxlength={ComponentArtifact.max_label_length()}
-                autocomplete="off"
-                aria-describedby={"#{f[:label].id}-hint"}
-                class={DeploymentGroups.field_class(error?(f[:label]), "font-mono")}
-              />
-            </.field>
-
-            <.field :if={@image} field={f[:notes]} label="Notes" optional>
-              <textarea
-                id={f[:notes].id}
-                name={f[:notes].name}
-                rows="2"
-                maxlength={ComponentArtifact.max_notes_length()}
-                class={DeploymentGroups.textarea_class(error?(f[:notes]))}
-              >{Phoenix.HTML.Form.normalize_value("textarea", f[:notes].value)}</textarea>
-            </.field>
-
-            <DeploymentGroups.field_error :if={@save_error}>
-              <span id="component-artifact-save-error">{@save_error}</span>
-            </DeploymentGroups.field_error>
+            <.image_fields form={f} image={@image} save_error={@save_error} />
           </Dialog.form_body>
-          <Dialog.form_footer dialog={@dialog}>
-            <.button style="primary" type="submit" disabled={@image == nil} phx-disable-with="Adding…">
-              <span class="lucide-plus" aria-hidden="true"></span> Add version
-            </.button>
-          </Dialog.form_footer>
+          <.add_image_footer dialog={@dialog} image={@image} />
         </.form>
 
         <.form
@@ -953,44 +924,65 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
               once it runs this image, compared as written. <.running_now running={Map.get(@running, "image", [])} />
             </.read_only_version>
 
-            <.field :if={@image} field={f[:label]} label="Label" optional>
-              <:help>
-                <span :if={@image.tag}>From the tag.</span> Shown in place of the digest wherever this version is listed. An update is still checked against the digest.
-              </:help>
-              <input
-                type="text"
-                id={f[:label].id}
-                name={f[:label].name}
-                value={f[:label].value}
-                maxlength={ComponentArtifact.max_label_length()}
-                autocomplete="off"
-                aria-describedby={"#{f[:label].id}-hint"}
-                class={DeploymentGroups.field_class(error?(f[:label]), "font-mono")}
-              />
-            </.field>
-
-            <.field :if={@image} field={f[:notes]} label="Notes" optional>
-              <textarea
-                id={f[:notes].id}
-                name={f[:notes].name}
-                rows="2"
-                maxlength={ComponentArtifact.max_notes_length()}
-                class={DeploymentGroups.textarea_class(error?(f[:notes]))}
-              >{Phoenix.HTML.Form.normalize_value("textarea", f[:notes].value)}</textarea>
-            </.field>
-
-            <DeploymentGroups.field_error :if={@save_error}>
-              <span id="component-artifact-save-error">{@save_error}</span>
-            </DeploymentGroups.field_error>
+            <.image_fields form={f} image={@image} save_error={@save_error} />
           </Dialog.form_body>
-          <Dialog.form_footer dialog={@dialog}>
-            <.button style="primary" type="submit" disabled={@image == nil} phx-disable-with="Adding…">
-              <span class="lucide-plus" aria-hidden="true"></span> Add version
-            </.button>
-          </Dialog.form_footer>
+          <.add_image_footer dialog={@dialog} image={@image} />
         </.form>
       </Dialog.form_dialog>
     </div>
+    """
+  end
+
+  attr(:form, Form, required: true)
+  attr(:image, :map, default: nil)
+  attr(:save_error, :string, default: nil)
+
+  # The label and notes an image is added with, from its registry or its
+  # index, shown once there's an image.
+  defp image_fields(assigns) do
+    ~H"""
+    <.field :if={@image} field={@form[:label]} label="Label" optional>
+      <:help>
+        <span :if={@image.tag}>From the tag.</span> Shown in place of the digest wherever this version is listed. An update is still checked against the digest.
+      </:help>
+      <input
+        type="text"
+        id={@form[:label].id}
+        name={@form[:label].name}
+        value={@form[:label].value}
+        maxlength={ComponentArtifact.max_label_length()}
+        autocomplete="off"
+        aria-describedby={"#{@form[:label].id}-hint"}
+        class={DeploymentGroups.field_class(error?(@form[:label]), "font-mono")}
+      />
+    </.field>
+
+    <.field :if={@image} field={@form[:notes]} label="Notes" optional>
+      <textarea
+        id={@form[:notes].id}
+        name={@form[:notes].name}
+        rows="2"
+        maxlength={ComponentArtifact.max_notes_length()}
+        class={DeploymentGroups.textarea_class(error?(@form[:notes]))}
+      >{Phoenix.HTML.Form.normalize_value("textarea", @form[:notes].value)}</textarea>
+    </.field>
+
+    <DeploymentGroups.field_error :if={@save_error}>
+      <span id="component-artifact-save-error">{@save_error}</span>
+    </DeploymentGroups.field_error>
+    """
+  end
+
+  attr(:dialog, :string, required: true)
+  attr(:image, :map, default: nil)
+
+  defp add_image_footer(assigns) do
+    ~H"""
+    <Dialog.form_footer dialog={@dialog}>
+      <.button style="primary" type="submit" disabled={@image == nil} phx-disable-with="Adding…">
+        <span class="lucide-plus" aria-hidden="true"></span> Add version
+      </.button>
+    </Dialog.form_footer>
     """
   end
 

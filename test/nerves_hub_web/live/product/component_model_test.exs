@@ -691,7 +691,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> fill_in("Tag or digest", with: "2.6.1", exact: false)
       |> assert_has("input[name='image[label]'][value='2.6.1']")
       |> fill_in("Tag or digest", with: "@" <> digest("another index"), exact: false)
-      |> assert_has("#component-artifact-index-error", text: "isn't the digest you gave")
+      |> assert_has("#component-artifact-index-error", text: "doesn't match the digest you gave")
       |> fill_in("Tag or digest", with: "@" <> digest(index), exact: false)
       |> refute_has("#component-artifact-index-error")
       |> click_button("#component-artifact-index-form button[type=submit]", "Add version")
@@ -740,6 +740,31 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> assert_has("#component-artifact-image", text: "linux/arm64")
     end
 
+    test "lets a label filled in from the tag be cleared", %{conn: conn, org: org, product: product} do
+      index =
+        Jason.encode!(%{
+          "manifests" => [
+            %{
+              "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+              "digest" => digest("arm64"),
+              "platform" => %{"architecture" => "arm64", "os" => "linux"}
+            }
+          ]
+        })
+
+      path = Files.write!("index.json", index)
+
+      conn
+      |> visit(container_path(org, product) <> "?upload=version")
+      |> click_button("#component-artifact-source-index", "From its index")
+      |> fill_in("Tag or digest", with: "2.6.1", exact: false)
+      |> upload("Choose the index", path, exact: false)
+      |> assert_has("input[name='image[label]'][value='2.6.1']")
+      |> fill_in("Label", with: "", exact: false)
+      |> fill_in("Notes", with: "For the kiosks", exact: false)
+      |> refute_has("input[name='image[label]'][value='2.6.1']")
+    end
+
     test "drops a label filled in from another image's tag, but keeps one typed", context do
       %{conn: conn, org: org, product: product} = context
       stub_registry()
@@ -765,7 +790,8 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> click_button("#component-artifact-source-index", "From its index")
       |> upload("Choose the index", path, exact: false)
       |> assert_has("#component-artifact-image", text: "Read from the index")
-      |> assert_has("input[name='image[label]']:not([value])")
+      |> assert_has("input[name='image[label]']")
+      |> refute_has("input[name='image[label]'][value='2.6.1']")
       # A label typed is kept for whichever image is added.
       |> fill_in("Label", with: "kiosk build", exact: false)
       |> click_button("#component-artifact-source-registry", "From its registry")
