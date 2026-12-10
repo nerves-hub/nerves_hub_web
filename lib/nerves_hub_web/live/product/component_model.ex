@@ -98,7 +98,9 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
 
   @decorate requires_permission(:"component_artifact:delete")
   def handle_event("delete", _params, %{assigns: %{deleting: %ComponentArtifact{} = artifact}} = socket) do
-    case ComponentArtifacts.delete(artifact) do
+    %{product: product, current_scope: scope} = socket.assigns
+
+    case ComponentArtifacts.delete(product, scope.user, artifact) do
       {:ok, _artifact} ->
         socket
         |> assign(:deleting, nil)

@@ -287,7 +287,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> visit(model_path(org, product))
       |> click_button("Delete 1.5.0")
 
-    {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+    {:ok, _artifact} = ComponentArtifacts.delete(product, user, artifact)
 
     session
     |> within("#delete-artifact", &click_button(&1, "Delete"))

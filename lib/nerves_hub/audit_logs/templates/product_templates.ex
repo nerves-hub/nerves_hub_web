@@ -3,6 +3,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Accounts.User
   alias NervesHub.AuditLogs
   alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.Devices.DeviceComponent
   alias NervesHub.ErrorReports.ErrorGroup
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Products.ApiKey
@@ -47,6 +48,43 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
       "#{AuditLogs.actor_name(actor)} added image #{artifact.details["reference"]} (#{artifact.uuid}) to product #{product.name}"
 
     AuditLogs.audit!(actor, product, description)
+  end
+
+  @doc """
+  Someone uploaded a file as a version of a component model: a Zigbee OTA
+  file, a UF2 file, an image archive or any other file.
+  """
+  @spec audit_component_artifact_uploaded(AuditLogs.actor(), Product.t(), ComponentArtifact.t()) :: :ok
+  def audit_component_artifact_uploaded(actor, product, artifact) do
+    description =
+      "#{AuditLogs.actor_name(actor)} uploaded #{component_artifact_name(artifact)} (#{artifact.uuid}) to product #{product.name}"
+
+    AuditLogs.audit!(actor, product, description)
+  end
+
+  @doc """
+  Someone deleted a version of a component model, an uploaded file or an
+  image added by reference.
+  """
+  @spec audit_component_artifact_deleted(AuditLogs.actor(), Product.t(), ComponentArtifact.t()) :: :ok
+  def audit_component_artifact_deleted(actor, product, artifact) do
+    description =
+      "#{AuditLogs.actor_name(actor)} deleted #{component_artifact_name(artifact)} (#{artifact.uuid}) from product #{product.name}"
+
+    AuditLogs.audit!(actor, product, description)
+  end
+
+  # An image added by reference is named by its reference, as when it was
+  # added. A file is named by its model, key and version: the version as
+  # uploaded rather than its label, which is only a name somebody gave it.
+  defp component_artifact_name(%ComponentArtifact{format: :image_reference, details: %{"reference" => reference}}),
+    do: "image #{reference}"
+
+  defp component_artifact_name(%ComponentArtifact{} = artifact) do
+    model =
+      DeviceComponent.model_label(%{vendor: artifact.vendor, model: artifact.model, vendor_name: nil, model_name: nil})
+
+    "#{model} #{artifact.key} #{artifact.version}"
   end
 
   @spec audit_api_key_created(User.t(), Product.t(), ApiKey.t()) :: :ok
