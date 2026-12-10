@@ -35,6 +35,11 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
   attr(:time_zone, :string, required: true)
   attr(:now, DateTime, default: nil, doc: "when the timeline was read, for how long an open span has lasted")
 
+  attr(:axis, :boolean,
+    default: true,
+    doc: "whether to label the times under the lane, which a lane under it can do instead"
+  )
+
   def lane(assigns) do
     %{timeline: timeline, from: from, until: until} = assigns
 
@@ -45,7 +50,7 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
         segments: segments(timeline, from, until),
         ticks: ticks(timeline.reconnects, from, until),
         zoom_in: "Zoom in on the charts to see each one",
-        labels: labels(from, until, assigns.time_zone)
+        labels: if(assigns.axis, do: axis_labels(from, until, assigns.time_zone), else: [])
       )
 
     ~H"""
@@ -73,7 +78,7 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
         </div>
       </div>
 
-      <div class="relative h-10 shrink-0">
+      <div class={["relative shrink-0", if(@axis, do: "h-10", else: "h-6")]}>
         <div class="absolute inset-x-0 top-1.5 h-3 max-sm:h-3.5">
           <%= for segment <- @segments do %>
             <div :if={segment.kind == :online} class="absolute inset-y-0 rounded-xs bg-status-online" style={span_style(segment)}></div>
@@ -112,7 +117,7 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
             aria-hidden="true"
           ></span>
         </div>
-        <div class="absolute inset-x-0 bottom-0 h-4" aria-hidden="true">
+        <div :if={@axis} class="absolute inset-x-0 bottom-0 h-4" aria-hidden="true">
           <span
             :for={{label, index} <- Enum.with_index(@labels)}
             class={["absolute -translate-x-1/2 text-2xs/4 whitespace-nowrap text-content-faint", rem(index, 2) == 1 && "max-sm:hidden"]}
@@ -327,9 +332,13 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
     end
   end
 
-  # The times along the bottom of the lane, on round times in the viewer's
-  # zone: 11:30 AM and 12:00 PM, rather than 11:17 AM and 11:47 AM.
-  defp labels(from, until, time_zone) do
+  @doc """
+  The times along the bottom of a lane, on round times in the viewer's zone:
+  11:30 AM and 12:00 PM, rather than 11:17 AM and 11:47 AM. Each is its text
+  and where it sits, as a percentage of the span from `from` to `until`.
+  """
+  @spec axis_labels(DateTime.t(), DateTime.t(), String.t()) :: [%{left: float(), text: String.t()}]
+  def axis_labels(from, until, time_zone) do
     minutes = div(DateTime.diff(until, from), 60)
     step = Enum.find(@label_steps, List.last(@label_steps), &(div(minutes, &1) <= @most_labels))
     format = if step >= 1440, do: :short_date, else: :time
