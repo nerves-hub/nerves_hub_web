@@ -32,12 +32,12 @@ It ends in one of five ways (`end_reason`):
 A member with `anomaly:dismiss` dismisses an open anomaly from the device's
 Health tab, as either:
 
-- **Expected change:** it changed on purpose. The metric's usual range is learned
-  again from readings after the dismissal, so it isn't raised again for the new
-  level.
+- **Expected change:** it changed on purpose.
 - **Not a problem:** nothing was wrong. It counts as a false alarm.
 
-Either way they can leave a note of up to 280 characters.
+Either way the metric's usual range is learned again from readings after the
+dismissal, so it isn't raised again for the level it reached, and they can leave
+a note of up to 280 characters.
 
 While the product is on, every stage, ending and dismissal is written to the
 device's Activity. In any mode, each is announced on the device's topic as

@@ -156,10 +156,8 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
     anomaly_ended: {"border-line-subtle bg-surface-muted", "text-success"}
   }
 
-  @doc false
   # The classes for an entry's icon circle and its glyph.
-  @spec kind_tone(atom() | nil) :: {String.t(), String.t()}
-  def kind_tone(kind), do: Map.get(@tones, kind, {"border-line-subtle bg-surface-muted", "text-content-muted"})
+  defp kind_tone(kind), do: Map.get(@tones, kind, {"border-line-subtle bg-surface-muted", "text-content-muted"})
 
   @decorate requires_membership()
   def hooked_event("set-paginate-opts", %{"page-size" => page_size}, socket) do

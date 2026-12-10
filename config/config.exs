@@ -148,8 +148,7 @@ config :nerves_hub, Oban,
     slack: 5,
     chat_webhooks: 5,
     webhooks: 10,
-    # One product at a time, so the anomaly detector reads ClickHouse for one
-    # product at a time.
+    # So the anomaly detector reads ClickHouse for one product at a time.
     anomalies: 1
   ]
 

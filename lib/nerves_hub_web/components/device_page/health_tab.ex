@@ -883,7 +883,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp dismiss_options() do
     [
       {"expected", "Expected change", "It changed on purpose. Its usual range is relearned from the new level."},
-      {"not_a_problem", "Not a problem", "Nothing was wrong. It ends, and counts as a false alarm for this metric."}
+      {"not_a_problem", "Not a problem",
+       "Nothing was wrong. It counts as a false alarm, and its usual range is relearned too."}
     ]
   end
 

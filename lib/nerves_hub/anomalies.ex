@@ -350,9 +350,9 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   Dismisses an open anomaly, saying what it was: `:expected` (it changed on
-  purpose, so its usual range is relearned from the new level) or
-  `:not_a_problem` (a false alarm). The note is optional, up to
-  `Anomaly.note_max_length/0` characters.
+  purpose) or `:not_a_problem` (a false alarm). Either way its usual range is
+  relearned from after the dismissal (`dismissed_since/2`). The note is
+  optional, up to `Anomaly.note_max_length/0` characters.
 
   Finds the anomaly through `scope`, and only among the devices of the
   scope's organization, where its caller checked `anomaly:dismiss`: one the
@@ -488,8 +488,8 @@ defmodule NervesHub.Anomalies do
   @doc """
   The anomalies people dismissed in a product since `since`, newest first, as
   `%{device_id, key, detector, feedback_at}`. A detector learns a metric's
-  range again from after a dismissal, so the level a person called expected
-  doesn't raise it again.
+  range again from after a dismissal of either kind, so the level a person
+  dismissed doesn't raise it again.
   """
   @spec dismissed_since(pos_integer(), DateTime.t()) :: [map()]
   def dismissed_since(product_id, %DateTime{} = since) do

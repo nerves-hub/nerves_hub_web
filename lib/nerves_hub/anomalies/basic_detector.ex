@@ -17,7 +17,8 @@ defmodule NervesHub.Anomalies.BasicDetector do
     * readings after its last gap of more than 2 hours, so a device that was
       off, or one that came back changed, learns its range again;
     * readings after the latest time a person dismissed an anomaly of that
-      metric, so what they called expected isn't raised again;
+      metric, as expected or not a problem, so the level they dismissed isn't
+      raised again;
     * readings under 10^15 either way, which no metric takes, as Outliers
       leaves them out.
 
