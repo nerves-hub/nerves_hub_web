@@ -746,7 +746,8 @@ defmodule NervesHub.ComponentArtifacts do
 
   Refused with `{:error, :in_release}` while a deployment release carries
   it: a release keeps naming what it carried. `{:error, :already_deleted}`
-  when somebody else deleted it first.
+  when somebody else deleted it first. Raises `FunctionClauseError` when
+  `artifact` belongs to another product.
   """
   @spec delete(Product.t(), AuditLogs.actor(), ComponentArtifact.t()) ::
           {:ok, ComponentArtifact.t()} | {:error, :in_release | :already_deleted | term()}
