@@ -4,11 +4,13 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   import Number.Delimit, only: [number_to_delimited: 2]
 
   alias NervesHub.Accounts
+  alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User.DisplayPreferences
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.ConnectionTimeline
   alias NervesHub.Devices.Metrics
   alias NervesHub.Helpers.RelativeTime
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.HealthProfiles
   alias NervesHubWeb.Components.DateTimes
@@ -16,6 +18,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   alias NervesHubWeb.Components.DeviceHealth.MetricLabels
   alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DevicePage.ConnectionLane
+  alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.Utils
   alias Phoenix.LiveView.AsyncResult
 
@@ -101,8 +104,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> assign(:offline_periods, [])
     |> assign(:connection_timeline, nil)
     |> assign(:zoom, nil)
+    |> assign(:peer_bands_reading, nil)
     |> async_assign_charts()
     |> load_offline_periods()
+    |> load_peers()
     |> cont()
   end
 
@@ -123,7 +128,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       :health_alarms,
       :offline_periods,
       :connection_timeline,
-      :zoom
+      :zoom,
+      :peers,
+      :peer_bands,
+      :peer_bands_reading
     ]
   end
 
@@ -181,6 +189,34 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     halt(socket)
   end
 
+  def hooked_async("load_peers", {:ok, comparison}, socket) do
+    socket
+    |> assign(:peers, AsyncResult.ok(socket.assigns.peers, comparison))
+    |> load_peer_bands()
+    |> halt()
+  end
+
+  # The tab is whole without its peers: it says nothing of them.
+  def hooked_async("load_peers", {:exit, reason}, socket) do
+    socket
+    |> assign(:peers, AsyncResult.failed(socket.assigns.peers, {:exit, reason}))
+    |> halt()
+  end
+
+  # A band is for the time frame `peer_bands_reading` names. One for a time
+  # frame since left is dropped, and the one shown now is read in its place.
+  def hooked_async("load_peer_bands", result, %{assigns: %{peer_bands_reading: time_frame}} = socket) do
+    current = socket.assigns.time_frame
+    socket = assign(socket, :peer_bands_reading, nil)
+
+    case result do
+      _result when time_frame != current -> load_peer_bands(socket)
+      {:ok, series} -> put_peer_bands(socket, series)
+      {:exit, _reason} -> socket
+    end
+    |> halt()
+  end
+
   def hooked_async(_name, _async_fun_result, socket), do: {:cont, socket}
 
   @decorate requires_membership()
@@ -191,6 +227,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> update_from_and_until_timestamps()
     |> update_charts()
     |> load_offline_periods()
+    |> load_peer_bands()
     |> halt()
   end
 
@@ -357,8 +394,11 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           <div class="flex items-center gap-2.5">
             <h2 class="text-sm/4.5 font-semibold text-content-strong">Now</h2>
             <StatusBadge.render :if={@health_enabled? && Enum.any?(@latest_metrics)} health={@device.latest_health} stale?={@stale?} />
+            <OutliersView.chip :if={@health_enabled? && outlying(@peers) != []} count={length(outlying(@peers))} />
           </div>
           <div :if={@health_enabled? && Enum.any?(@latest_metrics)} class="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-content-faint">
+            <.peers_note :if={peer_group(@peers)} group={peer_group(@peers)} path={peers_path(@org, @product, peer_group(@peers))} />
+            <span :if={peer_group(@peers)} class="hidden h-3.5 w-px bg-line-default sm:block" aria-hidden="true"></span>
             <span :if={@latest_metrics["timestamp"]}>
               {if @stale?, do: "Last reported", else: "Updated"}
               <time id="health-last-updated" phx-hook="UpdatingTimeAgo" datetime={String.replace(DateTime.to_string(DateTime.truncate(@latest_metrics["timestamp"], :second)), " ", "T")}>
@@ -404,7 +444,24 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
             tile={tile}
             spec={@threshold_specs[tile.key]}
             engaged={Enum.find(@engaged, fn {_level, key, _reason} -> key in tile.keys end)}
+            peer={peer_for(tile, @peers)}
           />
+        </div>
+
+        <div
+          :if={@health_enabled? && Enum.any?(@latest_metrics) && outlying(@peers) != []}
+          id="health-peers"
+          class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-subtle px-4 pt-3 pb-3.5 text-ui/4.5"
+        >
+          <span class="lucide-chart-scatter size-4 text-outlier-mark" aria-hidden="true"></span>
+          <span class="font-medium text-content-strong">Unlike its peers</span>
+          <span class="min-w-0 flex-1 text-content-muted max-sm:basis-full">
+            <span :for={{metric, index} <- Enum.with_index(outlying(@peers))}>{if index > 0, do: "; "}<span class="font-medium text-content-body">{OutliersView.label(metric.key, @custom_health_labels)}</span>
+            has run {OutliersView.how_far(metric, "its peers")} {OutliersView.how_long(metric)}</span>
+          </span>
+          <.link navigate={peers_path(@org, @product, peer_group(@peers))} class="text-xs font-medium text-primary hover:underline light:text-indigo-600">
+            Others like it on Insights →
+          </.link>
         </div>
 
         <AlarmsRow.render :if={alarms_reported?(@product, @device)} id="health-alarms" alarms={@health_alarms} time_zone={@time_zone} />
@@ -433,7 +490,18 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           <%!-- On a phone the time frame takes the width, beside the chart
                 style, with how to zoom under them. --%>
           <div class="flex items-center gap-3.5 max-sm:basis-full max-sm:flex-wrap max-sm:gap-2">
-            <span :if={@analytics_enabled && !@zoom} class="hidden text-xs text-content-faint md:inline">Drag across a chart to zoom</span>
+            <span :if={peer_bands?(@peer_bands)} id="health-peers-legend" class="hidden items-center gap-3 text-xs text-content-muted lg:flex">
+              <span class="flex items-center gap-1.5">
+                <span class="h-0.5 w-3.5 rounded-full bg-(--color-chart-1)" aria-hidden="true"></span> This device
+              </span>
+              <span class="flex items-center gap-1.5">
+                <span class="relative h-2 w-3.5 rounded-xs bg-content-faint/20" aria-hidden="true">
+                  <span class="absolute inset-x-0 top-0.75 h-px bg-content-faint"></span>
+                </span>
+                Peers, typical and spread
+              </span>
+            </span>
+            <span :if={@analytics_enabled && !@zoom && !peer_bands?(@peer_bands)} class="hidden text-xs text-content-faint md:inline">Drag across a chart to zoom</span>
             <span :if={@analytics_enabled && !@zoom} class="order-last basis-full text-xs text-content-muted sm:hidden">
               Pinch a chart to zoom · tap for a reading
             </span>
@@ -518,6 +586,9 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
                 </button>
               </div>
               <div class="flex shrink-0 items-center gap-2 text-xs">
+                <span :if={outlying_key?(@peers, key)} class="flex items-center gap-1.25 font-medium text-outlier-content">
+                  <span class="size-1.5 shrink-0 rounded-full bg-outlier" aria-hidden="true"></span> Unlike its peers
+                </span>
                 <.chart_status key={key} value={@latest_metrics[key]} spec={@threshold_specs[key]} />
                 <span :if={is_number(@latest_metrics[key])} class="text-ui/5 font-medium text-content-strong">
                   {with_unit(reading(key, @latest_metrics[key]), value_unit(key))}
@@ -549,6 +620,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
                   data-maxtime={Jason.encode!(@charts_until_timestamp)}
                   data-time-unit={get_time_unit(@time_frame)}
                   data-offline={Jason.encode!(@offline_periods)}
+                  data-peers={Jason.encode!(@peer_bands[key] || [])}
                   data-chart-style={DisplayPreferences.health_chart_style(@user.display_preferences)}
                 ></canvas>
                 <div :if={!@has_chart_data[key] && Enum.empty?(chart_data)} class="absolute inset-0 flex items-center justify-center bg-surface-raised/80 px-6 text-center">
@@ -575,6 +647,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   attr(:tile, :map, required: true)
   attr(:spec, :map, default: nil)
   attr(:engaged, :any, default: nil)
+  attr(:peer, :map, default: nil, doc: "what the device's peers read, from `peer_for/2`")
 
   defp tile(%{tile: %{kind: :load}} = assigns) do
     ~H"""
@@ -592,6 +665,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       </div>
       <span class="text-xs text-content-faint sm:hidden">1 · 5 · 15 min</span>
       <.tile_footnote spec={@spec} engaged={@engaged} prefix="15 min: " />
+      <.peer_line :if={@peer} peer={@peer} />
     </div>
     """
   end
@@ -631,9 +705,49 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       </div>
       <div :if={!@tile.percent} class="h-4 max-sm:hidden"></div>
       <.tile_footnote spec={@spec} engaged={@engaged} unit={@tile.unit} prefix="" class={@tile.percent && "max-sm:col-span-2"} />
+      <.peer_line :if={@peer} peer={@peer} class={@tile.percent && "max-sm:col-span-2"} />
     </div>
     """
   end
+
+  attr(:peer, :map, required: true)
+  attr(:class, :any, default: nil)
+
+  # Under a reading: what its peers read, and how far off it is when it's
+  # unlike them.
+  defp peer_line(assigns) do
+    ~H"""
+    <span class={["text-xs", if(@peer.outlier, do: "text-outlier-content", else: "text-content-faint"), @class]}>
+      Peers{peer_window(@peer.key)} {OutliersView.value(@peer.key, @peer.typical)}<span :if={@peer.outlier}> · {OutliersView.how_far(@peer.outlier)}</span>
+    </span>
+    """
+  end
+
+  attr(:group, :map, required: true)
+  attr(:path, :string, required: true)
+
+  # Who the device is compared with, beside when it last reported.
+  defp peers_note(%{group: %{compared?: true}} = assigns) do
+    ~H"""
+    <span id="health-peers-group" class="text-content-muted max-sm:hidden">
+      Compared with
+      <.link navigate={@path} class="font-medium text-content-strong underline decoration-1 underline-offset-3 hover:decoration-content-muted">
+        {others(@group.devices - 1)} on {OutliersView.group_label(@group)}
+      </.link>
+    </span>
+    """
+  end
+
+  defp peers_note(assigns) do
+    ~H"""
+    <span id="health-peers-group" class="text-content-faint max-sm:hidden">
+      {if @group.devices > 1, do: "Only #{others(@group.devices - 1)}", else: "No others"} on {OutliersView.group_label(@group)} to compare with
+    </span>
+    """
+  end
+
+  defp others(1), do: "1 other"
+  defp others(count), do: "#{number_to_delimited(count, precision: 0)} others"
 
   attr(:spec, :map)
   attr(:engaged, :any)
@@ -681,6 +795,127 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       <% true -> %>
     <% end %>
     """
+  end
+
+  # How the device compares with the others on its firmware and memory size
+  # over the last day (`Outliers.compare/3`), once each time the tab opens.
+  # A member who only sees some of the product's devices isn't shown it: it
+  # is drawn from all of them.
+  defp load_peers(%{assigns: %{analytics_enabled: true, current_scope: scope}} = socket) do
+    if Scope.devices_limited?(scope) do
+      socket
+      |> assign(:peers, nil)
+      |> assign(:peer_bands, %{})
+    else
+      %{product: product, device: device} = socket.assigns
+
+      socket
+      |> assign(:peers, AsyncResult.loading())
+      |> assign(:peer_bands, %{})
+      |> start_async("load_peers", fn -> Outliers.compare(product, device.id) end)
+    end
+  end
+
+  defp load_peers(socket) do
+    socket
+    |> assign(:peers, nil)
+    |> assign(:peer_bands, %{})
+  end
+
+  # The peers' band behind each chart, over the time frame. The comparison
+  # already holds the last day, hour by hour, so only a longer time frame
+  # reads them again.
+  #
+  # One read at a time: a newer one doesn't stop ClickHouse running the one
+  # before, and a week of the group's readings takes a while. A time frame
+  # picked while one runs waits for it.
+  defp load_peer_bands(
+         %{assigns: %{peers: %AsyncResult{ok?: true, result: %{group: %{compared?: true}} = comparison}}} = socket
+       ) do
+    %{charts_from_timestamp: from, charts_until_timestamp: until} = socket.assigns
+
+    cond do
+      DateTime.diff(until, from, :hour) <= 24 ->
+        put_peer_bands(socket, comparison.series)
+
+      socket.assigns.peer_bands_reading ->
+        socket
+
+      true ->
+        %{product: product, device: device} = socket.assigns
+        group = {comparison.group.firmware_uuid, comparison.group.ram_mb}
+
+        socket
+        |> assign(:peer_bands_reading, socket.assigns.time_frame)
+        |> start_async("load_peer_bands", fn -> Outliers.band(product, device.id, group, from, until) end)
+    end
+  end
+
+  defp load_peer_bands(socket), do: socket
+
+  # Each chart's band as the chart hook draws it: unix milliseconds at the
+  # start of each hour, from the time frame's first hour on.
+  defp put_peer_bands(socket, series) do
+    from = socket.assigns.charts_from_timestamp |> DateTime.to_unix() |> div(3600) |> Kernel.*(3600)
+
+    bands =
+      Map.new(series, fn {key, hours} ->
+        {key,
+         for(
+           hour <- hours,
+           hour.at >= from,
+           do: %{x: hour.at * 1000, typical: hour.typical, low: hour.low, high: hour.high}
+         )}
+      end)
+
+    socket
+    |> assign(:peer_bands, bands)
+    |> push_event("peer-bands", %{bands: bands})
+  end
+
+  # The group the device was compared in, once it has been.
+  defp peer_group(%AsyncResult{ok?: true, result: %{group: group}}), do: group
+  defp peer_group(_peers), do: nil
+
+  # The metrics the device is unlike its peers on, one for each family, as
+  # the devices list counts them.
+  defp outlying(%AsyncResult{ok?: true, result: %{outlying: outlying}}), do: OutliersView.per_family(outlying)
+  defp outlying(_peers), do: []
+
+  # Every metric it's out on, not one per family: a device reporting the 15
+  # minute load average only has that chart drawn, though the 1 minute one
+  # names the family.
+  defp outlying_key?(%AsyncResult{ok?: true, result: %{outlying: outlying}}, key),
+    do: Enum.any?(outlying, &(&1.key == key))
+
+  defp outlying_key?(_peers, _key), do: false
+
+  defp peer_bands?(bands), do: Enum.any?(bands, fn {_key, hours} -> hours != [] end)
+
+  # What a tile's peers read: the metric it's unlike them on, if any, else
+  # the one it shows largest. Nothing for a group too small to compare.
+  defp peer_for(tile, %AsyncResult{ok?: true, result: %{group: %{compared?: true}} = comparison}) do
+    outlier = Enum.find(OutliersView.per_family(comparison.outlying), &(&1.key in tile.keys))
+    key = if tile[:kind] == :load, do: "load_1min", else: tile.key
+
+    cond do
+      outlier -> %{key: outlier.key, typical: outlier.typical, outlier: outlier}
+      typical = get_in(comparison.metrics, [key, :typical]) -> %{key: key, typical: typical, outlier: nil}
+      true -> nil
+    end
+  end
+
+  defp peer_for(_tile, _peers), do: nil
+
+  # The load tile shows the 1 minute average largest; its peers' other
+  # windows say which.
+  defp peer_window("load_5min"), do: ", 5 min"
+  defp peer_window("load_15min"), do: ", 15 min"
+  defp peer_window(_key), do: ""
+
+  # The group's section on the product's Insights page, open on this group.
+  defp peers_path(org, product, group) do
+    ~p"/org/#{org}/#{product}/insights?#{[firmware: group.firmware_uuid, ram: group.ram_mb]}" <> "#outliers"
   end
 
   defp update_from_and_until_timestamps(socket) do

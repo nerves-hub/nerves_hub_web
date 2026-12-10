@@ -412,7 +412,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       at = DateTime.add(DateTime.utc_now(), -days_ago, :day)
 
       for value <- List.duplicate(10.0, 80) ++ List.duplicate(20.0, 80) ++ List.duplicate(30.0, 40) do
-        {:ok, 1} = Metrics.record(device_info(device), %{"fps" => value}, at)
+        {:ok, %{"fps" => _}} = Metrics.record(device_info(device), %{"fps" => value}, at)
       end
 
       :ok = Buffer.flush(DeviceMetric)

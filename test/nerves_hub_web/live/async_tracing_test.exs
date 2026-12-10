@@ -43,7 +43,7 @@ defmodule NervesHubWeb.Live.AsyncTracingTest do
       product_id: device.product_id
     }
 
-    {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 41.4})
+    {:ok, %{"cpu_temp" => 41.4}} = Metrics.record(device_info, %{"cpu_temp" => 41.4})
 
     {:ok, lv, _html} = live(conn, "/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
     render_async(lv)

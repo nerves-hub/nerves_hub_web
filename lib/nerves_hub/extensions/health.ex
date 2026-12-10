@@ -89,7 +89,7 @@ defmodule NervesHub.Extensions.Health do
     # here to report, and a health row that will not save is no reason to throw
     # away readings that would. The buffered write is also why the judgement
     # takes the readings in hand rather than reading them back.
-    {:ok, _stored} = Metrics.record(device_info, metrics, now)
+    {:ok, stored} = Metrics.record(device_info, metrics, now)
 
     # The report carries the device's whole current alarm set; `sync/3` works
     # out which of those are new and which have cleared. Server time rather
@@ -116,7 +116,7 @@ defmodule NervesHub.Extensions.Health do
 
     :ok =
       Integrations.dispatch(device_info.product_id, "device.health_reported", fn ->
-        Payloads.health_reported(device_info, Metrics.storable(metrics), device_report)
+        Payloads.health_reported(device_info, stored, device_report)
       end)
 
     {state, []}
