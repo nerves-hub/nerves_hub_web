@@ -130,7 +130,7 @@ defmodule NervesHub.Extensions.Metrics do
     if allow?(state.device_info) do
       reports = Enum.take(reports, @max_reports_per_message)
 
-      Enum.each(reports, &record(state.device_info, &1))
+      stored = Enum.flat_map(reports, &record(state.device_info, &1))
 
       # The readings just recorded are still in the write buffer, so the
       # health judgement takes them in hand rather than expecting to read
@@ -139,7 +139,7 @@ defmodule NervesHub.Extensions.Metrics do
       # `NervesHub.Devices.HealthEvaluation.Queue` gives.
       :ok = HealthEvaluationQueue.enqueue(state.device_info, in_hand_samples(reports))
 
-      :ok = dispatch_event(state.device_info, reports)
+      :ok = dispatch_event(state.device_info, stored)
     end
 
     {state, []}
@@ -197,21 +197,23 @@ defmodule NervesHub.Extensions.Metrics do
     end
   end
 
+  # The report as the event carries it, with the readings `Store.record/3`
+  # kept, or nothing for a report it could not store.
   defp record(device_info, %{"metrics" => metrics} = report) when is_map(metrics) do
     case timestamp(report) do
       {:ok, timestamp} ->
-        {:ok, _stored} = Store.record(device_info, metrics, timestamp)
-        :ok
+        {:ok, stored} = Store.record(device_info, metrics, timestamp)
+        [%{timestamp: timestamp, metrics: stored}]
 
       :error ->
-        :ok
+        []
     end
   end
 
   # A report with no metrics map, or one that is not a map. Skipped rather than
   # failing its neighbours: a device that gets one report wrong should not lose
   # the rest of the batch.
-  defp record(_device_info, _report), do: :ok
+  defp record(_device_info, _report), do: []
 
   # The batch as `{key, timestamp, value}` readings, filtered the way
   # `record/2` filters — a report without a usable timestamp or a value that
@@ -225,28 +227,18 @@ defmodule NervesHub.Extensions.Metrics do
         do: {key, timestamp, value}
   end
 
-  # Checked before building, rather than leaving it to `dispatch/3`, because a
-  # batch whose every report was skipped is not worth an event.
-  defp dispatch_event(device_info, reports) do
-    with true <- Integrations.subscribed?(device_info.product_id, "device.metrics_reported"),
-         [_ | _] = stored <- stored_reports(reports) do
-      Integrations.dispatch(device_info.product_id, "device.metrics_reported", fn ->
-        Payloads.metrics_reported(device_info, stored)
-      end)
-    else
-      _nothing_to_send -> :ok
-    end
-  end
+  # A report that kept no readings is left out, and a batch whose every report
+  # was is not worth an event.
+  defp dispatch_event(device_info, stored) do
+    case Enum.reject(stored, &(&1.metrics == %{})) do
+      [] ->
+        :ok
 
-  # The batch as the event carries it: the reports `record/2` stored, each with
-  # the readings it kept.
-  defp stored_reports(reports) do
-    for %{"metrics" => metrics} = report <- reports,
-        is_map(metrics),
-        {:ok, timestamp} <- [timestamp(report)],
-        readings <- [Store.storable(metrics)],
-        readings != %{},
-        do: %{timestamp: timestamp, metrics: readings}
+      reports ->
+        Integrations.dispatch(device_info.product_id, "device.metrics_reported", fn ->
+          Payloads.metrics_reported(device_info, reports)
+        end)
+    end
   end
 
   # A reading is only worth what its timestamp is worth. A device whose clock

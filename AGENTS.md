@@ -119,7 +119,13 @@ when adding or removing one.
 - `devices.ex` / `devices/` — device lifecycle, connections, health status
   (judged off the report path: reports queue an evaluation per device on a
   per-node `HealthEvaluation.Queue` with a fixed number of workers, so a slow
-  ClickHouse never holds up a device's message), metrics, firmware update
+  ClickHouse never holds up a device's message), metrics (stored through
+  `Metrics.record/3`, which trims each report to 20 names; `MetricKeys` also
+  holds each product's devices to 50 names between them besides the default
+  set over 30 days, keeping the names it holds in Postgres behind a per-node
+  cache, so the report path never asks ClickHouse which names a product has,
+  and a name a node's cache lacks is settled under a lock on the product's
+  row), firmware update
   attempts (`device_update_attempt.ex`, one row per attempt in
   `device_update_attempts`: a device has at most one in progress, which is its
   `:inflight_update` and the lock a partial unique index keeps, and an attempt

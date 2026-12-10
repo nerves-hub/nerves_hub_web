@@ -77,6 +77,20 @@ defmodule NervesHub.ProductNotifications.CopyTest do
     end
   end
 
+  test "a product at its limit of metric names reads the same on the card and away from it" do
+    metadata = %{identifier: "sp-0042", example_key: "rx_0193", max_keys: 50}
+
+    card = Copy.card(notification(:metric_keys_limit, metadata))
+
+    assert card == Copy.full(:metric_keys_limit, metadata)
+    assert card.title == "Devices reported more metric names than NervesHub keeps for a product."
+
+    assert card.message =~
+             "Devices in this product have reported 50 metric names besides the default ones in the last 30 days"
+
+    assert card.message =~ "New names are dropped, such as 'rx_0193' from the device 'sp-0042'"
+  end
+
   test "an oversized metric name stored before it was cut by bytes is shown cut by bytes" do
     # One grapheme: a letter and 1,000 combining accents, two bytes each.
     key = "a" <> String.duplicate("\u0301", 1000)
