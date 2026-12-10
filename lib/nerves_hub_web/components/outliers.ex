@@ -510,6 +510,7 @@ defmodule NervesHubWeb.Components.Outliers do
   attr(:key, :string, required: true)
   attr(:values, :list, required: true, doc: "`Outliers.spread/5`'s `{device_id, value}` for the metric")
   attr(:outliers, :list, required: true, doc: "the group's devices out on this metric, as `{device_id, identifier}`")
+  attr(:typical, :float, required: true, doc: "the group's median of `values`, which the row's label shows too")
 
   @doc """
   One metric across a group's devices: a dot for each at its median over
@@ -535,7 +536,6 @@ defmodule NervesHubWeb.Components.Outliers do
           |> Enum.map(fn {id, value} -> %{x: x.(value), identifier: outliers[id]} end)
           |> Enum.sort_by(& &1.x)
           |> label_room(),
-        typical: assigns.values |> Enum.map(&elem(&1, 1)) |> Outliers.median(),
         x: x,
         low: low,
         high: high
@@ -698,7 +698,7 @@ defmodule NervesHubWeb.Components.Outliers do
               <%!-- On a phone the strip takes a line of its own, under its
                     name and count. --%>
               <div class="min-w-0 flex-1 max-sm:order-last max-sm:col-span-2">
-                <.strip key={strip.key} values={strip.values} outliers={strip.outliers} />
+                <.strip key={strip.key} values={strip.values} outliers={strip.outliers} typical={strip.typical} />
               </div>
               <div class="flex w-20 shrink-0 flex-col items-end gap-0.5 text-right max-sm:w-auto">
                 <%= if strip.outliers == [] do %>
