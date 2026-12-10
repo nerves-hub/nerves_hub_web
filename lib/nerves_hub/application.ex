@@ -86,7 +86,7 @@ defmodule NervesHub.Application do
           # Reads the profile every metric report needs; see the module for why
           # this cache is not the state health evaluation does without.
           Cache,
-          # The metric names each device holds, read on every metric report
+          # The metric names each product holds, read on every metric report
           # that carries a name outside the default set.
           MetricKeysCache,
           # Answers "does anyone want this event?" on every device event.

@@ -431,7 +431,7 @@ defmodule NervesHub.DeviceMetricsTest do
       assert map_size(stored) == 3
 
       set_rate_limit_clock(start)
-      assert {:ok, %{}} = Metrics.record(device_info, %{"e" => 5, "d" => 4})
+      assert Metrics.record(device_info, %{"e" => 5, "d" => 4}) == {:ok, %{}}
 
       assert [notification] = notifications(product)
       assert notification.kind == :metric_keys_limit
@@ -442,11 +442,11 @@ defmodule NervesHub.DeviceMetricsTest do
       # The product's limit, so another of its devices inside the minute
       # doesn't raise it again.
       set_rate_limit_clock(start + to_timeout(second: 59))
-      assert {:ok, %{}} = Metrics.record(sibling_info, %{"f" => 6})
+      assert Metrics.record(sibling_info, %{"f" => 6}) == {:ok, %{}}
       assert [%{occurrence_count: 1}] = notifications(product)
 
       set_rate_limit_clock(start + to_timeout(minute: 1))
-      assert {:ok, %{}} = Metrics.record(sibling_info, %{"f" => 6})
+      assert Metrics.record(sibling_info, %{"f" => 6}) == {:ok, %{}}
       assert [%{occurrence_count: 2}] = notifications(product)
     end
 

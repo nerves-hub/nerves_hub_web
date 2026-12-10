@@ -539,8 +539,8 @@ defmodule NervesHub.Devices.Metrics do
   what `NervesHub.Extensions.Health` wants: a 0.0.1 report carries no timestamp
   of its own, so the only one available is the moment it arrived.
 
-  Returns the readings it stored, as `%{name => float}`, which is not
-  necessarily what was sent — see the module documentation for what gets
+  Returns the readings it stored, as `%{name => float}`. That is not
+  necessarily what was sent, and the module documentation says what gets
   trimmed and why. Callers pass these on (to a webhook) rather than working out
   again what was kept, which for a new name depends on whether this call gave
   it a place.
