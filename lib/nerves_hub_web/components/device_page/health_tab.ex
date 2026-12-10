@@ -217,9 +217,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> halt()
   end
 
-  # The tab was left while the band loaded.
-  def hooked_async("load_peer_bands", _result, socket), do: halt(socket)
-
   def hooked_async(_name, _async_fun_result, socket), do: {:cont, socket}
 
   @decorate requires_membership()

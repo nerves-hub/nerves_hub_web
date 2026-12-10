@@ -480,7 +480,7 @@ when adding or removing one.
   definition lives in `DeviceFiltering.reason_dynamic/1`, and the row text in
   `DeviceList.attention_reason/2` must agree with it. Outliers (`state=outliers`,
   `reason` one of `Outliers.families/0`) is a list too, of the devices
-  `Outliers.find/3` found over the last day, found once in a task as the list
+  `Outliers.find/3` finds over the last day, once in a task as the list
   opens. They aren't a filter: the LiveView passes their IDs to
   `Devices.filter/3` and `state_counts/3` as `opts[:ids]` and
   `opts[:id_counts]`, so the API and the cluster callers never see the

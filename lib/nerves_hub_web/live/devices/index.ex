@@ -277,9 +277,9 @@ defmodule NervesHubWeb.Live.Devices.Index do
   end
 
   # Once the search for outliers ends, the Outliers tab's list, which waited
-  # for it, loads, and so does any other tab's, for its counts of them under
-  # its filters. With none found, or the search failed, there's nothing to
-  # count, so it doesn't.
+  # for it, loads, as does any other tab's, to count the outliers under its
+  # filters. Another tab skips the reload when none were found or the search
+  # failed, since there is nothing to count.
   defp list_outliers(%{assigns: %{current_filters: %{state: state}}} = socket, ids)
        when state != "outliers" and ids in [nil, []],
        do: update(socket, :state_counts, &with_no_outliers(&1, socket.assigns.outliers))
