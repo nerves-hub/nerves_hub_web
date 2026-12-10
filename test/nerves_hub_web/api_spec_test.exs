@@ -502,6 +502,27 @@ defmodule NervesHubWeb.ApiSpecTest do
       conn
       |> post(releases, %{firmware: firmware.uuid, component_artifacts: [Ecto.UUID.generate()]})
       |> assert_documented_response()
+
+      index =
+        Jason.encode!(%{
+          "manifests" => [
+            %{
+              "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+              "digest" => "sha256:" <> String.duplicate("2", 64),
+              "platform" => %{"architecture" => "arm64", "os" => "linux"}
+            }
+          ]
+        })
+
+      artifacts = ~p"/api/orgs/#{org.name}/products/#{product.name}/component_artifacts/images"
+      body = %{vendor: "ghcr.io", model: "acme/web", index: index, reference: "1.1", label: "1.1"}
+
+      assert %{"data" => %{"filename" => nil}} =
+               conn |> post(artifacts, body) |> assert_documented_response() |> json_response(201)
+
+      # Added already, keyed by field; and an index that isn't one.
+      conn |> post(artifacts, body) |> assert_documented_response() |> json_response(422)
+      conn |> post(artifacts, %{body | index: "{}"}) |> assert_documented_response() |> json_response(422)
     end
   end
 

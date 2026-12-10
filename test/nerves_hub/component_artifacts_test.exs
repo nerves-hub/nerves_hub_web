@@ -1,6 +1,7 @@
 defmodule NervesHub.ComponentArtifactsTest do
   use NervesHub.DataCase, async: false
 
+  alias NervesHub.AuditLogs
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentArtifacts.ImageRegistry
@@ -489,6 +490,137 @@ defmodule NervesHub.ComponentArtifactsTest do
       assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
       refute_enqueued(worker: DeleteComponentArtifact)
     end
+  end
+
+  describe "image_from_index/4" do
+    setup %{device: device} do
+      sync(device, [
+        %{"namespace" => "container", "vendor" => "ghcr.io", "model" => "nerves-hub/nerves-hub", "serial" => "web"}
+      ])
+
+      arm64 = sha256("arm64")
+      amd64 = sha256("amd64")
+
+      # Pretty-printed with a trailing newline, as a file can be: the digest is
+      # of these bytes, whatever they are.
+      index =
+        Jason.encode!(
+          %{
+            "schemaVersion" => 2,
+            "mediaType" => "application/vnd.oci.image.index.v1+json",
+            "manifests" => [
+              manifest_entry(arm64, %{"architecture" => "arm64", "os" => "linux"}),
+              manifest_entry(amd64, %{"architecture" => "amd64", "os" => "linux"}),
+              # An attestation, which buildx adds and no device runs.
+              manifest_entry(sha256("attestation"), %{"architecture" => "unknown", "os" => "unknown"})
+              |> Map.put("annotations", %{"vnd.docker.reference.type" => "attestation-manifest"})
+            ]
+          },
+          pretty: true
+        ) <> "\n"
+
+      %{index: index, arm64: arm64, amd64: amd64}
+    end
+
+    test "reads an index as the model's image, and adds it", context do
+      %{product: product, user: user, index: index, arm64: arm64, amd64: amd64} = context
+      digest = sha256(index)
+
+      assert {:ok, image} = ComponentArtifacts.image_from_index(product, @web, "2.6.1", index)
+      assert image.digest == digest
+      assert image.reference == "ghcr.io/nerves-hub/nerves-hub@" <> digest
+      assert image.tag == "2.6.1"
+      assert image.platforms == ["linux/arm64", "linux/amd64"]
+      assert image.manifest_digests == [arm64, amd64]
+      assert image.size == nil
+
+      assert {:ok, artifact} = ComponentArtifacts.add_image(product, user, @web, image, %{"label" => "2.6.1"})
+      assert {artifact.version, artifact.alternate_versions} == {digest, [arm64, amd64]}
+      assert artifact.uploaded_by_id == user.id
+
+      assert [%{actor_id: actor_id, description: description}] = AuditLogs.logs_for(product)
+      assert actor_id == user.id
+      assert description =~ "added image ghcr.io/nerves-hub/nerves-hub@#{digest} (#{artifact.uuid})"
+    end
+
+    test "takes no reference, or the index's own digest, but not another", %{product: product, index: index} do
+      digest = sha256(index)
+
+      assert {:ok, %{digest: ^digest, tag: nil}} = ComponentArtifacts.image_from_index(product, @web, "", index)
+      assert {:ok, %{digest: ^digest}} = ComponentArtifacts.image_from_index(product, @web, "@" <> digest, index)
+
+      assert ComponentArtifacts.image_from_index(product, @web, "@" <> sha256("other"), index) ==
+               {:error, :digest_mismatch}
+
+      # The same index with its trailing newline dropped is another digest.
+      assert ComponentArtifacts.image_from_index(product, @web, "@" <> digest, String.trim_trailing(index)) ==
+               {:error, :digest_mismatch}
+    end
+
+    test "reads only the model's image", %{product: product, index: index} do
+      assert ComponentArtifacts.image_from_index(product, @web, "ghcr.io/nerves-hub/other:1", index) ==
+               {:error, {:other_image, "ghcr.io/nerves-hub/other"}}
+
+      assert ComponentArtifacts.image_from_index(product, %{@web | vendor: "local"}, "", index) ==
+               {:error, :local_image}
+    end
+
+    test "refuses one platform's manifest, and anything that isn't an index", %{product: product} do
+      manifest =
+        Jason.encode!(%{
+          "schemaVersion" => 2,
+          "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+          "config" => %{"digest" => sha256("config"), "size" => 10},
+          "layers" => []
+        })
+
+      assert ComponentArtifacts.image_from_index(product, @web, "", manifest) == {:error, :not_an_index}
+
+      for body <- ["", "not json", "[]", Jason.encode!(%{"manifests" => []})] do
+        assert ComponentArtifacts.image_from_index(product, @web, "", body) == {:error, :not_an_image}
+      end
+
+      # An index read but for its size, so only the limit can refuse it.
+      too_large =
+        Jason.encode!(%{
+          "manifests" => [manifest_entry(sha256("arm64"), %{"architecture" => "arm64", "os" => "linux"})],
+          "pad" => String.duplicate("a", ImageRegistry.max_manifest_size())
+        })
+
+      assert ComponentArtifacts.image_from_index(product, @web, "", too_large) == {:error, :not_an_image}
+    end
+
+    test "takes an index with no mediaType, as Docker can write it", %{product: product, arm64: arm64} do
+      index =
+        Jason.encode!(%{
+          "schemaVersion" => 2,
+          "manifests" => [manifest_entry(arm64, %{"architecture" => "arm64", "os" => "linux"})]
+        })
+
+      assert {:ok, %{platforms: ["linux/arm64"]}} = ComponentArtifacts.image_from_index(product, @web, "", index)
+    end
+
+    test "drops a platform PostgreSQL can't store", %{product: product, arm64: arm64, amd64: amd64} do
+      index =
+        Jason.encode!(%{
+          "manifests" => [
+            manifest_entry(arm64, %{"architecture" => "arm64", "os" => "linux"}),
+            manifest_entry(amd64, %{"architecture" => "amd64", "os" => "lin\u0000ux"})
+          ]
+        })
+
+      assert {:ok, %{platforms: ["linux/arm64"], manifest_digests: [^arm64]}} =
+               ComponentArtifacts.image_from_index(product, @web, "", index)
+    end
+  end
+
+  defp manifest_entry(digest, platform) do
+    %{
+      "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+      "digest" => digest,
+      "size" => 1000,
+      "platform" => platform
+    }
   end
 
   describe "sent_by/1" do

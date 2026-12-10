@@ -1,5 +1,7 @@
 defmodule NervesHubWeb.API.Schemas.ComponentArtifactSchemas do
   @moduledoc false
+  alias NervesHubWeb.API.Schemas.ErrorSchemas.ChangesetErrorResponse
+  alias NervesHubWeb.API.Schemas.ErrorSchemas.ErrorResponse
   alias OpenApiSpex.Schema
 
   require OpenApiSpex
@@ -78,6 +80,66 @@ defmodule NervesHubWeb.API.Schemas.ComponentArtifactSchemas do
       type: :object,
       properties: %{
         data: %Schema{type: :array, items: ComponentArtifact}
+      }
+    })
+  end
+
+  defmodule ComponentArtifactResponse do
+    OpenApiSpex.schema(%{
+      description: "A component artifact",
+      type: :object,
+      properties: %{
+        data: ComponentArtifact
+      }
+    })
+  end
+
+  defmodule ImageFromIndexRequest do
+    OpenApiSpex.schema(%{
+      title: "ImageFromIndexRequest",
+      description: "A container image version, from its index",
+      type: :object,
+      required: [:vendor, :model, :index],
+      properties: %{
+        vendor: %Schema{type: :string, description: "The container model's vendor: its registry, such as `docker.io`"},
+        model: %Schema{type: :string, description: "The container model: its repository, such as `acme/web`"},
+        index: %Schema{
+          type: :string,
+          description:
+            "The image's index, exactly as the registry serves it (`docker buildx imagetools inspect <image> --raw`), as a string of at most 4 MiB"
+        },
+        reference: %Schema{
+          type: :string,
+          description:
+            "Optional: a tag (kept for the label), a digest (which the index must match) or a whole reference of the model's image"
+        },
+        label: %Schema{type: :string, description: "Shown in place of the digest. Defaults to the tag in `reference`"},
+        notes: %Schema{type: :string}
+      },
+      example: %{
+        "vendor" => "docker.io",
+        "model" => "acme/web",
+        "index" =>
+          ~s({"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","size":1052,"platform":{"architecture":"arm64","os":"linux"}}]}),
+        "reference" => "1.4.0",
+        "label" => "1.4.0"
+      }
+    })
+  end
+
+  defmodule ImageFromIndexErrorResponse do
+    OpenApiSpex.schema(%{
+      description: """
+      Not added. Validation failures (a version already added) are keyed by
+      field. An index that can't be read, or is for another image, carries a
+      single `detail` message instead.
+      """,
+      type: :object,
+      anyOf: [ChangesetErrorResponse, ErrorResponse],
+      example: %{
+        "errors" => %{
+          "detail" => "The index doesn't match the digest in the reference. Send it exactly as the registry serves it."
+        }
       }
     })
   end

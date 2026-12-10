@@ -138,13 +138,39 @@ device gets its firmware first, then the list of its release's artifacts, and
 updates its containers in the order it chooses. An update counts as done once
 the component reports, under that key, the version the artifact carries.
 
-A container image can come from either of two places, picked when the version
+A container image can come from any of three places, picked when the version
 is added.
 
 **From its registry.** NervesHub stores a reference such as
 `ghcr.io/nerves-hub/nerves-hub:2.6.1` and hosts nothing. The device pulls the
 image from the registry itself, and only the layers it doesn't already have
 are downloaded.
+
+**From its index.** For a private image, which NervesHub can't read. Somebody
+who can pull it saves the index the tag points to, exactly as the registry
+serves it, and uploads that file on the model's page:
+
+```sh
+docker buildx imagetools inspect docker.io/acme/web:1.4.0 --raw > index.json
+```
+
+CI sends the same file as a string to
+`POST /api/orgs/:org/products/:product/component_artifacts/images`. NervesHub
+works the digest out from the file's bytes and reads the platforms from it,
+without asking the registry anything. The device pulls from the registry as
+it does for any other reference, with its own credentials.
+
+The digest is of the bytes as they are, so a file that was reformatted or had
+a newline added has a digest no registry serves, and devices fail to pull it.
+Give the digest as the reference (`@sha256:...`, the `containerimage.digest`
+that `docker buildx build --metadata-file` writes) to have such a file refused.
+
+Only an index is taken. An image pushed for one platform alone, with plain
+`docker push` or buildx's `--provenance=false`, has a single manifest instead,
+which is refused.
+
+What the index lists is taken on trust, including each platform's manifest
+digest, which counts as done just as a looked-up one does.
 
 **From an uploaded archive.** An OCI image layout, gzipped and uploaded: the
 output of `docker save` or `podman save --format oci-archive`. NervesHub
@@ -159,13 +185,14 @@ archive's platform reports the container as `not_applicable`.
 
 ### What NervesHub reads when a version is added
 
-| | From its registry | From an uploaded archive |
-| --- | --- | --- |
-| Read from | The registry, once, when the version is added | The archive, when it is uploaded |
-| Version | The digest the reference points to, and each platform's manifest digest under it | The config digest, and the digest `index.json` points to |
-| Key it updates | `image_digest` | `image_id` |
-| Label | The tag in the reference | The tag saved in the archive |
-| Platforms | Every platform the image has | The one platform the archive holds |
+| | From its registry | From its index | From an uploaded archive |
+| --- | --- | --- | --- |
+| Read from | The registry, once, when the version is added | The index file given, with nothing sent | The archive, when it is uploaded |
+| Version | The digest the reference points to, and each platform's manifest digest under it | The digest of the file, and each platform's manifest digest it lists | The config digest, and the digest `index.json` points to |
+| Key it updates | `image_digest` | `image_digest` | `image_id` |
+| Label | The tag in the reference | The tag given beside it, if any | The tag saved in the archive |
+| Platforms | Every platform the image has | Every platform the index lists | The one platform the archive holds |
+| Size | The largest download among the platforms the model's devices run, or the first platform's if they run none of them | Unknown | The archive's |
 
 The key isn't picked by hand: it follows from where the image comes from. A
 loaded image has no `image_digest`, which is why an archive is checked by
@@ -205,8 +232,8 @@ Moving the tag afterwards changes nothing.
 
 NervesHub only looks a tag up as anybody may: it asks the registry for a
 token without credentials, as `docker pull` does for a public image. An
-image the registry only shows to a signed-in client is uploaded as an
-archive instead. Every lookup comes from the instance's own address, which a
+image the registry only shows to a signed-in client is added from its index,
+or uploaded as an archive, instead. Every lookup comes from the instance's own address, which a
 registry such as Docker Hub counts anonymous pulls by, so each member can
 look up 30 references every ten minutes. A reference that isn't the model's
 image is turned away before anything is sent, and doesn't count. A lookup is a

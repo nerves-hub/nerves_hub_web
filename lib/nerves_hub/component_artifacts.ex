@@ -10,11 +10,12 @@ defmodule NervesHub.ComponentArtifacts do
   `create/6` checks it again.
 
   A container model's versions are images (docs/containers.md): an archive
-  uploaded as a file (`docker_archive`), or an image in its registry, looked
-  up once with `look_up_image/4` and added with `add_image/5`
-  (`image_reference`). Neither has its key or version picked by hand: an
-  archive updates `image_id` to its config digest, and a registry image
-  `image_digest` to the digest it was looked up as.
+  uploaded as a file (`docker_archive`), or an image added with
+  `add_image/5` (`image_reference`), either looked up once in its registry
+  with `look_up_image/4` or, for a private image, read from its index with
+  `image_from_index/4`. Neither has its key or version picked by hand: an
+  archive updates `image_id` to its config digest, and an image reference
+  `image_digest` to the image's digest.
 
   A deployment release carries artifacts along with its firmware
   (`NervesHub.ManagedDeployments.ReleaseComponentArtifact`), picked from
@@ -24,6 +25,8 @@ defmodule NervesHub.ComponentArtifacts do
   import Ecto.Query
 
   alias NervesHub.Accounts.User
+  alias NervesHub.AuditLogs
+  alias NervesHub.AuditLogs.ProductTemplates
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentArtifacts.DockerArchive
   alias NervesHub.ComponentArtifacts.ImageRegistry
@@ -377,22 +380,46 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   @doc """
-  Adds `image`, which `look_up_image/4` found, as a version of the container
-  model `model`, with the label and notes in `params`.
+  Reads `body`, an image's index saved by somebody who can pull it, as an
+  image of the container model `model`, with the architectures the model's
+  devices run that it has no platform for.
 
-  It updates `image_digest` to the digest it was looked up as, and each
-  platform's manifest digest under it counts too. `{:error, :other_image}`
-  when `image` isn't `model`'s repository pinned at that digest, and
-  `{:error, :unknown_model}` when no device in `product` reports a component
-  of `model`.
+  It sends nothing, so it serves the private images `look_up_image/4` can't
+  read. `input` is what `parse_image_reference/2` reads, for its tag and to
+  check its digest against the one worked out from `body`, or `""` for
+  neither. See `ImageRegistry.read_index/2`.
   """
-  @spec add_image(Product.t(), User.t(), model(), image_info(), map()) ::
+  @spec image_from_index(Product.t(), model(), String.t(), binary()) ::
+          {:ok, image_info()} | {:error, ImageRegistry.error() | :not_an_index}
+  def image_from_index(%Product{} = product, %{namespace: "container"} = model, input, body) when is_binary(body) do
+    input = if String.trim(input) == "", do: "@" <> OCI.digest(body), else: input
+
+    with {:ok, reference} <- parse_image_reference(model, input),
+         {:ok, image} <- ImageRegistry.read_index(reference, body) do
+      architectures = device_architectures(product, model)
+      {:ok, Map.merge(image, %{architectures: architectures, unsupported: unsupported(image.platforms, architectures)})}
+    end
+  end
+
+  @doc """
+  Adds `image`, which `look_up_image/4` or `image_from_index/4` found, as
+  a version of the container model `model`, with the label and notes in
+  `params`.
+
+  It updates `image_digest` to the image's digest, and each platform's
+  manifest digest under it counts too. A person adding it is recorded as
+  its uploader; a product API key leaves that empty, as
+  `AuditLogs.actor_user_id/1` says. Either way the product's audit log
+  records who added it. `{:error, :other_image}` when `image` isn't
+  `model`'s repository pinned at that digest, and `{:error, :unknown_model}`
+  when no device in `product` reports a component of `model`.
+  """
+  @spec add_image(Product.t(), AuditLogs.actor(), model(), image_info(), map()) ::
           {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, :unknown_model | :other_image}
-  def add_image(%Product{} = product, %User{} = user, %{namespace: "container"} = model, image, params) do
+  def add_image(%Product{} = product, actor, %{namespace: "container"} = model, image, params) do
     changeset =
       %ComponentArtifact{
         product_id: product.id,
-        uploaded_by_id: user.id,
         uuid: Ecto.UUID.generate(),
         namespace: model.namespace,
         vendor: model.vendor,
@@ -407,15 +434,25 @@ defmodule NervesHub.ComponentArtifacts do
           "platforms" => image.platforms,
           "manifest_digests" => image.manifest_digests
         },
-        size: image.size
+        size: image.size,
+        uploaded_by_id: AuditLogs.actor_user_id(actor)
       }
       |> ComponentArtifact.changeset(Map.drop(params, ["key", "version"]))
 
     cond do
       image.reference != "#{model.vendor}/#{model.model}@#{image.digest}" -> {:error, :other_image}
       not Components.model_reported?(product, model) -> {:error, :unknown_model}
-      true -> Repo.insert(changeset)
+      true -> insert_image(product, actor, changeset)
     end
+  end
+
+  defp insert_image(product, actor, changeset) do
+    Repo.transact(fn ->
+      with {:ok, artifact} <- Repo.insert(changeset) do
+        :ok = ProductTemplates.audit_component_image_added(actor, product, artifact)
+        {:ok, artifact}
+      end
+    end)
   end
 
   @doc """
