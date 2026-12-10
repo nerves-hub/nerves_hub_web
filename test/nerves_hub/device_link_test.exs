@@ -4,7 +4,7 @@ defmodule NervesHub.DeviceLinkTest do
 
   import ExUnit.CaptureLog
 
-  alias NervesHub.AuditLogs.AuditLog
+  alias NervesHub.AuditLogs
   alias NervesHub.Consoles
   alias NervesHub.DeviceLink
   alias NervesHub.DeviceLink.DeviceInfo
@@ -125,7 +125,7 @@ defmodule NervesHub.DeviceLinkTest do
 
       assert is_nil(device.updates_blocked_until)
 
-      [_, audit_log] = Repo.all(AuditLog)
+      [audit_log] = AuditLogs.logs_for(device)
       assert audit_log.description =~ "ignored the manual firmware upgrade request"
 
       # Verify the inflight update ended as ignored, and is kept
@@ -148,7 +148,7 @@ defmodule NervesHub.DeviceLinkTest do
 
       refute is_nil(device.updates_blocked_until)
 
-      [_, audit_log] = Repo.all(AuditLog)
+      [audit_log] = AuditLogs.logs_for(device)
       assert audit_log.description =~ "ignored the scheduled firmware upgrade request"
 
       # Verify the inflight update ended as ignored, and is kept
@@ -175,7 +175,7 @@ defmodule NervesHub.DeviceLinkTest do
 
       refute is_nil(device.updates_blocked_until)
 
-      [_, audit_log] = Repo.all(AuditLog)
+      [audit_log] = AuditLogs.logs_for(device)
       assert audit_log.description =~ "requested firmware upgrades be rescheduled"
 
       # Verify the inflight update ended as rescheduled, and is kept
@@ -202,7 +202,7 @@ defmodule NervesHub.DeviceLinkTest do
 
       assert is_nil(device.updates_blocked_until)
 
-      [_, audit_log] = Repo.all(AuditLog)
+      [audit_log] = AuditLogs.logs_for(device)
       assert audit_log.description =~ "requested firmware upgrades be rescheduled"
       assert audit_log.description =~ "The update will not be automatically retried"
 
@@ -226,7 +226,7 @@ defmodule NervesHub.DeviceLinkTest do
 
       refute is_nil(device.updates_blocked_until)
 
-      [_, audit_log] = Repo.all(AuditLog)
+      [audit_log] = AuditLogs.logs_for(device)
       assert audit_log.description =~ "reported an error while trying to update its firmware"
 
       # Verify the inflight update ended as failed, and is kept
@@ -249,7 +249,7 @@ defmodule NervesHub.DeviceLinkTest do
 
       assert is_nil(device.updates_blocked_until)
 
-      [_, audit_log] = Repo.all(AuditLog)
+      [audit_log] = AuditLogs.logs_for(device)
       assert audit_log.description =~ "reported an error while trying to update its firmware"
 
       # Verify the inflight update ended as failed, and is kept
