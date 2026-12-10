@@ -2232,6 +2232,9 @@ defmodule NervesHubWeb.Live.Devices.Index do
   defp empty_tab_title(%{state: "attention", reason: "failing"}), do: "No devices are failing updates"
   defp empty_tab_title(%{state: "attention", reason: "not_seen"}), do: "Every device has been seen lately"
 
+  defp empty_tab_title(%{state: "outliers", reason: "cpu"}), do: "No devices are unlike their peers on CPU"
+  defp empty_tab_title(%{state: "outliers", reason: "other"}), do: "No devices are unlike their peers on other metrics"
+
   defp empty_tab_title(%{state: "outliers", reason: reason}) when reason != "",
     do: "No devices are unlike their peers on #{String.downcase(OutliersView.family_label(reason))}"
 

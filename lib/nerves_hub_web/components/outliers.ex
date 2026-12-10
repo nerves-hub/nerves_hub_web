@@ -74,8 +74,8 @@ defmodule NervesHubWeb.Components.Outliers do
   def family_label(family), do: Map.fetch!(@family_labels, family)
 
   @doc """
-  A reading without its unit: whole percentages and degrees from 10 up,
-  loads to two places, megabytes delimited.
+  A reading without its unit: loads to two places, megabytes delimited,
+  anything else whole from 10 up and to one place under it.
   """
   @spec number(String.t(), number()) :: String.t()
   def number(key, value) do

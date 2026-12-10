@@ -57,6 +57,12 @@ defmodule NervesHubWeb.Live.Devices.IndexOutliersTest do
     |> refute_has("#device-row-#{busy.id}")
   end
 
+  test "the Other family's empty tab says other metrics", %{conn: conn, org: org, product: product} do
+    conn
+    |> visit(devices_path(org, product) <> "?state=outliers&reason=other")
+    |> assert_has("#empty-tab", text: "No devices are unlike their peers on other metrics", timeout: 2_000)
+  end
+
   test "a metric family it doesn't know lists every outlier", %{conn: conn, org: org, product: product, busy: busy} do
     conn
     |> visit(devices_path(org, product) <> "?state=outliers&reason=fan_speed")
