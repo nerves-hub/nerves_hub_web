@@ -3,8 +3,11 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
 
   alias NervesHub.Accounts
   alias NervesHub.AnalyticsRepo
+  alias NervesHub.AuditLogs
+  alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.Fixtures
+  alias NervesHub.Products.ApiKey
   alias NervesHub.Products.ApiKeys
 
   @lock %{namespace: "zwave", vendor: "0129", model: "lock"}
@@ -157,7 +160,7 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
                json_response(post(conn, images_path(context), body), 201)["data"]
     end
 
-    test "records no uploader when a product API key adds it, as for any column naming a user",
+    test "records no uploader when a product API key adds it, and audits the key",
          %{user: user, product: product, index: index} = context do
       {:ok, api_key, token} = ApiKeys.create(product, user, %{"name" => "ci", "role" => "manage"})
 
@@ -170,6 +173,12 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
       assert %{"uuid" => uuid} = json_response(post(conn, images_path(context), body), 201)["data"]
 
       assert %ComponentArtifact{uploaded_by_id: nil} = NervesHub.Repo.get_by!(ComponentArtifact, uuid: uuid)
+
+      assert [%AuditLog{actor_type: ApiKey, actor_id: actor_id, description: description} | _] =
+               AuditLogs.logs_for(product)
+
+      assert actor_id == api_key.id
+      assert description =~ "API key ci added image docker.io/acme/web@#{context.digest} (#{uuid})"
     end
 
     test "refuses what it can't add", %{conn: conn, index: index} = context do

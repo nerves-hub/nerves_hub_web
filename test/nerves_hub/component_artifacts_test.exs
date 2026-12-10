@@ -1,6 +1,7 @@
 defmodule NervesHub.ComponentArtifactsTest do
   use NervesHub.DataCase, async: false
 
+  alias NervesHub.AuditLogs
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentArtifacts.ImageRegistry
@@ -536,6 +537,10 @@ defmodule NervesHub.ComponentArtifactsTest do
       assert {:ok, artifact} = ComponentArtifacts.add_image(product, user, @web, image, %{"label" => "2.6.1"})
       assert {artifact.version, artifact.alternate_versions} == {digest, [arm64, amd64]}
       assert artifact.uploaded_by_id == user.id
+
+      assert [%{actor_id: actor_id, description: description}] = AuditLogs.logs_for(product)
+      assert actor_id == user.id
+      assert description =~ "added image ghcr.io/nerves-hub/nerves-hub@#{digest} (#{artifact.uuid})"
     end
 
     test "takes no reference, or the index's own digest, but not another", %{product: product, index: index} do

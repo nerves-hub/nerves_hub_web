@@ -2,6 +2,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Accounts.OrgRole
   alias NervesHub.Accounts.User
   alias NervesHub.AuditLogs
+  alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ErrorReports.ErrorGroup
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Products.ApiKey
@@ -36,6 +37,14 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   def audit_firmware_deleted(actor, product, firmware) do
     description =
       "#{AuditLogs.actor_name(actor)} deleted firmware #{firmware.version} (#{firmware.uuid}) from product #{product.name}"
+
+    AuditLogs.audit!(actor, product, description)
+  end
+
+  @spec audit_component_image_added(AuditLogs.actor(), Product.t(), ComponentArtifact.t()) :: :ok
+  def audit_component_image_added(actor, product, artifact) do
+    description =
+      "#{AuditLogs.actor_name(actor)} added image #{artifact.details["reference"]} (#{artifact.uuid}) to product #{product.name}"
 
     AuditLogs.audit!(actor, product, description)
   end

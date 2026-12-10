@@ -25,6 +25,7 @@ defmodule NervesHub.ComponentArtifacts do
 
   alias NervesHub.Accounts.User
   alias NervesHub.AuditLogs
+  alias NervesHub.AuditLogs.ProductTemplates
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentArtifacts.DockerArchive
   alias NervesHub.ComponentArtifacts.ImageRegistry
@@ -403,7 +404,8 @@ defmodule NervesHub.ComponentArtifacts do
   Adds `image`, which `look_up_image/4` or `image_from_index/4` found, as
   a version of the container model `model`, with the label and notes in
   `params`. A person adding it is recorded as its uploader; a product API
-  key leaves that empty, as `AuditLogs.actor_user_id/1` says.
+  key leaves that empty, as `AuditLogs.actor_user_id/1` says. Either way the
+  product's audit log records who added it.
 
   It updates `image_digest` to the digest it was looked up as, and each
   platform's manifest digest under it counts too. `{:error, :other_image}`
@@ -439,8 +441,17 @@ defmodule NervesHub.ComponentArtifacts do
     cond do
       image.reference != "#{model.vendor}/#{model.model}@#{image.digest}" -> {:error, :other_image}
       not Components.model_reported?(product, model) -> {:error, :unknown_model}
-      true -> Repo.insert(changeset)
+      true -> insert_image(product, actor, changeset)
     end
+  end
+
+  defp insert_image(product, actor, changeset) do
+    Repo.transact(fn ->
+      with {:ok, artifact} <- Repo.insert(changeset) do
+        :ok = ProductTemplates.audit_component_image_added(actor, product, artifact)
+        {:ok, artifact}
+      end
+    end)
   end
 
   @doc """
