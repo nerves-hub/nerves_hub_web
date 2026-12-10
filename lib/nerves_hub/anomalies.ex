@@ -14,8 +14,9 @@ defmodule NervesHub.Anomalies do
 
     * `:off` (the default): nothing is judged and nothing is shown, and
       switching to it ends every anomaly still open;
-    * `:preview`: devices are judged, and only server admins see the results,
-      so a detector can be watched on real devices before their owners see it;
+    * `:preview`: devices are judged, and only server admins see the results
+      on the Health tab (any `server_role` at `/status/anomalies`), so a
+      detector can be watched on real devices before their owners see it;
     * `:on`: members see the results, and Activity entries are written.
 
   Members switch between off and on (`switch/2`). Only a server admin sets

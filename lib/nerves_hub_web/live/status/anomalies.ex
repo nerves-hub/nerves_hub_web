@@ -124,7 +124,7 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
           <div class="flex flex-col gap-1">
             <h1 class="text-page-title text-content-strong">Anomalies</h1>
             <p class="text-ui/5 text-content-muted">
-              Put a product in preview to run the detector on it while only server admins see what it raises. Turning it on is the product's own call, from its settings.
+              Put a product in preview to run the detector on it before its members see what it raises. Turning it on is the product's own call, from its settings.
             </p>
           </div>
 
@@ -272,7 +272,7 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
   defp mode_label(:on), do: "On"
 
   defp mode_detail(:off), do: "Its devices aren't judged."
-  defp mode_detail(:preview), do: "Its devices are judged, and only server admins see what's raised."
+  defp mode_detail(:preview), do: "Its devices are judged, and its members don't see what's raised."
   defp mode_detail(:on), do: "Its members turned it on, and see what's raised."
 
   defp stage(%Anomaly{stage: :confirmed}), do: "Confirmed"
