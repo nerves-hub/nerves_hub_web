@@ -33,6 +33,59 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
     end
   end
 
+  describe "anomalies" do
+    test "turning them on asks first, then watches the product", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> assert_has("#anomaly-settings", text: "Watch for anomalies")
+      |> unwrap(fn view -> view |> element("#anomalies-on") |> render_click(%{"value" => "on"}) end)
+      |> assert_has("#confirm-dialog h2", text: "Watch for anomalies in #{product.name}?")
+      |> click_button("#confirm-dialog button", "Turn on")
+      |> assert_has("div", text: "Watching for anomalies.")
+
+      assert Repo.reload(product).anomalies == :on
+    end
+
+    test "turning them off asks first, and Cancel leaves them on", %{conn: conn, org: org, product: product} do
+      {:ok, product} = NervesHub.Anomalies.switch(product, :on)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> assert_has("#anomalies-on[checked]")
+      |> unwrap(fn view -> view |> element("#anomalies-on") |> render_click(%{}) end)
+      |> assert_has("#confirm-dialog h2", text: "Stop watching for anomalies?")
+      |> refute_has("#anomalies-on[checked]")
+      |> unwrap(&render_click(&1, "cancel-confirm", %{}))
+      |> assert_has("#anomalies-on[checked]")
+
+      assert Repo.reload(product).anomalies == :on
+    end
+
+    test "is hidden while the product is in preview", %{conn: conn, org: org, product: product} do
+      {:ok, product} = NervesHub.Anomalies.set_preview(product, :preview)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> refute_has("#anomaly-settings")
+    end
+
+    test "needs product:update", %{conn: conn, org: org, user: user, product: product} do
+      {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)
+
+      session =
+        conn
+        |> visit("/org/#{org.name}/#{product.name}/settings")
+        |> assert_has("#anomalies-on[disabled]")
+
+      Process.flag(:trap_exit, true)
+
+      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
+               catch_exit(unwrap(session, &render_click(&1, "set-anomalies", %{"mode" => "on"})))
+
+      assert Repo.reload(product).anomalies == :off
+    end
+  end
+
   describe "delete product" do
     test "asks for the product's name, then soft deletes it", %{conn: conn, org: org, user: user} do
       product = Fixtures.product_fixture(user, org)
