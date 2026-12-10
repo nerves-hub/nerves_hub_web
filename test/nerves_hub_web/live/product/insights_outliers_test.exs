@@ -126,8 +126,8 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
     end
   end
 
-  # A CPU reading in each of the eight hours before `until`, beside the
-  # device's memory size, which puts it in its group.
+  # A CPU and a memory reading in each of the eight hours before `until`,
+  # beside the device's memory size, which puts it in its group.
   defp record(device, firmware_uuid, until, memory, cpu) do
     Fixtures.hourly_metrics_fixture(device, firmware_uuid, until, 8, %{
       "mem_size_mb" => memory,
