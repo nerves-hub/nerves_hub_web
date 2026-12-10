@@ -124,6 +124,12 @@ defmodule NervesHub.Accounts.Permissions do
        {:"device:clear-penalty-box", :manage, :optional, "Clear a device's penalty box"},
        {:"device:set-deployment-group", :manage, :optional, "Move a device into a deployment group"}
      ]},
+    {"Anomalies",
+     [
+       # Dismissing one ends it, and teaches the detector what was expected,
+       # so it takes more than seeing the device.
+       {:"anomaly:dismiss", :manage, :optional, "Dismiss anomalies"}
+     ]},
     {"Firmware and archives",
      [
        # Firmware images and archives can carry secrets, so downloading one
@@ -204,6 +210,7 @@ defmodule NervesHub.Accounts.Permissions do
     device:clear-penalty-box
     device:set-deployment-group
     support_script:run
+    anomaly:dismiss
   )
 
   # Custom roles store their permissions as strings. Only these are read back,
