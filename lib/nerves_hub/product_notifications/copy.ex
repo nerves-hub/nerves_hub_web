@@ -29,6 +29,7 @@ defmodule NervesHub.ProductNotifications.Copy do
     duplicate_device_identifier: ~w(identifier),
     extension_failure: ~w(identifier extension reason),
     invalid_device_metadata: ~w(identifier reasons count),
+    metric_keys_limit: ~w(identifier example_key max_keys),
     missing_firmware_metadata: ~w(identifier),
     oversized_metric_keys: ~w(identifier example_key count max_bytes),
     slack_subscription_disabled: ~w(channel reason),
@@ -137,6 +138,7 @@ defmodule NervesHub.ProductNotifications.Copy do
   defp title(:duplicate_device_identifier, _m), do: "A device tried to connect with an identifier already in use."
   defp title(:extension_failure, _m), do: "A device could not start an extension."
   defp title(:invalid_device_metadata, _m), do: "A device reported metadata #{platform()} couldn't store."
+  defp title(:metric_keys_limit, _m), do: "Devices reported more metric names than #{platform()} keeps for a product."
   defp title(:missing_firmware_metadata, _m), do: "A device connected without firmware metadata."
   defp title(:oversized_metric_keys, _m), do: "A device reported metric names too long to store."
   defp title(:slack_subscription_disabled, _m), do: "Slack notifications were turned off."
@@ -218,6 +220,17 @@ defmodule NervesHub.ProductNotifications.Copy do
 
     "#{it(form, m)} sent metadata with #{metadata_problems(m["reasons"])}. " <>
       "#{delimited(count)} #{plural(count, "key was", "keys were")} dropped#{such_as}, and #{rest}."
+  end
+
+  # About the product, so the card and the full copy say the same.
+  defp message(:metric_keys_limit, m, _form) do
+    max = m["max_keys"]
+
+    "Devices in this product have reported #{delimited(max)} metric names besides the default ones in the last 30 days, " <>
+      "as many as #{platform()} keeps for a product. New names are dropped, such as '#{m["example_key"]}' " <>
+      "from the device '#{m["identifier"]}', and readings with the names it keeps are stored as before. " <>
+      "A name frees its place once no device has reported it for 30 days, so check whether the firmware puts " <>
+      "something that changes, such as a counter or a serial number, in its metric names."
   end
 
   defp message(:missing_firmware_metadata, m, form) do

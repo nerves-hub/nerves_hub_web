@@ -450,6 +450,34 @@ defmodule NervesHub.ProductNotifications do
   end
 
   @doc """
+  A product's devices hold as many metric names as the product may, so new
+  names a device reported were dropped.
+
+  The rest of the report was kept. Raised to the operator because nothing else
+  would notice: the device goes on reporting, and the missing readings look
+  like metrics the firmware simply doesn't collect. See
+  `NervesHub.Devices.MetricKeys` for the limit.
+
+  One per product, however many devices or names run into the limit, since
+  it's the product's limit. `example_key` and the device are the first that
+  did.
+  """
+  @spec create_metric_keys_limit_notification!(DeviceInfo.t(), String.t(), pos_integer()) :: Notification.t()
+  def create_metric_keys_limit_notification!(device_info, example_key, max_keys) do
+    raise!(
+      %Product{id: device_info.product_id},
+      :metric_keys_limit,
+      :warning,
+      %{
+        identifier: device_info.device_identifier,
+        example_key: UTF8.truncate(example_key, 256),
+        max_keys: max_keys
+      },
+      "metric_keys_limit"
+    )
+  end
+
+  @doc """
   A device reported metric names too long to store.
 
   The readings were discarded; the rest of the report was kept. Raised to the
