@@ -379,7 +379,7 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   @doc """
-  Reads `body`, an image's index as somebody who can pull it saved it, as an
+  Reads `body`, an image's index saved by somebody who can pull it, as an
   image of the container model `model`, with the architectures the model's
   devices run that it has no platform for.
 

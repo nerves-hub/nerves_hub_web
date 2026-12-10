@@ -192,7 +192,7 @@ archive's platform reports the container as `not_applicable`.
 | Key it updates | `image_digest` | `image_digest` | `image_id` |
 | Label | The tag in the reference | The tag given beside it, if any | The tag saved in the archive |
 | Platforms | Every platform the image has | Every platform the index lists | The one platform the archive holds |
-| Size | The largest platform's download | Unknown | The archive's |
+| Size | The largest download among the platforms the model's devices run, or the first platform's if they run none of them | Unknown | The archive's |
 
 The key isn't picked by hand: it follows from where the image comes from. A
 loaded image has no `image_digest`, which is why an archive is checked by
