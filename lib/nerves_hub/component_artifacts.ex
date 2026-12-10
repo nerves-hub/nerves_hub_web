@@ -403,15 +403,15 @@ defmodule NervesHub.ComponentArtifacts do
   @doc """
   Adds `image`, which `look_up_image/4` or `image_from_index/4` found, as
   a version of the container model `model`, with the label and notes in
-  `params`. A person adding it is recorded as its uploader; a product API
-  key leaves that empty, as `AuditLogs.actor_user_id/1` says. Either way the
-  product's audit log records who added it.
+  `params`.
 
   It updates `image_digest` to the digest it was looked up as, and each
-  platform's manifest digest under it counts too. `{:error, :other_image}`
-  when `image` isn't `model`'s repository pinned at that digest, and
-  `{:error, :unknown_model}` when no device in `product` reports a component
-  of `model`.
+  platform's manifest digest under it counts too. A person adding it is
+  recorded as its uploader; a product API key leaves that empty, as
+  `AuditLogs.actor_user_id/1` says. Either way the product's audit log
+  records who added it. `{:error, :other_image}` when `image` isn't
+  `model`'s repository pinned at that digest, and `{:error, :unknown_model}`
+  when no device in `product` reports a component of `model`.
   """
   @spec add_image(Product.t(), AuditLogs.actor(), model(), image_info(), map()) ::
           {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, :unknown_model | :other_image}

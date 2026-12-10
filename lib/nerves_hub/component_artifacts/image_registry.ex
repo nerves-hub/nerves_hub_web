@@ -260,7 +260,7 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
 
   # Each platform's image an index lists, as `{platform, manifest digest}`,
   # leaving out attestations. A platform is kept in `jsonb` and sent to
-  # devices, so one PostgreSQL can't store drops its entry.
+  # devices, so an entry whose platform PostgreSQL can't store is dropped.
   defp index_entries(manifests) do
     entries =
       manifests
