@@ -42,7 +42,7 @@ defmodule NervesHub.Devices.HealthEvaluationTest do
   # Readings land in ClickHouse the way production writes them: through
   # `Metrics.record/3`, flushed so the assertions don't race the buffer.
   defp insert_metric(device, key, value, minutes_ago \\ 0) do
-    {:ok, 1} =
+    {:ok, %{^key => _}} =
       Metrics.record(device_info(device), %{key => value}, DateTime.add(DateTime.utc_now(), -minutes_ago, :minute))
 
     :ok = Buffer.flush(DeviceMetric)
@@ -139,7 +139,7 @@ defmodule NervesHub.Devices.HealthEvaluationTest do
       # The report's reading has reached ClickHouse before its evaluation runs,
       # as it does once evaluation is queued behind a flush.
       now = DateTime.utc_now()
-      {:ok, 1} = Metrics.record(device_info(device), %{"cpu_usage_percent" => 95.0}, now)
+      {:ok, %{"cpu_usage_percent" => 95.0}} = Metrics.record(device_info(device), %{"cpu_usage_percent" => 95.0}, now)
       :ok = Buffer.flush(DeviceMetric)
 
       # One high reading of three is short of a majority. Counted twice, it

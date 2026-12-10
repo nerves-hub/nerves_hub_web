@@ -21,6 +21,7 @@ defmodule NervesHub.Products.Notification do
     :duplicate_device_identifier,
     :extension_failure,
     :invalid_device_metadata,
+    :metric_keys_limit,
     :missing_firmware_metadata,
     :oversized_metric_keys,
     :slack_subscription_disabled,

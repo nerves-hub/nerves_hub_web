@@ -724,12 +724,13 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
   end
 
   defp record_metrics(device, metrics, timestamp) do
-    result = Metrics.record(to_device_info(device), metrics, timestamp)
+    {:ok, stored} = Metrics.record(to_device_info(device), metrics, timestamp)
 
     # The charts read ClickHouse, and the write is buffered. Without this the
     # assertions race the flush.
     :ok = Buffer.flush(DeviceMetric)
 
-    result
+    # How many readings were stored, which is what these tests check.
+    {:ok, map_size(stored)}
   end
 end

@@ -72,147 +72,139 @@ defmodule NervesHub.ManagedDeployments.Rollout do
   def empty_counts(), do: Map.new([{:total, 0} | Enum.map(@states, &{&1, 0})])
 
   @doc """
-  How many of each group's devices are in each state, keyed by group id.
+  How far the groups' current releases have come, in a fixed number of queries
+  however many groups there are.
 
-  A group with no devices gets `empty_counts/0`.
+    * `counts` - how many of each group's devices are in each state, keyed by
+      group id. A group with no devices gets `empty_counts/0`.
+    * `step_counts` - how far each step of the releases has come, keyed by step
+      id. A step's devices are the ones it claimed. The trailing catch-all claims
+      none, so its devices are the group's devices no step of the release has
+      claimed. An approval step has no devices of its own. `failed` counts
+      devices in the penalty box, which is what a step counts against its
+      failure tolerance.
+
+  The groups' current releases are loaded with their firmware and steps if they
+  weren't already, as `ManagedDeployments.get_deployment_groups_by_product/1`
+  and `ManagedDeployments.get_by_product_and_id!/2` load them.
   """
-  @spec counts([DeploymentGroup.t()], DateTime.t()) :: %{pos_integer() => counts()}
-  def counts(deployment_groups, now \\ DateTime.utc_now())
+  @spec progress([DeploymentGroup.t()], DateTime.t()) :: %{
+          counts: %{pos_integer() => counts()},
+          step_counts: %{pos_integer() => step_counts()}
+        }
+  def progress(deployment_groups, now \\ DateTime.utc_now())
 
-  def counts([], _now), do: %{}
+  def progress([], _now), do: %{counts: %{}, step_counts: %{}}
 
-  def counts(deployment_groups, now) do
-    ids = Enum.map(deployment_groups, & &1.id)
+  def progress(deployment_groups, now) do
+    deployment_groups = Repo.preload(deployment_groups, current_release: [:firmware, :steps])
+    tallies = tallies(deployment_groups, now)
+    claimed = claimed_counts(deployment_groups, now)
 
-    states =
-      devices_with_current_firmware()
-      |> join(:left, [device: d, deployment_group: dg], i in assoc(d, :inflight_update),
-        on: i.deployment_id == dg.id,
-        as: :inflight
-      )
-      |> where([device: d], d.deployment_id in ^ids)
-      |> Repo.exclude_deleted()
-      |> select([device: d, firmware: f, inflight: i], %{
-        deployment_id: d.deployment_id,
-        state:
-          fragment(
-            """
-            CASE
-              WHEN ? ->> 'uuid' = ? THEN 'updated'
-              WHEN ? = 'off' THEN 'updates_off'
-              WHEN ? IS NOT NULL THEN 'updating'
-              WHEN ? > ? THEN 'penalty_box'
-              WHEN ? > 0 THEN 'failed'
-              ELSE 'waiting'
-            END
-            """,
-            d.firmware_metadata,
-            f.uuid,
-            d.update_mode,
-            i.id,
-            d.updates_blocked_until,
-            ^now,
-            d.consecutive_failed_updates
-          )
-      })
-
-    found =
-      states
-      |> subquery()
-      |> group_by([s], [s.deployment_id, s.state])
-      |> select([s], {s.deployment_id, s.state, count()})
-      |> Repo.all()
-      |> Enum.reduce(%{}, fn {id, state, count}, acc ->
-        state = String.to_existing_atom(state)
-
-        acc
-        |> Map.put_new(id, empty_counts())
-        |> update_in([id], &%{&1 | state => count, total: &1.total + count})
-      end)
-
-    Map.new(ids, &{&1, Map.get(found, &1, empty_counts())})
-  end
-
-  @doc """
-  How far each step of the groups' current releases has come, keyed by step id.
-
-  A step's devices are the ones it claimed. The trailing catch-all claims none,
-  so its devices are the group's devices no step of the release has claimed.
-  An approval step has no devices of its own.
-
-  `failed` counts devices in the penalty box, which is what a step counts
-  against its failure tolerance.
-  """
-  @spec step_counts([DeploymentGroup.t()], DateTime.t()) :: %{pos_integer() => step_counts()}
-  def step_counts(deployment_groups, now \\ DateTime.utc_now())
-
-  def step_counts([], _now), do: %{}
-
-  def step_counts(deployment_groups, now) do
-    ids = Enum.map(deployment_groups, & &1.id)
-    release_ids = Enum.map(deployment_groups, & &1.current_deployment_release_id)
-
-    claimed =
-      devices_with_current_firmware()
-      |> join(:inner, [device: d], sd in @step_devices, on: sd.device_id == d.id, as: :step_device)
-      |> join(:inner, [step_device: sd, release: r], s in DeploymentWorkflowStep,
-        on: s.id == sd.deployment_workflow_step_id and s.deployment_release_id == r.id,
-        as: :step
-      )
-      |> where([deployment_group: dg], dg.id in ^ids)
-      |> where([device: d], is_nil(d.deleted_at))
-      |> group_by([step: s], s.id)
-      |> select([step: s, device: d, firmware: f], %{
-        id: s.id,
-        devices: count(d.id),
-        updated: filter(count(d.id), fragment("? ->> 'uuid' = ?", d.firmware_metadata, f.uuid)),
-        failed: filter(count(d.id), d.updates_blocked_until > ^now)
-      })
-      |> Repo.all()
-      |> Map.new(&{&1.id, Map.delete(&1, :id)})
-
-    claims =
-      @step_devices
-      |> from(as: :step_device)
-      |> join(:inner, [step_device: sd], s in DeploymentWorkflowStep,
-        on: s.id == sd.deployment_workflow_step_id,
-        as: :step
-      )
-      |> where([step: s], s.deployment_release_id in ^release_ids)
-      |> select([step_device: sd, step: s], %{device_id: sd.device_id, release_id: s.deployment_release_id})
-
-    unclaimed =
-      devices_with_current_firmware()
-      |> join(:left, [device: d, deployment_group: dg], c in subquery(claims),
-        on: c.device_id == d.id and c.release_id == dg.current_deployment_release_id,
-        as: :claim
-      )
-      |> where([deployment_group: dg], dg.id in ^ids)
-      |> where([claim: c], is_nil(c.device_id))
-      |> Repo.exclude_deleted()
-      |> group_by([deployment_group: dg], dg.id)
-      |> select([deployment_group: dg, device: d, firmware: f], %{
-        id: dg.id,
-        devices: count(d.id),
-        updated: filter(count(d.id), fragment("? ->> 'uuid' = ?", d.firmware_metadata, f.uuid)),
-        failed: filter(count(d.id), d.updates_blocked_until > ^now)
-      })
-      |> Repo.all()
-      |> Map.new(&{&1.id, Map.delete(&1, :id)})
-
-    for dg <- deployment_groups, step <- dg.current_release.steps, into: %{} do
-      counts =
-        case step.type do
-          :approval_required -> empty_step_counts()
-          :catch_all -> Map.get(unclaimed, dg.id, empty_step_counts())
-          :update_devices -> Map.get(claimed, step.id, empty_step_counts())
+    %{
+      counts: Map.new(deployment_groups, &{&1.id, tally(tallies, &1).counts}),
+      step_counts:
+        for dg <- deployment_groups, step <- dg.current_release.steps, into: %{} do
+          {step.id, step_counts(step, dg, tallies, claimed)}
         end
-
-      {step.id, counts}
-    end
+    }
   end
+
+  defp tally(tallies, deployment_group), do: Map.get(tallies, deployment_group.id, empty_tally())
+
+  defp empty_tally(), do: %{counts: empty_counts(), devices: empty_step_counts()}
+
+  defp step_counts(%{type: :approval_required}, _deployment_group, _tallies, _claimed), do: empty_step_counts()
+
+  defp step_counts(%{type: :update_devices} = step, _deployment_group, _tallies, claimed),
+    do: claimed_count(claimed, step)
+
+  # Each of a release's devices is claimed by one step at most, so what the
+  # steps claimed can be taken away from the group's devices.
+  defp step_counts(%{type: :catch_all}, deployment_group, tallies, claimed) do
+    Enum.reduce(deployment_group.current_release.steps, tally(tallies, deployment_group).devices, fn step, left ->
+      Map.merge(left, claimed_count(claimed, step), fn _key, all, taken -> all - taken end)
+    end)
+  end
+
+  defp claimed_count(claimed, step), do: Map.get(claimed, step.id, empty_step_counts())
 
   defp empty_step_counts(), do: %{devices: 0, updated: 0, failed: 0}
+
+  # Grouping on the firmware uuid itself, rather than on the state it decides,
+  # lets Postgres hash the devices in parallel instead of sorting them all. The
+  # devices_deployment_fw_uuid_stats statistics tell it how few groups that is;
+  # the uuid must be read with ->> for them to apply.
+  defp tallies(deployment_groups, now) do
+    targets =
+      for %{id: id, current_release: %{firmware: %Firmware{uuid: uuid}}} <- deployment_groups, into: %{}, do: {id, uuid}
+
+    flags =
+      Device
+      |> from(as: :device)
+      |> join(:left, [device: d], a in assoc(d, :inflight_update), on: a.deployment_id == d.deployment_id, as: :attempt)
+      |> where([device: d], d.deployment_id in ^Map.keys(targets))
+      |> Repo.exclude_deleted()
+      |> select([device: d, attempt: a], %{
+        deployment_id: d.deployment_id,
+        uuid: fragment("? ->> 'uuid'", d.firmware_metadata),
+        off: d.update_mode == :off,
+        updating: not is_nil(a.id),
+        blocked: coalesce(d.updates_blocked_until > ^now, false),
+        failed: d.consecutive_failed_updates > 0
+      })
+
+    flags
+    |> subquery()
+    |> group_by([f], [f.deployment_id, f.uuid, f.off, f.updating, f.blocked, f.failed])
+    |> select([f], {f.deployment_id, f.uuid, f.off, f.updating, f.blocked, f.failed, count()})
+    |> Repo.all()
+    |> Enum.reduce(%{}, fn {id, uuid, off, updating, blocked, failed, n}, acc ->
+      updated? = is_binary(uuid) and uuid == targets[id]
+      state = state(updated?, off, updating, blocked, failed)
+
+      acc
+      |> Map.put_new(id, empty_tally())
+      |> update_in([id, :counts], &%{&1 | state => &1[state] + n, total: &1.total + n})
+      |> update_in([id, :devices], fn devices ->
+        %{
+          devices: devices.devices + n,
+          updated: devices.updated + if(updated?, do: n, else: 0),
+          failed: devices.failed + if(blocked, do: n, else: 0)
+        }
+      end)
+    end)
+  end
+
+  # The order the states are checked in; see the moduledoc.
+  defp state(true, _off, _updating, _blocked, _failed), do: :updated
+  defp state(_updated?, true, _updating, _blocked, _failed), do: :updates_off
+  defp state(_updated?, _off, true, _blocked, _failed), do: :updating
+  defp state(_updated?, _off, _updating, true, _failed), do: :penalty_box
+  defp state(_updated?, _off, _updating, _blocked, true), do: :failed
+  defp state(_updated?, _off, _updating, _blocked, _failed), do: :waiting
+
+  defp claimed_counts(deployment_groups, now) do
+    ids = Enum.map(deployment_groups, & &1.id)
+
+    devices_with_current_firmware()
+    |> join(:inner, [device: d], sd in @step_devices, on: sd.device_id == d.id, as: :step_device)
+    |> join(:inner, [step_device: sd, release: r], s in DeploymentWorkflowStep,
+      on: s.id == sd.deployment_workflow_step_id and s.deployment_release_id == r.id,
+      as: :step
+    )
+    |> where([deployment_group: dg], dg.id in ^ids)
+    |> where([device: d], is_nil(d.deleted_at))
+    |> group_by([step: s], s.id)
+    |> select([step: s, device: d, firmware: f], %{
+      id: s.id,
+      devices: count(d.id),
+      updated: filter(count(d.id), fragment("? ->> 'uuid' = ?", d.firmware_metadata, f.uuid)),
+      failed: filter(count(d.id), d.updates_blocked_until > ^now)
+    })
+    |> Repo.all()
+    |> Map.new(&{&1.id, Map.delete(&1, :id)})
+  end
 
   # Devices in a deployment group, with the group, its current release and that
   # release's firmware joined as `:deployment_group`, `:release` and `:firmware`.

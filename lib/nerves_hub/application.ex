@@ -13,6 +13,7 @@ defmodule NervesHub.Application do
   alias NervesHub.Devices.DeviceUpdateHistory
   alias NervesHub.Devices.HealthEvaluation.Queue, as: HealthEvaluationQueue
   alias NervesHub.Devices.LogLine
+  alias NervesHub.Devices.MetricKeys.Cache, as: MetricKeysCache
   alias NervesHub.DeviceTLS.Reloader
   alias NervesHub.ErrorReports.ErrorReport
   alias NervesHub.ErrorReports.GroupBuffer
@@ -85,6 +86,9 @@ defmodule NervesHub.Application do
           # Reads the profile every metric report needs; see the module for why
           # this cache is not the state health evaluation does without.
           Cache,
+          # The metric names each product holds, read on every metric report
+          # that carries a name outside the default set.
+          MetricKeysCache,
           # Answers "does anyone want this event?" on every device event.
           NervesHub.Integrations.Cache,
           # Where `NervesHubWeb.Plugs.Attack` keeps its counts.

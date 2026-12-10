@@ -1,0 +1,317 @@
+defmodule NervesHub.Insights.OutliersTest do
+  # Every query is scoped to the test's own product, so readings other
+  # tests leave in ClickHouse's `device_metrics` never reach its groups.
+  use NervesHub.DataCase, async: true
+
+  alias NervesHub.Devices
+  alias NervesHub.Fixtures
+  alias NervesHub.Insights.Outliers
+
+  @moduletag :tmp_dir
+
+  @hours 8
+
+  setup %{tmp_dir: tmp_dir} do
+    user = Fixtures.user_fixture()
+    org = Fixtures.org_fixture(user)
+    product = Fixtures.product_fixture(user, org)
+    org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+    firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+
+    {:ok, %{org: org, product: product, firmware: firmware, now: DateTime.utc_now()}}
+  end
+
+  test "a device far from its group in at least half its hours is an outlier, in its direction", context do
+    %{product: product, firmware: firmware, now: now} = context
+    group = devices(context, 12)
+    [busy, cold, blip] = devices(context, 3)
+
+    for {device, i} <- Enum.with_index(group) do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _hour ->
+        %{"cpu_usage_percent" => 1.0 + i * 0.01, "cpu_temp" => 46.0}
+      end)
+    end
+
+    # Pinned all day: an outlier on CPU, high.
+    Fixtures.hourly_metrics_fixture(busy, firmware.uuid, now, @hours, fn _hour ->
+      %{"cpu_usage_percent" => 35.0, "cpu_temp" => 46.0}
+    end)
+
+    # Cold: an outlier on temperature, low.
+    Fixtures.hourly_metrics_fixture(cold, firmware.uuid, now, @hours, fn _hour ->
+      %{"cpu_usage_percent" => 1.0, "cpu_temp" => 20.0}
+    end)
+
+    # Busy for two hours of eight: one strange hour is one vote, not a flag.
+    Fixtures.hourly_metrics_fixture(blip, firmware.uuid, now, @hours, fn hour ->
+      %{"cpu_usage_percent" => if(hour <= 2, do: 35.0, else: 1.0), "cpu_temp" => 46.0}
+    end)
+
+    result = Outliers.find(product, "24h", now)
+
+    assert [%{identifier: first}, %{identifier: second}] = result.devices
+    assert Enum.sort([first, second]) == Enum.sort([busy.identifier, cold.identifier])
+
+    busy_row = Enum.find(result.devices, &(&1.identifier == busy.identifier))
+    assert busy_row.firmware == %{version: firmware.version, platform: firmware.platform}
+
+    assert [%{key: "cpu_usage_percent", direction: :high, share: 1.0, hours: @hours, value: 35.0} = cpu] =
+             busy_row.metrics
+
+    assert_in_delta cpu.typical, 1.0, 0.2
+    assert cpu.score > 4
+
+    cold_row = Enum.find(result.devices, &(&1.identifier == cold.identifier))
+    assert [%{key: "cpu_temp", direction: :low}] = cold_row.metrics
+
+    assert [%{devices: 15, compared?: true}] = result.groups
+  end
+
+  test "devices are compared only with devices of the same memory size", context do
+    %{product: product, firmware: firmware, now: now} = context
+
+    # The same ~500 MB in use is 6% of 8 GB and 27% of 2 GB. Mixed together,
+    # the 2 GB boards would sit 20 spreads out from the 8 GB majority; apart,
+    # neither group's devices stand out from their own.
+    for device <- devices(context, 18) do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 8143.0, "mem_used_mb" => 500.0, "mem_used_percent" => 6.0}
+      end)
+    end
+
+    for device <- devices(context, 10) do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 1784.0, "mem_used_mb" => 485.0, "mem_used_percent" => 27.0}
+      end)
+    end
+
+    result = Outliers.find(product, "24h", now)
+
+    assert result.devices == []
+    assert [%{ram_mb: 1784, devices: 10}, %{ram_mb: 8143, devices: 18}] = Enum.sort_by(result.groups, & &1.ram_mb)
+  end
+
+  test "sizes aren't judged, and a small group isn't compared", context do
+    %{product: product, firmware: firmware, now: now} = context
+    [big_card | rest] = devices(context, 10)
+
+    Fixtures.hourly_metrics_fixture(big_card, firmware.uuid, now, @hours, fn _ ->
+      %{"disk_available_kb" => 9_000_000.0, "disk_total_kb" => 6.0e7}
+    end)
+
+    for device <- rest do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"disk_available_kb" => 900_000.0, "disk_total_kb" => 1.5e7}
+      end)
+    end
+
+    # Three devices on a test build: one of them far from the other two, but
+    # three is too few to say what's normal.
+    [odd | small] = devices(context, 3)
+    Fixtures.hourly_metrics_fixture(odd, "test-build", now, @hours, fn _ -> %{"cpu_usage_percent" => 90.0} end)
+
+    for device <- small,
+        do:
+          Fixtures.hourly_metrics_fixture(device, "test-build", now, @hours, fn _ -> %{"cpu_usage_percent" => 1.0} end)
+
+    result = Outliers.find(product, "24h", now)
+
+    assert result.devices == []
+
+    assert %{devices: 3, compared?: false, firmware: nil} =
+             Enum.find(result.groups, &(&1.firmware_uuid == "test-build"))
+  end
+
+  test "a device that changed firmware is listed once, on the firmware it reported last", context do
+    %{product: product, firmware: firmware, now: now} = context
+    earlier = DateTime.add(now, -@hours, :hour)
+    [updated | rest] = devices(context, 21)
+    {before_update, after_update} = Enum.split(rest, 10)
+
+    # Far from its group on the old build, then far from its group on the new
+    # one: an outlier in both.
+    for device <- before_update,
+        do: Fixtures.hourly_metrics_fixture(device, firmware.uuid, earlier, @hours, %{"cpu_usage_percent" => 1.0})
+
+    for device <- after_update,
+        do: Fixtures.hourly_metrics_fixture(device, "new-build", now, @hours, %{"cpu_usage_percent" => 1.0})
+
+    Fixtures.hourly_metrics_fixture(updated, firmware.uuid, earlier, @hours, %{"cpu_usage_percent" => 50.0})
+    Fixtures.hourly_metrics_fixture(updated, "new-build", now, @hours, %{"cpu_usage_percent" => 50.0})
+
+    assert [%{id: id, firmware_uuid: "new-build"}] = Outliers.find(product, "24h", now).devices
+    assert id == updated.id
+    assert %{group: %{firmware_uuid: "new-build"}} = Outliers.compare(product, updated.id, now)
+  end
+
+  test "a device that's an outlier only on the firmware it ran before isn't listed", context do
+    %{product: product, firmware: firmware, now: now} = context
+    earlier = DateTime.add(now, -@hours, :hour)
+    [updated | group] = devices(context, 11)
+
+    for device <- group,
+        do: Fixtures.hourly_metrics_fixture(device, firmware.uuid, earlier, @hours, %{"cpu_usage_percent" => 1.0})
+
+    Fixtures.hourly_metrics_fixture(updated, firmware.uuid, earlier, @hours, %{"cpu_usage_percent" => 50.0})
+    # Its new build has no group to judge it in, as its Health tab would show.
+    Fixtures.hourly_metrics_fixture(updated, "new-build", now, 2, %{"cpu_usage_percent" => 50.0})
+
+    assert Outliers.find(product, "24h", now).devices == []
+  end
+
+  test "deleted devices and readings outside the period are left out", context do
+    %{product: product, firmware: firmware, now: now} = context
+    group = devices(context, 10)
+    [deleted, last_week] = devices(context, 2)
+
+    for device <- group,
+        do: Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ -> %{"load_15min" => 0.2} end)
+
+    Fixtures.hourly_metrics_fixture(deleted, firmware.uuid, now, @hours, fn _ -> %{"load_15min" => 4.6} end)
+    {:ok, _} = Devices.delete_device(deleted)
+
+    # Busy, but two days ago: inside a week, outside a day.
+    for device <- group,
+        do:
+          Fixtures.hourly_metrics_fixture(device, firmware.uuid, DateTime.add(now, -2, :day), @hours, fn _ ->
+            %{"load_15min" => 0.2}
+          end)
+
+    Fixtures.hourly_metrics_fixture(last_week, firmware.uuid, DateTime.add(now, -2, :day), @hours, fn _ ->
+      %{"load_15min" => 4.6}
+    end)
+
+    assert Outliers.find(product, "24h", now).devices == []
+    assert [%{identifier: identifier}] = Outliers.find(product, "7d", now).devices
+    assert identifier == last_week.identifier
+  end
+
+  test "a reading too large to do arithmetic on is left out", context do
+    %{product: product, firmware: firmware, now: now} = context
+    group = devices(context, 11)
+    [huge] = devices(context, 1)
+
+    for device <- group,
+        do: Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, %{"cpu_temp" => 46.0})
+
+    Fixtures.hourly_metrics_fixture(huge, firmware.uuid, now, @hours, %{"cpu_temp" => 1.7e308})
+
+    assert Outliers.find(product, "24h", now).devices == []
+    refute Map.has_key?(Outliers.compare(product, huge.id, now).metrics, "cpu_temp")
+  end
+
+  test "a product with fewer devices than a group needs reads no metrics", context do
+    %{product: product, firmware: firmware, now: now} = context
+    [deleted | live] = devices(context, Outliers.min_group())
+    {:ok, _} = Devices.delete_device(deleted)
+
+    for device <- live,
+        do:
+          Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ -> %{"cpu_usage_percent" => 1.0} end)
+
+    # Read, these would make a group of nine, listed as too small to compare.
+    assert Outliers.find(product, "24h", now) == %{period: "24h", groups: [], devices: []}
+  end
+
+  describe "compare/3" do
+    test "a device against its group: each metric's medians, the outlier, and the hours", context do
+      %{product: product, firmware: firmware, now: now} = context
+      [busy | group] = devices(context, 13)
+
+      for {device, i} <- Enum.with_index(group) do
+        Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+          %{"mem_size_mb" => 1784.0, "cpu_usage_percent" => 10.0 + i, "cpu_temp" => 46.0}
+        end)
+      end
+
+      Fixtures.hourly_metrics_fixture(busy, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 1784.0, "cpu_usage_percent" => 80.0, "cpu_temp" => 47.0}
+      end)
+
+      comparison = Outliers.compare(product, busy.id, now)
+
+      assert comparison.group == %{
+               firmware_uuid: firmware.uuid,
+               firmware: %{version: firmware.version, platform: firmware.platform},
+               ram_mb: 1784,
+               devices: 13,
+               compared?: true
+             }
+
+      assert [%{key: "cpu_usage_percent", direction: :high}] = comparison.outlying
+
+      # 10 to 21, and 80: the seventh of the thirteen is 16.
+      assert %{value: 80.0, typical: 16.0, outlier: %{key: "cpu_usage_percent"}} =
+               comparison.metrics["cpu_usage_percent"]
+
+      assert %{value: 47.0, typical: 46.0, outlier: nil} = comparison.metrics["cpu_temp"]
+      refute Map.has_key?(comparison.metrics, "mem_size_mb")
+
+      hours = comparison.series["cpu_usage_percent"]
+      assert length(hours) == @hours
+      assert Enum.all?(hours, &(&1.value == 80.0 and &1.low <= &1.typical and &1.typical <= &1.high))
+    end
+
+    test "a group too small to compare has no hours to show", context do
+      %{product: product, firmware: firmware, now: now} = context
+      [device | others] = devices(context, 4)
+
+      for other <- others,
+          do: Fixtures.hourly_metrics_fixture(other, firmware.uuid, now, @hours, fn _ -> %{"cpu_temp" => 46.0} end)
+
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ -> %{"cpu_temp" => 80.0} end)
+
+      assert %{group: %{devices: 4, compared?: false}, outlying: [], metrics: metrics, series: series} =
+               Outliers.compare(product, device.id, now)
+
+      assert metrics == %{}
+      assert series == %{}
+    end
+
+    test "nil for a device with no readings in the last day", context do
+      %{product: product, firmware: firmware, now: now} = context
+      [device] = devices(context, 1)
+
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, DateTime.add(now, -2, :day), @hours, fn _ ->
+        %{"cpu_temp" => 46.0}
+      end)
+
+      assert Outliers.compare(product, device.id, now) == nil
+    end
+  end
+
+  test "spread/5 is where each of a group's devices sits on each metric asked for", context do
+    %{product: product, firmware: firmware, now: now} = context
+    small = devices(context, 3)
+    large = devices(context, 2)
+
+    for {device, i} <- Enum.with_index(small) do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 1784.0, "mem_used_percent" => 20.0 + i, "counter_#{i}" => 1.0}
+      end)
+    end
+
+    for device <- large do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 8143.0, "mem_used_percent" => 5.0}
+      end)
+    end
+
+    spread = Outliers.spread(product, {firmware.uuid, 1784}, "24h", ["mem_used_percent"], now)
+    assert %{"mem_used_percent" => values} = spread
+    assert Map.keys(spread) == ["mem_used_percent"]
+
+    assert Enum.sort(values) == Enum.sort(for {device, i} <- Enum.with_index(small), do: {device.id, 20.0 + i})
+  end
+
+  test "families/0 and family/1 sort metrics for the Outliers tab" do
+    assert Outliers.families() == ~w(memory temperature cpu load disk other)
+    assert Outliers.family("mem_used_mb") == "memory"
+    assert Outliers.family("load_15min") == "load"
+    assert Outliers.family("signal_strength") == "other"
+  end
+
+  defp devices(%{org: org, product: product, firmware: firmware}, count) do
+    for _ <- 1..count, do: Fixtures.device_fixture(org, product, firmware)
+  end
+end

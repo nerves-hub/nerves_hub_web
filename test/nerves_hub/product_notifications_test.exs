@@ -193,6 +193,24 @@ defmodule NervesHub.ProductNotificationsTest do
     end
   end
 
+  describe "create_metric_keys_limit_notification!/3" do
+    test "raises one for the product, however many of its devices run into the limit", %{product: product} do
+      first = %DeviceInfo{product_id: product.id, device_identifier: "metrics-1"}
+      second = %DeviceInfo{product_id: product.id, device_identifier: "metrics-2"}
+
+      notification = NervesHub.ProductNotifications.create_metric_keys_limit_notification!(first, "rx_0193", 50)
+      _ = NervesHub.ProductNotifications.create_metric_keys_limit_notification!(second, "rx_0194", 50)
+
+      assert notification.message =~ "such as 'rx_0193' from the device 'metrics-1'"
+
+      # Not a kind raised per device, so the card is the notification's own and
+      # keeps the first device that ran into the limit.
+      assert [%{occurrence_count: 2, metadata: %{"identifier" => "metrics-1"}}] = Repo.all(Notification)
+      {[card], _meta, nil} = NervesHub.ProductNotifications.list_cards(product)
+      assert card.key == notification.id
+    end
+  end
+
   describe "create_connecting_code_failure_notification!/3" do
     test "names the device and the reason", %{product: product} do
       device_info = %DeviceInfo{product_id: product.id, device_identifier: "connecting-code-1"}
