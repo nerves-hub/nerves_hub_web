@@ -24,6 +24,7 @@ defmodule NervesHub.ComponentArtifacts do
   import Ecto.Query
 
   alias NervesHub.Accounts.User
+  alias NervesHub.AuditLogs
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentArtifacts.DockerArchive
   alias NervesHub.ComponentArtifacts.ImageRegistry
@@ -35,7 +36,6 @@ defmodule NervesHub.ComponentArtifacts do
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.ReleaseComponentArtifact
-  alias NervesHub.Products.ApiKey
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Uploads
@@ -402,8 +402,8 @@ defmodule NervesHub.ComponentArtifacts do
   @doc """
   Adds `image`, which `look_up_image/4` or `image_from_index/4` found, as
   a version of the container model `model`, with the label and notes in
-  `params`, recorded as added by `actor`: a person, or a product API key,
-  whose creator it is recorded as.
+  `params`. A person adding it is recorded as its uploader; a product API
+  key leaves that empty, as `AuditLogs.actor_user_id/1` says.
 
   It updates `image_digest` to the digest it was looked up as, and each
   platform's manifest digest under it counts too. `{:error, :other_image}`
@@ -411,7 +411,7 @@ defmodule NervesHub.ComponentArtifacts do
   `{:error, :unknown_model}` when no device in `product` reports a component
   of `model`.
   """
-  @spec add_image(Product.t(), User.t() | ApiKey.t(), model(), image_info(), map()) ::
+  @spec add_image(Product.t(), AuditLogs.actor(), model(), image_info(), map()) ::
           {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, :unknown_model | :other_image}
   def add_image(%Product{} = product, actor, %{namespace: "container"} = model, image, params) do
     changeset =
@@ -431,9 +431,9 @@ defmodule NervesHub.ComponentArtifacts do
           "platforms" => image.platforms,
           "manifest_digests" => image.manifest_digests
         },
-        size: image.size
+        size: image.size,
+        uploaded_by_id: AuditLogs.actor_user_id(actor)
       }
-      |> put_uploader(actor)
       |> ComponentArtifact.changeset(Map.drop(params, ["key", "version"]))
 
     cond do
@@ -442,9 +442,6 @@ defmodule NervesHub.ComponentArtifacts do
       true -> Repo.insert(changeset)
     end
   end
-
-  defp put_uploader(artifact, %ApiKey{} = api_key), do: %{artifact | uploaded_by_id: api_key.created_by_id}
-  defp put_uploader(artifact, %User{} = user), do: %{artifact | uploaded_by_id: user.id}
 
   @doc """
   The architectures the devices with `model`'s components run, as container

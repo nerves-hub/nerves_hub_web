@@ -157,7 +157,7 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
                json_response(post(conn, images_path(context), body), 201)["data"]
     end
 
-    test "is recorded as added by the person who made the API key",
+    test "records no uploader when a product API key adds it, as for any column naming a user",
          %{user: user, product: product, index: index} = context do
       {:ok, api_key, token} = ApiKeys.create(product, user, %{"name" => "ci", "role" => "manage"})
 
@@ -169,8 +169,7 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
       body = %{"vendor" => "docker.io", "model" => "acme/web", "index" => index}
       assert %{"uuid" => uuid} = json_response(post(conn, images_path(context), body), 201)["data"]
 
-      artifact = NervesHub.Repo.get_by!(ComponentArtifact, uuid: uuid)
-      assert artifact.uploaded_by_id == user.id
+      assert %ComponentArtifact{uploaded_by_id: nil} = NervesHub.Repo.get_by!(ComponentArtifact, uuid: uuid)
     end
 
     test "refuses what it can't add", %{conn: conn, index: index} = context do
