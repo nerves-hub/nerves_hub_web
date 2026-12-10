@@ -1409,7 +1409,9 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
         "mem_used_percent" => 60
       }
 
-      assert {:ok, 7} = Metrics.record(to_device_info(device), metrics)
+      assert {:ok, stored} = Metrics.record(to_device_info(device), metrics)
+
+      assert map_size(stored) == 7
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
@@ -1439,7 +1441,9 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
         "mem_used_percent" => 60
       }
 
-      assert {:ok, 6} = Metrics.record(to_device_info(device), metrics)
+      assert {:ok, stored} = Metrics.record(to_device_info(device), metrics)
+
+      assert map_size(stored) == 6
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
@@ -1471,7 +1475,9 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
         "disk_available_kb" => 6_815_744
       }
 
-      assert {:ok, 6} = Metrics.record(to_device_info(device), metrics)
+      assert {:ok, stored} = Metrics.record(to_device_info(device), metrics)
+
+      assert map_size(stored) == 6
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
@@ -1492,7 +1498,8 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       product: product,
       device: device
     } do
-      assert {:ok, 2} = Metrics.record(to_device_info(device), %{"mem_size_mb" => 7892, "mem_used_mb" => 100})
+      assert {:ok, stored} = Metrics.record(to_device_info(device), %{"mem_size_mb" => 7892, "mem_used_mb" => 100})
+      assert map_size(stored) == 2
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")

@@ -61,7 +61,7 @@ defmodule NervesHub.Webhooks.Payloads do
   @doc """
   `device.health_reported`
 
-  `metrics` is the readings as stored (`NervesHub.Devices.Metrics.storable/2`);
+  `metrics` is the readings as stored (what `NervesHub.Devices.Metrics.record/3` returned);
   alarms and metadata are passed on as the device sent them.
   """
   @spec health_reported(DeviceInfo.t(), map(), map()) :: map()

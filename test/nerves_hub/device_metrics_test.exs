@@ -46,7 +46,8 @@ defmodule NervesHub.DeviceMetricsTest do
       device: device,
       device_info: device_info
     } do
-      assert {:ok, 2} = Metrics.record(device_info, %{"cpu_temp" => 41.5, "mem_used_percent" => 30})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 41.5, "mem_used_percent" => 30})
+      assert map_size(stored) == 2
 
       assert [cpu, mem] = analytics_rows(device)
 
@@ -64,13 +65,14 @@ defmodule NervesHub.DeviceMetricsTest do
     test "shares one timestamp across the readings in a report", %{device: device, device_info: device_info} do
       timestamp = DateTime.truncate(DateTime.utc_now(), :microsecond)
 
-      assert {:ok, 2} = Metrics.record(device_info, %{"cpu_temp" => 1.0, "load_1min" => 2.0}, timestamp)
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 1.0, "load_1min" => 2.0}, timestamp)
+      assert map_size(stored) == 2
 
       assert [%{timestamp: ^timestamp}, %{timestamp: ^timestamp}] = analytics_rows(device)
     end
 
     test "an empty report stores nothing", %{device: device, device_info: device_info} do
-      assert {:ok, 0} = Metrics.record(device_info, %{})
+      assert Metrics.record(device_info, %{}) == {:ok, %{}}
 
       assert analytics_rows(device) == []
       assert Metrics.get_latest_metric_set(device.id) == %{}
@@ -79,7 +81,8 @@ defmodule NervesHub.DeviceMetricsTest do
     test "records the firmware the device was running", %{device: device, device_info: device_info} do
       device_info = %{device_info | firmware_metadata: %{uuid: "abc-123"}}
 
-      assert {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 41.5})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 41.5})
+      assert map_size(stored) == 1
 
       assert [%{firmware_uuid: "abc-123"}] = analytics_rows(device)
     end
@@ -88,7 +91,8 @@ defmodule NervesHub.DeviceMetricsTest do
       device: device,
       device_info: device_info
     } do
-      assert {:ok, 1} = Metrics.record(%{device_info | firmware_metadata: nil}, %{"cpu_temp" => 41.5})
+      assert {:ok, stored} = Metrics.record(%{device_info | firmware_metadata: nil}, %{"cpu_temp" => 41.5})
+      assert map_size(stored) == 1
 
       assert [%{firmware_uuid: ""}] = analytics_rows(device)
     end
@@ -100,8 +104,10 @@ defmodule NervesHub.DeviceMetricsTest do
       before_update = %{device_info | firmware_metadata: %{uuid: "1.3.0-uuid"}}
       after_update = %{device_info | firmware_metadata: %{uuid: "1.4.0-uuid"}}
 
-      {:ok, 1} = Metrics.record(before_update, %{"mem_used_percent" => 30}, at(-120))
-      {:ok, 1} = Metrics.record(after_update, %{"mem_used_percent" => 55}, at(-60))
+      assert {:ok, stored} = Metrics.record(before_update, %{"mem_used_percent" => 30}, at(-120))
+      assert map_size(stored) == 1
+      assert {:ok, stored} = Metrics.record(after_update, %{"mem_used_percent" => 55}, at(-60))
+      assert map_size(stored) == 1
 
       # What the whole column is for: the same metric, split by release.
       assert [%{value: 30.0, firmware_uuid: "1.3.0-uuid"}, %{value: 55.0, firmware_uuid: "1.4.0-uuid"}] =
@@ -111,8 +117,10 @@ defmodule NervesHub.DeviceMetricsTest do
     test "an older report does not move the latest set backwards", %{device: device, device_info: device_info} do
       now = DateTime.utc_now()
 
-      {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 42}, now)
-      {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 1}, DateTime.add(now, -60, :second))
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 42}, now)
+      assert map_size(stored) == 1
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 1}, DateTime.add(now, -60, :second))
+      assert map_size(stored) == 1
 
       # A batch can carry readings older than ones already stored -- a device
       # that buffered across a disconnect sends them on reconnect -- and the
@@ -126,20 +134,24 @@ defmodule NervesHub.DeviceMetricsTest do
     test "a newer report does move it", %{device: device, device_info: device_info} do
       now = DateTime.utc_now()
 
-      {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 42}, DateTime.add(now, -60, :second))
-      {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 43}, now)
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 42}, DateTime.add(now, -60, :second))
+      assert map_size(stored) == 1
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 43}, now)
+      assert map_size(stored) == 1
 
       assert Metrics.get_latest_metric_set(device.id)["cpu_temp"] == 43.0
     end
 
     test "strips spaces from metric names", %{device: device, device_info: device_info} do
-      assert {:ok, 1} = Metrics.record(device_info, %{"cpu_ temp" => 42})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_ temp" => 42})
+      assert map_size(stored) == 1
 
       assert [%{key: "cpu_temp"}] = analytics_rows(device)
     end
 
     test "drops readings that are not numbers, and keeps the rest", %{device: device, device_info: device_info} do
-      assert {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 42, "uptime" => "a while"})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 42, "uptime" => "a while"})
+      assert map_size(stored) == 1
 
       assert [%{key: "cpu_temp"}] = analytics_rows(device)
     end
@@ -160,7 +172,8 @@ defmodule NervesHub.DeviceMetricsTest do
       device_info: device_info,
       long_key: long_key
     } do
-      assert {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 42, long_key => 1})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 42, long_key => 1})
+      assert map_size(stored) == 1
 
       assert [%{key: "cpu_temp"}] = analytics_rows(device)
     end
@@ -168,7 +181,8 @@ defmodule NervesHub.DeviceMetricsTest do
     test "keeps a name of exactly the maximum length", %{device: device, device_info: device_info} do
       key = String.duplicate("x", Metrics.max_key_bytes())
 
-      assert {:ok, 1} = Metrics.record(device_info, %{key => 1})
+      assert {:ok, stored} = Metrics.record(device_info, %{key => 1})
+      assert map_size(stored) == 1
 
       assert [%{key: ^key}] = analytics_rows(device)
     end
@@ -179,7 +193,7 @@ defmodule NervesHub.DeviceMetricsTest do
       product: product,
       long_key: long_key
     } do
-      assert {:ok, 0} = Metrics.record(device_info, %{long_key => 1})
+      assert Metrics.record(device_info, %{long_key => 1}) == {:ok, %{}}
 
       assert [notification] = notifications(product)
       assert notification.level == :warning
@@ -196,7 +210,7 @@ defmodule NervesHub.DeviceMetricsTest do
       # One grapheme: a letter and 1,000 combining accents, two bytes each.
       key = "a" <> String.duplicate("\u0301", 1000)
 
-      assert {:ok, 0} = Metrics.record(device_info, %{key => 1})
+      assert Metrics.record(device_info, %{key => 1}) == {:ok, %{}}
 
       assert [notification] = notifications(product)
       example = notification.metadata["example_key"]
@@ -214,17 +228,17 @@ defmodule NervesHub.DeviceMetricsTest do
       start = System.system_time(:millisecond)
 
       set_rate_limit_clock(start)
-      assert {:ok, 0} = Metrics.record(device_info, %{long_key => 1})
+      assert Metrics.record(device_info, %{long_key => 1}) == {:ok, %{}}
       assert [%{occurrence_count: 1}] = notifications(product)
 
       # Throttled per device, so a report inside the minute does not even reach
       # the upsert that would bump the count.
       set_rate_limit_clock(start + to_timeout(second: 59))
-      assert {:ok, 0} = Metrics.record(device_info, %{long_key => 1})
+      assert Metrics.record(device_info, %{long_key => 1}) == {:ok, %{}}
       assert [%{occurrence_count: 1}] = notifications(product)
 
       set_rate_limit_clock(start + to_timeout(minute: 1))
-      assert {:ok, 0} = Metrics.record(device_info, %{long_key => 1})
+      assert Metrics.record(device_info, %{long_key => 1}) == {:ok, %{}}
       assert [%{occurrence_count: 2}] = notifications(product)
     end
 
@@ -235,8 +249,8 @@ defmodule NervesHub.DeviceMetricsTest do
       product2: product2,
       long_key: long_key
     } do
-      assert {:ok, 0} = Metrics.record(device_info, %{long_key => 1})
-      assert {:ok, 0} = Metrics.record(device_info2, %{long_key => 1})
+      assert Metrics.record(device_info, %{long_key => 1}) == {:ok, %{}}
+      assert Metrics.record(device_info2, %{long_key => 1}) == {:ok, %{}}
 
       assert [_] = notifications(product)
       assert [_] = notifications(product2)
@@ -260,7 +274,8 @@ defmodule NervesHub.DeviceMetricsTest do
       max_keys: max_keys,
       metrics: metrics
     } do
-      assert {:ok, ^max_keys} = Metrics.record(device_info, metrics)
+      assert {:ok, stored} = Metrics.record(device_info, metrics)
+      assert map_size(stored) == max_keys
 
       stored = device |> analytics_rows() |> Enum.map(& &1.key)
 
@@ -274,7 +289,8 @@ defmodule NervesHub.DeviceMetricsTest do
       max_keys: max_keys,
       metrics: metrics
     } do
-      assert {:ok, ^max_keys} = Metrics.record(device_info, metrics)
+      assert {:ok, stored} = Metrics.record(device_info, metrics)
+      assert map_size(stored) == max_keys
 
       assert [notification] = notifications(product)
       assert notification.level == :warning
@@ -290,7 +306,8 @@ defmodule NervesHub.DeviceMetricsTest do
       on_exit(fn -> Application.put_env(:nerves_hub, :device_metrics, previous) end)
 
       assert Metrics.max_keys_per_report() == 2
-      assert {:ok, 2} = Metrics.record(device_info, metrics)
+      assert {:ok, stored} = Metrics.record(device_info, metrics)
+      assert map_size(stored) == 2
       assert length(analytics_rows(device)) == 2
     end
   end
@@ -305,8 +322,10 @@ defmodule NervesHub.DeviceMetricsTest do
     end
 
     test "a device under its limit has every name stored", %{device: device, device_info: device_info} do
-      assert {:ok, 2} = Metrics.record(device_info, %{"fps" => 60, "rssi" => -70}, at(-60))
-      assert {:ok, 3} = Metrics.record(device_info, %{"fps" => 59, "rssi" => -71, "board_temp" => 40})
+      assert {:ok, stored} = Metrics.record(device_info, %{"fps" => 60, "rssi" => -70}, at(-60))
+      assert map_size(stored) == 2
+      assert {:ok, stored} = Metrics.record(device_info, %{"fps" => 59, "rssi" => -71, "board_temp" => 40})
+      assert map_size(stored) == 3
 
       assert stored_names(device) == ["board_temp", "fps", "rssi"]
       assert held_names(device) == ["board_temp", "fps", "rssi"]
@@ -315,13 +334,15 @@ defmodule NervesHub.DeviceMetricsTest do
     test "the default names never count towards it", %{device: device, device_info: device_info} do
       defaults = Map.new(Metrics.default_metrics(), &{&1, 1.0})
 
-      assert {:ok, 14} = Metrics.record(device_info, Map.merge(defaults, %{"a" => 1, "b" => 2, "c" => 3}))
+      assert {:ok, stored} = Metrics.record(device_info, Map.merge(defaults, %{"a" => 1, "b" => 2, "c" => 3}))
+      assert map_size(stored) == 14
 
       assert held_names(device) == ["a", "b", "c"]
     end
 
     test "a device reporting only default names keeps no names", %{device: device, device_info: device_info} do
-      assert {:ok, 2} = Metrics.record(device_info, %{"cpu_temp" => 41.5, "mem_used_percent" => 30})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 41.5, "mem_used_percent" => 30})
+      assert map_size(stored) == 2
 
       assert held_names(device) == []
     end
@@ -330,14 +351,18 @@ defmodule NervesHub.DeviceMetricsTest do
       device: device,
       device_info: device_info
     } do
-      assert {:ok, 3} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3}, at(-120))
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3}, at(-120))
+      assert map_size(stored) == 3
 
       capture_log(fn ->
-        assert {:ok, 4} =
+        assert {:ok, stored} =
                  Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3, "d" => 4, "cpu_temp" => 40}, at(-60))
+
+        assert Map.keys(stored) == ["a", "b", "c", "cpu_temp"]
       end)
 
-      assert {:ok, 1} = Metrics.record(device_info, %{"a" => 1})
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1})
+      assert map_size(stored) == 1
 
       assert stored_names(device) == ["a", "b", "c", "cpu_temp"]
       assert held_names(device) == ["a", "b", "c"]
@@ -345,10 +370,12 @@ defmodule NervesHub.DeviceMetricsTest do
     end
 
     test "new names it has room for are taken in sorted order", %{device: device, device_info: device_info} do
-      assert {:ok, 1} = Metrics.record(device_info, %{"m" => 1}, at(-60))
+      assert {:ok, stored} = Metrics.record(device_info, %{"m" => 1}, at(-60))
+      assert map_size(stored) == 1
 
       capture_log(fn ->
-        assert {:ok, 2} = Metrics.record(device_info, %{"z" => 1, "y" => 2, "x" => 3, "w" => 4})
+        assert {:ok, stored} = Metrics.record(device_info, %{"z" => 1, "y" => 2, "x" => 3, "w" => 4})
+        assert map_size(stored) == 2
       end)
 
       assert held_names(device) == ["m", "w", "x"]
@@ -356,7 +383,8 @@ defmodule NervesHub.DeviceMetricsTest do
 
     test "dropped names are logged once an hour, not once a report", %{device: device, device_info: device_info} do
       start = System.system_time(:millisecond)
-      assert {:ok, 3} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+      assert map_size(stored) == 3
 
       set_rate_limit_clock(start)
       log = capture_log(fn -> Metrics.record(device_info, %{"d" => 4, "e" => 5}) end)
@@ -372,12 +400,14 @@ defmodule NervesHub.DeviceMetricsTest do
     end
 
     test "the limit holds on a node that has not seen the device", %{device: device, device_info: device_info} do
-      assert {:ok, 3} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+      assert map_size(stored) == 3
 
       :ok = MetricKeys.Cache.delete(device.id)
 
       capture_log(fn ->
-        assert {:ok, 1} = Metrics.record(device_info, %{"a" => 1, "d" => 4})
+        assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "d" => 4})
+        assert map_size(stored) == 1
       end)
 
       assert held_names(device) == ["a", "b", "c"]
@@ -394,7 +424,8 @@ defmodule NervesHub.DeviceMetricsTest do
       hold(device, "oldest_kept", Date.add(today, -retention))
       hold(device, "recent", today)
 
-      assert {:ok, 1} = Metrics.record(device_info, %{"new" => 1})
+      assert {:ok, stored} = Metrics.record(device_info, %{"new" => 1})
+      assert map_size(stored) == 1
 
       # The expired row goes the next time the device's names are read.
       assert held_names(device) == ["new", "oldest_kept", "recent"]
@@ -407,25 +438,28 @@ defmodule NervesHub.DeviceMetricsTest do
       today = Date.utc_today()
       hold(device, "fps", Date.add(today, -3))
 
-      assert {:ok, 1} = Metrics.record(device_info, %{"fps" => 60})
+      assert {:ok, stored} = Metrics.record(device_info, %{"fps" => 60})
+      assert map_size(stored) == 1
 
       assert [%{key: "fps", last_reported_on: ^today}] = Repo.all(where(DeviceMetricKey, device_id: ^device.id))
     end
 
     test "each device has a limit of its own", %{device: device, device_info: device_info, device_info2: device_info2} do
-      assert {:ok, 3} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
-      assert {:ok, 3} = Metrics.record(device_info2, %{"d" => 1, "e" => 2, "f" => 3})
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+      assert map_size(stored) == 3
+      assert {:ok, stored} = Metrics.record(device_info2, %{"d" => 1, "e" => 2, "f" => 3})
+      assert map_size(stored) == 3
 
       assert held_names(device) == ["a", "b", "c"]
     end
 
-    test "storable/2 leaves out the names the device had no room for", %{device_info: device_info} do
-      assert {:ok, 3} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+    test "returns what it stored, without the names the device had no room for", %{device_info: device_info} do
+      assert {:ok, stored} = Metrics.record(device_info, %{"a" => 1, "b" => 2, "c" => 3})
+      assert map_size(stored) == 3
 
-      report = %{"a" => 1, "d" => 4, "cpu_temp" => 40}
-      capture_log(fn -> Metrics.record(device_info, report) end)
+      {result, _log} = with_log(fn -> Metrics.record(device_info, %{"a" => 1, "d" => 4, "cpu_temp" => 40}) end)
 
-      assert Metrics.storable(device_info, report) == %{"a" => 1.0, "cpu_temp" => 40.0}
+      assert result == {:ok, %{"a" => 1.0, "cpu_temp" => 40.0}}
     end
   end
 
@@ -435,8 +469,10 @@ defmodule NervesHub.DeviceMetricsTest do
       device_info: device_info,
       device_info2: device_info2
     } do
-      {:ok, 2} = Metrics.record(device_info, %{"cpu_temp" => 42, "load_1min" => 1.0})
-      {:ok, 1} = Metrics.record(device_info2, %{"cpu_temp" => 43})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 42, "load_1min" => 1.0})
+      assert map_size(stored) == 2
+      assert {:ok, stored} = Metrics.record(device_info2, %{"cpu_temp" => 43})
+      assert map_size(stored) == 1
 
       :ok = Buffer.flush(DeviceMetric)
 
@@ -446,8 +482,10 @@ defmodule NervesHub.DeviceMetricsTest do
     test "excludes readings older than the time frame", %{device: device, device_info: device_info} do
       long_ago = DateTime.add(DateTime.utc_now(), -2, :hour)
 
-      {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 42}, long_ago)
-      {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 43})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 42}, long_ago)
+      assert map_size(stored) == 1
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 43})
+      assert map_size(stored) == 1
 
       :ok = Buffer.flush(DeviceMetric)
 
@@ -463,7 +501,8 @@ defmodule NervesHub.DeviceMetricsTest do
       device: device,
       device_info: device_info
     } do
-      {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 42})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 42})
+      assert map_size(stored) == 1
       :ok = Buffer.flush(DeviceMetric)
 
       Application.put_env(:nerves_hub, :analytics_enabled, false)
@@ -485,7 +524,8 @@ defmodule NervesHub.DeviceMetricsTest do
       device: device,
       device_info: device_info
     } do
-      {:ok, 2} = Metrics.record(device_info, %{"cpu_temp" => 55.0, "mem_used_percent" => 30.0})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 55.0, "mem_used_percent" => 30.0})
+      assert map_size(stored) == 2
 
       result = Metrics.get_latest_metric_set(device.id)
 
@@ -500,7 +540,8 @@ defmodule NervesHub.DeviceMetricsTest do
       device_info: device_info,
       product: product
     } do
-      {:ok, 2} = Metrics.record(device_info, %{"mem_used_percent" => 30, "cpu_temp" => 42})
+      assert {:ok, stored} = Metrics.record(device_info, %{"mem_used_percent" => 30, "cpu_temp" => 42})
+      assert map_size(stored) == 2
 
       assert Metrics.distinct_keys(product.id) == ["cpu_temp", "mem_used_percent"]
     end
@@ -509,8 +550,10 @@ defmodule NervesHub.DeviceMetricsTest do
       device_info: device_info,
       product: product
     } do
-      {:ok, 1} = Metrics.record(device_info, %{"cpu_temp" => 42})
-      {:ok, 1} = Metrics.record(device_info, %{"mem_used_percent" => 30})
+      assert {:ok, stored} = Metrics.record(device_info, %{"cpu_temp" => 42})
+      assert map_size(stored) == 1
+      assert {:ok, stored} = Metrics.record(device_info, %{"mem_used_percent" => 30})
+      assert map_size(stored) == 1
 
       # A report replaces the device's latest set, so a metric the firmware has
       # stopped collecting stops being offered in the autosuggest list.
@@ -518,7 +561,8 @@ defmodule NervesHub.DeviceMetricsTest do
     end
 
     test "excludes keys from devices in other products", %{device_info2: device_info2, product: product} do
-      {:ok, 1} = Metrics.record(device_info2, %{"cpu_temp" => 42})
+      assert {:ok, stored} = Metrics.record(device_info2, %{"cpu_temp" => 42})
+      assert map_size(stored) == 1
 
       assert Metrics.distinct_keys(product.id) == []
     end

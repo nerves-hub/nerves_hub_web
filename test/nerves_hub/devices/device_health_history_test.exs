@@ -53,7 +53,7 @@ defmodule NervesHub.Devices.DeviceHealthHistoryTest do
       product_id: device.product_id
     }
 
-    {:ok, 1} = Metrics.record(device_info, %{key => value})
+    {:ok, %{^key => _}} = Metrics.record(device_info, %{key => value})
     :ok = Buffer.flush(DeviceMetric)
   end
 

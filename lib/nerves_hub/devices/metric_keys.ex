@@ -112,27 +112,6 @@ defmodule NervesHub.Devices.MetricKeys do
     end
   end
 
-  @doc """
-  The readings whose names the device already holds, or that are default ones,
-  in the order given.
-
-  Records nothing. For saying what `admit/2` stored once it has: a webhook
-  carries the readings as stored.
-  """
-  @spec held([reading()], DeviceInfo.t()) :: [reading()]
-  def held(readings, %DeviceInfo{} = device_info) do
-    case counted_names(readings) do
-      [] ->
-        readings
-
-      _names ->
-        held = held_names(device_info.device_id, Date.utc_today())
-        defaults = Metrics.default_metrics()
-
-        Enum.filter(readings, fn {name, _value} -> name in defaults or Map.has_key?(held, name) end)
-    end
-  end
-
   # The names in `readings` that count towards the limit.
   defp counted_names(readings) do
     defaults = Metrics.default_metrics()

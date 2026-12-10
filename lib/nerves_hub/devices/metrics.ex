@@ -538,13 +538,16 @@ defmodule NervesHub.Devices.Metrics do
   what `NervesHub.Extensions.Health` wants: a 0.0.1 report carries no timestamp
   of its own, so the only one available is the moment it arrived.
 
-  Returns how many readings were stored, which is not necessarily how many were
-  sent — see the module documentation for what gets trimmed and why.
+  Returns the readings it stored, as `%{name => float}`, which is not
+  necessarily what was sent — see the module documentation for what gets
+  trimmed and why. Callers pass these on (to a webhook) rather than working out
+  again what was kept, which for a new name depends on whether this call gave
+  it a place.
   """
-  @spec record(DeviceInfo.t(), map(), DateTime.t()) :: {:ok, non_neg_integer()}
+  @spec record(DeviceInfo.t(), map(), DateTime.t()) :: {:ok, %{optional(String.t()) => float()}}
   def record(device_info, metrics, timestamp \\ DateTime.utc_now())
 
-  def record(%DeviceInfo{}, metrics, _timestamp) when map_size(metrics) == 0, do: {:ok, 0}
+  def record(%DeviceInfo{}, metrics, _timestamp) when map_size(metrics) == 0, do: {:ok, %{}}
 
   def record(%DeviceInfo{} = device_info, metrics, %DateTime{} = timestamp) do
     timestamp = with_microsecond_precision(timestamp)
@@ -559,29 +562,8 @@ defmodule NervesHub.Devices.Metrics do
     :ok = write_analytics(device_info, readings, timestamp)
     :ok = write_latest(device_info, readings, timestamp)
 
-    {:ok, length(readings)}
+    {:ok, Map.new(readings)}
   end
-
-  @doc """
-  The readings `record/3` kept from `metrics`, as `%{name => float}`.
-
-  Records nothing and raises none of the notifications `record/3` raises for
-  what it drops: this is for passing a report on (to a webhook) as it was
-  stored. Call it after `record/3`: a new name is kept if `record/3` gave it a
-  place, so asking first would leave it out.
-  """
-  @spec storable(DeviceInfo.t(), term()) :: %{optional(String.t()) => float()}
-  def storable(%DeviceInfo{} = device_info, metrics) when is_map(metrics) do
-    metrics
-    |> Enum.flat_map(&normalize/1)
-    |> Enum.filter(fn {key, _value} -> byte_size(key) <= @max_key_bytes end)
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.take(max_keys_per_report())
-    |> MetricKeys.held(device_info)
-    |> Map.new()
-  end
-
-  def storable(%DeviceInfo{}, _not_a_map), do: %{}
 
   # Both PostgreSQL columns are `:utc_datetime_usec`, and the rows are written
   # with `insert_all`/`insert!`, which dump straight to the database rather than
