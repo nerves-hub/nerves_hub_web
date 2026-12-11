@@ -373,7 +373,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     %{current_scope: scope} = socket.assigns
 
     with {id, ""} <- Integer.parse(id),
-         {:ok, feedback} <- dismiss_feedback(feedback),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
          {:ok, _anomaly} <- Anomalies.dismiss(scope, id, feedback, params["note"]) do
       socket
       |> assign(:anomaly_dismiss, nil)
@@ -912,10 +912,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
        "Nothing was wrong. It counts as a false alarm, and its usual range is relearned too."}
     ]
   end
-
-  defp dismiss_feedback("expected"), do: {:ok, :expected}
-  defp dismiss_feedback("not_a_problem"), do: {:ok, :not_a_problem}
-  defp dismiss_feedback(_other), do: :error
 
   defp changed_dismissal(dismissing, params) do
     feedback = if params["feedback"] in ["expected", "not_a_problem"], do: params["feedback"], else: dismissing.feedback

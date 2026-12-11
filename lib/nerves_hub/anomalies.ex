@@ -545,6 +545,20 @@ defmodule NervesHub.Anomalies do
     end)
   end
 
+  @doc """
+  The feedback a dismissal form sends (`"expected"` or `"not_a_problem"`) as
+  the atom `dismiss/4` takes, or `:error` for anything else.
+  """
+  @spec parse_feedback(term()) :: {:ok, :expected | :not_a_problem} | :error
+  def parse_feedback(feedback) when is_binary(feedback) do
+    case Enum.find(Anomaly.feedback(), &(Atom.to_string(&1) == feedback)) do
+      nil -> :error
+      feedback -> {:ok, feedback}
+    end
+  end
+
+  def parse_feedback(_feedback), do: :error
+
   defp fetch_open_visible(%Scope{org: %Org{id: org_id}} = scope, id) do
     Device
     |> where([d], d.org_id == ^org_id)
