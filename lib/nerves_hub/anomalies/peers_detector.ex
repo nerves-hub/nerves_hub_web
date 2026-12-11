@@ -13,7 +13,8 @@ defmodule NervesHub.Anomalies.PeersDetector do
     * a device and metric found, with nothing open, is **suspected**, from
       the hour it was first found;
     * found again a day after that, it's **confirmed**: it has been unlike
-      its peers for a day, which is when the devices list starts counting it;
+      its peers for a day, and the devices list no longer shows it under
+      "Not confirmed yet";
     * found on other firmware than the episode's, it ends `:reset` and a new
       one is raised in its new group;
     * no longer found, it ends `:offline` when the device has sent no reading

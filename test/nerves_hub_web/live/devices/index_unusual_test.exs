@@ -190,6 +190,26 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> assert_has("#device-row-#{own.id}")
   end
 
+  test "dismissing a device's own anomaly turns the peek to how it's an outlier, with its comparison", %{
+    conn: conn,
+    org: org,
+    product: product,
+    busy: busy
+  } do
+    {:ok, %{id: id}} = Anomalies.suspect(product.id, episode(busy))
+    {:ok, _} = Anomalies.confirm(id, %{confirmed_at: DateTime.utc_now()})
+
+    conn
+    |> visit(devices_path(org, product) <> "?state=attention")
+    |> assert_has("#device-row-#{busy.id}", timeout: 2_000)
+    |> unwrap(fn view -> view |> element("#device-row-#{busy.id}") |> render_click() end)
+    |> assert_has("#peek-why", text: "Anomaly · Confirmed")
+    |> unwrap(fn view -> view |> element("#peek-anomaly-not-a-problem") |> render_click() end)
+    |> assert_has("#flash-info", text: "Anomaly dismissed.")
+    |> refute_has("#peek-why", text: "Anomaly", timeout: 2_000)
+    |> assert_has("#peek-peer-metrics", text: "80", timeout: 2_000)
+  end
+
   test "the peek of an anomaly keeps the device's problem under what else needs attention", %{
     conn: conn,
     org: org,

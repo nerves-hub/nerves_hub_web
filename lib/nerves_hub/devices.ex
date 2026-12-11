@@ -231,11 +231,11 @@ defmodule NervesHub.Devices do
   end
 
   @doc """
-  How many of the product's devices `user` can see need attention: every
-  device the Needs attention tab lists with no filters, problems and unusual
-  alike, which the product sidebar shows. Reads each device's open anomaly
-  episodes once (`DeviceFiltering.join_open_episodes/3`), as the tab's own
-  counts do.
+  How many of the product's devices `user` can see need attention, as the product sidebar shows it.
+
+  Every device the Needs attention tab lists with no filters, problems and
+  unusual alike. Reads each device's open anomaly episodes once
+  (`DeviceFiltering.join_open_episodes/3`), as the tab's own counts do.
   """
   @spec attention_count(Product.t(), User.t()) :: non_neg_integer()
   def attention_count(product, user) do

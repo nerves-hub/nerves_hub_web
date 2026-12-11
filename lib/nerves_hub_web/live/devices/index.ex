@@ -1477,6 +1477,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
       assign(socket, :progress, progress)
     end)
+    |> compare_if_peers()
     |> noreply()
   end
 
@@ -1876,6 +1877,14 @@ defmodule NervesHubWeb.Live.Devices.Index do
         |> start_async(:load_peek_comparison, fn -> Outliers.compare(product, id) end)
     end
   end
+
+  # A reload can turn the peek to how its device is unlike its peers (its
+  # own anomaly dismissed, or a peers episode raised since), and otherwise
+  # the comparison is only loaded as the peek opens.
+  defp compare_if_peers(%{assigns: %{peek_device_id: id, peek_comparison: nil}} = socket) when not is_nil(id),
+    do: load_peek_comparison(socket, id)
+
+  defp compare_if_peers(socket), do: socket
 
   # The device the peek shows, if its comparison is waiting on another's.
   defp compare_peeked(%{assigns: %{peek_device_id: id, peek_comparison: %AsyncResult{loading: loading}}} = socket)
