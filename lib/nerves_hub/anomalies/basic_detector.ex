@@ -264,9 +264,9 @@ defmodule NervesHub.Anomalies.BasicDetector do
   new anomalies, and moves on or ends the open ones.
 
   With `raise: false` (the default is `true`), it raises none and only judges
-  the anomalies it already has open, as it does where the instance's setting
-  doesn't let it raise (`raises_in?/1`). With none open, it reads nothing
-  from ClickHouse.
+  the anomalies it already has open. It doesn't read the instance's setting
+  itself: `NervesHub.Workers.CheckAnomalies` passes `raise: false` where
+  `raises_in?/1` is false. With none open, it reads nothing from ClickHouse.
 
   Returns how many it raised, confirmed, ended and checked.
   """
