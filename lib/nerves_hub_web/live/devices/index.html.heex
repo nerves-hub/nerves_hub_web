@@ -170,7 +170,7 @@
             <p class="max-w-md text-ui/5 text-content-muted">
               {if @outliers,
                 do: "The metrics they're found from didn't load. Reload the page to try again.",
-                else: "Finding them needs metric history, and a role that sees every device in the product."}
+                else: outliers_unavailable(@product)}
             </p>
           </div>
         <% Enum.empty?(devices) && @currently_filtering && only_state_filtered?(@current_filters) -> %>

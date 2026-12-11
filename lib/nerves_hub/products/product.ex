@@ -25,7 +25,8 @@ defmodule NervesHub.Products.Product do
     :allowed_update_tools,
     :allow_unsigned_esp_idf_firmware,
     :allow_unsigned_atomvm_firmware,
-    :default_managed_updates_allowed
+    :default_managed_updates_allowed,
+    :outliers_enabled
   ]
 
   @type t :: %__MODULE__{}
@@ -78,6 +79,11 @@ defmodule NervesHub.Products.Product do
     # it only between off and on, and only a server admin sets `:preview`, so
     # it changes through `anomalies_changeset/2` alone.
     field(:anomalies, Ecto.Enum, values: [:off, :preview, :on], default: :off)
+
+    # Whether the product's devices are compared with their peers. Pages ask
+    # `NervesHub.Insights.Outliers.enabled?/1` rather than read it, since the
+    # platform can switch outliers off for every product too.
+    field(:outliers_enabled, :boolean, default: true)
 
     embeds_one(:extensions, ProductExtensionsSetting, on_replace: :update)
 

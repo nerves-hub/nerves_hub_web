@@ -1,10 +1,11 @@
 defmodule NervesHubWeb.Live.Devices.IndexOutliersTest do
-  # Not async: one describe turns analytics off for the whole node.
+  # Not async: some describes turn analytics or outliers off for the whole node.
   use NervesHubWeb.ConnCase.Browser, async: false
 
   alias NervesHub.Accounts
   alias NervesHub.Devices
   alias NervesHub.Fixtures
+  alias NervesHub.Products
 
   # Eleven devices that agree and one pinned at 80% CPU, all on one firmware,
   # for eight hours.
@@ -157,6 +158,69 @@ defmodule NervesHubWeb.Live.Devices.IndexOutliersTest do
       |> visit(devices_path(org, product))
       |> assert_has("#state-tabs")
       |> refute_has("#state-tab-outliers")
+    end
+  end
+
+  # Each waits for every task the list started, so a search for outliers
+  # that had been started would have shown its tab by then.
+  describe "with outliers off for the product" do
+    setup %{product: product} do
+      {:ok, product} = Products.update_product(product, %{outliers_enabled: false})
+      %{product: product}
+    end
+
+    test "there's no Outliers tab", %{conn: conn, org: org, product: product, busy: busy} do
+      conn
+      |> visit(devices_path(org, product))
+      |> assert_has("#device-row-#{busy.id}", timeout: 2_000)
+      |> unwrap(&render_async/1)
+      |> assert_has("#state-tabs")
+      |> refute_has("#state-tab-outliers")
+    end
+
+    test "a link to the Outliers tab says they're off, and lists and peeks nothing", %{
+      conn: conn,
+      org: org,
+      product: product,
+      busy: busy
+    } do
+      conn
+      |> visit(devices_path(org, product) <> "?state=outliers")
+      |> unwrap(&render_async/1)
+      |> assert_has("#empty-tab", text: "They're turned off in this product's settings.")
+      |> refute_has("#device-row-#{busy.id}")
+      |> unwrap(&render_click(&1, "peek", %{"id" => busy.id}))
+      |> refute_has("#peek-why")
+      |> refute_has("#peek-peer-metrics")
+    end
+  end
+
+  describe "with outliers off for the platform" do
+    setup do
+      Application.put_env(:nerves_hub, :outliers_enabled, false)
+      on_exit(fn -> Application.put_env(:nerves_hub, :outliers_enabled, true) end)
+    end
+
+    test "there's no Outliers tab", %{conn: conn, org: org, product: product, busy: busy} do
+      conn
+      |> visit(devices_path(org, product))
+      |> assert_has("#device-row-#{busy.id}", timeout: 2_000)
+      |> unwrap(&render_async/1)
+      |> assert_has("#state-tabs")
+      |> refute_has("#state-tab-outliers")
+    end
+
+    test "a link to the Outliers tab says they're off for the platform", %{
+      conn: conn,
+      org: org,
+      product: product,
+      busy: busy
+    } do
+      conn
+      |> visit(devices_path(org, product) <> "?state=outliers")
+      |> unwrap(&render_async/1)
+      |> assert_has("#empty-tab", text: "They're turned off for this platform.")
+      |> refute_has("#device-row-#{busy.id}")
     end
   end
 end
