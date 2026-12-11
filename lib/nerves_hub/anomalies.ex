@@ -305,12 +305,30 @@ defmodule NervesHub.Anomalies do
   defp queue_ranges(_product, _was), do: :ok
 
   @doc """
+  A product's members turning outliers on or off for it (`outliers_enabled`).
+
+  Turning them off ends the product's open peers episodes (`end_peers/1`) in
+  the same transaction, so turning them back on before the next hourly check
+  starts every device over rather than bringing its episode back as it was.
+  """
+  @spec switch_outliers(Product.t(), boolean()) :: {:ok, Product.t()} | {:error, Ecto.Changeset.t()}
+  def switch_outliers(%Product{} = product, enabled) when is_boolean(enabled) do
+    Repo.transact(fn ->
+      with {:ok, product} <- product |> Product.changeset(%{outliers_enabled: enabled}) |> Repo.update() do
+        _ended = if not enabled, do: end_peers(product)
+        {:ok, product}
+      end
+    end)
+  end
+
+  @doc """
   Ends a product's open peers episodes (`:switched_off`) and returns how many.
 
-  `PeersDetector.check/2` calls it once outliers are off for the product or
-  the platform (`Outliers.enabled?/1`): nothing compares its devices then, so
-  an episode left open would never end, and would come back from before once
-  they were on again. Writes no Activity entries and announces nothing, as no
+  `switch_outliers/2` calls it as a product's outliers are turned off, and
+  the hourly check (`Workers.CheckPeers`, `PeersDetector.check/2`) once
+  outliers are off for the product or the platform (`Outliers.enabled?/1`):
+  nothing compares its devices then, so an episode left open would never
+  end, and would come back from before once they were on again. Writes no Activity entries and announces nothing, as no
   peers episode does.
   """
   @spec end_peers(Product.t()) :: non_neg_integer()

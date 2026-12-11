@@ -496,11 +496,20 @@ defmodule NervesHubWeb.Live.Product.Settings do
   # Saved whatever the platform says: the product's own setting counts again
   # if the platform turns outliers back on.
   defp set_outliers(socket, enabled) do
-    name = socket.assigns.product.name
+    %{product: product} = socket.assigns
 
-    update_setting(socket, %{outliers_enabled: enabled}, fn ->
-      "Turned outliers #{(enabled && "on") || "off"} for #{name}."
-    end)
+    case Anomalies.switch_outliers(product, enabled) do
+      {:ok, updated} ->
+        socket
+        |> assign(:product, updated)
+        |> put_flash(:info, "Turned outliers #{(enabled && "on") || "off"} for #{product.name}.")
+        |> noreply()
+
+      {:error, _changeset} ->
+        socket
+        |> put_flash(:error, "Failed to update the setting. Please contact support if this problem persists.")
+        |> noreply()
+    end
   end
 
   # "Every device" only when none failed; otherwise how many did change, beside
