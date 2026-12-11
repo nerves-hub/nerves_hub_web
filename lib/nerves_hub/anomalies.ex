@@ -120,8 +120,9 @@ defmodule NervesHub.Anomalies do
   def visible?(_scope, _product), do: false
 
   @doc """
-  How a metric a detector judges is named, such as "Memory" for
-  `mem_used_mb`. A metric no detector judges keeps its own name.
+  How a metric a detector judges is named, such as "Memory" for `mem_used_mb`.
+
+  A metric no detector judges keeps its own name.
   """
   @spec metric_name(String.t()) :: String.t()
   def metric_name(key), do: Map.get(@metric_names, key, key)
@@ -134,8 +135,9 @@ defmodule NervesHub.Anomalies do
   def format_value(key, value), do: number(key, value) <> unit(key)
 
   @doc """
-  A usual range as a person reads it: "1,180–1,240 MB", "64–68%" or
-  "0.3–0.6". A range whose ends read the same is one number.
+  A usual range as a person reads it: "1,180–1,240 MB", "64–68%" or "0.3–0.6".
+
+  A range whose ends read the same is one number.
   """
   @spec format_range(String.t(), number(), number()) :: String.t()
   def format_range(key, low, high) do
@@ -412,15 +414,15 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  Dismisses an open anomaly, saying what it was: `:expected` (it changed on
-  purpose) or `:not_a_problem` (a false alarm). Either way its usual range is
-  relearned from after the dismissal (`dismissed_since/2`). The note is
-  optional, up to `Anomaly.note_max_length/0` characters.
+  Dismisses an open anomaly as `:expected` (it changed on purpose) or `:not_a_problem` (a false alarm).
 
-  Finds the anomaly through `scope`, and only among the devices of the
-  scope's organization, where its caller checked `anomaly:dismiss`: one the
-  scope can't see, one in another of the user's organizations, or one that
-  has already ended, is `{:error, :not_found}`.
+  Either way its usual range is relearned from after the dismissal
+  (`dismissed_since/2`), and the optional note is up to
+  `Anomaly.note_max_length/0` characters. Finds the anomaly through `scope`,
+  and only among the devices of the scope's organization, where its caller
+  checked `anomaly:dismiss`: one the scope can't see, one in another of the
+  user's organizations, or one that has already ended, is
+  `{:error, :not_found}`.
   """
   @spec dismiss(Scope.t(), pos_integer(), :expected | :not_a_problem, String.t() | nil) ::
           {:ok, Anomaly.t()} | {:error, :not_found | Ecto.Changeset.t()}
@@ -452,10 +454,11 @@ defmodule NervesHub.Anomalies do
   ## A server admin's reads
 
   @doc """
-  The products a server admin's search names: the one with that ID, or those
-  whose name contains it, in any organization, each with its organization.
-  At most 20, and never a deleted one. For the server-admin page, whose
-  caller checks the `server_role`.
+  The products a server admin's search names: the one with that ID, or those whose name contains it.
+
+  Searches every organization, preloads each product's organization, and
+  returns at most 20, never a deleted one, and `[]` for a blank search. For
+  the server-admin page, whose caller checks the `server_role`.
   """
   @spec find_products(String.t()) :: [Product.t()]
   def find_products(search) do
@@ -480,10 +483,10 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  A product's open anomalies, then the latest `limit` that ended, each with
-  its device. For the server-admin page, which reaches products in every
-  organization, so it doesn't take a scope: its caller checks the
-  `server_role`.
+  A product's open anomalies, then the latest `limit` that ended, each with its device.
+
+  For the server-admin page, which reaches products in every organization, so
+  it doesn't take a scope: its caller checks the `server_role`.
   """
   @spec list_for_product(Product.t(), pos_integer()) :: %{open: [Anomaly.t()], ended: [Anomaly.t()]}
   def list_for_product(%Product{id: product_id}, limit \\ 50) do
@@ -502,8 +505,9 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   How many anomalies each detector and version has raised in a product, and
-  how many of those a person dismissed, by what they said it was. For the
-  server-admin page.
+  how many of those a person dismissed, by what they said it was.
+
+  For the server-admin page.
   """
   @spec counts_by_detector(Product.t()) :: [
           %{
@@ -555,9 +559,10 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  A product's open anomalies from `detector`, as plain maps with the fields
-  `suspect/2` returns, for a check to judge. Another detector's open
-  anomalies, even on the same device and metric, aren't among them.
+  A product's open anomalies from `detector`, for a check to judge.
+
+  Each is a plain map with the fields `suspect/2` returns. Another detector's
+  open anomalies, even on the same device and metric, aren't among them.
 
   ## Called over `:erpc` by other applications in the cluster
 
@@ -575,9 +580,10 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   The anomalies people dismissed in a product since `since`, newest first, as
-  `%{device_id, key, detector, feedback_at}`. A detector learns a metric's
-  range again from after a dismissal of either kind, so the level a person
-  dismissed doesn't raise it again.
+  `%{device_id, key, detector, feedback_at}`.
+
+  A detector learns a metric's range again from after a dismissal of either
+  kind, so the level a person dismissed doesn't raise it again.
 
   ## Called over `:erpc` by other applications in the cluster
 
@@ -595,7 +601,7 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  Raises a suspected anomaly on a device in the product. `attrs` are the
+  Raises a suspected anomaly on a device in the product from `attrs`, the
   fields a detector fills in (`Anomaly.create_changeset/2`).
 
   The device has to be in the product, and the product has to be judged: one
@@ -652,9 +658,10 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  Records what a check saw of an open anomaly: `latest`, `latest_at`, `peak`
-  and `last_outside_at`. Announces nothing, since its stage hasn't changed.
-  An anomaly that has ended, or never was, is `{:error, :not_found}`.
+  Records what a check saw of an open anomaly: `latest`, `latest_at`, `peak` and `last_outside_at`.
+
+  Announces nothing, since its stage hasn't changed. An anomaly that has
+  ended, or never was, is `{:error, :not_found}`.
 
   ## Called over `:erpc` by other applications in the cluster
 
@@ -667,9 +674,10 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  Confirms an open anomaly that has held long enough, at `attrs.confirmed_at`,
-  along with what the check saw (`record_check/2`). The basic detector
-  confirms one 12 hours after it started. One already confirmed is
+  Confirms an open anomaly that has held long enough, at `attrs.confirmed_at`.
+
+  Records what the check saw along with it (`record_check/2`). The basic
+  detector confirms one 12 hours after it started. One already confirmed is
   `{:error, :not_suspected}`, and one that has ended `{:error, :not_found}`.
 
   ## Called over `:erpc` by other applications in the cluster
@@ -691,8 +699,9 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   Ends an open anomaly at `attrs.ended_at`, because it `:recovered`, was
-  `:reset` by a firmware change, or went `:offline`. A dismissal is a
-  person's (`dismiss/4`). One that has already ended is
+  `:reset` by a firmware change, or went `:offline`.
+
+  A dismissal is a person's (`dismiss/4`). One that has already ended is
   `{:error, :not_found}`.
 
   ## Called over `:erpc` by other applications in the cluster

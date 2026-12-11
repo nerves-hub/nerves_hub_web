@@ -99,8 +99,9 @@ defmodule NervesHub.Anomalies.Anomaly do
   def note_max_length(), do: @note_max_length
 
   @doc """
-  A new anomaly, as a detector raises it. The org comes from the product, never
-  from `attrs`.
+  A new anomaly, as a detector raises it.
+
+  The org comes from the product, never from `attrs`.
   """
   @spec create_changeset(Product.t(), map()) :: Ecto.Changeset.t()
   def create_changeset(%Product{} = product, attrs) do
