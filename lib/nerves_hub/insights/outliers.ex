@@ -167,9 +167,17 @@ defmodule NervesHub.Insights.Outliers do
   reads nothing for them from ClickHouse.
   """
   @spec enabled?(Product.t()) :: boolean()
-  def enabled?(%Product{outliers_enabled: enabled}) do
-    enabled and enabled_on_platform?() and Application.get_env(:nerves_hub, :analytics_enabled, false)
-  end
+  def enabled?(%Product{outliers_enabled: enabled}), do: enabled and available?()
+
+  @doc """
+  Whether any product's devices can be compared with their peers: analytics
+  is on and the platform hasn't switched it off.
+
+  `enabled?/1` without the product's own switch, for a query that reads that
+  switch from each product's row.
+  """
+  @spec available?() :: boolean()
+  def available?(), do: enabled_on_platform?() and Application.get_env(:nerves_hub, :analytics_enabled, false)
 
   @doc """
   Whether the platform compares devices with their peers at all.

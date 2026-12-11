@@ -103,6 +103,22 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> refute_has("#show-more-unusual", timeout: 2_000)
   end
 
+  test "the overview keeps the list's page size for what's opened from it", %{
+    conn: conn,
+    org: org,
+    product: product
+  } do
+    conn
+    |> visit(devices_path(org, product) <> "?state=attention")
+    |> assert_has("#section-unusual", timeout: 2_000)
+    |> unwrap(fn view ->
+      render_click(view, "reset-filters", %{})
+      # The default page size, which the URL leaves out.
+      refute assert_patch(view) =~ "page_size="
+      render(view)
+    end)
+  end
+
   test "Outliers narrows to a family of metrics", %{conn: conn, org: org, product: product, busy: busy} do
     conn
     |> visit(devices_path(org, product) <> "?state=attention&reason=peers&family=cpu")

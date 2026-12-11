@@ -27,8 +27,8 @@ defmodule NervesHub.Anomalies.PeersDetector do
   `latest` is the device's median over the day, and `direction` says whether
   it's above (`:up`) or below (`:down`) its peers. The metadata keeps what
   the devices list shows of it: the metric's family, the group's memory size,
-  firmware and size, and the score, share and hours from `Outliers.find/3`
-  (`as_outlier/1` puts them back together).
+  firmware and device count, and the score, share and hours from
+  `Outliers.find/3` (`as_outlier/1` puts them back together).
 
   It writes through `NervesHub.Anomalies`, as the basic detector does, so a
   product whose anomalies are off is never judged. Unlike the basic
@@ -181,13 +181,12 @@ defmodule NervesHub.Anomalies.PeersDetector do
   end
 
   @doc """
-  What to do with an open episode, from what `Outliers.find/3` found of its
-  device and metric now (nil if nothing), and when the device last reported
-  and on what firmware (nil if not in the last day):
+  What to do with an open episode: `{:finish, reason, attrs}`, `{:confirm, attrs}` or `{:check, attrs}`.
 
-    * `{:finish, reason, attrs}` to end it;
-    * `{:confirm, attrs}` to confirm it;
-    * `{:check, attrs}` to record what was found.
+  `entry` is what `Outliers.find/3` found of its device and metric now, nil
+  if nothing, and `last` is when the device last reported and on what
+  firmware, nil if not in the last day. `:finish` ends the episode,
+  `:confirm` confirms it, and `:check` records what was found.
   """
   @spec judge_open(map(), map() | nil, map() | nil, DateTime.t()) ::
           {:finish, :offline | :reset | :recovered, map()} | {:confirm, map()} | {:check, map()}

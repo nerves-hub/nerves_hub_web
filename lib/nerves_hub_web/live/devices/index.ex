@@ -1379,9 +1379,10 @@ defmodule NervesHubWeb.Live.Devices.Index do
       devices = Enum.flat_map(DeviceFiltering.lists(), &sections[&1])
       total = counts["attention"] || length(devices)
 
+      # The page size is the list's own, which what's opened from here keeps.
       pager = %Flop.Meta{
         current_page: 1,
-        page_size: max(length(devices), 1),
+        page_size: opts.pagination.page_size,
         total_count: total,
         total_pages: 1,
         has_next_page?: false,

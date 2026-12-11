@@ -262,8 +262,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
   # `Outliers.enabled?/1` without the product's own switch, which the peers
   # condition reads from the product's row.
-  defp peers_on_platform?(),
-    do: Outliers.enabled_on_platform?() and Application.get_env(:nerves_hub, :analytics_enabled, false)
+  defp peers_on_platform?(), do: Outliers.available?()
 
   @doc """
   The devices in one of the devices list's tabs, as a condition on the query
@@ -319,9 +318,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
     * `"unusual"` - held or pending, one list of both (`lists/0`)
 
   The tab and the sidebar count all of them (`state_dynamic/2`'s
-  `"attention"`).
-
-  A device is in one of the first three at most.
+  `"attention"`). A device is in one of the first three at most.
   """
   @spec section_dynamic(String.t(), viewer() | nil) :: Ecto.Query.dynamic_expr()
   def section_dynamic("problems", _viewer), do: problems_dynamic()
