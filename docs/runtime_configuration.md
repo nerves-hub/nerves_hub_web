@@ -507,6 +507,20 @@ warning on boot if it isn't.
 | `HEALTH_EVALUATION_CONCURRENCY` | half the analytics pool, at most `10` | Evaluations run at once on each node. |
 | `HEALTH_EVALUATION_MAX_AGE_SECONDS` | `60` | How long an evaluation may wait to start before it is dropped. The readings are stored either way, and the device's next report judges them. |
 
+## Outliers
+
+Read in every environment. Outliers are devices whose metrics are unlike the
+others on the same firmware and memory size: the devices list's Outliers tab
+and its peek, a section on a product's Insights page, and the peers on a
+device's Health tab. They are worked out from ClickHouse as those pages open,
+so they need analytics, and nothing is stored. With this off, no product shows
+them and none of them is read, and a product's General settings say they're
+off for the platform. Each product can also turn them off for itself there.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OUTLIERS_ENABLED` | `true` | Compare devices with their peers. Any value but `true` turns it off for every product. |
+
 ## Firmware formats
 
 Read in every environment. Both formats are experimental, and each also has to

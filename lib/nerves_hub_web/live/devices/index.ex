@@ -222,8 +222,9 @@ defmodule NervesHubWeb.Live.Devices.Index do
   # Each tab keeps the query, filters, sort and page size, and starts again
   # at the first page. A reason belongs to the Needs attention tab, and a
   # metric family to the Outliers tab, so the tabs leave it behind. The
-  # Outliers tab is there for members who see every device, when analytics
-  # is on: what's typical for a group is judged from all of its devices.
+  # Outliers tab is there for members who see every device, when the product
+  # has outliers on (`Outliers.enabled?/1`): what's typical for a group is
+  # judged from all of its devices.
   defp assign_state_tabs(socket) do
     tabs =
       Enum.map(DeviceList.tabs() ++ outliers_tab(socket.assigns.outliers), fn tab ->
@@ -263,9 +264,10 @@ defmodule NervesHubWeb.Live.Devices.Index do
   # The Outliers tab's devices are found once, as the list opens, and kept
   # until it closes: finding them reads a day of the product's metrics, too
   # much to read again for each page, filter, tab or refresh. The tab's list
-  # is the devices found that the filters match.
+  # is the devices found that the filters match. With outliers off for the
+  # product, or for the platform, nothing is read and there's no tab.
   defp find_outliers(%{assigns: %{current_scope: scope}} = socket) do
-    if analytics_enabled?() and not Scope.devices_limited?(scope) do
+    if Outliers.enabled?(scope.product) and not Scope.devices_limited?(scope) do
       product = scope.product
 
       socket
@@ -2267,6 +2269,16 @@ defmodule NervesHubWeb.Live.Devices.Index do
   defp empty_tab_detail("outliers"),
     do:
       "Devices show here when a metric sits far from the others on their firmware and memory size in at least half the hours they reported over the last day."
+
+  # Why a link to the Outliers tab, from before they were turned off or from
+  # another member, finds none.
+  defp outliers_unavailable(product) do
+    cond do
+      not Outliers.enabled_on_platform?() -> "They're turned off for this platform."
+      not product.outliers_enabled -> "They're turned off in this product's settings."
+      true -> "Finding them needs metric history, and a role that sees every device in the product."
+    end
+  end
 
   # How many filters the Filters panel has applied, for the count on its button.
   defp filter_count(filters), do: length(DeviceFilters.applied(filters))

@@ -222,9 +222,10 @@ defmodule NervesHubWeb.Live.Product.Insights do
   # Like the devices list, once when the page opens rather than on every
   # poll: a week of a product's readings is too much to read every minute.
   # Again only when the period changes, keeping what's shown until the new
-  # ones arrive. The dead render shows where they'll go.
+  # ones arrive. The dead render shows where they'll go. With outliers off for
+  # the product, or for the platform, there's no section and nothing is read.
   defp maybe_find_outliers(%{assigns: %{current_scope: scope}} = socket) do
-    if Application.get_env(:nerves_hub, :analytics_enabled) and socket.assigns.fleet_size > 0 do
+    if Outliers.enabled?(scope.product) and socket.assigns.fleet_size > 0 do
       outliers = socket.assigns[:outliers]
       socket = assign(socket, :outliers, if(outliers, do: AsyncResult.loading(outliers), else: AsyncResult.loading()))
 

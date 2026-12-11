@@ -1,8 +1,9 @@
 defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
-  # Not async: one describe turns analytics off for the whole node.
+  # Not async: some describes turn analytics or outliers off for the whole node.
   use NervesHubWeb.ConnCase.Browser, async: false
 
   alias NervesHub.Fixtures
+  alias NervesHub.Products
 
   # Three groups on one firmware, told apart by memory: twelve 2 GB devices,
   # one of them pinned at 80% CPU; ten 4 GB devices that agree; and three
@@ -121,6 +122,54 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
     test "there's no outliers section", %{conn: conn, org: org, product: product} do
       conn
       |> visit(insights_path(org, product))
+      |> assert_has("#insights-lists")
+      |> refute_has("#outliers")
+    end
+  end
+
+  # Each waits for every task the page started, so a search for outliers
+  # that had been started would have drawn the section by then.
+  describe "with outliers off for the product" do
+    setup %{product: product} do
+      {:ok, product} = Products.update_product(product, %{outliers_enabled: false})
+      %{product: product}
+    end
+
+    test "there's no outliers section, even for a group a Health tab links to", %{
+      conn: conn,
+      org: org,
+      product: product,
+      firmware: firmware
+    } do
+      conn
+      |> visit(insights_path(org, product) <> "?firmware=#{firmware.uuid}&ram=2048")
+      |> unwrap(&render_async/1)
+      |> assert_has("#insights-lists")
+      |> refute_has("#outliers")
+    end
+
+    test "a period or group sent anyway finds nothing", %{conn: conn, org: org, product: product, firmware: firmware} do
+      conn
+      |> visit(insights_path(org, product))
+      |> unwrap(fn view ->
+        render_click(view, "set-outliers-period", %{"value" => "7d"})
+        render_click(view, "pick-outlier-group", %{"firmware" => firmware.uuid, "ram" => "4096"})
+        render_async(view)
+      end)
+      |> refute_has("#outliers")
+    end
+  end
+
+  describe "with outliers off for the platform" do
+    setup do
+      Application.put_env(:nerves_hub, :outliers_enabled, false)
+      on_exit(fn -> Application.put_env(:nerves_hub, :outliers_enabled, true) end)
+    end
+
+    test "there's no outliers section", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit(insights_path(org, product))
+      |> unwrap(&render_async/1)
       |> assert_has("#insights-lists")
       |> refute_has("#outliers")
     end

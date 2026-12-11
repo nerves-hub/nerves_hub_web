@@ -799,27 +799,22 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   # How the device compares with the others on its firmware and memory size
   # over the last day (`Outliers.compare/3`), once each time the tab opens.
-  # A member who only sees some of the product's devices isn't shown it: it
-  # is drawn from all of them.
-  defp load_peers(%{assigns: %{analytics_enabled: true, current_scope: scope}} = socket) do
-    if Scope.devices_limited?(scope) do
-      socket
-      |> assign(:peers, nil)
-      |> assign(:peer_bands, %{})
-    else
-      %{product: product, device: device} = socket.assigns
-
+  # Not with outliers off for the product or the platform, or without
+  # analytics (`Outliers.enabled?/1` covers all three). A member who only
+  # sees some of the product's devices isn't shown it either: it is drawn
+  # from all of them. Every peers part of the tab, and the bands, follow
+  # `:peers`, so nil leaves none of them.
+  defp load_peers(%{assigns: %{current_scope: scope, product: product, device: device}} = socket) do
+    if Outliers.enabled?(product) and not Scope.devices_limited?(scope) do
       socket
       |> assign(:peers, AsyncResult.loading())
       |> assign(:peer_bands, %{})
       |> start_async("load_peers", fn -> Outliers.compare(product, device.id) end)
+    else
+      socket
+      |> assign(:peers, nil)
+      |> assign(:peer_bands, %{})
     end
-  end
-
-  defp load_peers(socket) do
-    socket
-    |> assign(:peers, nil)
-    |> assign(:peer_bands, %{})
   end
 
   # The peers' band behind each chart, over the time frame. The comparison

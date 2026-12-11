@@ -10,6 +10,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   alias NervesHub.Devices.BulkActions
   alias NervesHub.Extensions
   alias NervesHub.Firmwares.UpdateTool
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.ApiKeys
   alias NervesHub.Products.HealthProfiles
@@ -189,6 +190,28 @@ defmodule NervesHubWeb.Live.Product.Settings do
       end)
       |> noreply()
     end
+  end
+
+  ## Outliers
+
+  # Turning them on doesn't ask: it only shows what's there. Turning them off
+  # takes them from every page of the product, for everyone, so it asks first.
+  @decorate requires_permission(:"product:update")
+  def handle_event("update-outliers", params, socket) do
+    if params["value"] == "on" do
+      set_outliers(socket, true)
+    else
+      socket
+      |> assign(:confirm, %{kind: :outliers_off})
+      |> noreply()
+    end
+  end
+
+  @decorate requires_permission(:"product:update")
+  def handle_event("confirm-outliers-off", _params, socket) do
+    socket
+    |> assign(:confirm, nil)
+    |> set_outliers(false)
   end
 
   ## Firmware
@@ -437,6 +460,16 @@ defmodule NervesHubWeb.Live.Product.Settings do
     end
   end
 
+  # Saved whatever the platform says: the product's own setting counts again
+  # if the platform turns outliers back on.
+  defp set_outliers(socket, enabled) do
+    name = socket.assigns.product.name
+
+    update_setting(socket, %{outliers_enabled: enabled}, fn ->
+      "Turned outliers #{(enabled && "on") || "off"} for #{name}."
+    end)
+  end
+
   # "Every device" only when none failed; otherwise how many did change, beside
   # the error saying how many didn't.
   defp put_managed_updates_flash(socket, %{error: 0}, enabled) do
@@ -587,6 +620,21 @@ defmodule NervesHubWeb.Live.Product.Settings do
   defp asking_to_turn_off?(%{kind: :extension_off, extension: key}, key), do: true
   defp asking_to_turn_off?(_confirm, _key), do: false
 
+  # Off while the platform has outliers off, or has no analytics to find them
+  # in, whatever the product's own setting, and off while the dialog asks, as
+  # an extension's switch is.
+  defp outliers_on?(_product, %{kind: :outliers_off}), do: false
+  defp outliers_on?(product, _confirm), do: Outliers.enabled?(product)
+
+  # Whether the platform lets a product choose, and if not, why not.
+  defp outliers_unavailable() do
+    cond do
+      not Outliers.enabled_on_platform?() -> "Turned off for this platform. Ask whoever runs it."
+      not analytics_enabled?() -> "Needs analytics, which isn't enabled for your platform."
+      true -> nil
+    end
+  end
+
   defp extensions_on(product, extensions), do: Enum.count(extensions, &product_extension_on?(product, &1.key))
 
   defp accepts?(product, tool), do: Product.accepts_update_tool?(product, tool.name)
@@ -687,6 +735,24 @@ defmodule NervesHubWeb.Live.Product.Settings do
       </ul>
       <:actions>
         <.button style="primary" phx-click="set-managed-updates-allowed-for-devices" phx-value-enabled="false">Revoke on all</.button>
+      </:actions>
+    </Dialog.confirm>
+    """
+  end
+
+  defp confirm_dialog(%{confirm: %{kind: :outliers_off}} = assigns) do
+    ~H"""
+    <Dialog.confirm id="confirm-dialog" title={"Turn off outliers for #{@product.name}?"} on_cancel={JS.push("cancel-confirm")} wide>
+      <p>
+        Its devices stop being compared with their peers, for everyone. Nothing is lost: outliers are worked out from metric history as each page opens, so turning them back on brings them back.
+      </p>
+      <ul class="flex flex-col gap-1.5 rounded-card bg-surface-muted px-3 py-2.5 text-content-body">
+        <li class="flex gap-2"><span class="text-content-faint">•</span><span>The devices list has no Outliers tab</span></li>
+        <li class="flex gap-2"><span class="text-content-faint">•</span><span>Insights has no outliers section</span></li>
+        <li class="flex gap-2"><span class="text-content-faint">•</span><span>A device's Health tab doesn't show its peers</span></li>
+      </ul>
+      <:actions>
+        <.button style="contrast" phx-click="confirm-outliers-off">Turn off outliers</.button>
       </:actions>
     </Dialog.confirm>
     """
