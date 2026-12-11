@@ -94,9 +94,9 @@ device the tab lists, suspected anomalies included. With no reason picked it
 shows two sections, Problems then Unusual, and the Unusual section lists the
 devices whose anomalies are only suspected last, under "Not confirmed yet".
 
-A device's peek shows its anomaly, with the same dismissal as the Health tab,
-or how it's an outlier, and lists any problem the device also has and its other
-open anomalies under "Also needs attention for".
+A device's peek shows its anomaly, with the Health tab's two dismissals but no
+note, or how it's an outlier, and lists any problem the device also has and its
+other open anomalies under "Also needs attention for".
 
 ## The basic detector
 
