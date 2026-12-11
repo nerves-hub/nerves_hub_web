@@ -265,13 +265,16 @@ group's median in at least half the device's hours, in a group of at least 10.
 an hour, at minute 10 so the hour that just ended has been written out, and
 turns what it finds into anomalies:
 
-- A device and metric found with nothing open is suspected.
+- A device and metric found with nothing open is suspected, unless the device
+  has sent no reading in two hours.
 - Found again a day later, it's confirmed.
 - Found on other firmware than the anomaly's, it ends `reset`, and a new one is
   raised in its new group.
-- No longer found, it ends `offline` when the device has sent no reading in two
-  hours, `reset` when its readings are on other firmware, and `recovered`
-  otherwise.
+- No longer found, it ends `reset` when its readings are on other firmware, and
+  `recovered` otherwise.
+- Found or not, it ends `offline` once the device has sent no reading in two
+  hours: `find/3` looks back a day, so it goes on finding a device for hours
+  after it stops.
 
 Its range is its group's: `typical` is the group's median, and `usual_low` to
 `usual_high` is how far from it a device can sit before it counts as far out.
