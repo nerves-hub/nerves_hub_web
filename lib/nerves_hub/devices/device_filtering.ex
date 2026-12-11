@@ -178,11 +178,11 @@ defmodule NervesHub.Devices.DeviceFiltering do
   def states(), do: @states
 
   @typedoc """
-  What whoever lists devices can see of their anomalies, from `viewer/1`.
+  What whoever lists devices can see of their anomalies, from `viewer/2`.
 
   `anomaly_modes` are the product modes that show anomalies to them, and
-  `sees_every_device` is a condition on a device that holds when they see
-  every device in its organization. A device unlike its peers needs that,
+  `sees_every_device` is a condition that holds when they see every device
+  in the organization. A device unlike its peers needs that,
   since its peers are drawn from all of them. `peers?` is whether the
   platform compares devices with their peers at all. `episodes` is set once
   `join_open_episodes/3` has joined each device's open episodes to the query,
@@ -196,29 +196,33 @@ defmodule NervesHub.Devices.DeviceFiltering do
         }
 
   @doc """
-  What a user or product API key can see of devices' anomalies, as the
-  `anomaly` and `peers` reasons need it.
+  What a user or product API key can see of the anomalies of devices in
+  organization `org_id`, as the `anomaly` and `peers` reasons need it.
 
   nil is for a caller that has already established its actor sees every
   device. Anomalies show in a product that's on, and to a server admin in one
   in preview too, as `NervesHub.Anomalies.visible?/2` decides. A device unlike
   its peers shows only to one who sees every device
-  (`Visibility.sees_every_device/1`), and only while outliers are on for its
+  (`Visibility.sees_every_device/2`), and only while outliers are on for its
   product and the platform (`Outliers.enabled?/1`). `NervesHub.Devices` puts
   it in the filters as `:viewer`, which no params can set.
   """
-  @spec viewer(User.t() | ApiKey.t() | nil) :: viewer()
-  def viewer(nil), do: %{anomaly_modes: ["on"], sees_every_device: dynamic(true), peers?: peers_on_platform?()}
+  @spec viewer(User.t() | ApiKey.t() | nil, pos_integer()) :: viewer()
+  def viewer(nil, _org_id), do: %{anomaly_modes: ["on"], sees_every_device: dynamic(true), peers?: peers_on_platform?()}
 
-  def viewer(%User{server_role: :admin} = user),
+  def viewer(%User{server_role: :admin} = user, org_id),
     do: %{
       anomaly_modes: ["on", "preview"],
-      sees_every_device: Visibility.sees_every_device(user),
+      sees_every_device: Visibility.sees_every_device(user, org_id),
       peers?: peers_on_platform?()
     }
 
-  def viewer(actor),
-    do: %{anomaly_modes: ["on"], sees_every_device: Visibility.sees_every_device(actor), peers?: peers_on_platform?()}
+  def viewer(actor, org_id),
+    do: %{
+      anomaly_modes: ["on"],
+      sees_every_device: Visibility.sees_every_device(actor, org_id),
+      peers?: peers_on_platform?()
+    }
 
   @doc """
   Joins each device's open anomaly episodes in `product_id` to `query` once, grouped by device.
@@ -398,7 +402,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
     * `"peers"` - it's unlike the devices like it: an open episode from the
       peers detector (`NervesHub.Anomalies.PeersDetector`)
 
-  The last two need a `viewer/1`, and match nothing without one: an episode
+  The last two need a `viewer/2`, and match nothing without one: an episode
   counts only in a product whose mode shows it to the viewer, and a peers one
   only for a viewer who sees every device, while outliers are on for the
   product and the platform.

@@ -93,18 +93,20 @@ defmodule NervesHub.Devices.Visibility do
   end
 
   @doc """
-  A condition on a device that holds when a user or a product API key sees every device in its organization.
+  A condition that holds when a user or a product API key sees every device in organization `org_id`.
 
   That is a built-in role, or a custom role that isn't limited to tags, as
   `NervesHub.Accounts.Scope.devices_limited?/1` decides from a scope. It
   guards what's drawn from all of an organization's devices, like a device's
-  peers, which a member limited to some of them mustn't see. The devices must
-  be the query's first binding.
+  peers, which a member limited to some of them mustn't see.
+
+  It names no device, so PostgreSQL works it out once for a query rather than
+  once for each device in every count it guards, which made the devices
+  list's counts costly enough for PostgreSQL to JIT-compile them.
   """
-  @spec sees_every_device(User.t() | ApiKey.t()) :: Ecto.Query.dynamic_expr()
-  def sees_every_device(%User{id: user_id}) do
+  @spec sees_every_device(User.t() | ApiKey.t(), pos_integer()) :: Ecto.Query.dynamic_expr()
+  def sees_every_device(%User{id: user_id}, org_id) do
     dynamic(
-      [d],
       fragment(
         """
         EXISTS (
@@ -120,13 +122,13 @@ defmodule NervesHub.Devices.Visibility do
             )
         )
         """,
-        d.org_id,
+        ^org_id,
         ^user_id
       )
     )
   end
 
-  def sees_every_device(%ApiKey{id: api_key_id}) do
+  def sees_every_device(%ApiKey{id: api_key_id}, _org_id) do
     dynamic(
       fragment(
         """

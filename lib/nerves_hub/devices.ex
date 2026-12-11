@@ -140,7 +140,7 @@ defmodule NervesHub.Devices do
     flop = %Flop{page: pagination[:page], page_size: pagination[:page_size]}
     opts = Map.put(opts, :filters, display_deleted_by_default(opts[:filters] || %{}))
 
-    opts = Map.put(opts, :viewer, DeviceFiltering.viewer(opts[:visible_to]))
+    opts = Map.put(opts, :viewer, DeviceFiltering.viewer(opts[:visible_to], org_id))
 
     {devices, meta} =
       opts[:visible_to]
@@ -217,7 +217,7 @@ defmodule NervesHub.Devices do
   `opts[:peers_family]` to the devices unlike their peers on one family of
   metrics (`DeviceFiltering.peers_family_dynamic/2`). The `"unusual"` list
   puts its held devices ahead of the sort (`DeviceFiltering.section_order/2`).
-  Which anomalies count is decided for `user` (`DeviceFiltering.viewer/1`).
+  Which anomalies count is decided for `user` (`DeviceFiltering.viewer/2`).
 
   `filter/3` pages it, and the devices list's counts, bulk actions and export
   start from it.
@@ -227,7 +227,7 @@ defmodule NervesHub.Devices do
     user
     |> list_query()
     |> join_pinned(user)
-    |> filter_list(product.id, Map.put(opts, :viewer, DeviceFiltering.viewer(user)))
+    |> filter_list(product.id, Map.put(opts, :viewer, DeviceFiltering.viewer(user, product.org_id)))
   end
 
   @doc """
@@ -244,7 +244,7 @@ defmodule NervesHub.Devices do
     {query, viewer} =
       product
       |> filter_query(user, %{filters: filters})
-      |> DeviceFiltering.join_open_episodes(DeviceFiltering.viewer(user), product.id)
+      |> DeviceFiltering.join_open_episodes(DeviceFiltering.viewer(user, product.org_id), product.id)
 
     query
     |> where(^DeviceFiltering.state_dynamic("attention", viewer))
@@ -281,7 +281,7 @@ defmodule NervesHub.Devices do
     {query, viewer} =
       product
       |> filter_query(user, opts)
-      |> DeviceFiltering.join_open_episodes(DeviceFiltering.viewer(user), product.id)
+      |> DeviceFiltering.join_open_episodes(DeviceFiltering.viewer(user, product.org_id), product.id)
 
     count_states(query, viewer, families)
   end
@@ -470,7 +470,7 @@ defmodule NervesHub.Devices do
 
     with {:ok, advanced_query} <- interpret_advanced_query(filters[:advanced_query], product.id) do
       {tab, tab_filters} = listed_tab(filters)
-      viewer = DeviceFiltering.viewer(user)
+      viewer = DeviceFiltering.viewer(user, product.org_id)
 
       filters =
         filters
