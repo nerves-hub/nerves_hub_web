@@ -534,8 +534,8 @@ when adding or removing one.
   `Devices.state_counts/3` in one query. That query reads each device's open
   anomaly episodes once (`DeviceFiltering.join_open_episodes/3`), and asks
   once whether the viewer sees every device (`Visibility.sees_every_device/2`):
-  either, done for every count on every device, costs enough that PostgreSQL
-  JIT-compiles the query first, a second on each list load.
+  done per count and per device, either costs enough that PostgreSQL
+  JIT-compiles the query, adding a second to each list load.
   Needs attention is a list rather than the table,
   split by why (`reason`): the problems (unhealthy, failing, not seen in 14
   days), then, where the product's anomalies are visible, an anomaly of the
