@@ -58,8 +58,8 @@ defmodule NervesHub.Workers.AnomalyWorkersTest do
       assert {:cancel, %Ch.Error{}} = perform_job(CheckPeers, %{product_id: product.id})
     end
 
-    test "cancels a run for a product that's gone" do
-      assert {:cancel, :not_found} = perform_job(CheckPeers, %{product_id: -1})
+    test "does nothing for a product deleted since its job was queued" do
+      assert :ok = perform_job(CheckPeers, %{product_id: -1})
     end
   end
 

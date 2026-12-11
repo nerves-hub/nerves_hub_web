@@ -27,6 +27,8 @@ defmodule NervesHub.Workers.CheckPeers do
   def perform(%Oban.Job{args: %{"product_id" => product_id}}) do
     case PeersDetector.check(product_id) do
       {:ok, _counts} -> :ok
+      # Deleted since the job was queued.
+      {:error, :not_found} -> :ok
       {:error, error} -> {:cancel, error}
     end
   end
