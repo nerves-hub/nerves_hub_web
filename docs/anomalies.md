@@ -60,6 +60,11 @@ again, is the product's own call, from the Anomalies card on its General setting
 (`product:update`). The card is hidden while the product is in preview, and a
 server admin can't change a product that's on.
 
+What preview raised isn't hidden afterwards. Taking a product out of preview
+ends its open anomalies, and once its members turn it on, the Health tab's
+Anomalies lane shows those within the span its charts cover, with any note a
+server admin left when dismissing one. They have no Activity entries.
+
 Switching a product off ends its open anomalies as `switched_off`, with an
 Activity entry for each if it was on. Once it's off, a detector can't raise
 another there (`suspect/2` returns `{:error, :off}`), even from a check that
