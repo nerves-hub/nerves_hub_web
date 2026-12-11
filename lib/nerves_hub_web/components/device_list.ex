@@ -352,7 +352,7 @@ defmodule NervesHubWeb.Components.DeviceList do
   defp devices(1), do: "device"
   defp devices(_count), do: "devices"
 
-  @typedoc "Why a device needs attention, from `attention_reason/2`."
+  @typedoc "Which problem a device has, from `attention_reason/2`."
   @type attention_reason ::
           {:failing, String.t() | nil, pos_integer()}
           | {:unhealthy, String.t()}
@@ -360,15 +360,15 @@ defmodule NervesHubWeb.Components.DeviceList do
           | nil
 
   @doc """
-  Why a device needs attention, by the Needs attention tab's own rules
-  (`DeviceFiltering.reason_dynamic/2`): updates on hold after repeated
-  failures, then unhealthy, then not seen in #{@not_seen_days} days. A not
-  seen reason has no time when the device's last connection is older than
-  any connection record (`Connections.last_seen_unrecorded?/2`).
+  Which problem a device has, by the Needs attention tab's own rules (`DeviceFiltering.reason_dynamic/2`).
 
-  A device can need attention for more than one reason; `prefer` is the
-  reason the list is filtered to, which comes first when the device has it.
-  nil is a device that needs no attention.
+  Updates on hold after repeated failures, then unhealthy, then not seen in
+  #{@not_seen_days} days. A not seen reason has no time when the device's last
+  connection is older than any connection record
+  (`Connections.last_seen_unrecorded?/2`). A device can have more than one;
+  `prefer` is the reason the list is filtered to, which comes first when the
+  device has it. nil is a device with no problem, which may still be unusual
+  (`attention_why/4`).
   """
   @spec attention_reason(Device.t(), String.t()) :: attention_reason()
   def attention_reason(device, prefer \\ "") do

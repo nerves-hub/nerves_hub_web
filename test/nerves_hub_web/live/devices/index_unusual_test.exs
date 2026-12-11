@@ -192,6 +192,22 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> assert_has("#device-row-#{own.id}")
   end
 
+  test "the peek says a metric below its usual range has been falling", %{
+    conn: conn,
+    org: org,
+    product: product,
+    busy: busy
+  } do
+    attrs = %{episode(busy) | latest: 0.5, peak: 0.2}
+    {:ok, _} = Anomalies.suspect(product.id, Map.put(attrs, :direction, :down))
+
+    conn
+    |> visit(devices_path(org, product) <> "?state=attention&reason=anomaly")
+    |> assert_has("#device-row-#{busy.id}", timeout: 2_000)
+    |> unwrap(fn view -> view |> element("#device-row-#{busy.id}") |> render_click() end)
+    |> assert_has("#peek-why", text: "CPU has been falling for 1 h")
+  end
+
   test "the peek says an anomaly has ended only when it has", %{
     conn: conn,
     org: org,

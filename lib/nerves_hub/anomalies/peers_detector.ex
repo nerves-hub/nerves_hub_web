@@ -167,7 +167,15 @@ defmodule NervesHub.Anomalies.PeersDetector do
            {:ok, _anomaly} <- Anomalies.suspect(product.id, new_attrs(device_id, key, entry, now)) do
         Map.update!(counts, :raised, &(&1 + 1))
       else
-        _open_or_refused -> counts
+        true ->
+          counts
+
+        {:error, reason} when reason in [:already_open, :off, :not_found] ->
+          counts
+
+        {:error, error} ->
+          Logger.warning("[PeersDetector] couldn't raise an anomaly: #{inspect(error)}")
+          counts
       end
     end)
   end
@@ -199,7 +207,7 @@ defmodule NervesHub.Anomalies.PeersDetector do
   def judge_open(anomaly, nil, last, now) do
     cond do
       is_nil(last) or DateTime.diff(now, to_datetime(last.at), :hour) >= @offline_after_hours ->
-        {:finish, :offline, %{ended_at: if(last, do: to_datetime(last.at), else: anomaly.latest_at)}}
+        {:finish, :offline, %{ended_at: offline_at(anomaly, last)}}
 
       last.firmware_uuid != anomaly.firmware_uuid ->
         {:finish, :reset, %{ended_at: now}}
@@ -208,6 +216,12 @@ defmodule NervesHub.Anomalies.PeersDetector do
         {:finish, :recovered, %{ended_at: now}}
     end
   end
+
+  # When the device's last reading was, or when the episode began if that
+  # was later: `Outliers.find/3` looks back a day, so an episode can be
+  # raised hours after the device's last reading.
+  defp offline_at(anomaly, nil), do: anomaly.latest_at
+  defp offline_at(anomaly, last), do: Enum.max([to_datetime(last.at), anomaly.started_at], DateTime)
 
   defp apply_open(anomaly, {:finish, reason, attrs}), do: outcome(Anomalies.finish(anomaly.id, reason, attrs), :ended)
   defp apply_open(anomaly, {:confirm, attrs}), do: outcome(Anomalies.confirm(anomaly.id, attrs), :confirmed)

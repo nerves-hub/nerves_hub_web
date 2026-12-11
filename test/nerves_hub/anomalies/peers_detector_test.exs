@@ -124,8 +124,10 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(quiet, firmware, now))
 
       assert {:ok, _counts} = PeersDetector.check(product.id, now)
-      assert %Anomaly{end_reason: :offline, ended_at: ended_at} = Repo.get!(Anomaly, id)
-      assert DateTime.before?(ended_at, DateTime.add(now, -5, :hour))
+      # Its last reading was before the episode began, which can't end
+      # before it started.
+      assert %Anomaly{end_reason: :offline, started_at: started_at, ended_at: ended_at} = Repo.get!(Anomaly, id)
+      assert ended_at == started_at
     end
 
     test "raises nothing in a product whose anomalies are off", %{product: product} = context do

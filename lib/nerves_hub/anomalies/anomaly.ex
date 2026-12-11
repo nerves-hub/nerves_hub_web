@@ -1,8 +1,10 @@
 defmodule NervesHub.Anomalies.Anomaly do
   @moduledoc """
-  One episode of a device's metric leaving its usual range: its own, for the
-  basic detector, or its peers', for the peers detector
-  (`NervesHub.Anomalies.PeersDetector`), whose episodes go `:up` or `:down`.
+  One episode of a device's metric leaving its usual range.
+
+  The range is the device's own for its own detectors, and its peers' for
+  the peers detector (`NervesHub.Anomalies.PeersDetector`), whose episodes
+  go `:up` or `:down`.
 
   A detector raises it as `:suspected`, and it becomes `:confirmed` once it has
   held for a while. It ends one of six ways (`end_reasons/0`):

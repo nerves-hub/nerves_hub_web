@@ -177,13 +177,15 @@ defmodule NervesHub.Devices.DeviceFiltering do
   def states(), do: @states
 
   @typedoc """
-  What whoever lists devices can see of their anomalies (`viewer/1`): the
-  product modes that show anomalies to them, and a condition on a device
-  that holds when they see every device in its organization, which a device
-  unlike its peers needs, since its peers are drawn from all of them. And
-  whether the platform compares devices with their peers at all (`peers?`).
-  `episodes` is there once `join_open_episodes/3` has joined each device's
-  open episodes to the query, which its conditions then read.
+  What whoever lists devices can see of their anomalies, from `viewer/1`.
+
+  `anomaly_modes` are the product modes that show anomalies to them, and
+  `sees_every_device` is a condition on a device that holds when they see
+  every device in its organization. A device unlike its peers needs that,
+  since its peers are drawn from all of them. `peers?` is whether the
+  platform compares devices with their peers at all. `episodes` is set once
+  `join_open_episodes/3` has joined each device's open episodes to the query,
+  and its conditions then read from that join.
   """
   @type viewer() :: %{
           required(:anomaly_modes) => [String.t()],

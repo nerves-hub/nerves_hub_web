@@ -359,16 +359,14 @@ defmodule NervesHubWeb.Components.DevicePeek do
   attr(:current_scope, :map, required: true)
 
   # An anomaly of the device's own: its stage and when it began, how long the
-  # metric has been above its usual range, what it reads against that range,
-  # and for a member who may, the buttons that dismiss it. The chart behind
-  # it is on the Health tab.
+  # metric has been above its usual range (below, for one that goes `:down`),
+  # what it reads against that range, and for a member who may, the buttons
+  # that dismiss it. The chart behind it is on the Health tab.
   defp anomaly(assigns) do
     assigns =
-      assign(
-        assigns,
-        :duration,
-        Anomalies.format_duration(DateTime.diff(DateTime.utc_now(), assigns.anomaly.started_at))
-      )
+      assigns
+      |> assign(:duration, Anomalies.format_duration(DateTime.diff(DateTime.utc_now(), assigns.anomaly.started_at)))
+      |> assign(:moving, if(assigns.anomaly.direction == :down, do: "falling", else: "climbing"))
 
     ~H"""
     <section id="peek-why" class="border-b border-line-default px-6 py-5">
@@ -381,7 +379,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
         )}
       </p>
       <p class="mt-1.5 text-base/5.5 font-semibold text-content-strong">
-        {Anomalies.metric_name(@anomaly.key)} has been climbing for {@duration}
+        {Anomalies.metric_name(@anomaly.key)} has been {@moving} for {@duration}
       </p>
       <dl class="mt-4 grid grid-cols-3 overflow-hidden rounded-card border border-anomaly-line">
         <div class="px-3 py-2.5">
