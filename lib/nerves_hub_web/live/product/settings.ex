@@ -496,20 +496,11 @@ defmodule NervesHubWeb.Live.Product.Settings do
   # Saved whatever the platform says: the product's own setting counts again
   # if the platform turns outliers back on.
   defp set_outliers(socket, enabled) do
-    %{product: product} = socket.assigns
+    name = socket.assigns.product.name
 
-    case Anomalies.switch_outliers(product, enabled) do
-      {:ok, updated} ->
-        socket
-        |> assign(:product, updated)
-        |> put_flash(:info, "Turned outliers #{(enabled && "on") || "off"} for #{product.name}.")
-        |> noreply()
-
-      {:error, _changeset} ->
-        socket
-        |> put_flash(:error, "Failed to update the setting. Please contact support if this problem persists.")
-        |> noreply()
-    end
+    update_setting(socket, &Anomalies.switch_outliers(&1, enabled), fn ->
+      "Turned outliers #{(enabled && "on") || "off"} for #{name}."
+    end)
   end
 
   # "Every device" only when none failed; otherwise how many did change, beside
@@ -584,8 +575,13 @@ defmodule NervesHubWeb.Live.Product.Settings do
     |> Enum.map(fn {name, details} -> Map.put(details, :name, name) end)
   end
 
-  defp update_setting(socket, attrs, message) do
-    case Products.update_product(socket.assigns.product, attrs) do
+  # Saves `attrs` to the product, or saves it with `save`, which takes the
+  # product and returns it updated.
+  defp update_setting(socket, attrs, message) when is_map(attrs),
+    do: update_setting(socket, &Products.update_product(&1, attrs), message)
+
+  defp update_setting(socket, save, message) do
+    case save.(socket.assigns.product) do
       {:ok, product} ->
         socket
         |> assign(:product, product)
