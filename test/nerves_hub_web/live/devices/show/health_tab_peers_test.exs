@@ -49,6 +49,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     |> assert_has("#health-chart-cpu_usage_percent", text: "Outlier")
     |> refute_has("#health-chart-mem_used_percent", text: "Outlier")
     |> assert_has("#cpu_usage_percent-chart[data-peers*='typical']")
+    |> assert_has("#health-chart-legend", text: "Peers, typical and spread")
   end
 
   test "the 15 minute load chart is marked when the device is out on both load averages", %{
