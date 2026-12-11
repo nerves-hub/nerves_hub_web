@@ -522,7 +522,6 @@ defmodule NervesHub.AnomaliesTest do
       assert ids.(:open, %{search: "LOAD"}) == [suspected]
       assert ids.(:open, %{search: "%"}) == []
       assert ids.(:ended, %{ending: :recovered}) == [recovered]
-      assert ids.(:ended, %{ended_since: DateTime.add(context.now, -7, :day)}) == [recovered]
     end
 
     test "count what the page counts", context do

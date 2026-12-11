@@ -683,7 +683,6 @@ defmodule NervesHub.Anomalies do
     * `:metric` - a family from `metric_families/0`, or `"other"`;
     * `:stage` - `:suspected` or `:confirmed`, for `:open`;
     * `:ending` - one of `Anomaly.end_reasons/0`, for `:ended`;
-    * `:ended_since` - a `DateTime` it ended at or after, for `:ended`;
     * `:firmware` - the version of the firmware it was raised on;
     * `:search` - part of the device's identifier.
 
@@ -919,8 +918,6 @@ defmodule NervesHub.Anomalies do
     """
   end
 
-  # The anomalies the page lists: of the devices `scope` sees that haven't
-  # been deleted, raised in `product`, other than the peers detector's.
   defp page_query(scope, product) do
     Device
     |> where([d], is_nil(d.deleted_at))
@@ -950,9 +947,6 @@ defmodule NervesHub.Anomalies do
 
       {:ending, reason}, query when is_atom(reason) and not is_nil(reason) ->
         where(query, [_d, a], a.end_reason == ^reason)
-
-      {:ended_since, %DateTime{} = since}, query ->
-        where(query, [_d, a], a.ended_at >= ^since)
 
       {:firmware, version}, query when is_binary(version) and version != "" ->
         uuids =

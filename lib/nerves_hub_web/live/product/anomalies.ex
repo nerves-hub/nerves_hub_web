@@ -49,6 +49,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       socket
       |> assign(:product, scope.product)
       |> assign(:page_title, "#{scope.product.name} Anomalies")
+      |> assign(:recent_days, @recent_days)
       |> assign(:dismissing, nil)
       |> assign(:last_day, %{})
       |> assign(:last_day_for, nil)

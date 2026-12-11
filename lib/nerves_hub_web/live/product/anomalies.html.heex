@@ -3,7 +3,7 @@
     <div class="flex min-w-0 items-baseline gap-3">
       <h1 class="text-card-title text-content-strong">Anomalies</h1>
       <span id="anomalies-summary" class="truncate font-mono text-xs text-content-muted max-sm:hidden">
-        {delimited(@counts.open)} open · {delimited(@counts.ended)} ended in 7 days
+        {delimited(@counts.open)} open · {delimited(@counts.ended)} ended in {@recent_days} days
       </span>
     </div>
     <div
@@ -37,7 +37,7 @@
           aria-current={if @tab == :ended, do: "page"}
           class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
         >
-          Ended <span class="font-mono text-xs font-normal text-content-muted">{delimited(@counts.ended)} in 7 days</span>
+          Ended <span class="font-mono text-xs font-normal text-content-muted">{delimited(@counts.ended)} in {@recent_days} days</span>
         </.link>
       </div>
       <%= if line = ranges_line(@ranges, @now, @time_zone) do %>
