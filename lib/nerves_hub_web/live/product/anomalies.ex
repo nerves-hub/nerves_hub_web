@@ -364,10 +364,10 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   defp refresh_ranges(socket), do: socket
 
   @doc """
-  When the ranges line should be read again, given when the ranges were last
-  worked out (`at`, nil if never) and `now`: at the next run, or at once while
-  the last run hasn't landed and is under an hour late, so the minute's reload
-  picks it up when it does.
+  When the ranges line should be read again, given when the ranges were last worked out (`at`, nil if never).
+
+  At the next run, or at `now` while the last run hasn't landed and is under
+  an hour late, so the minute's reload picks it up when it does.
   """
   @spec ranges_due_at(DateTime.t() | nil, DateTime.t()) :: DateTime.t()
   def ranges_due_at(at, now) do

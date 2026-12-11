@@ -210,8 +210,9 @@ defmodule NervesHub.Anomalies.BasicDetector do
   end
 
   @doc """
-  When the usual ranges were last due to be worked out, at or before `now`:
-  at 03:00 or 15:00 UTC. The run may not have finished yet.
+  When the usual ranges were last due to be worked out, at or before `now`: at 03:00 or 15:00 UTC.
+
+  The run may not have finished yet.
   """
   @spec last_ranges_at(DateTime.t()) :: DateTime.t()
   def last_ranges_at(%DateTime{} = now) do
