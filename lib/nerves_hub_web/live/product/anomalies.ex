@@ -138,18 +138,13 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   # doesn't put back what the menu picked.
   @decorate requires_permission(:"anomaly:dismiss")
   def handle_event("dismiss-change", params, socket) do
-    case socket.assigns.dismissing do
-      %{anomaly: %Anomaly{id: id}} = dismissing ->
-        if params["anomaly_id"] == Integer.to_string(id) do
-          socket
-          |> assign(:dismissing, AnomalyDismissal.change(dismissing, params))
-          |> noreply()
-        else
-          noreply(socket)
-        end
-
-      nil ->
-        noreply(socket)
+    with %{anomaly: %Anomaly{id: id}} = dismissing <- socket.assigns.dismissing,
+         true <- params["anomaly_id"] == Integer.to_string(id) do
+      socket
+      |> assign(:dismissing, AnomalyDismissal.change(dismissing, params))
+      |> noreply()
+    else
+      _closed_or_another -> noreply(socket)
     end
   end
 
