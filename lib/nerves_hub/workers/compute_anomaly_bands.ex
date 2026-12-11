@@ -8,9 +8,8 @@ defmodule NervesHub.Workers.ComputeAnomalyBands do
   Run by cron with no arguments, it queues one job per product whose
   anomalies aren't off, and each of those works out one product's ranges. A
   product never has more than one job waiting or running, however long ago
-  it was queued.
-  Only where analytics is on, since the ranges are read from and written to
-  ClickHouse.
+  it was queued. Only where analytics is on, since the ranges are read from
+  and written to ClickHouse.
 
   Each job reads its product's mode as it runs, and works out ranges only
   where the instance's setting lets the basic detector raise anomalies
