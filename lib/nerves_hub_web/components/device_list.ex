@@ -53,11 +53,9 @@ defmodule NervesHubWeb.Components.DeviceList do
   The tabs above the list: All, Online, Needs attention, Updating, Offline.
 
   Needs attention counts every device its list holds, problems and unusual
-  alike, as the sidebar and its All reason do.
-
-  While the counts load, or are being replaced (`loading`), each shows a
-  placeholder in place of its count rather than a number that's about to
-  change.
+  alike, as the sidebar and its All reason do. While the counts load, or are
+  being replaced (`loading`), each shows a placeholder in place of its count
+  rather than a number that's about to change.
   """
   def state_tabs(assigns) do
     ~H"""

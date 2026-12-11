@@ -101,9 +101,7 @@ defmodule NervesHub.Devices.Visibility do
   peers, which a member limited to some of them mustn't see. The devices must
   be the query's first binding.
   """
-  @spec sees_every_device(User.t() | ApiKey.t() | Scope.t()) :: Ecto.Query.dynamic_expr()
-  def sees_every_device(%Scope{} = scope), do: sees_every_device(Scope.actor(scope))
-
+  @spec sees_every_device(User.t() | ApiKey.t()) :: Ecto.Query.dynamic_expr()
   def sees_every_device(%User{id: user_id}) do
     dynamic(
       [d],
