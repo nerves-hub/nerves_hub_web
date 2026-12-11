@@ -334,8 +334,10 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
 
   @doc """
   The times along the bottom of a lane, on round times in the viewer's zone:
-  11:30 AM and 12:00 PM, rather than 11:17 AM and 11:47 AM. Each is its text
-  and where it sits, as a percentage of the span from `from` to `until`.
+  11:30 AM and 12:00 PM, rather than 11:17 AM and 11:47 AM.
+
+  Each is its text and where it sits, as a percentage of the span from `from`
+  to `until`.
   """
   @spec axis_labels(DateTime.t(), DateTime.t(), String.t()) :: [%{left: float(), text: String.t()}]
   def axis_labels(from, until, time_zone) do
