@@ -83,7 +83,8 @@ weather.
 
 `Workers.ComputeAnomalyBands` runs at 03:00 and 15:00 UTC, one job per product
 that isn't off, and once for a product as it's switched on or put into preview,
-so its devices are checked from the next quarter-hour. Each job works out its
+so its devices are checked from the next quarter-hour. Each job skips a product
+the basic detector can't raise anomalies in (see "Where it raises them"). Each job works out its
 product's ranges in one `INSERT … SELECT` into ClickHouse's `anomaly_bands`, so
 no readings pass through Elixir.
 

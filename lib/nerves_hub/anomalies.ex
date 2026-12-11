@@ -185,8 +185,9 @@ defmodule NervesHub.Anomalies do
   A product's members switching anomalies `:on` or `:off`.
 
   Switching on works out the product's usual ranges at once
-  (`Workers.ComputeAnomalyBands`, where analytics is on), rather than at the
-  next twice-daily refresh. Switching off ends the product's open anomalies
+  (`Workers.ComputeAnomalyBands`, where analytics is on and the instance lets
+  the basic detector raise anomalies in it, `BasicDetector.raises_in?/1`),
+  rather than at the next twice-daily refresh. Switching off ends the product's open anomalies
   (`:switched_off`), with an Activity entry for each, since the product was
   on. Refused while the product is in preview, which only a server admin
   ends.
