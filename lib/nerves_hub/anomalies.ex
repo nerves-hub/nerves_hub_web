@@ -392,9 +392,9 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  A device's anomalies against its own history that were open from `from` to `until`, oldest first.
+  A device's anomalies against its own history that were open at any time from `from` to `until`, oldest first.
 
-  Only if `scope` can see them. The peers detector's are left out, as in
+  Only those `scope` can see. The peers detector's are left out, as in
   `open_for_device/2`.
   """
   @spec for_device(Scope.t(), Device.t(), DateTime.t(), DateTime.t()) :: [Anomaly.t()]
