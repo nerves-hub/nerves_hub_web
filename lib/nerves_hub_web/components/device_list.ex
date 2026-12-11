@@ -141,12 +141,12 @@ defmodule NervesHubWeb.Components.DeviceList do
   attr(:counts, :map, default: nil, doc: "`Devices.state_counts/3`, or nil while they load")
 
   @doc """
-  The Needs attention tab's reasons, one segmented control above its list, or
-  a row of pills that scrolls sideways on a phone: All, the problems, then
-  the unusual readings, of which Outliers opens a menu of the metrics a
-  device can be an outlier on. Beside a docked peek the control can outgrow
-  the list, so it wraps onto a second line rather than scroll, which would
-  clip that menu.
+  The Needs attention tab's reasons, one segmented control above its list, or a row of pills that scrolls sideways on a phone.
+
+  All, the problems, then the unusual readings, of which Outliers opens a
+  menu of the metrics a device can be an outlier on. Beside a docked peek the
+  control can outgrow the list, so it wraps onto a second line rather than
+  scroll, which would clip that menu.
   """
   def reason_tabs(assigns) do
     ~H"""

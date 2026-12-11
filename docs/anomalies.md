@@ -34,9 +34,9 @@ It ends in one of six ways (`end_reason`):
 | `switched_off` | Its product was switched off, from on or from preview. Nothing judges a product that's off, so it would otherwise stay open. |
 | `moved` | The device moved to another product, which judges it afresh from its own readings. The Activity entry stays with the organization it was raised in. |
 
-A member with `anomaly:dismiss` dismisses an open anomaly of the basic
-detector's from the device's Health tab or its peek in the devices list, as
-either:
+A member with `anomaly:dismiss` dismisses an open anomaly of any detector but
+the peers detector from the device's Health tab or its peek in the devices
+list, as either:
 
 - **Expected change:** it changed on purpose.
 - **Not a problem:** nothing was wrong. It counts as a false alarm.
@@ -45,11 +45,11 @@ Either way the metric's usual range is learned again from readings after the
 dismissal, so it isn't raised again for the level it reached, and they can leave
 a note of up to 280 characters.
 
-While the product is on, every stage, ending and dismissal of the basic
-detector's is written to the device's Activity. In any mode, each is announced
-on the device's topic as `anomalies:updated` so an open Health tab reloads. The
-peers detector's anomalies do neither, and can't be dismissed: the device's
-peers decide when one ends.
+While the product is on, every stage, ending and dismissal of any detector but
+the peers detector is written to the device's Activity. In any mode, each is
+announced on the device's topic as `anomalies:updated` so an open Health tab
+reloads. The peers detector's anomalies do neither, and can't be dismissed: the
+device's peers decide when one ends.
 
 ## Who sees them
 
@@ -84,11 +84,11 @@ those the member can't see.
 
 ## In the devices list
 
-Where a product's anomalies are visible, both detectors' open anomalies are
-reasons a device needs attention, beside the problems (unhealthy, failing
-updates, not seen in 14 days): **Anomaly** for the basic detector's and
-**Outliers** for the peers detector's, which can be narrowed to a family of
-metrics. They share one row of reasons with the problems. The Needs attention
+Where a product's anomalies are visible, open anomalies are reasons a device
+needs attention, beside the problems (unhealthy, failing updates, not seen in
+14 days): **Anomaly** for those of the device's own detectors and **Outliers**
+for the peers detector's, which can be narrowed to a family of metrics. They
+share one row of reasons with the problems. The Needs attention
 tab, its **All** reason and the product sidebar's Devices line all count every
 device the tab lists, suspected anomalies included. With no reason picked it
 shows two sections, Problems then Unusual, and the Unusual section lists the

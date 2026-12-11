@@ -420,10 +420,15 @@ defmodule NervesHubWeb.Live.Devices.Index do
       |> assign_display_devices()
       |> noreply()
     else
-      _not_found ->
+      {:error, :not_found} ->
         socket
         |> put_flash(:error, "That anomaly has already ended.")
         |> assign_display_devices()
+        |> noreply()
+
+      _error ->
+        socket
+        |> put_flash(:error, "Couldn't dismiss that anomaly.")
         |> noreply()
     end
   end

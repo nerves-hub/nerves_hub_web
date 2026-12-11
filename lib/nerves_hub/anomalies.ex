@@ -443,13 +443,10 @@ defmodule NervesHub.Anomalies do
 
   # A device's own anomalies first, newest first, then how it's unlike its
   # peers, furthest out first.
-  defp open_order(%Anomaly{detector: detector} = anomaly) do
-    if detector == PeersDetector.detector() do
-      {1, -abs((anomaly.metadata || %{})["score"] || 0), anomaly.id}
-    else
-      {0, -DateTime.to_unix(anomaly.started_at), anomaly.id}
-    end
-  end
+  defp open_order(%Anomaly{detector: @peers} = anomaly),
+    do: {1, -abs((anomaly.metadata || %{})["score"] || 0), anomaly.id}
+
+  defp open_order(%Anomaly{} = anomaly), do: {0, -DateTime.to_unix(anomaly.started_at), anomaly.id}
 
   @doc "Whether an anomaly is the peers detector's: a device unlike its peers."
   @spec peers?(%{required(:detector) => String.t(), optional(any()) => any()}) :: boolean()
