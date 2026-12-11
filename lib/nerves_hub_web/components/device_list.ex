@@ -52,9 +52,8 @@ defmodule NervesHubWeb.Components.DeviceList do
   @doc """
   The tabs above the list: All, Online, Needs attention, Updating, Offline.
 
-  Needs attention counts its problems, as the sidebar does, then in grey the
-  unusual devices held long enough to count (`+4`). The ones not counted yet
-  are only in its list.
+  Needs attention counts every device its list holds, problems and unusual
+  alike, as the sidebar and its All reason do.
 
   While the counts load, or are being replaced (`loading`), each shows a
   placeholder in place of its count rather than a number that's about to
@@ -86,14 +85,6 @@ defmodule NervesHubWeb.Components.DeviceList do
         <span :if={counted?(tab, @counts, @loading)} class={["font-mono text-xs font-normal", tab_count_colour(tab, @counts)]}>
           {tab_count(tab, @counts)}
         </span>
-        <span
-          :if={tab.state == "attention" and counted?(tab, @counts, @loading) and (@counts["held"] || 0) > 0}
-          id="state-tab-attention-held"
-          class="-ml-1 font-mono text-xs font-normal text-content-faint"
-          title="Unusual long enough to count"
-        >
-          +{delimited(@counts["held"])}
-        </span>
       </.link>
     </nav>
     """
@@ -105,10 +96,9 @@ defmodule NervesHubWeb.Components.DeviceList do
   defp counted?(%{state: state}, counts, _loading), do: Map.has_key?(counts, state)
 
   defp tab_count(%{state: ""}, counts), do: delimited(counts["all"])
-  defp tab_count(%{state: "attention"}, counts), do: delimited(counts["problems"] || counts["attention"])
   defp tab_count(%{state: state}, counts), do: delimited(counts[state])
 
-  defp tab_count_colour(%{state: "attention"}, %{"problems" => count}) when count > 0, do: "text-alert-content"
+  defp tab_count_colour(%{state: "attention"}, %{"attention" => count}) when count > 0, do: "text-alert-content"
   defp tab_count_colour(_tab, _counts), do: "text-content-muted"
 
   @reason_tabs [
@@ -120,7 +110,7 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   @unusual_tabs [
     %{reason: "anomaly", label: "Anomaly"},
-    %{reason: "peers", label: "Unlike its peers"}
+    %{reason: "peers", label: "Outliers"}
   ]
 
   @doc "The Needs attention tab's reasons, in the order shown. `reason` \"\" is All."
@@ -128,9 +118,9 @@ defmodule NervesHubWeb.Components.DeviceList do
   def reason_tabs(), do: @reason_tabs
 
   @doc """
-  The Needs attention tab's unusual readings, shown after its reasons where
-  the viewer sees anomalies: an anomaly of the device's own, and being
-  unlike its peers.
+  The Needs attention tab's unusual readings, shown after its problems where
+  the viewer sees anomalies: an anomaly of the device's own, and being an
+  outlier, unlike its peers.
   """
   @spec unusual_tabs() :: [%{reason: String.t(), label: String.t()}, ...]
   def unusual_tabs(), do: @unusual_tabs
@@ -151,12 +141,12 @@ defmodule NervesHubWeb.Components.DeviceList do
   attr(:counts, :map, default: nil, doc: "`Devices.state_counts/3`, or nil while they load")
 
   @doc """
-  The Needs attention tab's reasons, a segmented control above its list, or a
-  row of pills that scrolls sideways on a phone. The unusual readings follow
-  in a control of their own, and Unlike its peers opens a menu of the
-  metrics a device can be unlike its peers on. Beside a docked peek the
-  controls can outgrow the list, so they wrap onto a second line rather than
-  scroll, which would clip that menu.
+  The Needs attention tab's reasons, one segmented control above its list, or
+  a row of pills that scrolls sideways on a phone: All, the problems, then
+  the unusual readings, of which Outliers opens a menu of the metrics a
+  device can be an outlier on. Beside a docked peek the control can outgrow
+  the list, so it wraps onto a second line rather than scroll, which would
+  clip that menu.
   """
   def reason_tabs(assigns) do
     ~H"""
@@ -175,8 +165,6 @@ defmodule NervesHubWeb.Components.DeviceList do
           {tab.label}
           <span class={segment_count_class(tab.reason == @selected)}>{reason_count(tab, @counts)}</span>
         </.link>
-      </nav>
-      <nav :if={@unusual_tabs != []} id="unusual-tabs" aria-label="Unusual readings" class={segments_class()}>
         <%= for tab <- @unusual_tabs do %>
           <.link
             :if={tab.reason != "peers" or @families == []}
@@ -185,7 +173,6 @@ defmodule NervesHubWeb.Components.DeviceList do
             aria-current={tab.reason == @selected && "page"}
             class={segment_class(tab.reason == @selected)}
           >
-            <.status_dot class={["size-1.5", unusual_dot(tab.reason)]} />
             {tab.label}
             <span class={segment_count_class(tab.reason == @selected)}>{reason_count(tab, @counts)}</span>
           </.link>
@@ -195,7 +182,7 @@ defmodule NervesHubWeb.Components.DeviceList do
             <div
               id="peers-menu"
               role="menu"
-              aria-label="Unlike its peers on"
+              aria-label="Outliers on"
               style="display: none"
               phx-click-away={JS.hide(to: "#peers-menu") |> JS.set_attribute({"aria-expanded", "false"}, to: "#reason-tab-peers")}
               class={[
@@ -203,7 +190,7 @@ defmodule NervesHubWeb.Components.DeviceList do
                 "max-sm:fixed max-sm:inset-x-0 max-sm:top-auto max-sm:bottom-0 max-sm:w-auto max-sm:rounded-b-none max-sm:pb-[max(--spacing(2),env(safe-area-inset-bottom))]"
               ]}
             >
-              <p class="px-3 pt-1.5 pb-1 text-label font-medium text-content-faint uppercase">Unlike its peers on</p>
+              <p class="px-3 pt-1.5 pb-1 text-label font-medium text-content-faint uppercase">Outliers on</p>
               <.link
                 :for={item <- @families}
                 id={"peers-family-#{if item.family == "", do: "any", else: item.family}"}
@@ -229,7 +216,6 @@ defmodule NervesHubWeb.Components.DeviceList do
               aria-current={tab.reason == @selected && "page"}
               class={["group cursor-pointer", segment_class(tab.reason == @selected)]}
             >
-              <.status_dot class={["size-1.5", unusual_dot(tab.reason)]} />
               {tab.label}<span :if={@selected == "peers" and @family != ""}>: {family_label(@families, @family)}</span>
               <span class={segment_count_class(tab.reason == @selected)}>
                 {reason_count(%{reason: peers_count_key(@selected, @family)}, @counts)}
@@ -245,7 +231,7 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   defp segments_class(),
     do:
-      "relative flex w-fit shrink-0 rounded border border-line-control bg-surface-raised max-sm:gap-1.5 max-sm:rounded-none max-sm:border-0 max-sm:bg-transparent"
+      "relative flex w-fit max-w-full flex-wrap rounded border border-line-control bg-surface-raised max-sm:max-w-none max-sm:shrink-0 max-sm:flex-nowrap max-sm:gap-1.5 max-sm:rounded-none max-sm:border-0 max-sm:bg-transparent"
 
   defp segment_class(selected?) do
     [
@@ -265,9 +251,6 @@ defmodule NervesHubWeb.Components.DeviceList do
       selected? && "max-sm:text-surface-raised/70"
     ]
   end
-
-  defp unusual_dot("anomaly"), do: "bg-anomaly"
-  defp unusual_dot("peers"), do: "bg-outlier"
 
   defp peers_count_key("peers", family) when family != "", do: "peers:" <> family
   defp peers_count_key(_selected, _family), do: "peers"
@@ -426,21 +409,28 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   @doc """
   Why a device is on the Needs attention list: a problem first
-  (`attention_reason/2`), then an anomaly of its own, then being unlike its
-  peers. `anomalies` are its open episodes, as
-  `NervesHub.Anomalies.open_for_devices/3` gives them. `prefer` comes first
-  when the device has it, as for `attention_reason/2`.
+  (`attention_reason/2`), then an anomaly of its own, then being an outlier.
+  `anomalies` are its open episodes, as
+  `NervesHub.Anomalies.open_for_devices/3` gives them, the furthest-out
+  outlier metric first. `prefer` comes first when the device has it, as for
+  `attention_reason/2`, and `family` picks the outlier metric to show when
+  the device is out on one in it.
   """
-  @spec attention_why(Device.t(), [Anomaly.t()], String.t()) :: attention_why()
-  def attention_why(device, anomalies, prefer \\ "") do
+  @spec attention_why(Device.t(), [Anomaly.t()], String.t(), String.t()) :: attention_why()
+  def attention_why(device, anomalies, prefer \\ "", family \\ "") do
     own = Enum.find(anomalies, &(not Anomalies.peers?(&1)))
-    peers = Enum.find(anomalies, &Anomalies.peers?/1)
+    peers = peers_episode(anomalies, family)
 
     case {prefer, own, peers} do
       {"anomaly", %Anomaly{}, _peers} -> {:anomaly, own}
       {"peers", _own, %Anomaly{}} -> {:peers, peers}
       _other -> attention_reason(device, prefer) || unusual_why(own, peers)
     end
+  end
+
+  defp peers_episode(anomalies, family) do
+    peers = Enum.filter(anomalies, &Anomalies.peers?/1)
+    Enum.find(peers, &((&1.metadata || %{})["family"] == family)) || List.first(peers)
   end
 
   defp unusual_why(%Anomaly{} = own, _peers), do: {:anomaly, own}
@@ -509,19 +499,20 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   attr(:anomalies, :list, default: [], doc: "the device's open anomaly episodes the viewer sees")
   attr(:reason, :string, default: "", doc: "the reason the list is filtered to, shown first")
+  attr(:family, :string, default: "", doc: "the family of metrics Outliers is narrowed to, if any")
   attr(:peeked, :boolean, default: false)
   attr(:path, :string, required: true, doc: "the device's page")
   attr(:now, DateTime, default: nil, doc: "what an episode's length is counted to; now by default")
 
   @doc """
   A row of the Needs attention list: the device and why it needs attention
-  (`attention_why/3`), and on the right how long an unusual reading has
-  lasted and the firmware it runs. A device unlike its peers for some other
-  reason carries a chip saying so. Clicking it opens the peek; the
-  identifier links to the device.
+  (`attention_why/4`), and on the right how long an unusual reading has
+  lasted and the firmware it runs. A device listed for another reason that
+  is also an outlier carries a chip saying so. Clicking it opens the peek;
+  the identifier links to the device.
   """
   def attention_row(assigns) do
-    why = attention_why(assigns.device, assigns.anomalies, assigns.reason)
+    why = attention_why(assigns.device, assigns.anomalies, assigns.reason, assigns.family)
 
     assigns =
       assign(assigns,
@@ -557,7 +548,7 @@ defmodule NervesHubWeb.Components.DeviceList do
             {@device.identifier}
           </.link>
           <span :if={@peers_chip?} class="flex h-4 shrink-0 items-center rounded-xs bg-outlier-soft px-1.25 text-2xs font-medium text-outlier-content">
-            Unlike its peers
+            Outlier
           </span>
         </div>
         <.why_line why={@why} now={@now} />
@@ -649,14 +640,13 @@ defmodule NervesHubWeb.Components.DeviceList do
     """
   end
 
-  # Unlike its peers: what the metric reads against what's typical of them.
+  # An outlier: what the metric reads against what's typical of its peers.
   defp why_line(%{why: {:peers, anomaly}} = assigns) do
     assigns = assign(assigns, :anomaly, anomaly)
 
     ~H"""
     <span class="truncate text-xs/4 text-outlier-content max-sm:text-ui/4 max-sm:whitespace-normal">
-      <span class="font-medium">Unlike its peers</span>
-      · {OutliersView.label(@anomaly.key)} {OutliersView.value(@anomaly.key, @anomaly.latest)} vs {OutliersView.value(@anomaly.key, @anomaly.typical)} typical
+      <span class="font-medium">Outlier</span> · {OutliersView.label(@anomaly.key)} {OutliersView.value(@anomaly.key, @anomaly.latest)} vs {OutliersView.value(@anomaly.key, @anomaly.typical)} typical
     </span>
     """
   end
@@ -669,12 +659,11 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   attr(:kind, :string, required: true, doc: ~s("problems" or "unusual"))
   attr(:count, :integer, default: nil, doc: "how many devices it holds, or nil while they're counted")
-  attr(:held, :integer, default: 0, doc: "for unusual, how many are counted")
   attr(:class, :any, default: nil)
 
   @doc """
-  The header over a section of the Needs attention list: Problems, which are
-  all counted, or Unusual, of which only the devices held long enough are.
+  The header over a section of the Needs attention list, Problems or Unusual,
+  with how many devices it holds and the reasons they're there.
   """
   def section_header(assigns) do
     ~H"""
@@ -700,8 +689,8 @@ defmodule NervesHubWeb.Components.DeviceList do
       </span>
       <span class="ml-auto truncate text-xs text-content-faint max-sm:hidden">
         {if @kind == "problems",
-          do: "Unhealthy, failing updates, not seen · all counted",
-          else: "Not unhealthy · #{delimited(@held)} counted"}
+          do: "Unhealthy, failing updates, not seen",
+          else: "Anomalies, outliers"}
       </span>
     </li>
     """
@@ -710,19 +699,19 @@ defmodule NervesHubWeb.Components.DeviceList do
   attr(:count, :integer, required: true)
 
   @doc """
-  The line in the Unusual section before the devices it doesn't count yet:
-  anomalies still suspected, and devices unlike their peers for under a day.
+  The line in the Unusual section before the devices whose episode isn't
+  confirmed yet: anomalies still suspected, and outliers for under a day.
   """
-  def not_counted_header(assigns) do
+  def not_confirmed_header(assigns) do
     ~H"""
     <li
       id="section-pending"
       class="flex h-7.5 items-center gap-2 border-b border-line-subtle pr-5 pl-10.75 text-xs/4 max-sm:h-auto max-sm:border-0 max-sm:px-1 max-sm:pt-1"
     >
-      <span class="shrink-0 font-medium text-content-muted">Not counted yet</span>
+      <span class="shrink-0 font-medium text-content-muted">Not confirmed yet</span>
       <span class="shrink-0 font-mono text-content-faint">{delimited(@count)}</span>
       <span class="truncate text-content-faint max-sm:hidden">
-        · anomalies still suspected, and devices unlike their peers for under a day
+        · anomalies still suspected, and outliers for under a day
       </span>
     </li>
     """

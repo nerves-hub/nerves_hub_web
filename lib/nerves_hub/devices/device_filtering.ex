@@ -81,8 +81,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
   @reasons @problems ++ ~w(anomaly peers)
 
   # The Needs attention tab's sections, in the order it lists them: devices
-  # with a problem, then devices that have been unusual long enough to count
-  # (a confirmed episode), then devices that are unusual but not yet counted.
+  # with a problem, then devices with a confirmed episode, then devices that
+  # are unusual but not confirmed yet.
   @sections ~w(problems held pending)
 
   # The lists the tab shows them in: problems, then the unusual devices,
@@ -309,13 +309,15 @@ defmodule NervesHub.Devices.DeviceFiltering do
   The devices in one of the Needs attention tab's sections, as a condition
   on the query `NervesHub.Devices.filter/3` builds:
 
-    * `"problems"` - unhealthy, failing or not seen: the devices the tab
-      and the sidebar count
-    * `"held"` - no problem, but unusual long enough to count: an episode
-      `viewer` can see that has been confirmed
-    * `"pending"` - no problem, and unusual but not yet counted: only
+    * `"problems"` - unhealthy, failing or not seen
+    * `"held"` - no problem, but unusual long enough to be confirmed: an
+      episode `viewer` can see that has been confirmed
+    * `"pending"` - no problem, and unusual but not confirmed yet: only
       suspected episodes
     * `"unusual"` - held or pending, one list of both (`lists/0`)
+
+  The tab and the sidebar count all of them (`state_dynamic/2`'s
+  `"attention"`).
 
   A device is in one of the first three at most.
   """
@@ -334,7 +336,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
     dynamic(not (^problems_dynamic()) and not (^held_dynamic(viewer)) and ^unusual_dynamic(viewer))
   end
 
-  # Any reason a device is unusual, counted yet or not.
+  # Any reason a device is unusual, confirmed yet or not.
   defp unusual_dynamic(viewer) do
     dynamic(^reason_dynamic("anomaly", viewer) or ^reason_dynamic("peers", viewer))
   end

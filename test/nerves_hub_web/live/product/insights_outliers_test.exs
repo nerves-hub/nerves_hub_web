@@ -52,7 +52,7 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
       text: "Not compared: #{firmware.version} · 8 GB has 3 devices, under the 10 a group needs."
     )
     |> assert_has("#outliers a[href='#{devices}?state=attention&reason=peers']",
-      text: "Unlike their peers in Needs attention"
+      text: "Outliers in Needs attention"
     )
   end
 

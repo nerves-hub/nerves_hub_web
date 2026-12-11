@@ -5030,8 +5030,8 @@ defmodule NervesHub.DevicesTest do
       end
     end
 
-    test "count only the problems for the sidebar", %{product: product, user: user} do
-      assert Devices.problems_count(product, user) == 1
+    test "count every device the tab lists for the sidebar", %{product: product, user: user} do
+      assert Devices.attention_count(product, user) == 3
     end
 
     test "narrow the peers reason to a family of metrics", %{product: product, user: user, device3: device3} do

@@ -68,7 +68,7 @@ defmodule NervesHubWeb.Components.Outliers do
   @spec unit(String.t()) :: String.t() | nil
   def unit(key), do: Map.get(@units, key)
 
-  @doc "What the Unlike its peers reason calls one of `Outliers.families/0`."
+  @doc "What the Outliers reason calls one of `Outliers.families/0`."
   @spec family_label(String.t()) :: String.t()
   def family_label(family), do: Map.fetch!(@family_labels, family)
 
@@ -239,14 +239,17 @@ defmodule NervesHubWeb.Components.Outliers do
 
   attr(:outlier, :map, required: true, doc: "the device's entry in `Outliers.find/3`, with its `:group`")
   attr(:comparison, :any, required: true, doc: "an `AsyncResult` of `Outliers.compare/3`")
+  attr(:family, :string, default: "", doc: "the family of metrics the list is narrowed to, if any")
 
   @doc """
-  The peek's section for a device unlike its peers: who it was compared
-  with, its furthest metric over the day against the band most of its group
-  sat in, and its everyday metrics beside the group's.
+  The peek's section for an outlier: who it was compared with, its furthest
+  metric over the day (in `family`, when the list is narrowed to one it's out
+  on) against the band most of its group sat in, and its everyday metrics
+  beside the group's.
   """
   def peek_section(assigns) do
-    top = hd(per_family(assigns.outlier.metrics))
+    metrics = per_family(assigns.outlier.metrics)
+    top = Enum.find(metrics, &(Outliers.family(&1.key) == assigns.family)) || hd(metrics)
 
     assigns =
       assigns
@@ -257,7 +260,7 @@ defmodule NervesHubWeb.Components.Outliers do
     <section id="peek-why" class="flex flex-col gap-4 border-b border-line-default px-6 py-5 max-sm:px-4">
       <div class="flex flex-col gap-1">
         <p class="text-label font-medium tracking-[0.06em] text-outlier-content uppercase">
-          Unlike its peers · {number_to_delimited(@others, precision: 0)} {if @others == 1, do: "other", else: "others"} on {group_label(@outlier)}
+          Outlier · {number_to_delimited(@others, precision: 0)} {if @others == 1, do: "other", else: "others"} on {group_label(@outlier)}
         </p>
         <p class="text-base/6 font-semibold text-content-strong">{headline(@top)}</p>
       </div>
@@ -657,7 +660,7 @@ defmodule NervesHubWeb.Components.Outliers do
             navigate={"#{@devices_path}?state=attention&reason=peers"}
             class="ml-auto shrink-0 font-medium text-primary hover:underline light:text-indigo-600"
           >
-            Unlike their peers in Needs attention →
+            Outliers in Needs attention →
           </.link>
         </div>
       </div>
@@ -832,7 +835,7 @@ defmodule NervesHubWeb.Components.Outliers do
   end
 
   # The group's outliers by metric. Each device is marked once for each
-  # family it's out on (`per_family/1`), as the Unlike its peers reason counts it.
+  # family it's out on (`per_family/1`), as the Outliers reason counts it.
   defp marks(result, group) do
     marks =
       for device <- result.devices,
@@ -862,11 +865,11 @@ defmodule NervesHubWeb.Components.Outliers do
   attr(:count, :integer, required: true, doc: "how many metrics the device is out on")
   attr(:class, :any, default: nil)
 
-  @doc "\"Unlike its peers · 1 metric\": a chip beside a device's health."
+  @doc "\"Outlier · 1 metric\": a chip beside a device's health."
   def chip(assigns) do
     ~H"""
     <span class={["inline-flex h-5 items-center gap-1.5 rounded-full bg-outlier-soft px-2 text-xs font-medium text-outlier-content", @class]}>
-      <span class="size-1.5 rounded-full bg-outlier" aria-hidden="true"></span> Unlike its peers · {@count} {if @count == 1, do: "metric", else: "metrics"}
+      <span class="size-1.5 rounded-full bg-outlier" aria-hidden="true"></span> Outlier · {@count} {if @count == 1, do: "metric", else: "metrics"}
     </span>
     """
   end

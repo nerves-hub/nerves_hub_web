@@ -562,7 +562,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-subtle px-4 pt-3 pb-3.5 text-ui/4.5"
         >
           <span class="lucide-chart-scatter size-4 text-outlier-mark" aria-hidden="true"></span>
-          <span class="font-medium text-content-strong">Unlike its peers</span>
+          <span class="font-medium text-content-strong">Outlier</span>
           <span class="min-w-0 flex-1 text-content-muted max-sm:basis-full">
             <span :for={{metric, index} <- Enum.with_index(outlying(@peers))}>{if index > 0, do: "; "}<span class="font-medium text-content-body">{OutliersView.label(metric.key, @custom_health_labels)}</span>
             has run {OutliersView.how_far(metric, "its peers")} {OutliersView.how_long(metric)}</span>
@@ -719,7 +719,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
               </div>
               <div class="flex shrink-0 items-center gap-2 text-xs">
                 <span :if={outlying_key?(@peers, key)} class="flex items-center gap-1.25 font-medium text-outlier-content">
-                  <span class="size-1.5 shrink-0 rounded-full bg-outlier" aria-hidden="true"></span> Unlike its peers
+                  <span class="size-1.5 shrink-0 rounded-full bg-outlier" aria-hidden="true"></span> Outlier
                 </span>
                 <span :if={anomaly_open?(@anomaly_bands, key)} class="flex items-center gap-1.25 font-medium text-anomaly-content">
                   <span class="size-1.5 shrink-0 rounded-full bg-anomaly" aria-hidden="true"></span> Anomaly

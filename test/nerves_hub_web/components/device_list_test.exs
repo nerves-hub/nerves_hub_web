@@ -3,6 +3,7 @@ defmodule NervesHubWeb.Components.DeviceListTest do
 
   import Phoenix.LiveViewTest
 
+  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceHealth
@@ -131,6 +132,21 @@ defmodule NervesHubWeb.Components.DeviceListTest do
     end
   end
 
+  describe "attention_why/4" do
+    defp peers_episode(key, family), do: %Anomaly{detector: "peers", key: key, metadata: %{"family" => family}}
+
+    test "shows an outlier's furthest-out metric, or the one in the family the list is narrowed to" do
+      # Furthest out first, as `Anomalies.open_for_devices/3` gives them.
+      cpu = peers_episode("cpu_usage_percent", "cpu")
+      memory = peers_episode("mem_used_percent", "memory")
+      device = device([])
+
+      assert DeviceList.attention_why(device, [cpu, memory], "peers") == {:peers, cpu}
+      assert DeviceList.attention_why(device, [cpu, memory], "peers", "memory") == {:peers, memory}
+      assert DeviceList.attention_why(device, [cpu, memory], "peers", "disk") == {:peers, cpu}
+    end
+  end
+
   describe "health_summary/1" do
     test "names the metric and its reading" do
       reasons = %{"unhealthy" => %{"mem_used_percent" => %{"value" => 94.4, "threshold" => 90}}}
@@ -167,7 +183,7 @@ defmodule NervesHubWeb.Components.DeviceListTest do
       assert length(Regex.scan(~r/data-count-pending/, html)) == 5
     end
 
-    test "Needs attention counts its problems, then in grey the unusual devices held long enough to count" do
+    test "Needs attention counts every device it lists, problems and unusual alike" do
       tabs = Enum.map(DeviceList.tabs(), &Map.put(&1, :path, "/"))
 
       counts = %{
@@ -182,14 +198,9 @@ defmodule NervesHubWeb.Components.DeviceListTest do
       }
 
       tab = render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: counts) |> attention_tab()
-      assert tab =~ ~r/text-alert-content[^>]*>\s*23\s*</
-      assert tab =~ ~r/id="state-tab-attention-held"[^>]*>\s*\+4\s*</
-
-      tab =
-        render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: %{counts | "held" => 0})
-        |> attention_tab()
-
-      refute tab =~ "state-tab-attention-held"
+      assert tab =~ ~r/text-alert-content[^>]*>\s*33\s*</
+      refute tab =~ ~r/>\s*23\s*</
+      refute tab =~ ~r/>\s*\+4\s*</
     end
   end
 

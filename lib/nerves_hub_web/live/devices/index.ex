@@ -289,7 +289,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
         not Scope.devices_limited?(scope)
 
   # An old `state=outliers` link, or one to a family, opens the Needs
-  # attention tab's Unlike its peers.
+  # attention tab's Outliers reason.
   defp from_outliers_tab(%{"state" => "outliers"} = params) do
     family = if params["reason"] in Outliers.families(), do: params["reason"], else: ""
     Map.merge(params, %{"state" => "attention", "reason" => "peers", "family" => family})
@@ -299,7 +299,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   # What the Needs attention tab shows beside its filters: one section's
   # list (`section`) in place of the first few of each, and the family of
-  # metrics Unlike its peers is narrowed to (`family`). Anything else, from
+  # metrics Outliers is narrowed to (`family`). Anything else, from
   # an old or edited link, is dropped, as the list drops any filter it
   # can't use.
   defp list_view_changes(params) do
@@ -1409,8 +1409,8 @@ defmodule NervesHubWeb.Live.Devices.Index do
   defp section_count(counts, "unusual"), do: unusual_count(counts || %{})
   defp section_count(counts, section), do: (counts || %{})[section] || 0
 
-  # Each device, with whether the devices not counted yet start at it: the
-  # Unusual section lists the devices held long enough to count first.
+  # Each device, with whether the devices not confirmed yet start at it:
+  # the Unusual section lists the devices with a confirmed episode first.
   defp pending_start("unusual", devices, anomalies) do
     held? = fn device -> Enum.any?(Map.get(anomalies, device.id, []), &(&1.stage == :confirmed)) end
     first = Enum.find(devices, &(not held?.(&1)))

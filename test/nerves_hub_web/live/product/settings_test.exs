@@ -518,7 +518,7 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
         |> visit("/org/#{org.name}/#{product.name}/settings")
         |> unwrap(&render_click(&1, "update-outliers", %{}))
         |> assert_has("#confirm-dialog h2", text: "Turn off outliers for #{product.name}?")
-        |> assert_has("#confirm-dialog li", text: "Needs attention lists no device for being unlike its peers")
+        |> assert_has("#confirm-dialog li", text: "Needs attention lists no outliers")
         # Drawn off while it asks, as the switch was flipped in the browser.
         |> refute_has("#outliers-on[checked]")
 

@@ -206,15 +206,15 @@
                 :if={section}
                 kind={section}
                 count={section_count(@state_counts, section)}
-                held={@state_counts["held"] || 0}
               />
               <%= for {device, pending_start?} <- pending_start(section, section_devices, @anomalies) do %>
-                <DeviceList.not_counted_header :if={pending_start?} count={@state_counts["pending"] || 0} />
+                <DeviceList.not_confirmed_header :if={pending_start?} count={@state_counts["pending"] || 0} />
                 <DeviceList.attention_row
                   device={device}
                   anomalies={Map.get(@anomalies, device.id, [])}
                   status={@device_statuses.result[device.id]}
                   reason={@current_filters.reason}
+                  family={@family}
                   peeked={device.id == @peek_device_id}
                   path={~p"/org/#{@org}/#{@product}/devices/#{device}"}
                 />
@@ -455,6 +455,7 @@
     data={@peek}
     anomalies={Map.get(@anomalies, device.id, [])}
     prefer={@current_filters.reason}
+    family={@family}
     time_zone={@time_zone}
     comparison={@peek_comparison}
     current_scope={@current_scope}

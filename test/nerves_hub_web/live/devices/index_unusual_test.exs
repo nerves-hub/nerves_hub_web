@@ -43,7 +43,7 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
 
   defp devices_path(org, product), do: "/org/#{org.name}/#{product.name}/devices"
 
-  test "Needs attention lists unusual devices under their own header, held ones first", %{
+  test "Needs attention lists unusual devices under their own header, confirmed ones first", %{
     conn: conn,
     org: org,
     product: product,
@@ -53,18 +53,21 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     conn
     |> visit(devices_path(org, product) <> "?state=attention")
     |> assert_has("#section-unusual", text: "Unusual", timeout: 2_000)
-    |> assert_has("#section-unusual", text: "1 counted")
+    |> assert_has("#section-unusual", text: "Anomalies, outliers")
     |> refute_has("#section-problems")
-    |> assert_has("#state-tab-attention-held", text: "+1")
+    # The tab, the sidebar and All count both, confirmed or not.
+    |> assert_has("#state-tab-attention", text: "2")
+    |> assert_has("#nav-devices", text: "2 need attention")
+    |> assert_has("#reason-tab-all", text: "2")
     |> assert_has("#device-row-#{own.id}", text: "Anomaly · CPU 41% for 1 h, usually 3–6%")
-    |> assert_has("#section-pending", text: "Not counted yet 1")
+    |> assert_has("#section-pending", text: "Not confirmed yet 1")
     # The group's median takes in every device, the busy one too: 10.55%.
-    |> assert_has("#device-row-#{busy.id}", text: "Unlike its peers · CPU 80% vs 11% typical")
+    |> assert_has("#device-row-#{busy.id}", text: "Outlier · CPU 80% vs 11% typical")
     |> assert_has("#reason-tab-anomaly", text: "1")
     |> assert_has("#reason-tab-peers", text: "1")
   end
 
-  test "a device with a problem is listed under Problems, with a chip when it's also unlike its peers", %{
+  test "a device with a problem is listed under Problems, with a chip when it's also an outlier", %{
     conn: conn,
     org: org,
     product: product,
@@ -76,8 +79,9 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> visit(devices_path(org, product) <> "?state=attention")
     |> assert_has("#section-problems", text: "Problems", timeout: 2_000)
     |> assert_has("#device-row-#{busy.id}", text: "Unhealthy")
-    |> assert_has("#device-row-#{busy.id}", text: "Unlike its peers")
-    |> assert_has("#state-tab-attention", text: "1")
+    |> assert_has("#device-row-#{busy.id}", text: "Outlier")
+    # The busy device's problem, and the other device's anomaly.
+    |> assert_has("#state-tab-attention", text: "2")
   end
 
   test "a section opens whole once it has more than its first few", %{
@@ -97,7 +101,7 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> assert_has("#attention-list li[id^='device-row-']", count: 7)
   end
 
-  test "Unlike its peers narrows to a family of metrics", %{conn: conn, org: org, product: product, busy: busy} do
+  test "Outliers narrows to a family of metrics", %{conn: conn, org: org, product: product, busy: busy} do
     conn
     |> visit(devices_path(org, product) <> "?state=attention&reason=peers&family=cpu")
     |> assert_has("#device-row-#{busy.id}", timeout: 2_000)
@@ -107,7 +111,12 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> assert_has("#empty-tab", text: "No devices are unlike their peers on memory", timeout: 2_000)
   end
 
-  test "an old link to the Outliers tab opens Unlike its peers", %{conn: conn, org: org, product: product, busy: busy} do
+  test "an old link to the Outliers tab opens the Outliers reason", %{
+    conn: conn,
+    org: org,
+    product: product,
+    busy: busy
+  } do
     conn
     |> visit(devices_path(org, product) <> "?state=outliers&reason=cpu")
     |> assert_has("#device-row-#{busy.id}", timeout: 2_000)
@@ -125,7 +134,7 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> assert_has("#device-row-#{busy.id}", timeout: 2_000)
     |> unwrap(fn view -> view |> element("#device-row-#{busy.id}") |> render_click() end)
     |> assert_has("#peek-title", text: busy.identifier)
-    |> assert_has("#peek-why", text: "Unlike its peers · 11 others on")
+    |> assert_has("#peek-why", text: "Outlier · 11 others on")
     |> assert_has("#peek-why", text: "CPU has run 69 points above the others in every hour it reported")
     |> assert_has("#peek-peer-metrics", text: "typical 11%", timeout: 2_000)
   end
@@ -174,11 +183,27 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> unwrap(fn view -> view |> element("#device-row-#{busy.id}") |> render_click() end)
     |> assert_has("#peek-why", text: "Anomaly · Confirmed")
     |> assert_has("#peek-why", text: "CPU has been climbing for 1 h")
-    |> assert_has("#peek-also", text: "Unlike its peers for")
+    |> assert_has("#peek-also", text: "Outlier for")
     |> unwrap(fn view -> view |> element("#peek-anomaly-not-a-problem") |> render_click() end)
     |> assert_has("#flash-info", text: "Anomaly dismissed.")
     |> refute_has("#device-row-#{busy.id}", timeout: 2_000)
     |> assert_has("#device-row-#{own.id}")
+  end
+
+  test "the peek of an anomaly keeps the device's problem under what else needs attention", %{
+    conn: conn,
+    org: org,
+    product: product,
+    own: own
+  } do
+    {:ok, _} = Devices.Health.save_device_health(%{device_id: own.id, status: :unhealthy})
+
+    conn
+    |> visit(devices_path(org, product) <> "?state=attention&reason=anomaly")
+    |> assert_has("#device-row-#{own.id}", timeout: 2_000)
+    |> unwrap(fn view -> view |> element("#device-row-#{own.id}") |> render_click() end)
+    |> assert_has("#peek-why", text: "Anomaly · Confirmed")
+    |> assert_has("#peek-also-problem", text: "Unhealthy")
   end
 
   test "a member who sees only some devices isn't shown devices unlike their peers", %{
@@ -211,12 +236,12 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     conn
     |> visit(devices_path(org, product) <> "?state=attention")
     |> assert_has("#empty-tab", text: "Nothing needs attention", timeout: 2_000)
-    |> refute_has("#unusual-tabs")
+    |> refute_has("#reason-tab-anomaly")
     |> refute_has("#device-row-#{busy.id}")
   end
 
   describe "with outliers off" do
-    test "for the product, there's no Unlike its peers reason, chip or count", %{
+    test "for the product, there's no Outliers reason, chip or count", %{
       conn: conn,
       org: org,
       product: product,
@@ -230,12 +255,12 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
       |> assert_has("#reason-tab-anomaly", text: "1", timeout: 2_000)
       |> refute_has("#reason-tab-peers")
       |> assert_has("#device-row-#{busy.id}", text: "Unhealthy")
-      |> refute_has("#device-row-#{busy.id}", text: "Unlike its peers")
+      |> refute_has("#device-row-#{busy.id}", text: "Outlier")
       |> visit(devices_path(org, product) <> "?state=attention&reason=peers")
       |> refute_has("#device-row-#{busy.id}", timeout: 2_000)
     end
 
-    test "for the platform, Needs attention lists no device for being unlike its peers", %{
+    test "for the platform, Needs attention lists no outliers", %{
       conn: conn,
       org: org,
       product: product,

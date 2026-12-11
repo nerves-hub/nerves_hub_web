@@ -784,7 +784,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
         Its devices stop being compared with their peers, for everyone. Nothing is lost: outliers are worked out from metric history, so turning them back on brings them back, though a device waits a day again before it counts as needing attention.
       </p>
       <ul class="flex flex-col gap-1.5 rounded-card bg-surface-muted px-3 py-2.5 text-content-body">
-        <li class="flex gap-2"><span class="text-content-faint">•</span><span>Needs attention lists no device for being unlike its peers</span></li>
+        <li class="flex gap-2"><span class="text-content-faint">•</span><span>Needs attention lists no outliers</span></li>
         <li class="flex gap-2"><span class="text-content-faint">•</span><span>Insights has no outliers section</span></li>
         <li class="flex gap-2"><span class="text-content-faint">•</span><span>A device's Health tab doesn't show its peers</span></li>
       </ul>

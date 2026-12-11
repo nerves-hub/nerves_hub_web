@@ -86,16 +86,17 @@ those the member can't see.
 
 Where a product's anomalies are visible, both detectors' open anomalies are
 reasons a device needs attention, beside the problems (unhealthy, failing
-updates, not seen in 14 days): **Anomaly** for the basic detector's and **Unlike
-its peers** for the peers detector's, which can be narrowed to a family of
-metrics. The Needs attention tab counts its problems, then in grey the devices
-with a confirmed anomaly and no problem. With no reason picked it shows two
-sections, Problems then Unusual, and the Unusual section lists the devices whose
-anomalies are only suspected last, under "Not counted yet". The product
-sidebar's Devices line counts the problems alone.
+updates, not seen in 14 days): **Anomaly** for the basic detector's and
+**Outliers** for the peers detector's, which can be narrowed to a family of
+metrics. They share one row of reasons with the problems. The Needs attention
+tab, its **All** reason and the product sidebar's Devices line all count every
+device the tab lists, suspected anomalies included. With no reason picked it
+shows two sections, Problems then Unusual, and the Unusual section lists the
+devices whose anomalies are only suspected last, under "Not confirmed yet".
 
-A device's peek shows its anomaly, or how it's unlike its peers, with the same
-dismissal as the Health tab.
+A device's peek shows its anomaly, or how it's an outlier, with the same
+dismissal as the Health tab, and lists any problem the device also has under
+"Also needs attention for".
 
 ## The basic detector
 

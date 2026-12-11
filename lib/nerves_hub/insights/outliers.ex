@@ -144,7 +144,7 @@ defmodule NervesHub.Insights.Outliers do
           series: %{String.t() => [hour()]}
         }
 
-  # What the devices list's Unlike its peers reason splits its devices by. Any other
+  # What the devices list's Outliers reason splits its devices by. Any other
   # metric is "other".
   @families [
     {"memory", ~w(mem_used_percent mem_used_mb)},
@@ -196,7 +196,7 @@ defmodule NervesHub.Insights.Outliers do
   def min_group(), do: @min_group
 
   @doc """
-  The families the devices list's Unlike its peers reason splits its devices into, in
+  The families the devices list's Outliers reason splits its devices into, in
   the order it shows them: memory, temperature, CPU, load, disk, then other
   for any metric a device names itself.
   """

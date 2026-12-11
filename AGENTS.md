@@ -542,14 +542,14 @@ when adding or removing one.
   member who sees only some devices never gets, and which `family=` narrows
   to `Outliers.families/0`). Its definitions live in
   `DeviceFiltering.reason_dynamic/2`, and the row text in
-  `DeviceList.attention_why/3` must agree with them. The tab counts its
-  problems, and in grey the unusual devices held long enough to count (an
-  anomaly confirmed); with no reason picked it opens on two sections,
-  Problems then Unusual (`DeviceFiltering.lists/0`, the `section` param once
-  one is opened whole), each showing its first five, and Unusual lists the
-  ones not counted yet last. The sidebar's Devices line counts the problems
-  alone (`Devices.problems_count/2`), as "N need attention". An old
-  `state=outliers` link opens the peers reason. Clicking a row (anywhere but its checkbox or
+  `DeviceList.attention_why/4` must agree with them. Its reasons are one
+  segmented control, the problems then Anomaly and Outliers. The tab, its All
+  reason and the sidebar's Devices line ("N need attention",
+  `Devices.attention_count/2`) all count every device it lists, problems and
+  unusual alike. With no reason picked it opens on two sections, Problems
+  then Unusual (`DeviceFiltering.lists/0`, the `section` param once one is
+  opened whole), each showing its first five, and Unusual lists the ones not
+  confirmed yet last. An old `state=outliers` link opens the peers reason. Clicking a row (anywhere but its checkbox or
   identifier, which links to the device) opens `components/device_peek.ex`,
   a side panel for that device that only opens on a device the page lists;
   the `DevicePeek` hook gives it ↑ ↓ ↵ esc. The Filters button opens

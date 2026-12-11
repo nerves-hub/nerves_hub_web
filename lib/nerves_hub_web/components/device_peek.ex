@@ -5,10 +5,11 @@ defmodule NervesHubWeb.Components.DevicePeek do
   list.
 
   Its first section (`focus/5`) is about a problem the device has, then an
-  anomaly of its own, then how it's unlike its peers
+  anomaly of its own, then how it's an outlier, unlike its peers
   (`NervesHubWeb.Components.Outliers.peek_section/1`), then an update it is
   installing or a warning; a device with none of these has no such section.
-  Its other open anomalies are listed under it. The list owns the device,
+  Its other open anomalies are listed under it, after its problem when the
+  first section is about an anomaly or an outlier. The list owns the device,
   its connection status, update progress and anomalies; what the panel
   loads for itself (update attempts, recent activity, the latest metrics)
   arrives in `data`, and its sections show placeholders until then.
@@ -89,8 +90,8 @@ defmodule NervesHubWeb.Components.DevicePeek do
   @doc """
   What the panel's first section is about: the reason the list is narrowed
   to (`prefer`) when the device has it, then a problem (an update it keeps
-  failing, unhealthy, not seen), then an anomaly of its own, then being
-  unlike its peers, and then `reason/3`'s update in progress or warning.
+  failing, unhealthy, not seen), then an anomaly of its own, then being an
+  outlier, and then `reason/3`'s update in progress or warning.
   `anomalies` are the device's open episodes, as
   `NervesHub.Anomalies.open_for_devices/3` gives them.
   """
@@ -125,6 +126,15 @@ defmodule NervesHubWeb.Components.DevicePeek do
   defp focus_reason({:reason, reason}), do: reason
   defp focus_reason(_unusual), do: nil
 
+  # A problem the device has that the first section isn't about, when the
+  # list is narrowed to an anomaly or an outlier it also has.
+  defp also_problem({:reason, _reason}, _device, _status, _progress), do: nil
+
+  defp also_problem(_unusual, device, status, progress) do
+    reason = reason(device, status, progress)
+    if problem?(reason), do: reason
+  end
+
   # The device's open anomalies the first section isn't about.
   defp also({:anomaly, shown}, anomalies), do: Enum.reject(anomalies, &(&1.id == shown.id))
   defp also({:peers, _shown}, anomalies), do: Enum.reject(anomalies, &Anomalies.peers?/1)
@@ -150,6 +160,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
 
   attr(:anomalies, :list, default: [], doc: "the device's open anomaly episodes the viewer sees")
   attr(:prefer, :string, default: "", doc: "the reason the list is narrowed to")
+  attr(:family, :string, default: "", doc: "the family of metrics Outliers is narrowed to, if any")
   attr(:time_zone, :string, default: "Etc/UTC")
 
   attr(:comparison, AsyncResult,
@@ -175,6 +186,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
       |> assign(:focus, focus)
       |> assign(:reason, focus_reason(focus))
       |> assign(:also, also(focus, assigns.anomalies))
+      |> assign(:problem, also_problem(focus, assigns.device, assigns.status, assigns.progress))
       |> assign(:online?, assigns.status == "online")
       |> assign(:sleeping?, DeviceSleep.sleeping_status?(assigns.status))
       |> assign(:path, ~p"/org/#{assigns.current_scope.org}/#{assigns.current_scope.product}/devices/#{assigns.device}")
@@ -236,20 +248,26 @@ defmodule NervesHubWeb.Components.DevicePeek do
         <Outliers.peek_section
           :if={match?({:peers, _}, @focus)}
           outlier={PeersDetector.as_outlier(elem(@focus, 1))}
+          family={@family}
           comparison={@comparison || AsyncResult.loading()}
         />
         <.anomaly :if={match?({:anomaly, _}, @focus)} anomaly={elem(@focus, 1)} time_zone={@time_zone} current_scope={@current_scope} />
         <.why reason={@reason} device={@device} data={@data} />
-        <.also :if={@also != []} anomalies={@also} />
+        <.also :if={@also != [] or @problem} anomalies={@also} problem={@problem} device={@device} />
 
         <div class="flex flex-wrap items-center gap-2 border-b border-line-default px-6 py-4">
           <.button :if={@online? && authorized?(:"device:console", @current_scope)} type="link" size="sm" navigate={"#{@path}/console"}>
             <span class="lucide-terminal size-3.5" aria-hidden="true"></span> Console
           </.button>
-          <.button :if={match?({:failing, _, _}, @reason)} type="link" size="sm" navigate={"#{@path}/firmware_history"}>
+          <.button :if={match?({:failing, _, _}, @reason || @problem)} type="link" size="sm" navigate={"#{@path}/firmware_history"}>
             <span class="lucide-list-restart size-3.5" aria-hidden="true"></span> Update attempts
           </.button>
-          <.button :if={@also != [] or elem(@focus, 0) != :reason or match?({:health, _}, @reason)} type="link" size="sm" navigate={"#{@path}/health"}>
+          <.button
+            :if={@also != [] or elem(@focus, 0) != :reason or match?({:health, _}, @reason || @problem)}
+            type="link"
+            size="sm"
+            navigate={"#{@path}/health"}
+          >
             <span class="lucide-heart-pulse size-3.5" aria-hidden="true"></span> Health history
           </.button>
           <.button
@@ -407,13 +425,19 @@ defmodule NervesHubWeb.Components.DevicePeek do
   end
 
   attr(:anomalies, :list, required: true)
+  attr(:problem, :any, default: nil, doc: "a problem from `reason/3` the first section isn't about")
+  attr(:device, Device, required: true)
 
-  # The device's other open anomalies, a line each, under the first section.
+  # The device's problem, when the first section isn't about it, and its
+  # other open anomalies, a line each, under the first section.
   defp also(assigns) do
     ~H"""
     <section id="peek-also" aria-labelledby="peek-also-title" class="border-b border-line-default px-6 py-4">
       <h3 id="peek-also-title" class="text-label font-medium text-content-faint uppercase">Also needs attention for</h3>
       <ul class="mt-2 flex flex-col gap-1.5">
+        <li :if={@problem} id="peek-also-problem" class="text-ui/5 text-content-body">
+          <.problem_line problem={@problem} device={@device} />
+        </li>
         <li :for={anomaly <- @anomalies} class="text-ui/5 text-content-body">
           <.also_line anomaly={anomaly} />
         </li>
@@ -433,7 +457,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
 
     ~H"""
     <span :if={@peers?}>
-      <span class="font-medium text-outlier-content">Unlike its peers for {@duration}</span>
+      <span class="font-medium text-outlier-content">Outlier for {@duration}</span>
       · {Outliers.label(@anomaly.key)} {Outliers.value(@anomaly.key, @anomaly.latest)} against {Outliers.value(@anomaly.key, @anomaly.typical)} typical on {group_label(@anomaly)}
     </span>
     <span :if={!@peers?}>
@@ -444,6 +468,39 @@ defmodule NervesHubWeb.Components.DevicePeek do
         @anomaly.usual_high
       )}
     </span>
+    """
+  end
+
+  attr(:problem, :any, required: true)
+  attr(:device, Device, required: true)
+
+  defp problem_line(%{problem: {:failing, version, failures}} = assigns) do
+    assigns = assign(assigns, version: version, failures: failures)
+
+    ~H"""
+    <span class="font-medium text-alert-content">Update failing</span> · <span :if={@version} class="font-mono">{@version}</span> failed {times(@failures)}
+    """
+  end
+
+  defp problem_line(%{problem: {:health, health}} = assigns) do
+    assigns = assign(assigns, :summary, DeviceList.health_summary(health))
+
+    ~H"""
+    <span class="font-medium text-alert-content">Unhealthy</span> · {@summary}
+    """
+  end
+
+  defp problem_line(%{problem: {:not_seen, nil}} = assigns) do
+    ~H"""
+    <span class="font-medium text-alert-content">Last seen unknown</span> · last connected before connection records were kept
+    """
+  end
+
+  defp problem_line(%{problem: {:not_seen, seconds}} = assigns) do
+    assigns = assign(assigns, :seconds, seconds)
+
+    ~H"""
+    <span class="font-medium text-alert-content">Not seen in {Fleet.duration(@seconds)}</span> · last seen {Calendar.strftime(@device.latest_connection.last_seen_at, "%-d %b %Y")}
     """
   end
 

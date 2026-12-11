@@ -231,16 +231,23 @@ defmodule NervesHub.Devices do
   end
 
   @doc """
-  How many of the product's devices `user` can see have a problem: the
-  Needs attention tab's Problems section (`DeviceFiltering.section_dynamic/2`)
-  with no filters, which the product sidebar counts as needing attention.
+  How many of the product's devices `user` can see need attention: every
+  device the Needs attention tab lists with no filters, problems and unusual
+  alike, which the product sidebar shows. Reads each device's open anomaly
+  episodes once (`DeviceFiltering.join_open_episodes/3`), as the tab's own
+  counts do.
   """
-  @spec problems_count(Product.t(), User.t()) :: non_neg_integer()
-  def problems_count(product, user) do
+  @spec attention_count(Product.t(), User.t()) :: non_neg_integer()
+  def attention_count(product, user) do
     filters = DeviceFiltering.transform_deployment_filter(DeviceFiltering.default_filters())
 
-    product
-    |> filter_query(user, %{filters: filters, section: "problems"})
+    {query, viewer} =
+      product
+      |> filter_query(user, %{filters: filters})
+      |> DeviceFiltering.join_open_episodes(DeviceFiltering.viewer(user), product.id)
+
+    query
+    |> where(^DeviceFiltering.state_dynamic("attention", viewer))
     |> exclude(:order_by)
     |> Repo.aggregate(:count)
   end
@@ -250,7 +257,8 @@ defmodule NervesHub.Devices do
   list's tabs, keyed `"all"` and by `DeviceFiltering.states/0`, in each of
   the Needs attention tab's reasons, keyed by `DeviceFiltering.reasons/0`,
   and in each of its sections, keyed by `DeviceFiltering.sections/0`.
-  `"problems"` is what the tab and the product's sidebar count.
+  `"attention"` is what the tab, its All reason and the product's sidebar
+  count.
 
   Counted with the rest of `opts`' filters applied but not its `:state`,
   `:reason`, `:section` or `:peers_family`, so every tab and reason
