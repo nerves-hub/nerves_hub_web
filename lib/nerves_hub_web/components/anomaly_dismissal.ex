@@ -1,10 +1,9 @@
 defmodule NervesHubWeb.Components.AnomalyDismissal do
   @moduledoc """
-  The two answers a member gives when dismissing an anomaly with a note,
-  shared by the dialogs that ask them: the device's Health tab's and the
-  product's Anomalies page's. The devices list's peek sends either answer
-  without one.
+  The two answers a member gives when dismissing an anomaly with a note.
 
+  The dialogs on the device's Health tab and the product's Anomalies page ask
+  them; the devices list's peek sends either answer without a note.
   `NervesHub.Anomalies.parse_feedback/1` turns an answer's value into the
   feedback `dismiss/4` takes.
   """
@@ -29,9 +28,10 @@ defmodule NervesHubWeb.Components.AnomalyDismissal do
   end
 
   @doc """
-  A dismissal being filled in, with the answer and note from a form's change
-  event. An answer that isn't one of `options/0` keeps the one it had, and
-  the note is cut to `Anomaly.note_max_length/0`.
+  A dismissal being filled in, with the answer and note from a form's change event.
+
+  An answer that isn't one of `options/0` keeps the one it had, and the note
+  is cut to `Anomaly.note_max_length/0`.
   """
   @spec change(dismissing(), map()) :: dismissing()
   def change(dismissing, params) do
