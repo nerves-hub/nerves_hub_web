@@ -27,7 +27,8 @@
     </div>
     <div class={["mr-6 flex items-center gap-2 max-sm:mr-2", (@selecting? or @selected_devices != []) && "max-sm:hidden"]}>
       <%!-- An export takes the list's filters, which can't name a section
-            of Needs attention or a family of metrics, so neither offers one. --%>
+            of Needs attention or a family of metrics, so it's hidden while
+            either is picked. --%>
       <.button
         :if={list_chrome?(@devices, @currently_filtering, @product_device_count) and @section == "" and @family == ""}
         type="link"

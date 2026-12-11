@@ -261,8 +261,8 @@ the same amount of memory, compared hour by hour over the last day; how far is
 too far is `NervesHub.Insights.Outliers`' rule, a score of 4 spreads from the
 group's median in at least half the device's hours, in a group of at least 10.
 
-`Workers.CheckPeers` runs `Outliers.find/3` for each product that isn't off once
-an hour, at minute 10 so the hour that just ended has been written out, and
+`Workers.CheckPeers` runs `Outliers.find/3` once an hour for each product that
+isn't off, at minute 10 so the hour that just ended has been written out, and
 turns what it finds into anomalies:
 
 - A device and metric found with nothing open is suspected, unless the device

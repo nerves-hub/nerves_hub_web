@@ -140,9 +140,9 @@ defmodule NervesHubWeb.Components.DevicePeek do
   end
 
   # The device's open anomalies the first section isn't about.
-  defp also({:anomaly, shown}, anomalies), do: Enum.reject(anomalies, &(&1.id == shown.id))
-  defp also({:peers, _shown}, anomalies), do: Enum.reject(anomalies, &Anomalies.peers?/1)
-  defp also(_focus, anomalies), do: anomalies
+  defp other_anomalies({:anomaly, shown}, anomalies), do: Enum.reject(anomalies, &(&1.id == shown.id))
+  defp other_anomalies({:peers, _shown}, anomalies), do: Enum.reject(anomalies, &Anomalies.peers?/1)
+  defp other_anomalies(_focus, anomalies), do: anomalies
 
   defp last_seen_seconds(%Device{latest_connection: %{last_seen_at: %DateTime{} = seen}}),
     do: max(DateTime.diff(DateTime.utc_now(), seen), 0)
@@ -189,7 +189,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
       assigns
       |> assign(:focus, focus)
       |> assign(:reason, focus_reason(focus))
-      |> assign(:also, also(focus, assigns.anomalies))
+      |> assign(:also, other_anomalies(focus, assigns.anomalies))
       |> assign(:problem, also_problem(focus, assigns.device, assigns.status, assigns.progress))
       |> assign(:online?, assigns.status == "online")
       |> assign(:sleeping?, DeviceSleep.sleeping_status?(assigns.status))
