@@ -585,8 +585,9 @@ defmodule NervesHub.Anomalies do
   @family_keys Enum.flat_map(@families, fn {_family, _label, keys} -> keys end)
 
   @doc """
-  The families of metrics the Anomalies page filters by, as `{family, label}`,
-  in its order. `"other"` covers the rest and isn't listed.
+  The families of metrics the Anomalies page filters by, as `{family, label}`, in its order.
+
+  `"other"` covers the rest and isn't listed.
   """
   @spec metric_families() :: [{String.t(), String.t()}, ...]
   def metric_families(), do: Enum.map(@families, fn {family, label, _keys} -> {family, label} end)

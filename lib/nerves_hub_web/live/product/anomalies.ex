@@ -1,19 +1,15 @@
 defmodule NervesHubWeb.Live.Product.Anomalies do
   @moduledoc """
-  A product's anomalies: the ones open now, then the ones that have ended,
-  where a member says whether each was useful.
+  A product's open and ended anomalies, where a member says whether an ended one was useful.
 
-  Only where `NervesHub.Anomalies.visible?/2` shows the product's anomalies,
-  which in preview is to server admins; anywhere else the page isn't found.
-  Every read takes the member's scope, so a member who sees only some
-  devices sees only theirs. The peers detector's episodes are left out: the
-  devices list shows them.
-
-  The rows come from PostgreSQL. The last day of each open one's metric, and
-  when the usual ranges were last worked out, come from ClickHouse in tasks
-  after them; a sparkline shows a dash if it doesn't answer.
-
-  Filters live in the URL, and the page reads its rows again every minute.
+  Shown only where `NervesHub.Anomalies.visible?/2` allows, so in preview only
+  to server admins; anywhere else the page isn't found. Every read takes the
+  member's scope, so a member who sees only some devices sees only theirs, and
+  the peers detector's episodes are left out because the devices list shows
+  them. Rows come from PostgreSQL; each open one's last day and when the usual
+  ranges were last worked out come from ClickHouse in tasks, and a sparkline
+  shows a dash if it doesn't answer. Filters live in the URL, and the rows are
+  read again every minute.
   """
 
   use NervesHubWeb, :live_view
@@ -543,7 +539,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
 
   @doc false
   def not_judged_text([{version, count} | rest]) do
-    others = Enum.map(rest, fn {version, count} -> " and #{delimited(count)} to #{version}" end)
+    others = Enum.map_join(rest, fn {version, count} -> " and #{delimited(count)} to #{version}" end)
     "#{count_noun(count, "device", "devices")} updated to #{version}#{others} in the last day."
   end
 
