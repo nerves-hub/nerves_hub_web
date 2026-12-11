@@ -286,8 +286,10 @@ never its size (memory size, disk size, free disk).
 It follows the product's anomaly mode like the basic detector, rather than the
 Outliers section of Insights, which shows outliers whatever the mode. It also
 needs outliers on for the product and the platform (`Outliers.enabled?/1`).
-Once they're off, its next check ends the product's open peers anomalies
-`switched_off` and raises none, and the devices list stops showing them at once.
+Turning them off for the product ends its open peers anomalies `switched_off`
+at once (`Anomalies.switch_outliers/2`); with them off for the platform, the
+next hourly run does. None is raised while they're off, and the devices list
+stops showing them at once.
 
 It writes no Activity entry, at any stage or when its anomalies end because
 the product's anomalies were switched off, outliers were switched off for the
