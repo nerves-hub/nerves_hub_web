@@ -2,8 +2,10 @@ defmodule NervesHub.Insights.Outliers do
   @moduledoc """
   Devices whose metrics sit far from those of the devices like them: the
   devices list's Outliers tab, the section on a product's Insights page, and
-  the comparison on a device's Health tab. The platform and each product can
-  switch all of it off, and pages ask `enabled?/1` before reading any of it.
+  the comparison on a device's Health tab.
+
+  The platform and each product can switch all of it off, and pages ask
+  `enabled?/1` before reading any of it.
 
   A device is compared with its **group**: the devices running the same
   firmware build (`device_metrics.firmware_uuid`, which also separates
@@ -153,14 +155,14 @@ defmodule NervesHub.Insights.Outliers do
   @family_names Enum.map(@families, &elem(&1, 0)) ++ ["other"]
 
   @doc """
-  Whether `product`'s devices are compared with their peers: analytics is
-  on, and neither the platform (`OUTLIERS_ENABLED`, `enabled_on_platform?/0`)
-  nor the product (`outliers_enabled`, from its General settings) has
-  switched it off. Both are on unless switched off.
+  Whether `product`'s devices are compared with their peers.
 
-  Every page that shows outliers or peers asks this before calling `find/3`,
-  `spread/5`, `compare/3` or `band/5`, so a product with it off shows none
-  of them and reads nothing for them from ClickHouse.
+  True when analytics is on and neither the platform (`OUTLIERS_ENABLED`,
+  `enabled_on_platform?/0`) nor the product (`outliers_enabled`, from its
+  General settings) has switched it off; both default to on. Every page that
+  shows outliers or peers asks this before calling `find/3`, `spread/5`,
+  `compare/3` or `band/5`, so a product with it off shows none of them and
+  reads nothing for them from ClickHouse.
   """
   @spec enabled?(Product.t()) :: boolean()
   def enabled?(%Product{outliers_enabled: enabled}) do
