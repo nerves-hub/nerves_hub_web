@@ -6,7 +6,9 @@ defmodule NervesHub.Workers.ComputeAnomalyBands do
   (`NervesHub.Anomalies.switch/2`, `NervesHub.Anomalies.set_preview/2`).
 
   Run by cron with no arguments, it queues one job per product whose
-  anomalies aren't off, and each of those works out one product's ranges.
+  anomalies aren't off, and each of those works out one product's ranges. A
+  product never has more than one job waiting or running, however long ago
+  it was queued.
   Only where analytics is on, since the ranges are read from and written to
   ClickHouse.
 
@@ -17,7 +19,7 @@ defmodule NervesHub.Workers.ComputeAnomalyBands do
   use Oban.Worker,
     queue: :anomalies,
     max_attempts: 1,
-    unique: [keys: [:product_id], states: :incomplete]
+    unique: [period: :infinity, keys: [:product_id], states: :incomplete]
 
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.BasicDetector
@@ -31,12 +33,14 @@ defmodule NervesHub.Workers.ComputeAnomalyBands do
   end
 
   def perform(%Oban.Job{}) do
-    _jobs =
-      if Application.get_env(:nerves_hub, :analytics_enabled) do
-        Anomalies.judged_products()
-        |> Enum.map(&new(%{product_id: &1.id}))
-        |> Oban.insert_all()
-      end
+    if Application.get_env(:nerves_hub, :analytics_enabled) do
+      # One at a time: `Oban.insert_all/1` ignores `unique` on the basic
+      # engine, and a product's job still waiting from the last run would
+      # get another behind it.
+      Enum.each(Anomalies.judged_products(), fn product ->
+        {:ok, _job} = Oban.insert(new(%{product_id: product.id}))
+      end)
+    end
 
     :ok
   end
