@@ -309,6 +309,7 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   The product with this ID, with its organization, unless it was deleted.
+
   For the server-admin page, which reaches products in every organization,
   so it doesn't take a scope: its caller checks the `server_role`. A number
   no product ID can be, such as one from a URL, is `{:error, :not_found}`.
@@ -363,10 +364,10 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  The firmware version a device was updated to in the 7 days before an
-  anomaly began, or nil if it wasn't. Its first firmware isn't an update, so
-  only an install with another before it counts. Takes an anomaly already
-  read through a scope.
+  The firmware version a device was updated to in the 7 days before an anomaly began, or nil if it wasn't.
+
+  Its first firmware isn't an update, so only an install with another before
+  it counts. Takes an anomaly already read through a scope.
   """
   @spec update_before(Anomaly.t()) :: String.t() | nil
   def update_before(%Anomaly{device_id: device_id, started_at: started_at}) do

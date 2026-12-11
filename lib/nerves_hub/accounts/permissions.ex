@@ -126,8 +126,8 @@ defmodule NervesHub.Accounts.Permissions do
      ]},
     {"Anomalies",
      [
-       # Dismissing one ends it, and teaches the detector what was expected,
-       # so it takes more than seeing the device.
+       # Dismissing one ends it, and makes the detector relearn the metric's
+       # usual range, so it takes more than seeing the device.
        {:"anomaly:dismiss", :manage, :optional, "Dismiss anomalies"}
      ]},
     {"Firmware and archives",
