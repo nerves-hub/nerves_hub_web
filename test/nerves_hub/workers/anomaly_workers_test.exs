@@ -31,6 +31,19 @@ defmodule NervesHub.Workers.AnomalyWorkersTest do
         refute_enqueued(worker: unquote(worker), args: %{product_id: products.off.id})
       end
 
+      test "queues no second job for a product while its first is waiting, however long", %{products: products} do
+        assert :ok = perform_job(unquote(worker), %{})
+
+        # A run that's still working through every product's job when the
+        # next one is due. (Both runs would otherwise share the transaction's
+        # `now()` as `scheduled_at`, and a unique index would hide a second.)
+        an_hour_ago = DateTime.add(DateTime.utc_now(), -1, :hour)
+        Repo.update_all(Oban.Job, set: [inserted_at: an_hour_ago, scheduled_at: an_hour_ago])
+        assert :ok = perform_job(unquote(worker), %{})
+
+        assert [_one] = all_enqueued(worker: unquote(worker), args: %{product_id: products.on.id})
+      end
+
       test "cancels a run ClickHouse fails", %{products: products} do
         stub(AnalyticsRepo, :query, fn _sql, _params, _opts -> {:error, %Ch.Error{message: "down"}} end)
 
