@@ -183,7 +183,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   @decorate requires_permission(:"anomaly:feedback")
   def handle_event("rate", %{"id" => id, "rating" => rating}, socket) do
     with {id, ""} <- Integer.parse(to_string(id)),
-         {:ok, rating} <- rating(rating),
+         rating when not is_nil(rating) <- atom_param(rating, Anomaly.ratings()),
          {:ok, _anomaly} <- Anomalies.rate(socket.assigns.current_scope, id, rating) do
       socket
       |> load()
@@ -448,10 +448,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     end)
     |> Map.new()
   end
-
-  defp rating("useful"), do: {:ok, :useful}
-  defp rating("not_useful"), do: {:ok, :not_useful}
-  defp rating(_other), do: :error
 
   ## What the template shows
 
