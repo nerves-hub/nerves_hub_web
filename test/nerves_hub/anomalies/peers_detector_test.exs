@@ -83,7 +83,11 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
 
       assert {:ok, %{raised: 0, checked: 1, confirmed: 0}} = PeersDetector.check(product.id, now)
 
-      Repo.update_all(Anomaly, set: [started_at: DateTime.add(now, -25, :hour)])
+      Repo.update_all(Anomaly, set: [started_at: DateTime.add(now, -23, :hour)])
+      assert {:ok, %{confirmed: 0}} = PeersDetector.check(product.id, now)
+
+      # The hourly check a day later can start a few seconds early.
+      Repo.update_all(Anomaly, set: [started_at: DateTime.add(now, -24 * 3600 + 5, :second)])
 
       assert {:ok, %{confirmed: 1}} = PeersDetector.check(product.id, now)
       confirmed_at = DateTime.truncate(now, :second)

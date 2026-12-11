@@ -50,7 +50,9 @@ defmodule NervesHub.Anomalies.PeersDetector do
   @detector "peers"
   @version "1"
 
-  @confirm_after_hours 24
+  # Checks run hourly, and the run a day later can start a few seconds before
+  # the day is up, so it confirms within half an hour of it.
+  @confirm_after_minutes 24 * 60 - 30
   @offline_after_hours 2
 
   # `Outliers`' threshold: how many spreads from its group's median a reading
@@ -195,7 +197,7 @@ defmodule NervesHub.Anomalies.PeersDetector do
       firmware_uuid != anomaly.firmware_uuid ->
         {:finish, :reset, %{ended_at: now}}
 
-      anomaly.stage == :suspected and DateTime.diff(now, anomaly.started_at, :hour) >= @confirm_after_hours ->
+      anomaly.stage == :suspected and DateTime.diff(now, anomaly.started_at, :minute) >= @confirm_after_minutes ->
         {:confirm, anomaly |> seen(entry, now) |> Map.put(:confirmed_at, now)}
 
       true ->

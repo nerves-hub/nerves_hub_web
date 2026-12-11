@@ -213,10 +213,11 @@ defmodule NervesHub.Devices do
   but the devices.
 
   The Needs attention tab can be narrowed further: `opts[:section]` to one
-  of `DeviceFiltering.sections/0`, and `opts[:peers_family]` to the devices
-  unlike their peers on one family of metrics
-  (`DeviceFiltering.peers_family_dynamic/2`). Which anomalies count is
-  decided for `user` (`DeviceFiltering.viewer/1`).
+  of `DeviceFiltering.sections/0` or `DeviceFiltering.lists/0`, and
+  `opts[:peers_family]` to the devices unlike their peers on one family of
+  metrics (`DeviceFiltering.peers_family_dynamic/2`). The `"unusual"` list
+  puts its held devices ahead of the sort (`DeviceFiltering.section_order/2`).
+  Which anomalies count is decided for `user` (`DeviceFiltering.viewer/1`).
 
   `filter/3` pages it, and the devices list's counts, bulk actions and export
   start from it.
@@ -478,7 +479,8 @@ defmodule NervesHub.Devices do
           opts |> Map.drop([:section, :peers_family]) |> Map.merge(%{filters: filters, viewer: viewer})
         )
 
-      counts = count_states(matching, viewer, [])
+      {counted, counted_viewer} = DeviceFiltering.join_open_episodes(matching, viewer, product.id)
+      counts = count_states(counted, counted_viewer, [])
       total = Map.fetch!(counts, tab)
       {page, page_size} = summaries_page(opts)
 

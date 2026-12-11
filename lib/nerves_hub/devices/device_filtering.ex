@@ -193,16 +193,16 @@ defmodule NervesHub.Devices.DeviceFiltering do
         }
 
   @doc """
-  What a user, a product API key, or a caller that already knows its actor
-  sees every device (nil) can see of devices' anomalies, as the `anomaly`
-  and `peers` reasons need it. Anomalies show in a product that's on, and to
-  a server admin in one in preview too, as `NervesHub.Anomalies.visible?/2`
-  decides. A device unlike its peers shows only to one who sees every device
-  (`Visibility.sees_every_device/1`), and only while outliers are on for its
-  product and the platform (`Outliers.enabled?/1`).
+  What a user or product API key can see of devices' anomalies, as the
+  `anomaly` and `peers` reasons need it.
 
-  `NervesHub.Devices` puts it in the filters as `:viewer`, which no params
-  can set.
+  nil is for a caller that has already established its actor sees every
+  device. Anomalies show in a product that's on, and to a server admin in one
+  in preview too, as `NervesHub.Anomalies.visible?/2` decides. A device unlike
+  its peers shows only to one who sees every device
+  (`Visibility.sees_every_device/1`), and only while outliers are on for its
+  product and the platform (`Outliers.enabled?/1`). `NervesHub.Devices` puts
+  it in the filters as `:viewer`, which no params can set.
   """
   @spec viewer(User.t() | ApiKey.t() | nil) :: viewer()
   def viewer(nil), do: %{anomaly_modes: ["on"], sees_every_device: dynamic(true), peers?: peers_on_platform?()}
@@ -323,8 +323,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   def section_dynamic("problems", _viewer), do: problems_dynamic()
 
   def section_dynamic("unusual", viewer) do
-    unusual = dynamic(^reason_dynamic("anomaly", viewer) or ^reason_dynamic("peers", viewer))
-    dynamic(not (^problems_dynamic()) and ^unusual)
+    dynamic(not (^problems_dynamic()) and ^unusual_dynamic(viewer))
   end
 
   def section_dynamic("held", viewer) do
@@ -332,8 +331,12 @@ defmodule NervesHub.Devices.DeviceFiltering do
   end
 
   def section_dynamic("pending", viewer) do
-    unusual = dynamic(^reason_dynamic("anomaly", viewer) or ^reason_dynamic("peers", viewer))
-    dynamic(not (^problems_dynamic()) and not (^held_dynamic(viewer)) and ^unusual)
+    dynamic(not (^problems_dynamic()) and not (^held_dynamic(viewer)) and ^unusual_dynamic(viewer))
+  end
+
+  # Any reason a device is unusual, counted yet or not.
+  defp unusual_dynamic(viewer) do
+    dynamic(^reason_dynamic("anomaly", viewer) or ^reason_dynamic("peers", viewer))
   end
 
   # Any of the problems. A device's health or connection may be missing,

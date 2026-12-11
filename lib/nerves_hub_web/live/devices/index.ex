@@ -288,8 +288,8 @@ defmodule NervesHubWeb.Live.Devices.Index do
       Anomalies.visible?(scope, scope.product) and Outliers.enabled?(scope.product) and
         not Scope.devices_limited?(scope)
 
-  # The Outliers tab became the Needs attention tab's Unlike its peers, so
-  # an old link to it, or to one of its families, opens that.
+  # An old `state=outliers` link, or one to a family, opens the Needs
+  # attention tab's Unlike its peers.
   defp from_outliers_tab(%{"state" => "outliers"} = params) do
     family = if params["reason"] in Outliers.families(), do: params["reason"], else: ""
     Map.merge(params, %{"state" => "attention", "reason" => "peers", "family" => family})
