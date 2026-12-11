@@ -109,7 +109,6 @@ else
   end
 end
 
-# ANOMALIES_BASIC_DETECTOR, read into `:basic_anomaly_detector` below.
 basic_anomaly_detector =
   case System.get_env("ANOMALIES_BASIC_DETECTOR", "on") do
     "on" -> :on

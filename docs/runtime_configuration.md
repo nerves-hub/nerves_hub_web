@@ -531,7 +531,7 @@ readings and ranges are in ClickHouse.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ANOMALIES_BASIC_DETECTOR` | `on` | `on`: in every product that isn't off. `preview`: only in products in preview, so an instance running another detector keeps the basic one as a baseline only server admins see. `off`: in none. Whatever it is set to, the basic detector still ends the anomalies it already has open. Any other value stops the node from booting. |
+| `ANOMALIES_BASIC_DETECTOR` | `on` | `on`: in every product that isn't off. `preview`: only in products in preview, so an instance running another detector keeps the basic one as a baseline only server admins see. `off`: in none. Whatever it is set to, the basic detector still checks the anomalies it already has open until they end, and members of a product that's on see those until then. Any other value stops the node from booting. |
 
 ## Firmware formats
 

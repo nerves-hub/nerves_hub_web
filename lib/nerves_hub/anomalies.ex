@@ -25,17 +25,25 @@ defmodule NervesHub.Anomalies do
 
   The writes (`suspect/2`, `record_check/2`, `confirm/2`, `finish/3`) and
   reads (`judged_product_ids/0`, `open_for_product/2`, `dismissed_since/2`)
-  under "A detector's reads and writes" are a detector's. They take and
-  return plain data, so a detector running in another application in the
-  cluster calls them over `:erpc`, as the basic one
-  (`NervesHub.Anomalies.BasicDetector`) does here ("Detectors in other
-  applications" in `docs/anomalies.md`). Each write that moves an anomaly to
-  another stage announces it on the device's reports topic as
+  under "A detector's reads and writes" are a detector's, which the basic
+  one (`NervesHub.Anomalies.BasicDetector`) uses. Each write that moves an
+  anomaly to another stage announces it on the device's reports topic as
   `anomalies:updated`, so an open Health tab reloads.
 
   Every read for a person takes their scope, goes through
   `NervesHub.Devices.Visibility.where_visible/2`, and returns nothing for a
   product the scope can't see anomalies in (`visible?/2`).
+
+  ## Detectors in other applications
+
+  A detector in another application in the cluster calls a detector's reads
+  and writes over `:erpc`, as the basic one calls them here. Each takes and
+  returns plain data (maps, lists, atoms, numbers, strings and `DateTime`s),
+  so a node without NervesHub's modules can use it. Only a changeset, for
+  attributes a write refuses, is a struct, which that node can log but not
+  read. Changing one's name, its arguments or the shape of what it returns
+  breaks that application, and `NervesHub.AnomaliesTest` pins the shapes.
+  "Detectors in other applications" in `docs/anomalies.md` has more.
   """
   import Ecto.Query
 
@@ -511,11 +519,8 @@ defmodule NervesHub.Anomalies do
 
   ## Called over `:erpc` by other applications in the cluster
 
-  A detector in another application calls it, as the basic one's jobs do. It
-  takes and returns plain data (maps, lists, atoms, numbers, strings and
-  `DateTime`s), so a node without NervesHub's modules can use it. Changing
-  its name, its arguments or the shape of what it returns breaks that
-  application. `NervesHub.AnomaliesTest` pins the shape.
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
   """
   @spec judged_product_ids() :: [pos_integer()]
   def judged_product_ids() do
@@ -534,11 +539,8 @@ defmodule NervesHub.Anomalies do
 
   ## Called over `:erpc` by other applications in the cluster
 
-  A detector in another application calls it, as the basic one does. It
-  takes and returns plain data (maps, lists, atoms, numbers, strings and
-  `DateTime`s), so a node without NervesHub's modules can use it. Changing
-  its name, its arguments or the shape of what it returns breaks that
-  application. `NervesHub.AnomaliesTest` pins the shape.
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
   """
   @spec open_for_product(pos_integer(), String.t()) :: [map()]
   def open_for_product(product_id, detector) do
@@ -557,11 +559,8 @@ defmodule NervesHub.Anomalies do
 
   ## Called over `:erpc` by other applications in the cluster
 
-  A detector in another application calls it, as the basic one does. It
-  takes and returns plain data (maps, lists, atoms, numbers, strings and
-  `DateTime`s), so a node without NervesHub's modules can use it. Changing
-  its name, its arguments or the shape of what it returns breaks that
-  application. `NervesHub.AnomaliesTest` pins the shape.
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
   """
   @spec dismissed_since(pos_integer(), DateTime.t()) :: [map()]
   def dismissed_since(product_id, %DateTime{} = since) do
@@ -584,16 +583,10 @@ defmodule NervesHub.Anomalies do
   check that runs twice raises nothing new. Another detector's open anomaly
   of the same device and metric doesn't count: each detector has its own.
 
-  Returns the anomaly as a plain map of its fields, as the other writes do.
-
   ## Called over `:erpc` by other applications in the cluster
 
-  A detector in another application calls it, as the basic one does. It
-  takes and returns plain data (maps, lists, atoms, numbers, strings and
-  `DateTime`s), so a node without NervesHub's modules can use it. Only a
-  changeset, for attributes it refuses, is a struct, which that node can log
-  but not read. Changing its name, its arguments or the shape of what it
-  returns breaks that application. `NervesHub.AnomaliesTest` pins the shape.
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
   """
   @spec suspect(pos_integer(), map()) ::
           {:ok, map()} | {:error, :not_found | :off | :already_open | Ecto.Changeset.t()}
@@ -643,12 +636,8 @@ defmodule NervesHub.Anomalies do
 
   ## Called over `:erpc` by other applications in the cluster
 
-  A detector in another application calls it, as the basic one does. It
-  takes and returns plain data (maps, lists, atoms, numbers, strings and
-  `DateTime`s), so a node without NervesHub's modules can use it. Only a
-  changeset, for attributes it refuses, is a struct, which that node can log
-  but not read. Changing its name, its arguments or the shape of what it
-  returns breaks that application. `NervesHub.AnomaliesTest` pins the shape.
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
   """
   @spec record_check(pos_integer(), map()) :: {:ok, map()} | {:error, :not_found | Ecto.Changeset.t()}
   def record_check(id, attrs) do
@@ -663,12 +652,8 @@ defmodule NervesHub.Anomalies do
 
   ## Called over `:erpc` by other applications in the cluster
 
-  A detector in another application calls it, as the basic one does. It
-  takes and returns plain data (maps, lists, atoms, numbers, strings and
-  `DateTime`s), so a node without NervesHub's modules can use it. Only a
-  changeset, for attributes it refuses, is a struct, which that node can log
-  but not read. Changing its name, its arguments or the shape of what it
-  returns breaks that application. `NervesHub.AnomaliesTest` pins the shape.
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
   """
   @spec confirm(pos_integer(), map()) :: {:ok, map()} | {:error, :not_found | :not_suspected | Ecto.Changeset.t()}
   def confirm(id, attrs) do
@@ -690,12 +675,8 @@ defmodule NervesHub.Anomalies do
 
   ## Called over `:erpc` by other applications in the cluster
 
-  A detector in another application calls it, as the basic one does. It
-  takes and returns plain data (maps, lists, atoms, numbers, strings and
-  `DateTime`s), so a node without NervesHub's modules can use it. Only a
-  changeset, for attributes it refuses, is a struct, which that node can log
-  but not read. Changing its name, its arguments or the shape of what it
-  returns breaks that application. `NervesHub.AnomaliesTest` pins the shape.
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
   """
   @spec finish(pos_integer(), :recovered | :reset | :offline, map()) ::
           {:ok, map()} | {:error, :not_found | Ecto.Changeset.t()}

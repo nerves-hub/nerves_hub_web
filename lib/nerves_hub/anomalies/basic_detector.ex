@@ -75,7 +75,8 @@ defmodule NervesHub.Anomalies.BasicDetector do
 
   Wherever it can't raise, it works out no ranges, and a check only judges
   the anomalies it already has open, until they end. Left alone, they'd stay
-  open with nothing to end them.
+  open with nothing to end them. Members of a product that's on keep seeing
+  those until then, as they saw them raised.
   """
 
   alias NervesHub.AnalyticsRepo

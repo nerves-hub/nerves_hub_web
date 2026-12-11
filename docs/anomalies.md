@@ -141,13 +141,19 @@ An instance sets where the basic detector raises anomalies with
 | `off` | no product |
 
 `preview` is for an instance that runs another detector (below): the basic one
-stays as a baseline that only server admins see, and products that are on show
-only the other detector's anomalies.
+stays as a baseline that only server admins see, and the anomalies it raises
+from then on are in preview products only.
 
 Whatever the setting, the basic detector keeps checking the anomalies it already
 has open until they end, or they'd stay open with nothing to end them. Where it
 can't raise, it works out no ranges, and a product with none of its anomalies
 open costs no ClickHouse query.
+
+So a product that's on when the setting changes to `preview` or `off` keeps its
+open basic anomalies until they end. Its members saw them raised, so they keep
+seeing them, and the Activity entries for how they end, rather than have them
+vanish partway. None come from preview, as a product leaves preview only by being
+switched off, which ends its open anomalies.
 
 With `preview`, a device in a preview product can have two anomalies open for
 the same metric, one from each detector. Only server admins see them.
@@ -196,7 +202,7 @@ node without NervesHub's modules can use it. Their docs say so, and
 | `dismissed_since/2` | What people dismissed in a product, to learn ranges again from after it. |
 | `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off. |
 | `record_check/2` | Record what a check saw of an open anomaly. |
-| `confirm/2` | Confirm an open anomaly. `{:error, :not_suspected}` if it already is. |
+| `confirm/2` | Confirm an open anomaly. `{:error, :not_suspected}` if it's already confirmed. |
 | `finish/3` | End an open anomaly as `recovered`, `reset` or `offline`. |
 
 An anomaly that has ended, or a device not in the product, is
