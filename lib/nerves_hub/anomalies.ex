@@ -632,35 +632,27 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   What the Anomalies page counts, for `scope` in `product`: the open
-  anomalies, and those that ended since `since`, in all and by how they
-  ended.
+  anomalies, and those that ended since `since`.
 
   The peers detector's are left out (the devices list shows them), and so
-  are those of deleted devices. All zero where the scope can't see the
+  are those of deleted devices. Both zero where the scope can't see the
   product's anomalies.
   """
-  @spec page_counts(Scope.t(), Product.t(), DateTime.t()) :: %{
-          open: non_neg_integer(),
-          ended: non_neg_integer(),
-          ended_by: %{atom() => non_neg_integer()}
-        }
+  @spec page_counts(Scope.t(), Product.t(), DateTime.t()) :: %{open: non_neg_integer(), ended: non_neg_integer()}
   def page_counts(%Scope{} = scope, %Product{} = product, %DateTime{} = since) do
-    counts =
-      if visible?(scope, product) do
-        scope
-        |> page_query(product)
-        |> where([_d, a], is_nil(a.ended_at) or a.ended_at >= ^since)
-        |> group_by([_d, a], a.end_reason)
-        |> exclude(:select)
-        |> select([_d, a], {a.end_reason, count()})
-        |> Repo.all()
-        |> Map.new()
-      else
-        %{}
-      end
-
-    {open, ended_by} = Map.pop(counts, nil, 0)
-    %{open: open, ended: ended_by |> Map.values() |> Enum.sum(), ended_by: ended_by}
+    if visible?(scope, product) do
+      scope
+      |> page_query(product)
+      |> where([_d, a], is_nil(a.ended_at) or a.ended_at >= ^since)
+      |> exclude(:select)
+      |> select([_d, a], %{
+        open: filter(count(), is_nil(a.ended_at)),
+        ended: filter(count(), not is_nil(a.ended_at))
+      })
+      |> Repo.one()
+    else
+      %{open: 0, ended: 0}
+    end
   end
 
   @doc """

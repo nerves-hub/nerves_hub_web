@@ -529,11 +529,7 @@ defmodule NervesHub.AnomaliesTest do
       member = scope(context.owner, context.org)
       since = DateTime.add(context.now, -7, :day)
 
-      assert Anomalies.page_counts(member, context.product, since) == %{
-               open: 2,
-               ended: 1,
-               ended_by: %{recovered: 1}
-             }
+      assert Anomalies.page_counts(member, context.product, since) == %{open: 2, ended: 1}
 
       assert Anomalies.open_count(member, context.product) == 2
 
@@ -567,6 +563,7 @@ defmodule NervesHub.AnomaliesTest do
       product = set_mode(product, :preview)
       assert Anomalies.open_count(scope(owner, org), product) == 0
       assert Anomalies.page(scope(owner, org), product, :open, %{}, 1, 25) == %{entries: [], total: 0}
+      assert Anomalies.page_counts(scope(owner, org), product, since) == %{open: 0, ended: 0}
       assert owner |> server_admin() |> scope(org) |> Anomalies.open_count(product) == 1
     end
 

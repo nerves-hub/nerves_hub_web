@@ -28,9 +28,8 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
 
   @page_sizes [25, 50, 100]
 
-  # "Ended" counts and previews the anomalies that ended in this many days.
+  # "Ended" counts the anomalies that ended in this many days.
   @recent_days 7
-  @ended_preview 5
 
   @refresh_every to_timeout(minute: 1)
 
@@ -40,16 +39,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   # The sparklines are 15-minute means, so they're read again only when the
   # rows change or a new quarter-hour may have come in.
   @last_day_fresh_for 15 * 60
-
-  # The order the Ended header counts them in, and how it says each.
-  @endings [
-    recovered: "back in range",
-    dismissed: "marked expected or not a problem",
-    reset: "reset by an update",
-    offline: "went offline",
-    switched_off: "ended when anomalies were switched off",
-    moved: "moved to another product"
-  ]
 
   @impl Phoenix.LiveView
   @decorate requires_membership()
@@ -280,19 +269,16 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       |> assign(:page_number, last_page)
       |> load()
     else
-      recent_ended = recent_ended(scope, product, tab, filters, since)
-      shown = page.entries ++ recent_ended
       judging? = BasicDetector.raises_in?(product.anomalies)
 
       socket
       |> assign(:now, now)
       |> assign(:anomalies, page.entries)
       |> assign(:total, page.total)
-      |> assign(:recent_ended, recent_ended)
       |> assign(:counts, Anomalies.page_counts(scope, product, since))
       |> assign(:facets, Anomalies.facets(scope, product, tab, query_filters(filters)))
-      |> assign(:versions, Anomalies.firmware_versions(product, shown))
-      |> assign(:reset_versions, Anomalies.reset_versions(shown))
+      |> assign(:versions, Anomalies.firmware_versions(product, page.entries))
+      |> assign(:reset_versions, Anomalies.reset_versions(page.entries))
       |> assign(:judging?, judging?)
       |> assign(
         :recently_updated,
@@ -301,18 +287,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       |> start_last_day(now)
     end
   end
-
-  # On the Open tab with no filters, the first few that ended lately, under
-  # the open ones.
-  defp recent_ended(scope, product, :open, filters, since) do
-    if filtering?(filters) do
-      []
-    else
-      Anomalies.page(scope, product, :ended, %{ended_since: since}, 1, @ended_preview).entries
-    end
-  end
-
-  defp recent_ended(_scope, _product, :ended, _filters, _since), do: []
 
   defp start_last_day(%{assigns: %{tab: :open, anomalies: [_ | _] = anomalies}} = socket, now) do
     ids = Enum.map(anomalies, & &1.id)
@@ -493,18 +467,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     [{"Any firmware", ""} | Enum.map(versions, &{&1, &1})]
   end
 
-  @doc "The Ended header's breakdown: \"6 back in range, 3 marked expected or not a problem, ...\""
-  def ended_breakdown(ended_by) do
-    @endings
-    |> Enum.flat_map(fn {reason, words} ->
-      case Map.get(ended_by, reason, 0) do
-        0 -> []
-        count -> ["#{delimited(count)} #{words}"]
-      end
-    end)
-    |> Enum.join(", ")
-  end
-
   @doc false
   def ranges_line({:ok, nil}, now, time_zone) do
     "Usual ranges not worked out yet · first #{next_at(BasicDetector.next_ranges_at(now), now, time_zone)}"
@@ -651,18 +613,12 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     """
   end
 
-  attr(:border_top, :boolean, default: false)
-
-  # The column headers over `ended_row/1`, whose cells' widths they share: the
-  # Ended tab's and the recently ended section's.
+  # The column headers over `ended_row/1`, whose cells' widths they share.
   def ended_header(assigns) do
     ~H"""
     <div
       role="row"
-      class={[
-        "flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden",
-        @border_top && "border-t"
-      ]}
+      class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
     >
       <span role="columnheader" class="w-49 shrink-0">Device</span>
       <span role="columnheader" class="min-w-0 flex-1">Change</span>

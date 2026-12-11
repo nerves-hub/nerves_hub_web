@@ -124,8 +124,7 @@ It has two tabs:
   started, the firmware it was raised on and its last day. The last day is read
   from ClickHouse in a task and shows a dash when there is nothing to draw, or
   when analytics is off or doesn't answer. A row's menu opens the device's
-  health or dismisses it. Below, the five that ended most recently in the last
-  7 days, with a link to the Ended tab.
+  health or dismisses it.
 - **Ended:** newest first, with how each ended, how long it lasted and the
   dismissal or rating it got, or the Useful and Not useful buttons.
 

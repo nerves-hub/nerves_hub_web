@@ -168,31 +168,6 @@
       <ProductList.list_footer id="anomalies" pager={pager(assigns)} label="Anomalies" />
     </div>
 
-    <section :if={@tab == :open && @recent_ended != []} id="recent-ended" aria-labelledby="recent-ended-title" class="pt-7">
-      <div class="flex items-center justify-between gap-4 px-6 pb-3 max-sm:px-4">
-        <div class="flex min-w-0 items-baseline gap-2">
-          <h2 id="recent-ended-title" class="shrink-0 text-sm/5 font-semibold text-content-strong">Ended in the last 7 days</h2>
-          <span class="truncate text-xs text-content-muted max-md:hidden">
-            {delimited(@counts.ended)} · {ended_breakdown(@counts.ended_by)}
-          </span>
-        </div>
-        <.link patch={tab_path(assigns, :ended)} class="shrink-0 text-xs font-medium text-notice-content hover:underline">All ended →</.link>
-      </div>
-
-      <div role="table" aria-labelledby="recent-ended-title" class="flex flex-col">
-        <.ended_header border_top />
-
-        <.ended_row
-          :for={anomaly <- @recent_ended}
-          anomaly={anomaly}
-          reset_versions={@reset_versions}
-          now={@now}
-          time_zone={@time_zone}
-          current_scope={@current_scope}
-        />
-      </div>
-    </section>
-
     <footer :if={@judging?} id="anomalies-how" class="flex max-w-220 flex-col gap-1.5 px-6 pt-4.5 pb-8 text-xs max-sm:px-4">
       <p class="text-content-body">{footer_text()}</p>
       <p :if={@tab == :open && @recently_updated != []} id="anomalies-not-judged" class="text-content-muted">

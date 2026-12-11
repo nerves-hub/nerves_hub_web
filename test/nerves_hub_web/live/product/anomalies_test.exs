@@ -94,7 +94,7 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       %{product: set_mode(product, :on)}
     end
 
-    test "lists the open ones and the ones that ended this week", context do
+    test "lists only the open ones, and counts the ones that ended this week", context do
       %{conn: conn, org: org, product: product, device: device} = context
       open = anomaly(product, device)
       recovered = ended(product, device, :recovered, %{key: "cpu_usage_percent", peak: 70.0})
@@ -106,16 +106,22 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       |> assert_has("#anomaly-#{open.id}", text: device.identifier)
       |> assert_has("#anomaly-#{open.id}", text: "1,288 MB now, usually 1,150–1,210 MB")
       |> assert_has("#anomaly-#{open.id}", text: "Suspected")
-      |> assert_has("#recent-ended #anomaly-#{recovered.id}", text: "Back in its usual range")
-      |> assert_has("#recent-ended #anomaly-#{recovered.id}", text: "70% at its peak")
+      |> refute_has("#anomaly-#{recovered.id}")
       |> assert_has("#anomalies-how", text: "An anomaly is suspected after 45 minutes")
+      |> click_link("#anomaly-tab-ended", "Ended")
+      |> assert_has("#anomaly-#{recovered.id}", text: "Back in its usual range")
+      |> assert_has("#anomaly-#{recovered.id}", text: "70% at its peak")
+      |> refute_has("#anomaly-#{open.id}")
     end
 
-    test "says when nothing is open", %{conn: conn, org: org, product: product} do
+    test "says when nothing is open, even with some that ended this week", context do
+      %{conn: conn, org: org, product: product, device: device} = context
+      recovered = ended(product, device, :recovered)
+
       conn
       |> visit(page_path(org, product))
       |> assert_has("#anomalies-none-open", text: "Nothing out of its usual range")
-      |> refute_has("#recent-ended")
+      |> refute_has("#anomaly-#{recovered.id}")
     end
 
     test "filters by metric and device, and says when nothing matches", context do
@@ -167,9 +173,11 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       end)
       |> click_button("Dismiss")
       |> assert_has("div", text: "Anomaly dismissed.")
-      |> assert_has("#recent-ended #anomaly-#{id}", text: "Marked as an expected change")
-      |> assert_has("#recent-ended #anomaly-#{id}", text: "“New cache size”")
-      |> assert_has("#recent-ended #anomaly-#{id}", text: "Expected · Jeff")
+      |> refute_has("#anomaly-#{id}")
+      |> click_link("#anomaly-tab-ended", "Ended")
+      |> assert_has("#anomaly-#{id}", text: "Marked as an expected change")
+      |> assert_has("#anomaly-#{id}", text: "“New cache size”")
+      |> assert_has("#anomaly-#{id}", text: "Expected · Jeff")
 
       assert %Anomaly{end_reason: :dismissed, feedback: :expected, note: "New cache size"} = Repo.get!(Anomaly, id)
     end
@@ -179,6 +187,7 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
 
       conn
       |> visit(page_path(org, product))
+      |> click_link("#anomaly-tab-ended", "Ended")
       |> within("#anomaly-#{id}", &click_button(&1, "Useful"))
       |> assert_has("#anomaly-#{id}", text: "Useful · Jeff")
       |> refute_has("#anomaly-#{id} button", text: "Not useful")
@@ -202,6 +211,8 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
         |> visit(page_path(org, product))
         |> assert_has("#anomaly-#{open.id}")
         |> refute_has("#anomaly-#{open.id} [role=menuitem]", text: "Expected change")
+        |> click_link("#anomaly-tab-ended", "Ended")
+        |> assert_has("#anomaly-#{recovered.id}")
         |> refute_has("#anomaly-#{recovered.id} button", text: "Useful")
 
       Process.flag(:trap_exit, true)
