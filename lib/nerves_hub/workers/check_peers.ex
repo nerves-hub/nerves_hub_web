@@ -7,8 +7,11 @@ defmodule NervesHub.Workers.CheckPeers do
   Run by cron with no arguments, it queues one job per product whose
   anomalies aren't off, and each of those checks one product. A product never
   has more than one job waiting or running, however long ago it was queued,
-  so checks that fall behind don't pile up. Only where analytics is on, since
-  the readings are in ClickHouse.
+  so checks that fall behind don't pile up. Where the platform has no
+  outliers (`Outliers.available?/0`, which needs analytics, since the
+  readings are in ClickHouse), it queues none and ends each product's open
+  peers episodes itself, so none comes back from before once they're on
+  again.
 
   A ClickHouse error cancels the run rather than retrying it: the next hour's
   check reads the same day and covers it, and an outage isn't an error worth
@@ -22,6 +25,7 @@ defmodule NervesHub.Workers.CheckPeers do
 
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.PeersDetector
+  alias NervesHub.Insights.Outliers
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"product_id" => product_id}}) do
@@ -34,15 +38,17 @@ defmodule NervesHub.Workers.CheckPeers do
   end
 
   def perform(%Oban.Job{}) do
-    if Application.get_env(:nerves_hub, :analytics_enabled) do
+    if Outliers.available?() do
       # One at a time: `Oban.insert_all/1` ignores `unique` on the basic
       # engine, and a product's job still waiting from the last run would
       # get another behind it.
       Enum.each(Anomalies.judged_product_ids(), fn product_id ->
         {:ok, _job} = Oban.insert(new(%{product_id: product_id}))
       end)
+    else
+      Enum.each(Anomalies.judged_product_ids(), fn product_id ->
+        with {:ok, product} <- Anomalies.get_product(product_id), do: Anomalies.end_peers(product)
+      end)
     end
-
-    :ok
   end
 end

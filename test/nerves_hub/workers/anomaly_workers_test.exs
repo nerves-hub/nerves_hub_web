@@ -3,7 +3,10 @@ defmodule NervesHub.Workers.AnomalyWorkersTest do
   use Mimic
 
   alias NervesHub.AnalyticsRepo
+  alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Fixtures
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Products.Product
   alias NervesHub.Workers.CheckAnomalies
   alias NervesHub.Workers.CheckPeers
@@ -42,6 +45,26 @@ defmodule NervesHub.Workers.AnomalyWorkersTest do
       assert :ok = perform_job(CheckPeers, %{})
 
       assert [_one] = all_enqueued(worker: CheckPeers, args: %{product_id: products.on.id})
+    end
+
+    @tag :tmp_dir
+    test "with no outliers on the platform, queues nothing and ends the open episodes", %{
+      products: products,
+      tmp_dir: tmp_dir
+    } do
+      product = Repo.preload(products.on, :org)
+      user = Fixtures.user_fixture()
+      org_key = Fixtures.org_key_fixture(product.org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      device = Fixtures.device_fixture(product.org, product, firmware)
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, peers_episode(device, firmware))
+
+      stub(Outliers, :available?, fn -> false end)
+
+      assert :ok = perform_job(CheckPeers, %{})
+
+      refute_enqueued(worker: CheckPeers)
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, id)
     end
 
     @tag :tmp_dir
@@ -92,5 +115,28 @@ defmodule NervesHub.Workers.AnomalyWorkersTest do
         assert {:cancel, %Ch.Error{}} = perform_job(unquote(worker), %{product_id: products.on.id})
       end
     end
+  end
+
+  defp peers_episode(device, firmware) do
+    now = DateTime.utc_now(:second)
+
+    %{
+      device_id: device.id,
+      key: "cpu_temp",
+      direction: :up,
+      detector: "peers",
+      detector_version: "1",
+      started_at: DateTime.add(now, -3, :hour),
+      detected_at: DateTime.add(now, -3, :hour),
+      usual_low: 40.0,
+      typical: 46.0,
+      usual_high: 52.0,
+      latest: 70.0,
+      latest_at: DateTime.add(now, -1, :hour),
+      peak: 70.0,
+      last_outside_at: DateTime.add(now, -1, :hour),
+      firmware_uuid: firmware.uuid,
+      metadata: %{"family" => "temperature", "group_devices" => 13}
+    }
   end
 end

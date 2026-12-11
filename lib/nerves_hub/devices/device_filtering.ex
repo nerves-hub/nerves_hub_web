@@ -299,10 +299,6 @@ defmodule NervesHub.Devices.DeviceFiltering do
   @spec reasons() :: [String.t()]
   def reasons(), do: @reasons
 
-  @doc "The reasons that are problems, which the Needs attention tab lists first."
-  @spec problems() :: [String.t()]
-  def problems(), do: @problems
-
   @doc "The Needs attention tab's sections, in the order it lists them (`section_dynamic/2`)."
   @spec sections() :: [String.t()]
   def sections(), do: @sections

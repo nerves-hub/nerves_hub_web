@@ -75,7 +75,9 @@ defmodule NervesHub.Anomalies.PeersDetector do
 
   Returns how many it raised, confirmed, ended and checked. Returns
   `{:error, :not_found}` for a missing or deleted product, or else the error
-  ClickHouse gave. Needs analytics: callers check that it's enabled first.
+  ClickHouse gave. Where outliers are off for the product or the platform,
+  analytics included (`Outliers.enabled?/1`), it reads nothing and ends the
+  product's open episodes `:switched_off`.
   """
   @spec check(pos_integer(), DateTime.t()) :: {:ok, map()} | {:error, term()}
   def check(product_id, now \\ DateTime.utc_now()) do
