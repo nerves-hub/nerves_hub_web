@@ -933,6 +933,29 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       end)
     end
   end
+
+  defp peers_episode(device, firmware) do
+    now = DateTime.utc_now(:second)
+
+    %{
+      device_id: device.id,
+      key: "cpu_temp",
+      direction: :up,
+      detector: "peers",
+      detector_version: "1",
+      started_at: DateTime.add(now, -3, :day),
+      detected_at: DateTime.add(now, -3, :day),
+      usual_low: 40.0,
+      typical: 46.0,
+      usual_high: 52.0,
+      latest: 70.0,
+      latest_at: DateTime.add(now, -1, :hour),
+      peak: 70.0,
+      last_outside_at: DateTime.add(now, -1, :hour),
+      firmware_uuid: firmware.uuid,
+      metadata: %{"family" => "temperature", "group_devices" => 13}
+    }
+  end
 end
 
 defmodule NervesHubWeb.Live.Product.SettingsPlatformGateTest do
@@ -991,28 +1014,5 @@ defmodule NervesHubWeb.Live.Product.SettingsPlatformGateTest do
     assert render_click(view, "update-allow-unsigned", %{"tool" => "rauc", "value" => "on"})
 
     assert NervesHub.Repo.reload(product).allowed_update_tools == ["fwup"]
-  end
-
-  defp peers_episode(device, firmware) do
-    now = DateTime.utc_now(:second)
-
-    %{
-      device_id: device.id,
-      key: "cpu_temp",
-      direction: :up,
-      detector: "peers",
-      detector_version: "1",
-      started_at: DateTime.add(now, -3, :day),
-      detected_at: DateTime.add(now, -3, :day),
-      usual_low: 40.0,
-      typical: 46.0,
-      usual_high: 52.0,
-      latest: 70.0,
-      latest_at: DateTime.add(now, -1, :hour),
-      peak: 70.0,
-      last_outside_at: DateTime.add(now, -1, :hour),
-      firmware_uuid: firmware.uuid,
-      metadata: %{"family" => "temperature", "group_devices" => 13}
-    }
   end
 end
