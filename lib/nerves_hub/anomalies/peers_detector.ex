@@ -291,10 +291,11 @@ defmodule NervesHub.Anomalies.PeersDetector do
   end
 
   @doc """
-  A device's open peers episodes as `Outliers.find/3` gives a device, so the
-  devices list's rows and peek draw them as they drew what it found: the
-  metrics furthest out first, the firmware and memory size of the group, and
-  the group's size in `group.devices`. Nil for none.
+  A device's open peers episodes as `Outliers.find/3` gives a device, or nil for none.
+
+  So the devices list's rows and peek draw them as they drew what it found:
+  the metrics furthest out first, the firmware and memory size of the group,
+  and the group's size in `group.devices`.
   """
   @spec as_outlier([map()]) :: map() | nil
   def as_outlier([]), do: nil
