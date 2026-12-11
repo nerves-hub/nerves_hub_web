@@ -1002,9 +1002,8 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  How many anomalies each detector and version has raised in a product, how
-  many of those a person dismissed, by what they said it was, and how many
-  that ended otherwise a person rated useful or not.
+  How many anomalies each detector and version has raised in a product, and
+  how many of those a person dismissed or rated, by what they said.
 
   For the server-admin page.
   """

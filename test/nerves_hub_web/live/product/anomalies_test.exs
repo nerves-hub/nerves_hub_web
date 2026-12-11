@@ -230,4 +230,24 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       |> refute_has("#anomaly-#{hidden.id}")
     end
   end
+
+  describe "the ranges line" do
+    alias NervesHubWeb.Live.Product.Anomalies, as: Page
+
+    test "is read again at the next run, or each minute while a run is late" do
+      # Worked out at 03:04 today, read at 14:00: the next run is at 15:00.
+      assert Page.ranges_due_at(~U[2026-12-01 03:04:00Z], ~U[2026-12-01 14:00:00Z]) == ~U[2026-12-01 15:00:00Z]
+
+      # Read at 15:01, before the 15:00 run has landed: read again at once.
+      assert Page.ranges_due_at(~U[2026-12-01 03:04:00Z], ~U[2026-12-01 15:01:00Z]) == ~U[2026-12-01 15:01:00Z]
+      assert Page.ranges_due_at(nil, ~U[2026-12-01 15:01:00Z]) == ~U[2026-12-01 15:01:00Z]
+
+      # Once it has, not until the next.
+      assert Page.ranges_due_at(~U[2026-12-01 15:04:00Z], ~U[2026-12-01 15:05:00Z]) == ~U[2026-12-02 03:00:00Z]
+
+      # A run over an hour late is waited for at the next one.
+      assert Page.ranges_due_at(~U[2026-12-01 03:04:00Z], ~U[2026-12-01 16:00:00Z]) == ~U[2026-12-02 03:00:00Z]
+      assert Page.ranges_due_at(nil, ~U[2026-12-01 16:00:00Z]) == ~U[2026-12-02 03:00:00Z]
+    end
+  end
 end

@@ -209,6 +209,20 @@ defmodule NervesHub.Anomalies.BasicDetector do
     end
   end
 
+  @doc """
+  When the usual ranges were last due to be worked out, at or before `now`:
+  at 03:00 or 15:00 UTC. The run may not have finished yet.
+  """
+  @spec last_ranges_at(DateTime.t()) :: DateTime.t()
+  def last_ranges_at(%DateTime{} = now) do
+    today = DateTime.to_date(now)
+
+    [Date.add(today, -1), today]
+    |> Enum.flat_map(fn date -> Enum.map(@range_hours, &DateTime.new!(date, Time.new!(&1, 0, 0))) end)
+    |> Enum.reject(&DateTime.after?(&1, now))
+    |> List.last()
+  end
+
   @doc "When the usual ranges are next worked out, after `now`: at 03:00 or 15:00 UTC."
   @spec next_ranges_at(DateTime.t()) :: DateTime.t()
   def next_ranges_at(%DateTime{} = now) do

@@ -27,6 +27,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   alias NervesHub.Tracker
   alias NervesHubWeb.Components.AddDevice
   alias NervesHubWeb.Components.AdvancedSearch
+  alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.BulkBar
   alias NervesHubWeb.Components.CAHelpers
   alias NervesHubWeb.Components.DeviceColumns
@@ -411,7 +412,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   @decorate requires_permission(:"anomaly:dismiss")
   def handle_event("peek-anomaly-dismiss", %{"id" => id, "feedback" => feedback}, socket) do
     with {id, ""} <- Integer.parse(id),
-         {:ok, feedback} <- dismiss_feedback(feedback),
+         {:ok, feedback} <- AnomalyDismissal.feedback(feedback),
          {:ok, _anomaly} <- Anomalies.dismiss(socket.assigns.current_scope, id, feedback, nil) do
       socket
       |> put_flash(:info, "Anomaly dismissed.")
@@ -1840,10 +1841,6 @@ defmodule NervesHubWeb.Live.Devices.Index do
   end
 
   defp parse_id(_id), do: nil
-
-  defp dismiss_feedback("expected"), do: {:ok, :expected}
-  defp dismiss_feedback("not_a_problem"), do: {:ok, :not_a_problem}
-  defp dismiss_feedback(_other), do: :error
 
   # The list already has the device; the peek loads what the list doesn't
   # show. Each load carries its device's id, so a slow one that lands after

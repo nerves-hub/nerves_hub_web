@@ -387,7 +387,8 @@ when adding or removing one.
   it on and off from the product's settings, server admins put a product in
   preview at `/status/anomalies` (`live/status/anomalies.ex`, its socket
   guarded by `Mounts.RequireServerRole`), and dismissing one needs
-  `anomaly:dismiss`, checked in the scope's organization. Saying whether one
+  `anomaly:dismiss`, checked in the scope's organization. Every place that
+  dismisses one asks the same two answers (`Components.AnomalyDismissal`). Saying whether one
   that ended was useful (`rate/3`, its own `rating` columns, once, never for a
   dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
   Anomalies page (`live/product/anomalies.ex`) lists the open and the ended,

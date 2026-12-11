@@ -20,6 +20,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Anomalies.BasicDetector
   alias NervesHub.Devices.Device
+  alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.ProductList
@@ -32,6 +33,9 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   @ended_preview 5
 
   @refresh_every to_timeout(minute: 1)
+
+  # How long after a run is due the ranges line keeps looking for it.
+  @ranges_late_for 60 * 60
 
   # The sparklines are 15-minute means, so they're read again only when the
   # rows change or a new quarter-hour may have come in.
@@ -60,6 +64,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       |> assign(:last_day, %{})
       |> assign(:last_day_for, nil)
       |> assign(:ranges, nil)
+      |> assign(:ranges_due_at, nil)
       |> sidebar_tab(:anomalies)
       |> start_ranges()
       |> ok()
@@ -120,7 +125,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   def handle_event("dismiss-open", %{"id" => id, "feedback" => feedback}, socket) do
     anomaly = Enum.find(socket.assigns.anomalies, &(Integer.to_string(&1.id) == to_string(id) and is_nil(&1.ended_at)))
 
-    if anomaly && feedback in ["expected", "not_a_problem"] do
+    if anomaly && match?({:ok, _}, AnomalyDismissal.feedback(feedback)) do
       socket
       |> assign(:dismissing, %{anomaly: anomaly, feedback: feedback, note: ""})
       |> noreply()
@@ -137,7 +142,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       %{anomaly: %Anomaly{id: id}} = dismissing ->
         if params["anomaly_id"] == Integer.to_string(id) do
           socket
-          |> assign(:dismissing, changed_dismissal(dismissing, params))
+          |> assign(:dismissing, AnomalyDismissal.change(dismissing, params))
           |> noreply()
         else
           noreply(socket)
@@ -158,7 +163,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   @decorate requires_permission(:"anomaly:dismiss")
   def handle_event("dismiss", %{"anomaly_id" => id, "feedback" => feedback} = params, socket) do
     with {id, ""} <- Integer.parse(to_string(id)),
-         {:ok, feedback} <- dismiss_feedback(feedback),
+         {:ok, feedback} <- AnomalyDismissal.feedback(feedback),
          {:ok, _anomaly} <- Anomalies.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
       socket
       |> assign(:dismissing, nil)
@@ -208,6 +213,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
 
     socket
     |> load()
+    |> refresh_ranges()
     |> noreply()
   end
 
@@ -251,14 +257,16 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   def handle_async(:ranges, {:ok, {:ok, at}}, socket) do
     socket
     |> assign(:ranges, {:ok, at})
+    |> assign(:ranges_due_at, ranges_due_at(at, DateTime.utc_now()))
     |> noreply()
   end
 
   # The line about the ranges only says when they're worked out, so when it
-  # can't be told, it isn't shown.
+  # can't be told, it isn't shown until the next run.
   def handle_async(:ranges, _failed, socket) do
     socket
     |> assign(:ranges, nil)
+    |> assign(:ranges_due_at, BasicDetector.next_ranges_at(DateTime.utc_now()))
     |> noreply()
   end
 
@@ -349,6 +357,29 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     end
   end
 
+  defp refresh_ranges(%{assigns: %{ranges_due_at: %DateTime{} = due_at}} = socket) do
+    if DateTime.after?(DateTime.utc_now(), due_at), do: start_ranges(socket), else: socket
+  end
+
+  defp refresh_ranges(socket), do: socket
+
+  @doc """
+  When the ranges line should be read again, given when the ranges were last
+  worked out (`at`, nil if never) and `now`: at the next run, or at once while
+  the last run hasn't landed and is under an hour late, so the minute's reload
+  picks it up when it does.
+  """
+  @spec ranges_due_at(DateTime.t() | nil, DateTime.t()) :: DateTime.t()
+  def ranges_due_at(at, now) do
+    last_run = BasicDetector.last_ranges_at(now)
+
+    if (is_nil(at) or DateTime.before?(at, last_run)) and DateTime.diff(now, last_run) < @ranges_late_for do
+      now
+    else
+      BasicDetector.next_ranges_at(now)
+    end
+  end
+
   defp parse_filters(params, tab) do
     %{
       metric: one_of(params["metric"], Enum.map(Anomalies.metric_families(), &elem(&1, 0)) ++ ["other"]),
@@ -423,20 +454,9 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     |> Map.new()
   end
 
-  defp dismiss_feedback("expected"), do: {:ok, :expected}
-  defp dismiss_feedback("not_a_problem"), do: {:ok, :not_a_problem}
-  defp dismiss_feedback(_other), do: :error
-
   defp rating("useful"), do: {:ok, :useful}
   defp rating("not_useful"), do: {:ok, :not_useful}
   defp rating(_other), do: :error
-
-  defp changed_dismissal(dismissing, params) do
-    feedback = if params["feedback"] in ["expected", "not_a_problem"], do: params["feedback"], else: dismissing.feedback
-    note = if is_binary(params["note"]), do: String.slice(params["note"], 0, Anomaly.note_max_length())
-
-    %{dismissing | feedback: feedback, note: note || dismissing.note}
-  end
 
   ## What the template shows
 
@@ -934,15 +954,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   defp short_name(_user), do: nil
 
   @doc false
-  def dismiss_options() do
-    [
-      {"expected", "Expected change", "It changed on purpose. Its usual range is relearned from the new level."},
-      {"not_a_problem", "Not a problem",
-       "Nothing was wrong. It counts as a false alarm, and its usual range is relearned too."}
-    ]
-  end
-
-  @doc false
   def dialog(assigns) do
     ~H"""
     <Dialog.confirm id="anomaly-dismiss" title="What was it?" on_cancel={JS.push("dismiss-cancel")}>
@@ -952,7 +963,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       <form id="anomaly-dismiss-form" phx-change="dismiss-change" phx-submit="dismiss" class="flex flex-col gap-3">
         <input type="hidden" name="anomaly_id" value={@dismissing.anomaly.id} />
         <div role="radiogroup" aria-label="What was it?" class="flex flex-col gap-1">
-          <label :for={{value, title, detail} <- dismiss_options()} class="flex cursor-pointer items-start gap-2.5 py-1.5">
+          <label :for={{value, title, detail} <- AnomalyDismissal.options()} class="flex cursor-pointer items-start gap-2.5 py-1.5">
             <span class="flex h-4.5 shrink-0 items-center">
               <input
                 type="radio"
