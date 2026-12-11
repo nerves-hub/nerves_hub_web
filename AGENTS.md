@@ -397,8 +397,8 @@ when adding or removing one.
   unlike its peers (`Insights.Outliers`) as an episode with detector
   `peers`, checked every hour (`Workers.CheckPeers`) and confirmed once it
   has lasted a day. It follows the same mode, and also needs outliers on for
-  the product (`Outliers.enabled?/1`), ending its open episodes as switched
-  off when they're turned off. It writes no Activity entry, announces
+  the product and the platform (`Outliers.enabled?/1`), ending its open
+  episodes as switched off when they're turned off. It writes no Activity entry, announces
   nothing, can't be dismissed, and is left out of the Health tab, which
   compares the device with its peers itself. A detector writes through
   `suspect/2`, `record_check/2`, `confirm/2` and `finish/3`, and reads through
