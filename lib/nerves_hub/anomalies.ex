@@ -172,13 +172,14 @@ defmodule NervesHub.Anomalies do
   ## Turning them on
 
   @doc """
-  A product's members switching anomalies `:on` or `:off`. Switching on works
-  out the product's usual ranges at once (`Workers.ComputeAnomalyBands`, where
-  analytics is on), rather than at the next twice-daily refresh. Switching off
-  ends the product's open anomalies (`:switched_off`), with an Activity entry
-  for each, since the product was on.
+  A product's members switching anomalies `:on` or `:off`.
 
-  Refused while the product is in preview, which only a server admin ends.
+  Switching on works out the product's usual ranges at once
+  (`Workers.ComputeAnomalyBands`, where analytics is on), rather than at the
+  next twice-daily refresh. Switching off ends the product's open anomalies
+  (`:switched_off`), with an Activity entry for each, since the product was
+  on. Refused while the product is in preview, which only a server admin
+  ends.
   """
   @spec switch(Product.t(), :on | :off) ::
           {:ok, Product.t()} | {:error, :in_preview | :not_found | Ecto.Changeset.t()}
@@ -190,9 +191,10 @@ defmodule NervesHub.Anomalies do
   A server admin putting a product into `:preview`, or taking it out to `:off`.
 
   Putting it in works out its usual ranges at once, as `switch/2` does when
-  turning a product on. Taking it out ends its open anomalies (`:switched_off`) with no Activity
-  entries, as preview writes none. A product that's `:on` is refused: turning
-  it on, and off again, is the product's own call (`switch/2`).
+  turning a product on. Taking it out ends its open anomalies
+  (`:switched_off`) with no Activity entries, as preview writes none. A
+  product that's `:on` is refused: turning it on, and off again, is the
+  product's own call (`switch/2`).
   """
   @spec set_preview(Product.t(), :preview | :off) ::
           {:ok, Product.t()} | {:error, :on | :not_found | Ecto.Changeset.t()}

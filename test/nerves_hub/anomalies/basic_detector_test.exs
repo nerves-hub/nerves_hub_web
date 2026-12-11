@@ -272,6 +272,28 @@ defmodule NervesHub.Anomalies.BasicDetectorTest do
       assert %Anomaly{end_reason: :offline} = Repo.reload!(anomaly)
     end
 
+    test "a check counts each mean once when two refreshes land in the same quarter-hour", context do
+      %{org: org, product: product, firmware: firmware, until: until} = context
+      device = Fixtures.device_fixture(org, product, firmware)
+
+      Fixtures.quarter_metrics_fixture(device, firmware.uuid, DateTime.add(until, -2, :hour), 120, %{
+        "mem_used_mb" => 1000
+      })
+
+      # The cron's refresh and one queued by switching the product on, both
+      # stamped with the same quarter-hour.
+      refreshed_at = DateTime.add(until, -2, :hour)
+      assert :ok = BasicDetector.compute_bands(product.id, refreshed_at)
+      assert :ok = BasicDetector.compute_bands(product.id, DateTime.add(refreshed_at, 7, :minute))
+
+      # Two quarter-hours over the line are one short of raising.
+      Fixtures.quarter_metrics_fixture(device, firmware.uuid, until, 8, fn quarter ->
+        %{"mem_used_mb" => if(quarter <= 2, do: 1200, else: 1000)}
+      end)
+
+      assert {:ok, %{raised: 0}} = BasicDetector.check(product.id, DateTime.add(until, 5, :minute))
+    end
+
     test "a check doesn't raise against a range worked out before a dismissal", context do
       %{org: org, user: user, product: product, firmware: firmware, until: until} = context
       device = Fixtures.device_fixture(org, product, firmware)
