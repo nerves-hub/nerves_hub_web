@@ -15,7 +15,8 @@ defmodule NervesHub.Anomalies.Anomaly do
     * `:offline`: the device stopped reporting;
     * `:dismissed`: a person said what it was (`feedback`);
     * `:switched_off`: its product's anomalies were switched off, or for the
-      peers detector its product's outliers, so nothing would judge it again;
+      peers detector outliers for its product or the platform, so nothing
+      would judge it again;
     * `:moved`: the device moved to another product, which judges it from its
       own readings.
 

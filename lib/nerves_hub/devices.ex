@@ -257,14 +257,13 @@ defmodule NervesHub.Devices do
   list's tabs, keyed `"all"` and by `DeviceFiltering.states/0`, in each of
   the Needs attention tab's reasons, keyed by `DeviceFiltering.reasons/0`,
   and in each of its sections, keyed by `DeviceFiltering.sections/0`.
-  `"attention"` is what the tab, its All reason and the product's sidebar
-  count.
 
   Counted with the rest of `opts`' filters applied but not its `:state`,
   `:reason`, `:section` or `:peers_family`, so every tab and reason
   shows how many devices it would list if picked. A device can need attention
   for more than one reason, so the reasons can add up to more than the tab.
-  One query, which reads each device's open anomaly episodes once
+  `"attention"` is what the tab, its All reason and the product's sidebar
+  count. One query, which reads each device's open anomaly episodes once
   (`DeviceFiltering.join_open_episodes/3`) for every count that needs them.
 
   `opts[:peer_families]`, a list of `Outliers.families/0`, counts the devices

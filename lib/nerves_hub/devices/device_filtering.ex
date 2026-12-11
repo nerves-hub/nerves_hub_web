@@ -6,6 +6,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   import Ecto.Query
 
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Devices.AdvancedQuery.Compiler
   alias NervesHub.Devices.AdvancedQuery.Schema
   alias NervesHub.Devices.Visibility
@@ -233,7 +234,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
   """
   @spec join_open_episodes(Ecto.Query.t(), viewer(), pos_integer()) :: {Ecto.Query.t(), viewer()}
   def join_open_episodes(query, %{anomaly_modes: modes} = viewer, product_id) do
-    # "peers" is `PeersDetector.detector/0`.
+    peers = PeersDetector.detector()
+
     episodes =
       from(a in "device_anomalies",
         join: p in "products",
@@ -243,14 +245,21 @@ defmodule NervesHub.Devices.DeviceFiltering do
         group_by: a.device_id,
         select: %{
           device_id: a.device_id,
-          own_stages: fragment("array_agg(?) FILTER (WHERE ? <> 'peers')", a.stage, a.detector),
+          own_stages: fragment("array_agg(?) FILTER (WHERE ? <> ?)", a.stage, a.detector, type(^peers, :string)),
           peers_stages:
-            fragment("array_agg(?) FILTER (WHERE ? = 'peers' AND ?)", a.stage, a.detector, p.outliers_enabled),
+            fragment(
+              "array_agg(?) FILTER (WHERE ? = ? AND ?)",
+              a.stage,
+              a.detector,
+              type(^peers, :string),
+              p.outliers_enabled
+            ),
           peers_families:
             fragment(
-              "array_agg(?->>'family') FILTER (WHERE ? = 'peers' AND ?)",
+              "array_agg(?->>'family') FILTER (WHERE ? = ? AND ?)",
               a.metadata,
               a.detector,
+              type(^peers, :string),
               p.outliers_enabled
             )
         }
@@ -415,8 +424,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # `NervesHub.Anomalies` reads them for a person: one of the device's own
   # detectors' (`:own`), or the peers detector's (`:peers`), which also needs
   # a viewer who sees every device, optionally on one family of metrics.
-  # "peers" is `PeersDetector.detector/0`. Each is one lookup of the device's
-  # open episodes, by `device_anomalies_open_index`.
+  # Each is one lookup of the device's open episodes, by
+  # `device_anomalies_open_index`.
   defp episode_dynamic(_kind, _stages, nil, _family), do: dynamic(false)
 
   # Read from `join_open_episodes/3`'s join instead. A device with none has
@@ -437,13 +446,14 @@ defmodule NervesHub.Devices.DeviceFiltering do
           WHERE a.device_id = ?
             AND a.org_id = ?
             AND a.ended_at IS NULL
-            AND a.detector <> 'peers'
+            AND a.detector <> ?
             AND a.stage = ANY(?)
             AND p.anomalies = ANY(?)
         )
         """,
         d.id,
         d.org_id,
+        type(^PeersDetector.detector(), :string),
         type(^stages, {:array, :string}),
         type(^modes, {:array, :string})
       )
@@ -478,7 +488,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
             WHERE a.device_id = ?
               AND a.org_id = ?
               AND a.ended_at IS NULL
-              AND a.detector = 'peers'
+              AND a.detector = ?
               AND a.stage = ANY(?)
               AND p.anomalies = ANY(?)
               AND p.outliers_enabled
@@ -487,6 +497,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
           """,
           d.id,
           d.org_id,
+          type(^PeersDetector.detector(), :string),
           type(^stages, {:array, :string}),
           type(^modes, {:array, :string}),
           ^family,
