@@ -51,6 +51,10 @@ defmodule NervesHub.Anomalies do
 
   @type mode() :: :off | :preview | :on
 
+  # The largest product ID: IDs are bigints, and Postgrex refuses to send a
+  # larger integer, so a longer number typed on the admin page isn't one.
+  @max_id 9_223_372_036_854_775_807
+
   # The fields of an anomaly a detector is given back, as a plain map.
   @fields [
     :id,
@@ -254,9 +258,12 @@ defmodule NervesHub.Anomalies do
   @doc """
   The product with this ID, with its organization, unless it was deleted.
   For the server-admin page, which reaches products in every organization,
-  so it doesn't take a scope: its caller checks the `server_role`.
+  so it doesn't take a scope: its caller checks the `server_role`. A number
+  no product ID can be, such as one from a URL, is `{:error, :not_found}`.
   """
-  @spec get_product(pos_integer()) :: {:ok, Product.t()} | {:error, :not_found}
+  @spec get_product(integer()) :: {:ok, Product.t()} | {:error, :not_found}
+  def get_product(id) when not (is_integer(id) and id in 1..@max_id), do: {:error, :not_found}
+
   def get_product(id) do
     Product
     |> where([p], p.id == ^id and is_nil(p.deleted_at))
@@ -401,7 +408,7 @@ defmodule NervesHub.Anomalies do
 
     query =
       case Integer.parse(search) do
-        {id, ""} -> where(Product, [p], p.id == ^id)
+        {id, ""} when id in 1..@max_id -> where(Product, [p], p.id == ^id)
         _name -> where(Product, [p], ilike(p.name, ^"%#{ListQuery.escape_like(search)}%"))
       end
 

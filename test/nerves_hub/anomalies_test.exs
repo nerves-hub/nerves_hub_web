@@ -460,6 +460,9 @@ defmodule NervesHub.AnomaliesTest do
       assert {:ok, %Product{id: id, org: %{id: org_id}}} = Anomalies.get_product(product.id)
       assert {id, org_id} == {product.id, org.id}
 
+      # A number too long for an ID, as a URL can carry, isn't one.
+      assert {:error, :not_found} = Anomalies.get_product(99_999_999_999_999_999_999)
+
       product |> Ecto.Changeset.change(deleted_at: DateTime.truncate(DateTime.utc_now(), :second)) |> Repo.update!()
       assert {:error, :not_found} = Anomalies.get_product(product.id)
     end
@@ -476,6 +479,7 @@ defmodule NervesHub.AnomaliesTest do
                Enum.sort([product.id, other.id])
 
       assert Anomalies.find_products("%") == []
+      assert Anomalies.find_products("99999999999999999999") == []
       assert Anomalies.find_products("") == []
     end
 

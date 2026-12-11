@@ -79,6 +79,17 @@ defmodule NervesHubWeb.Live.Status.AnomaliesTest do
       assert Repo.reload(product).anomalies == :preview
     end
 
+    test "takes a number too long for an ID as no product", %{conn: conn} do
+      conn
+      |> visit("/status/anomalies?product=99999999999999999999")
+      |> assert_has("h1", text: "Anomalies")
+      |> refute_has("#anomalies-product")
+      |> fill_in("Product ID or name", with: "99999999999999999999")
+      |> submit()
+      |> assert_has("h1", text: "Anomalies")
+      |> refute_has("#anomalies-product")
+    end
+
     test "reads what the detector raised in a product in preview", %{conn: conn, product: product, device: device} do
       {:ok, product} = Anomalies.set_preview(product, :preview)
       anomaly(product, device)
