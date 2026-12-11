@@ -12,6 +12,7 @@ defmodule NervesHub.AnomaliesTest do
   alias NervesHub.Firmwares.FirmwareMetadata
   alias NervesHub.Fixtures
   alias NervesHub.Products.Product
+  alias NervesHub.Workers.ComputeAnomalyBands
   alias Phoenix.Socket.Broadcast
 
   @moduletag :tmp_dir
@@ -446,6 +447,28 @@ defmodule NervesHub.AnomaliesTest do
       {:ok, product} = Anomalies.switch(product, :on)
       assert {:error, :on} = Anomalies.set_preview(product, :off)
       assert {:error, :on} = Anomalies.set_preview(product, :preview)
+    end
+
+    test "work out the usual ranges at once when a product starts being judged", %{product: product} do
+      args = %{product_id: product.id}
+
+      {:ok, product} = Anomalies.switch(product, :on)
+      assert_enqueued(worker: ComputeAnomalyBands, args: args)
+
+      # Switching off, or on again when it already is, queues nothing more.
+      Repo.delete_all(Oban.Job)
+      {:ok, _on} = Anomalies.switch(product, :on)
+      {:ok, product} = Anomalies.switch(product, :off)
+      refute_enqueued(worker: ComputeAnomalyBands)
+
+      {:ok, product} = Anomalies.set_preview(product, :preview)
+      assert_enqueued(worker: ComputeAnomalyBands, args: args)
+
+      # A refused change, or leaving preview, queues nothing.
+      Repo.delete_all(Oban.Job)
+      assert {:error, :in_preview} = Anomalies.switch(product, :on)
+      {:ok, _off} = Anomalies.set_preview(product, :off)
+      refute_enqueued(worker: ComputeAnomalyBands)
     end
 
     test "go by the product's mode as stored, not the copy a page loaded", %{product: product} do

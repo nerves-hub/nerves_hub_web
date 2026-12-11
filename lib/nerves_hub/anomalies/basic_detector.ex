@@ -313,7 +313,7 @@ defmodule NervesHub.Anomalies.BasicDetector do
     WITH
       bands AS (
         SELECT device_id, key, firmware_uuid, low, typical, high, means, computed_at
-        FROM anomaly_bands
+        FROM anomaly_bands FINAL
         WHERE product_id = {$0:UInt64}
           AND computed_at = (SELECT max(computed_at) FROM anomaly_bands WHERE product_id = {$0:UInt64})
       ),
@@ -395,10 +395,8 @@ defmodule NervesHub.Anomalies.BasicDetector do
       quarters = get_in(series, [{anomaly.device_id, anomaly.key}, :quarters]) || []
 
       case apply_open(anomaly, judge_open(anomaly, quarters, now)) do
-        :confirmed -> Map.update!(counts, :confirmed, &(&1 + 1))
-        :ended -> Map.update!(counts, :ended, &(&1 + 1))
-        :checked -> Map.update!(counts, :checked, &(&1 + 1))
         :skipped -> counts
+        outcome -> Map.update!(counts, outcome, &(&1 + 1))
       end
     end)
   end

@@ -58,6 +58,7 @@ defmodule NervesHub.Anomalies do
   alias NervesHub.ListQuery
   alias NervesHub.Products.Product
   alias NervesHub.Repo
+  alias NervesHub.Workers.ComputeAnomalyBands
 
   @type mode() :: :off | :preview | :on
 
@@ -181,11 +182,14 @@ defmodule NervesHub.Anomalies do
   ## Turning them on
 
   @doc """
-  A product's members switching anomalies `:on` or `:off`. Switching off ends
-  the product's open anomalies (`:switched_off`), with an Activity entry for
-  each, since the product was on.
+  A product's members switching anomalies `:on` or `:off`.
 
-  Refused while the product is in preview, which only a server admin ends.
+  Switching on works out the product's usual ranges at once
+  (`Workers.ComputeAnomalyBands`, where analytics is on), rather than at the
+  next twice-daily refresh. Switching off ends the product's open anomalies
+  (`:switched_off`), with an Activity entry for each, since the product was
+  on. Refused while the product is in preview, which only a server admin
+  ends.
   """
   @spec switch(Product.t(), :on | :off) ::
           {:ok, Product.t()} | {:error, :in_preview | :not_found | Ecto.Changeset.t()}
@@ -196,9 +200,11 @@ defmodule NervesHub.Anomalies do
   @doc """
   A server admin putting a product into `:preview`, or taking it out to `:off`.
 
-  Taking it out ends its open anomalies (`:switched_off`) with no Activity
-  entries, as preview writes none. A product that's `:on` is refused: turning
-  it on, and off again, is the product's own call (`switch/2`).
+  Putting it in works out its usual ranges at once, as `switch/2` does when
+  turning a product on. Taking it out ends its open anomalies
+  (`:switched_off`) with no Activity entries, as preview writes none. A
+  product that's `:on` is refused: turning it on, and off again, is the
+  product's own call (`switch/2`).
   """
   @spec set_preview(Product.t(), :preview | :off) ::
           {:ok, Product.t()} | {:error, :on | :not_found | Ecto.Changeset.t()}
@@ -223,7 +229,8 @@ defmodule NervesHub.Anomalies do
           {:error, reason}
 
         {:ok, current} ->
-          with {:ok, product} <- %{product | anomalies: current} |> Product.anomalies_changeset(mode) |> Repo.update() do
+          with {:ok, product} <- %{product | anomalies: current} |> Product.anomalies_changeset(mode) |> Repo.update(),
+               :ok <- queue_ranges(product, current) do
             {:ok, {product, end_open(product, current)}}
           end
 
@@ -265,16 +272,30 @@ defmodule NervesHub.Anomalies do
 
   defp end_open(_product, _was), do: []
 
-  @doc """
-  Ends a device's open anomalies as it moves to another product (`:moved`),
-  called by `NervesHub.Devices.move/3` in its transaction. Its readings are
-  stored under the new product from then on, which judges it afresh, so its
-  old product's check would otherwise find none and end them as `:offline`
-  while the device still reports.
+  # A product that's starting to be judged has no usual ranges until the next
+  # twice-daily refresh, so it couldn't raise anything for up to 12 hours.
+  # Working them out now, from the readings already stored, lets the next
+  # quarter-hour's check use them. Queued in the transaction, so the job only
+  # exists if the switch commits.
+  defp queue_ranges(%Product{id: id, anomalies: mode}, :off) when mode in [:on, :preview] do
+    if Application.get_env(:nerves_hub, :analytics_enabled) do
+      with {:ok, _job} <- %{product_id: id} |> ComputeAnomalyBands.new() |> Oban.insert(), do: :ok
+    else
+      :ok
+    end
+  end
 
-  `device` is as it was before the move, so an Activity entry, written when
-  the anomaly's product is on, stays with the organization it was raised in.
-  Announces nothing: the move tells the device's open pages itself.
+  defp queue_ranges(_product, _was), do: :ok
+
+  @doc """
+  Ends a device's open anomalies as `:moved`, from `NervesHub.Devices.move/3` inside its transaction.
+
+  The new product judges the device afresh, and its old product's check would
+  otherwise find no readings and end them as `:offline` while it still
+  reports. A move within the same product ends nothing. `device` is as it was
+  before the move, so an Activity entry, written when the anomaly's product is
+  on, stays with the organization it was raised in. Announces nothing: the
+  move tells the device's open pages itself.
   """
   @spec end_for_move(Device.t(), Product.t()) :: {:ok, [Anomaly.t()]}
   def end_for_move(%Device{product_id: product_id}, %Product{id: product_id}), do: {:ok, []}

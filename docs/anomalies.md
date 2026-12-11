@@ -82,8 +82,10 @@ weather.
 ### Usual ranges, twice a day
 
 `Workers.ComputeAnomalyBands` runs at 03:00 and 15:00 UTC, one job per product
-that isn't off. Each works out its product's ranges in one `INSERT … SELECT` into
-ClickHouse's `anomaly_bands`, so no readings pass through Elixir.
+that isn't off, and once for a product as it's switched on or put into preview,
+so its devices are checked from the next quarter-hour. Each job works out its
+product's ranges in one `INSERT … SELECT` into ClickHouse's `anomaly_bands`, so
+no readings pass through Elixir.
 
 A range is the 10th to 90th percentile of a device's 15-minute means of a metric
 over the last 7 days (with the median as `typical`), counting only:
