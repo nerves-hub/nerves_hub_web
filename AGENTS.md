@@ -531,7 +531,11 @@ when adding or removing one.
   Products tab. `components/device_list.ex` holds a product's devices list's
   state tabs (All, Online, Needs attention, Updating, Offline) and row cells;
   each tab is a `state` filter in `DeviceFiltering`, counted together by
-  `Devices.state_counts/3`. Needs attention is a list rather than the table,
+  `Devices.state_counts/3` in one query. That query reads each device's open
+  anomaly episodes once (`DeviceFiltering.join_open_episodes/3`): a lookup
+  for every count that needs them, on every device, costs enough that
+  PostgreSQL JIT-compiles the query first, a second on each list load.
+  Needs attention is a list rather than the table,
   split by why (`reason`): the problems (unhealthy, failing, not seen in 14
   days), then, where the product's anomalies are visible, an anomaly of the
   device's own and unlike its peers (the peers detector's episodes, which a

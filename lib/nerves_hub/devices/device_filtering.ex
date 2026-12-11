@@ -180,28 +180,88 @@ defmodule NervesHub.Devices.DeviceFiltering do
   What whoever lists devices can see of their anomalies (`viewer/1`): the
   product modes that show anomalies to them, and a condition on a device
   that holds when they see every device in its organization, which a device
-  unlike its peers needs, since its peers are drawn from all of them.
+  unlike its peers needs, since its peers are drawn from all of them. And
+  whether the platform compares devices with their peers at all (`peers?`).
+  `episodes` is there once `join_open_episodes/3` has joined each device's
+  open episodes to the query, which its conditions then read.
   """
-  @type viewer() :: %{anomaly_modes: [String.t()], sees_every_device: Ecto.Query.dynamic_expr()}
+  @type viewer() :: %{
+          required(:anomaly_modes) => [String.t()],
+          required(:sees_every_device) => Ecto.Query.dynamic_expr(),
+          required(:peers?) => boolean(),
+          optional(:episodes) => :joined
+        }
 
   @doc """
   What a user, a product API key, or a caller that already knows its actor
   sees every device (nil) can see of devices' anomalies, as the `anomaly`
   and `peers` reasons need it. Anomalies show in a product that's on, and to
   a server admin in one in preview too, as `NervesHub.Anomalies.visible?/2`
-  decides; a device unlike its peers shows only to one who sees every device
-  (`Visibility.sees_every_device/1`).
+  decides. A device unlike its peers shows only to one who sees every device
+  (`Visibility.sees_every_device/1`), and only while outliers are on for its
+  product and the platform (`Outliers.enabled?/1`).
 
   `NervesHub.Devices` puts it in the filters as `:viewer`, which no params
   can set.
   """
   @spec viewer(User.t() | ApiKey.t() | nil) :: viewer()
-  def viewer(nil), do: %{anomaly_modes: ["on"], sees_every_device: dynamic(true)}
+  def viewer(nil), do: %{anomaly_modes: ["on"], sees_every_device: dynamic(true), peers?: peers_on_platform?()}
 
   def viewer(%User{server_role: :admin} = user),
-    do: %{anomaly_modes: ["on", "preview"], sees_every_device: Visibility.sees_every_device(user)}
+    do: %{
+      anomaly_modes: ["on", "preview"],
+      sees_every_device: Visibility.sees_every_device(user),
+      peers?: peers_on_platform?()
+    }
 
-  def viewer(actor), do: %{anomaly_modes: ["on"], sees_every_device: Visibility.sees_every_device(actor)}
+  def viewer(actor),
+    do: %{anomaly_modes: ["on"], sees_every_device: Visibility.sees_every_device(actor), peers?: peers_on_platform?()}
+
+  @doc """
+  Joins each device's open anomaly episodes in `product_id` to `query`
+  (which binds its devices as `:device`) once, grouped by device, and gives
+  back `viewer` with `episodes: :joined`, so the reasons and sections
+  (`reason_dynamic/2`, `section_dynamic/2`, ...) read them from that join
+  rather than each looking them up again for every device.
+
+  For a query that tests many of them at once, as `NervesHub.Devices.state_counts/3`
+  does: each would otherwise be a subquery per device, which grows the query's
+  cost past where PostgreSQL compiles it before running it. A device's open
+  episodes are in its own product, since a device that moves ends them.
+  """
+  @spec join_open_episodes(Ecto.Query.t(), viewer(), pos_integer()) :: {Ecto.Query.t(), viewer()}
+  def join_open_episodes(query, %{anomaly_modes: modes} = viewer, product_id) do
+    # "peers" is `PeersDetector.detector/0`.
+    episodes =
+      from(a in "device_anomalies",
+        join: p in "products",
+        on: p.id == a.product_id,
+        where: a.product_id == ^product_id and is_nil(a.ended_at),
+        where: fragment("? = ANY(?)", p.anomalies, type(^modes, {:array, :string})),
+        group_by: a.device_id,
+        select: %{
+          device_id: a.device_id,
+          own_stages: fragment("array_agg(?) FILTER (WHERE ? <> 'peers')", a.stage, a.detector),
+          peers_stages:
+            fragment("array_agg(?) FILTER (WHERE ? = 'peers' AND ?)", a.stage, a.detector, p.outliers_enabled),
+          peers_families:
+            fragment(
+              "array_agg(?->>'family') FILTER (WHERE ? = 'peers' AND ?)",
+              a.metadata,
+              a.detector,
+              p.outliers_enabled
+            )
+        }
+      )
+
+    query = join(query, :left, [device: d], e in subquery(episodes), on: e.device_id == d.id, as: :episodes)
+    {query, Map.put(viewer, :episodes, :joined)}
+  end
+
+  # `Outliers.enabled?/1` without the product's own switch, which the peers
+  # condition reads from the product's row.
+  defp peers_on_platform?(),
+    do: Outliers.enabled_on_platform?() and Application.get_env(:nerves_hub, :analytics_enabled, false)
 
   @doc """
   The devices in one of the devices list's tabs, as a condition on the query
@@ -354,6 +414,12 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # open episodes, by `device_anomalies_open_index`.
   defp episode_dynamic(_kind, _stages, nil, _family), do: dynamic(false)
 
+  # Read from `join_open_episodes/3`'s join instead. A device with none has
+  # NULLs there, and one with only the other detector's an empty side, so
+  # each is false rather than NULL then, which `not` would keep NULL.
+  defp episode_dynamic(:own, stages, %{episodes: :joined}, nil),
+    do: dynamic([episodes: e], coalesce(fragment("? && ?::text[]", e.own_stages, ^stages), false))
+
   defp episode_dynamic(:own, stages, %{anomaly_modes: modes}, nil) do
     dynamic(
       [d],
@@ -379,6 +445,21 @@ defmodule NervesHub.Devices.DeviceFiltering do
     )
   end
 
+  defp episode_dynamic(:peers, _stages, %{peers?: false}, _family), do: dynamic(false)
+
+  # A family is only asked for with every open stage (`peers_family_dynamic/2`),
+  # so a device's families and stages can be tested apart.
+  defp episode_dynamic(:peers, stages, %{episodes: :joined, sees_every_device: sees_every_device}, family) do
+    open = dynamic([episodes: e], coalesce(fragment("? && ?::text[]", e.peers_stages, ^stages), false))
+
+    open =
+      if family,
+        do: dynamic([episodes: e], ^open and coalesce(fragment("? = ANY(?)", ^family, e.peers_families), false)),
+        else: open
+
+    dynamic(^sees_every_device and ^open)
+  end
+
   defp episode_dynamic(:peers, stages, %{anomaly_modes: modes, sees_every_device: sees_every_device}, family) do
     open =
       dynamic(
@@ -395,6 +476,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
               AND a.detector = 'peers'
               AND a.stage = ANY(?)
               AND p.anomalies = ANY(?)
+              AND p.outliers_enabled
               AND (?::text IS NULL OR a.metadata->>'family' = ?)
           )
           """,

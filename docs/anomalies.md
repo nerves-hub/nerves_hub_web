@@ -277,4 +277,10 @@ both directions and every metric a device reports, temperature included, but
 never its size (memory size, disk size, free disk).
 
 It follows the product's anomaly mode like the basic detector, rather than the
-Outliers section of Insights, which shows outliers whatever the mode.
+Outliers section of Insights, which shows outliers whatever the mode. It also
+needs outliers on for the product and the platform (`Outliers.enabled?/1`).
+Once they're off, its next check ends the product's open peers anomalies
+`switched_off` and raises none, and the devices list stops showing them at once.
+
+It writes no Activity entry, at any stage or when its anomalies end because
+the product's anomalies or outliers were switched off or the device moved.

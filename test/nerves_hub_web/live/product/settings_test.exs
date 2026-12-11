@@ -509,7 +509,7 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> assert_has("#outlier-settings h2", text: "Outliers")
       |> assert_has("#outliers-on[checked]")
       |> refute_has("#outliers-on[disabled]")
-      |> assert_has("#outliers-detail", text: "The devices list's Outliers tab, a section on Insights")
+      |> assert_has("#outliers-detail", text: "Devices unlike their peers under Needs attention, a section on Insights")
     end
 
     test "turning them off asks first", %{conn: conn, org: org, product: product} do
@@ -518,7 +518,7 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
         |> visit("/org/#{org.name}/#{product.name}/settings")
         |> unwrap(&render_click(&1, "update-outliers", %{}))
         |> assert_has("#confirm-dialog h2", text: "Turn off outliers for #{product.name}?")
-        |> assert_has("#confirm-dialog li", text: "The devices list has no Outliers tab")
+        |> assert_has("#confirm-dialog li", text: "Needs attention lists no device for being unlike its peers")
         # Drawn off while it asks, as the switch was flipped in the browser.
         |> refute_has("#outliers-on[checked]")
 

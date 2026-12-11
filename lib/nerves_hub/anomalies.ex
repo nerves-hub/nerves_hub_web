@@ -64,6 +64,7 @@ defmodule NervesHub.Anomalies do
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.Visibility
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
+  alias NervesHub.Insights.Outliers
   alias NervesHub.ListQuery
   alias NervesHub.Products.Product
   alias NervesHub.Repo
@@ -192,7 +193,7 @@ defmodule NervesHub.Anomalies do
   @doc """
   A product's members switching anomalies `:on` or `:off`. Switching off ends
   the product's open anomalies (`:switched_off`), with an Activity entry for
-  each, since the product was on.
+  each but the peers detector's, since the product was on.
 
   Refused while the product is in preview, which only a server admin ends.
   """
@@ -253,7 +254,7 @@ defmodule NervesHub.Anomalies do
   # Nothing judges a product that's off, so an anomaly left open would never
   # end, and would come back still open, from before, once the product was
   # judged again. Switching off ends them, with Activity entries if the
-  # product was on.
+  # product was on, other than for the peers detector's, which write none.
   defp end_open(%Product{anomalies: :off} = product, was) do
     now = DateTime.utc_now(:second)
 
@@ -265,6 +266,7 @@ defmodule NervesHub.Anomalies do
 
     if was == :on do
       ended
+      |> Enum.reject(&peers?/1)
       |> Repo.preload(:device)
       |> Enum.each(&(:ok = DeviceTemplates.audit_anomaly_ended(&1.device, &1)))
     end
@@ -275,6 +277,26 @@ defmodule NervesHub.Anomalies do
   defp end_open(_product, _was), do: []
 
   @doc """
+  Ends a product's open peers episodes (`:switched_off`) once its outliers
+  are off (`Outliers.enabled?/1`), as `PeersDetector.check/2` finds it.
+  Nothing compares its devices while they're off, so an episode left open
+  would never end, and would come back, from before, once they were on
+  again. Writes no Activity entries and announces nothing, as no peers
+  episode does. Returns how many it ended.
+  """
+  @spec end_peers(Product.t()) :: non_neg_integer()
+  def end_peers(%Product{} = product) do
+    now = DateTime.utc_now(:second)
+
+    {count, _ended} =
+      Anomaly
+      |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
+      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+
+    count
+  end
+
+  @doc """
   Ends a device's open anomalies as it moves to another product (`:moved`),
   called by `NervesHub.Devices.move/3` in its transaction. Its readings are
   stored under the new product from then on, which judges it afresh, so its
@@ -282,7 +304,8 @@ defmodule NervesHub.Anomalies do
   while the device still reports.
 
   `device` is as it was before the move, so an Activity entry, written when
-  the anomaly's product is on, stays with the organization it was raised in.
+  the anomaly's product is on (never for a peers episode), stays with the
+  organization it was raised in.
   Announces nothing: the move tells the device's open pages itself.
   """
   @spec end_for_move(Device.t(), Product.t()) :: {:ok, [Anomaly.t()]}
@@ -298,6 +321,7 @@ defmodule NervesHub.Anomalies do
       |> Repo.update_all(set: [ended_at: now, end_reason: :moved, updated_at: now])
 
     ended
+    |> Enum.reject(&peers?/1)
     |> Repo.preload(:product)
     |> Enum.filter(&(&1.product.anomalies == :on))
     |> Enum.each(&(:ok = DeviceTemplates.audit_anomaly_ended(device, &1)))
@@ -362,7 +386,8 @@ defmodule NervesHub.Anomalies do
 
   The peers detector's are left out for a scope that sees only some devices
   (`Scope.devices_limited?/1`), since a device's peers are drawn from all of
-  them.
+  them, and where outliers are off for the product or the platform
+  (`Outliers.enabled?/1`).
   """
   @spec open_for_devices(Scope.t(), Product.t(), [pos_integer()]) :: %{pos_integer() => [Anomaly.t()]}
   def open_for_devices(_scope, _product, []), do: %{}
@@ -373,7 +398,7 @@ defmodule NervesHub.Anomalies do
       |> where([d], d.id in ^device_ids and d.product_id == ^product.id)
       |> visible_anomalies(scope)
       |> where([_d, a], is_nil(a.ended_at))
-      |> maybe_without_peers(Scope.devices_limited?(scope))
+      |> maybe_without_peers(Scope.devices_limited?(scope) or not Outliers.enabled?(product))
       |> Repo.all()
       |> Enum.group_by(& &1.device_id)
       |> Map.new(fn {device_id, anomalies} -> {device_id, Enum.sort_by(anomalies, &open_order/1)} end)

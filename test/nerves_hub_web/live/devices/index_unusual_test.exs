@@ -8,6 +8,7 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
   alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Devices
   alias NervesHub.Fixtures
+  alias NervesHub.Products
   alias NervesHub.Products.Product
   alias NervesHub.Repo
 
@@ -212,6 +213,45 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> assert_has("#empty-tab", text: "Nothing needs attention", timeout: 2_000)
     |> refute_has("#unusual-tabs")
     |> refute_has("#device-row-#{busy.id}")
+  end
+
+  describe "with outliers off" do
+    test "for the product, there's no Unlike its peers reason, chip or count", %{
+      conn: conn,
+      org: org,
+      product: product,
+      busy: busy
+    } do
+      {:ok, product} = Products.update_product(product, %{outliers_enabled: false})
+      {:ok, _} = Devices.Health.save_device_health(%{device_id: busy.id, status: :unhealthy})
+
+      conn
+      |> visit(devices_path(org, product) <> "?state=attention")
+      |> assert_has("#reason-tab-anomaly", text: "1", timeout: 2_000)
+      |> refute_has("#reason-tab-peers")
+      |> assert_has("#device-row-#{busy.id}", text: "Unhealthy")
+      |> refute_has("#device-row-#{busy.id}", text: "Unlike its peers")
+      |> visit(devices_path(org, product) <> "?state=attention&reason=peers")
+      |> refute_has("#device-row-#{busy.id}", timeout: 2_000)
+    end
+
+    test "for the platform, Needs attention lists no device for being unlike its peers", %{
+      conn: conn,
+      org: org,
+      product: product,
+      busy: busy,
+      own: own
+    } do
+      Application.put_env(:nerves_hub, :outliers_enabled, false)
+      on_exit(fn -> Application.put_env(:nerves_hub, :outliers_enabled, true) end)
+
+      conn
+      |> visit(devices_path(org, product) <> "?state=attention")
+      |> assert_has("#device-row-#{own.id}", timeout: 2_000)
+      |> refute_has("#reason-tab-peers")
+      |> refute_has("#section-pending")
+      |> refute_has("#device-row-#{busy.id}")
+    end
   end
 
   defp episode(device) do

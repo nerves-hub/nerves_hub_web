@@ -282,7 +282,11 @@ defmodule NervesHubWeb.Live.Devices.Index do
   end
 
   defp unusual_tab?("anomaly", scope), do: Anomalies.visible?(scope, scope.product)
-  defp unusual_tab?("peers", scope), do: Anomalies.visible?(scope, scope.product) and not Scope.devices_limited?(scope)
+
+  defp unusual_tab?("peers", scope),
+    do:
+      Anomalies.visible?(scope, scope.product) and Outliers.enabled?(scope.product) and
+        not Scope.devices_limited?(scope)
 
   # The Outliers tab became the Needs attention tab's Unlike its peers, so
   # an old link to it, or to one of its families, opens that.

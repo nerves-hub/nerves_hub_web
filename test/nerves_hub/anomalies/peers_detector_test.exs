@@ -10,6 +10,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
   alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Fixtures
+  alias NervesHub.Products
   alias NervesHub.Products.Product
 
   @moduletag :tmp_dir
@@ -136,6 +137,29 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       {:ok, %{confirmed: 1}} = PeersDetector.check(product.id, context.now)
 
       assert AuditLog |> where(resource_id: ^busy.id) |> where([a], not is_nil(a.kind)) |> Repo.all() == []
+    end
+
+    test "nor does switching the product's anomalies off, which ends its episodes",
+         %{product: product, busy: busy} = context do
+      {:ok, %{raised: 1}} = PeersDetector.check(product.id, context.now)
+      [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
+
+      {:ok, _product} = Anomalies.switch(product, :off)
+
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, id)
+      assert AuditLog |> where(resource_id: ^busy.id) |> where([a], not is_nil(a.kind)) |> Repo.all() == []
+    end
+
+    test "ends its open episodes as switched off once outliers are off for the product",
+         %{product: product} = context do
+      {:ok, %{raised: 1}} = PeersDetector.check(product.id, context.now)
+      [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
+
+      {:ok, _product} = Products.update_product(product, %{outliers_enabled: false})
+
+      assert {:ok, %{raised: 0, ended: 1}} = PeersDetector.check(product.id, context.now)
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, id)
+      assert Anomalies.open_for_product(product.id, "peers") == []
     end
   end
 

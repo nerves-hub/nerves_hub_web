@@ -255,7 +255,8 @@ defmodule NervesHub.Devices do
   `:reason`, `:section` or `:peers_family`, so every tab and reason
   shows how many devices it would list if picked. A device can need attention
   for more than one reason, so the reasons can add up to more than the tab.
-  One query.
+  One query, which reads each device's open anomaly episodes once
+  (`DeviceFiltering.join_open_episodes/3`) for every count that needs them.
 
   `opts[:peer_families]`, a list of `Outliers.families/0`, counts the devices
   unlike their peers on each as well, keyed `"peers:<family>"`.
@@ -269,9 +270,12 @@ defmodule NervesHub.Devices do
       |> Map.drop([:section, :peers_family])
       |> Map.update(:filters, %{}, &Map.drop(&1, [:state, :reason]))
 
-    product
-    |> filter_query(user, opts)
-    |> count_states(DeviceFiltering.viewer(user), families)
+    {query, viewer} =
+      product
+      |> filter_query(user, opts)
+      |> DeviceFiltering.join_open_episodes(DeviceFiltering.viewer(user), product.id)
+
+    count_states(query, viewer, families)
   end
 
   # `state_counts/3` of a query built without a tab or reason.

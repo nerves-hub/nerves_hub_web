@@ -78,8 +78,18 @@ defmodule NervesHub.Anomalies.PeersDetector do
   def check(product_id, now \\ DateTime.utc_now()) do
     now = DateTime.truncate(now, :second)
 
-    with {:ok, product} <- fetch_product(product_id),
-         {:ok, found} <- find(product, now) do
+    with {:ok, product} <- fetch_product(product_id) do
+      check_product(product, Outliers.enabled?(product), now)
+    end
+  end
+
+  # With outliers switched off for the product or the platform, nothing is
+  # compared, and the episodes still open end.
+  defp check_product(product, false = _outliers?, _now),
+    do: {:ok, %{raised: 0, confirmed: 0, ended: Anomalies.end_peers(product), checked: 0}}
+
+  defp check_product(product, true = _outliers?, now) do
+    with {:ok, found} <- find(product, now) do
       judge(product, found, Anomalies.open_for_product(product.id, @detector), now)
     end
   end

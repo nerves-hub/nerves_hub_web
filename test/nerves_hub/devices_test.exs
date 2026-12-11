@@ -5060,6 +5060,19 @@ defmodule NervesHub.DevicesTest do
              }
     end
 
+    test "count and list no device unlike its peers while the product's outliers are off", context do
+      %{product: product, user: user} = context
+      {:ok, product} = Products.update_product(product, %{outliers_enabled: false})
+
+      counts =
+        Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters(), peer_families: ~w(memory)})
+
+      assert %{"anomaly" => 2, "peers" => 0, "peers:memory" => 0} = counts
+
+      assert {[], _meta} =
+               Devices.filter(product, user, %{filters: %{DeviceFiltering.default_filters() | reason: "peers"}})
+    end
+
     test "count in preview for a server admin only", %{product: product, user: user} do
       set_anomalies(product, :preview)
 
@@ -5099,7 +5112,7 @@ defmodule NervesHub.DevicesTest do
       role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
       {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
 
-      viewer = %{anomaly_modes: ["on"], sees_every_device: Ecto.Query.dynamic(true)}
+      viewer = %{anomaly_modes: ["on"], sees_every_device: Ecto.Query.dynamic(true), peers?: true}
       {:ok, page} = Devices.list_summaries(product, member, %{filters: %{viewer: viewer, reason: "peers"}})
 
       assert page.devices == []
