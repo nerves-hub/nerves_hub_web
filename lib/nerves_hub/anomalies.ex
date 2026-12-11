@@ -7,8 +7,8 @@ defmodule NervesHub.Anomalies do
   and from health status, a reading against the product's thresholds. Each
   episode is one `NervesHub.Anomalies.Anomaly`, raised by a detector as
   suspected, confirmed once it has held for 12 hours, and ended by recovering,
-  a firmware change, the device going quiet, a person dismissing it, or its
-  product being switched off.
+  a firmware change, the device going quiet, a person dismissing it, its
+  product being switched off, or the device moving to another product.
 
   A product turns this on with its `anomalies` mode:
 
@@ -256,6 +256,37 @@ defmodule NervesHub.Anomalies do
   defp end_open(_product, _was), do: []
 
   @doc """
+  Ends a device's open anomalies as it moves to another product (`:moved`),
+  called by `NervesHub.Devices.move/3` in its transaction. Its readings are
+  stored under the new product from then on, which judges it afresh, so its
+  old product's check would otherwise find none and end them as `:offline`
+  while the device still reports.
+
+  `device` is as it was before the move, so an Activity entry, written when
+  the anomaly's product is on, stays with the organization it was raised in.
+  Announces nothing: the move tells the device's open pages itself.
+  """
+  @spec end_for_move(Device.t(), Product.t()) :: {:ok, [Anomaly.t()]}
+  def end_for_move(%Device{product_id: product_id}, %Product{id: product_id}), do: {:ok, []}
+
+  def end_for_move(%Device{} = device, %Product{}) do
+    now = DateTime.utc_now(:second)
+
+    {_count, ended} =
+      Anomaly
+      |> where([a], a.device_id == ^device.id and is_nil(a.ended_at))
+      |> select([a], a)
+      |> Repo.update_all(set: [ended_at: now, end_reason: :moved, updated_at: now])
+
+    ended
+    |> Repo.preload(:product)
+    |> Enum.filter(&(&1.product.anomalies == :on))
+    |> Enum.each(&(:ok = DeviceTemplates.audit_anomaly_ended(device, &1)))
+
+    {:ok, ended}
+  end
+
+  @doc """
   The product with this ID, with its organization, unless it was deleted.
   For the server-admin page, which reaches products in every organization,
   so it doesn't take a scope: its caller checks the `server_role`. A number
@@ -343,8 +374,9 @@ defmodule NervesHub.Anomalies do
   # The anomalies of `devices` that `scope` can see: on devices it sees
   # (`where_visible/2` needs the device as the first binding), raised in the
   # device's organization, in a product whose mode shows them to it. A device
-  # moved to another product keeps the anomalies it had there, judged by that
-  # product's mode; one moved to another organization leaves them behind.
+  # moved to another product keeps the anomalies it had there, ended by the
+  # move (`end_for_move/2`) and shown by that product's mode; one moved to
+  # another organization leaves them behind.
   defp visible_anomalies(devices, scope) do
     admin? = match?(%Scope{user: %User{server_role: :admin}}, scope)
 

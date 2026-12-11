@@ -6,6 +6,7 @@ defmodule NervesHub.AnomaliesTest do
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.AuditLogs.AuditLog
+  alias NervesHub.Devices
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Extensions.PubSub
   alias NervesHub.Firmwares.FirmwareMetadata
@@ -233,6 +234,31 @@ defmodule NervesHub.AnomaliesTest do
 
       # Its old organization doesn't see the device any more either.
       assert {:error, :not_found} = Anomalies.dismiss(scope(owner, org), id, :expected, nil)
+    end
+
+    test "end when the device moves to another product, with their Activity left where they were raised", context do
+      %{owner: owner, org: org, product: product, device: device} = context
+      set_mode(product, :on)
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, %{id: recovered}} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_usage_percent"}))
+      {:ok, _} = Anomalies.finish(recovered, :recovered, %{ended_at: DateTime.utc_now()})
+
+      other_org = Fixtures.org_fixture(owner, %{name: "receiving-org"})
+      other_product = owner |> Fixtures.product_fixture(other_org) |> set_mode(:on)
+
+      assert {:ok, _moved} = Devices.move(device, other_product, owner)
+
+      assert %Anomaly{end_reason: :moved, ended_at: %DateTime{}} = Repo.get!(Anomaly, id)
+      assert %Anomaly{end_reason: :recovered} = Repo.get!(Anomaly, recovered)
+      assert Anomalies.open_for_product(product.id, "basic") == []
+
+      [moved_entry] =
+        AuditLog
+        |> where(resource_id: ^device.id, kind: :anomaly_ended)
+        |> where([a], like(a.description, "%moved to another product%"))
+        |> Repo.all()
+
+      assert moved_entry.org_id == org.id
     end
 
     test "for_device/4 returns the episodes open at any time in the period", context do

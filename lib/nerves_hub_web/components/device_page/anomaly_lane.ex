@@ -170,6 +170,7 @@ defmodule NervesHubWeb.Components.DevicePage.AnomalyLane do
   defp how(%Anomaly{end_reason: :reset}), do: "Ended when the device moved to other firmware"
   defp how(%Anomaly{end_reason: :offline}), do: "Ended when the device stopped reporting"
   defp how(%Anomaly{end_reason: :switched_off}), do: "Ended when anomalies were switched off"
+  defp how(%Anomaly{end_reason: :moved}), do: "Ended when the device moved to another product"
   defp how(%Anomaly{end_reason: :dismissed, feedback: :expected}), do: "Dismissed as an expected change"
   defp how(%Anomaly{end_reason: :dismissed}), do: "Dismissed as not a problem"
 

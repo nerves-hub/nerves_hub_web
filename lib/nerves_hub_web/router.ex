@@ -610,8 +610,8 @@ defmodule NervesHubWeb.Router do
     end
   end
 
-  # Pages for server admins, which reach every organization. `ServerAuth`
-  # guards the request, and `RequireServerRole` the LiveView's socket.
+  # Pages for anyone with a `server_role`, which reach every organization.
+  # `ServerAuth` guards the request, and `RequireServerRole` the LiveView's socket.
   scope "/", NervesHubWeb do
     pipe_through([:browser, :require_authenticated_user, ServerAuth])
 

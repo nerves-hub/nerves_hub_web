@@ -282,6 +282,7 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
   defp how(%Anomaly{end_reason: :reset}), do: "moved to other firmware"
   defp how(%Anomaly{end_reason: :offline}), do: "stopped reporting"
   defp how(%Anomaly{end_reason: :switched_off}), do: "switched off"
+  defp how(%Anomaly{end_reason: :moved}), do: "moved to another product"
   defp how(%Anomaly{end_reason: :dismissed, feedback: :expected}), do: "dismissed, expected change"
   defp how(%Anomaly{end_reason: :dismissed}), do: "dismissed, not a problem"
 

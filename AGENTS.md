@@ -374,10 +374,10 @@ when adding or removing one.
 - `anomalies.ex` / `anomalies/` - a device's metric leaving the range it
   usually reads, judged against its own history rather than its peers'. Each
   episode is a row of `device_anomalies` (suspected, confirmed, then ended as
-  recovered, reset, offline, dismissed or switched off), one open per device,
-  metric and detector. A product's `anomalies` mode is `off`, `preview` or `on`:
-  `visible?/2` shows preview only to server admins, and every read for a
-  person takes their scope and goes through `where_visible/2`. Members switch
+  recovered, reset, offline, dismissed, switched off or moved), one open per
+  device, metric and detector. A product's `anomalies` mode is `off`, `preview`
+  or `on`: `visible?/2` shows preview only to server admins, and every read for
+  a person takes their scope and goes through `where_visible/2`. Members switch
   it on and off from the product's settings, server admins put a product in
   preview at `/status/anomalies` (`live/status/anomalies.ex`, its socket
   guarded by `Mounts.RequireServerRole`), and dismissing one needs
@@ -386,10 +386,10 @@ when adding or removing one.
   `anomaly_bands` twice a day and checks 15-minute means against them every
   quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
   `anomalies` queue). A detector writes through `suspect/2`, `record_check/2`,
-  `confirm/2` and `finish/3`, which take and return plain maps. Each stage
-  and dismissal announces `anomalies:updated` on the device's topic, and
-  writes an Activity entry (`anomaly_suspected`, `anomaly_confirmed`,
-  `anomaly_ended`, `anomaly_dismissed`) only while the product is on. See
+  `confirm/2` and `finish/3`, which take and return plain maps. Each stage and
+  dismissal announces `anomalies:updated` on the device's topic, and writes an
+  Activity entry (`anomaly_suspected`, `anomaly_confirmed`, `anomaly_ended`,
+  `anomaly_dismissed`) only while the product is on. See
   [docs/anomalies.md](docs/anomalies.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).

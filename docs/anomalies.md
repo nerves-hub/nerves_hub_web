@@ -19,7 +19,7 @@ once it has held for 12 hours. It keeps a copy of the range it left (`usual_low`
 `typical`, `usual_high`), so how far it is from usual reads the same however the
 device's range moves afterwards.
 
-It ends in one of five ways (`end_reason`):
+It ends in one of six ways (`end_reason`):
 
 | Reason | When |
 | --- | --- |
@@ -28,6 +28,7 @@ It ends in one of five ways (`end_reason`):
 | `offline` | The device stopped reporting for two hours. |
 | `dismissed` | A person said what it was (below). |
 | `switched_off` | Its product was switched off, from on or from preview. Nothing judges a product that's off, so it would otherwise stay open. |
+| `moved` | The device moved to another product, which judges it afresh from its own readings. The Activity entry stays with the organization it was raised in. |
 
 A member with `anomaly:dismiss` dismisses an open anomaly from the device's
 Health tab, as either:

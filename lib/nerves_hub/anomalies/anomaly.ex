@@ -3,7 +3,7 @@ defmodule NervesHub.Anomalies.Anomaly do
   One episode of a device's metric leaving its own usual range.
 
   A detector raises it as `:suspected`, and it becomes `:confirmed` once it has
-  held for a while. It ends one of five ways (`end_reasons/0`):
+  held for a while. It ends one of six ways (`end_reasons/0`):
 
     * `:recovered`: the metric came back inside the range it left;
     * `:reset`: the device moved to other firmware, so the range no longer
@@ -11,7 +11,9 @@ defmodule NervesHub.Anomalies.Anomaly do
     * `:offline`: the device stopped reporting;
     * `:dismissed`: a person said what it was (`feedback`);
     * `:switched_off`: its product's anomalies were switched off, so nothing
-      would judge it again.
+      would judge it again;
+    * `:moved`: the device moved to another product, which judges it from its
+      own readings.
 
   The range it left (`usual_low`, `typical`, `usual_high`) is copied when it's
   raised and never changes. A range worked out again later takes in the rise,
@@ -33,7 +35,7 @@ defmodule NervesHub.Anomalies.Anomaly do
   @type t :: %__MODULE__{}
 
   @stages [:suspected, :confirmed]
-  @end_reasons [:recovered, :reset, :offline, :dismissed, :switched_off]
+  @end_reasons [:recovered, :reset, :offline, :dismissed, :switched_off, :moved]
   @feedback [:expected, :not_a_problem]
 
   @note_max_length 280
@@ -85,7 +87,7 @@ defmodule NervesHub.Anomalies.Anomaly do
   def stages(), do: @stages
 
   @doc "How an anomaly can end."
-  @spec end_reasons() :: [:recovered | :reset | :offline | :dismissed | :switched_off, ...]
+  @spec end_reasons() :: [:recovered | :reset | :offline | :dismissed | :switched_off | :moved, ...]
   def end_reasons(), do: @end_reasons
 
   @doc "What a person can say an anomaly was, when dismissing it."
@@ -159,7 +161,8 @@ defmodule NervesHub.Anomalies.Anomaly do
 
   @doc """
   An open anomaly ending, for one of `end_reasons/0` a detector judges: not a
-  dismissal, which is a person's, nor switching off, which is the product's.
+  dismissal, which is a person's, nor switching off or a move, which happen
+  to the product and the device.
   """
   @spec finish_changeset(t(), atom(), map()) :: Ecto.Changeset.t()
   def finish_changeset(%__MODULE__{} = anomaly, reason, attrs) when reason in [:recovered, :reset, :offline] do
