@@ -584,7 +584,7 @@ defmodule NervesHubWeb.Components.DeviceList do
   end
 
   attr(:why, :any, required: true)
-  attr(:now, DateTime, default: nil)
+  attr(:now, DateTime, required: true)
 
   defp why_line(%{why: {:failing, version, failures}} = assigns) do
     assigns = assign(assigns, version: version, failures: failures)
@@ -614,7 +614,7 @@ defmodule NervesHubWeb.Components.DeviceList do
     assigns = assign(assigns, :seen, seen)
 
     ~H"""
-    <span class="truncate text-xs/4 text-content-muted max-sm:text-ui/4 max-sm:whitespace-normal">Not seen in {Fleet.duration(DateTime.diff(DateTime.utc_now(), @seen))}</span>
+    <span class="truncate text-xs/4 text-content-muted max-sm:text-ui/4 max-sm:whitespace-normal">Not seen in {Fleet.duration(DateTime.diff(@now, @seen))}</span>
     """
   end
 
@@ -624,7 +624,7 @@ defmodule NervesHubWeb.Components.DeviceList do
     assigns =
       assign(assigns,
         anomaly: anomaly,
-        duration: Anomalies.format_duration(DateTime.diff(assigns.now || DateTime.utc_now(), anomaly.started_at))
+        duration: Anomalies.format_duration(DateTime.diff(assigns.now, anomaly.started_at))
       )
 
     ~H"""

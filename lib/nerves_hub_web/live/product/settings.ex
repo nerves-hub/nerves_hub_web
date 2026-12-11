@@ -575,8 +575,8 @@ defmodule NervesHubWeb.Live.Product.Settings do
     |> Enum.map(fn {name, details} -> Map.put(details, :name, name) end)
   end
 
-  # Saves `attrs` to the product, or saves it with `save`, which takes the
-  # product and returns it updated.
+  # Saves `attrs` to the product, or runs `save` on it, which returns
+  # `{:ok, product}` or `{:error, changeset}`.
   defp update_setting(socket, attrs, message) when is_map(attrs),
     do: update_setting(socket, &Products.update_product(&1, attrs), message)
 
