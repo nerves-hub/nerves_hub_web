@@ -129,6 +129,29 @@ Both jobs run on the `anomalies` Oban queue, one at a time, unique per product.
 A ClickHouse error cancels the run rather than retrying: the next one covers it.
 With analytics off, nothing is judged.
 
+### Where it raises them
+
+An instance sets where the basic detector raises anomalies with
+`ANOMALIES_BASIC_DETECTOR` (`BasicDetector.raises_in?/1`):
+
+| Value | The basic detector raises anomalies in |
+| --- | --- |
+| `on` (the default) | every product that isn't off |
+| `preview` | products in preview only |
+| `off` | no product |
+
+`preview` is for an instance that runs another detector (below): the basic one
+stays as a baseline that only server admins see, and products that are on show
+only the other detector's anomalies.
+
+Whatever the setting, the basic detector keeps checking the anomalies it already
+has open until they end, or they'd stay open with nothing to end them. Where it
+can't raise, it works out no ranges, and a product with none of its anomalies
+open costs no ClickHouse query.
+
+With `preview`, a device in a preview product can have two anomalies open for
+the same metric, one from each detector. Only server admins see them.
+
 ### Where the constants came from
 
 Before the detector was written, its rules were replayed over the stored
@@ -157,3 +180,41 @@ detector.
 Each anomaly names its detector and version (`detector`, `detector_version`).
 The version goes up with any change to the rules, so how often each version's
 anomalies were dismissed can be compared at `/status/anomalies`.
+
+## Detectors in other applications
+
+Another application in the cluster can run a detector of its own and write
+through the same functions as the basic one, over `:erpc`. Each takes and
+returns plain data (maps, lists, atoms, numbers, strings and `DateTime`s), so a
+node without NervesHub's modules can use it. Their docs say so, and
+`NervesHub.AnomaliesTest` ("called over :erpc") pins what they take and return.
+
+| Function | What it's for |
+| --- | --- |
+| `judged_product_ids/0` | The IDs of the products to judge: every one that isn't off. |
+| `open_for_product/2` | A product's open anomalies from one detector, to judge. |
+| `dismissed_since/2` | What people dismissed in a product, to learn ranges again from after it. |
+| `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off. |
+| `record_check/2` | Record what a check saw of an open anomaly. |
+| `confirm/2` | Confirm an open anomaly. `{:error, :not_suspected}` if it already is. |
+| `finish/3` | End an open anomaly as `recovered`, `reset` or `offline`. |
+
+An anomaly that has ended, or a device not in the product, is
+`{:error, :not_found}`. Only a changeset, for attributes a write refuses, comes
+back as a struct.
+
+A detector elsewhere in the cluster:
+
+- names itself in `detector` and `detector_version`, so its anomalies are told
+  apart from the basic detector's and counted on their own at
+  `/status/anomalies`;
+- has at most one anomaly open per device and metric, beside any the basic
+  detector has open, and ending one leaves the other;
+- calls `confirm/2` 12 hours after an anomaly started, as the basic detector
+  does;
+- judges only the products `judged_product_ids/0` returns. `suspect/2` refuses a
+  product that's off, and switching a product off, or moving a device out of
+  it, ends every detector's anomalies there.
+
+Changing one of these functions' names, arguments or what they return breaks
+that application.

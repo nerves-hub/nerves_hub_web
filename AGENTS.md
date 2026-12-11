@@ -391,8 +391,13 @@ when adding or removing one.
   (`BasicDetector`) works out each device's usual ranges into ClickHouse's
   `anomaly_bands` twice a day and checks 15-minute means against them every
   quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
-  `anomalies` queue). A detector writes through `suspect/2`, `record_check/2`,
-  `confirm/2` and `finish/3`, which take and return plain maps. Each stage and
+  `anomalies` queue), raising anomalies only where `ANOMALIES_BASIC_DETECTOR`
+  lets it (`BasicDetector.raises_in?/1`) but ending the ones it has open
+  everywhere. A detector writes through `suspect/2`, `record_check/2`,
+  `confirm/2` and `finish/3`, and reads through `judged_product_ids/0`,
+  `open_for_product/2` and `dismissed_since/2`, all of which take and return
+  plain data, since a detector in another application in the cluster calls
+  them over `:erpc` (`NervesHub.AnomaliesTest` pins the shapes). Each stage and
   dismissal announces `anomalies:updated` on the device's topic, and writes an
   Activity entry (`anomaly_suspected`, `anomaly_confirmed`, `anomaly_ended`,
   `anomaly_dismissed`) only while the product is on. See

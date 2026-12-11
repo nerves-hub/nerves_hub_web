@@ -68,6 +68,22 @@ defmodule NervesHub.AnomaliesTest do
     |> Repo.all()
   end
 
+  # Walks a term, and fails on any struct but a `DateTime`, which every node
+  # has.
+  defp assert_plain(%DateTime{} = term), do: term
+  defp assert_plain(term) when is_struct(term), do: flunk("#{inspect(term.__struct__)} isn't plain data")
+
+  defp assert_plain(term) when is_map(term) do
+    Enum.each(term, fn {key, value} ->
+      assert_plain(key)
+      assert_plain(value)
+    end)
+  end
+
+  defp assert_plain(term) when is_list(term), do: Enum.each(term, &assert_plain/1)
+  defp assert_plain(term) when is_tuple(term), do: term |> Tuple.to_list() |> assert_plain()
+  defp assert_plain(term) when is_atom(term) or is_number(term) or is_binary(term), do: term
+
   describe "suspect/2" do
     setup %{product: product}, do: %{product: set_mode(product, :preview)}
 
@@ -508,12 +524,125 @@ defmodule NervesHub.AnomaliesTest do
       assert Anomalies.find_products("99999999999999999999") == []
       assert Anomalies.find_products("") == []
     end
+  end
 
-    test "judged_products/0 lists every product that isn't off", %{product: product} do
-      refute product.id in Enum.map(Anomalies.judged_products(), & &1.id)
+  # What another application in the cluster calls, and the shapes it gets
+  # back. It has none of NervesHub's modules, so anything but plain data
+  # arrives as a map it can't use, and a renamed or missing key breaks it.
+  describe "called over :erpc" do
+    @fields ~w(id org_id product_id device_id key direction detector detector_version stage started_at
+               detected_at confirmed_at usual_low typical usual_high latest latest_at peak last_outside_at
+               firmware_uuid ended_at end_reason feedback feedback_by_id feedback_at note metadata)a
 
-      set_mode(product, :preview)
-      assert product.id in Enum.map(Anomalies.judged_products(), & &1.id)
+    setup %{product: product}, do: %{product: set_mode(product, :preview)}
+
+    defp external(device, overrides \\ %{}) do
+      attrs(device, Map.merge(%{detector: "external", detector_version: "2026.12.1"}, overrides))
+    end
+
+    defp assert_fields(anomaly) do
+      assert anomaly |> Map.keys() |> Enum.sort() == Enum.sort(@fields)
+      assert_plain(anomaly)
+    end
+
+    test "suspect/2 takes atom-keyed attributes and returns a plain map of every field", context do
+      %{product: product, device: device, firmware: firmware} = context
+      metadata = %{"forecast" => [1250.0, 1262.5], "model" => %{"name" => "m", "quantile" => 0.9}}
+
+      assert {:ok, anomaly} =
+               Anomalies.suspect(product.id, external(device, %{metadata: metadata, firmware_uuid: firmware.uuid}))
+
+      assert_fields(anomaly)
+
+      assert %{detector: "external", detector_version: "2026.12.1", stage: :suspected, direction: :up} = anomaly
+      assert %DateTime{} = anomaly.started_at
+      assert anomaly.firmware_uuid == firmware.uuid
+      assert anomaly.metadata == metadata
+      assert {anomaly.org_id, anomaly.product_id, anomaly.device_id} == {product.org_id, product.id, device.id}
+    end
+
+    test "record_check/2, confirm/2 and finish/3 return the same plain map, and atoms for errors", context do
+      %{product: product, device: device} = context
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, external(device))
+      at = DateTime.truncate(DateTime.utc_now(), :second)
+
+      assert {:ok, checked} =
+               Anomalies.record_check(id, %{latest: 1320.0, latest_at: at, peak: 1400.0, last_outside_at: at})
+
+      assert_fields(checked)
+      assert %{latest: 1320.0, peak: 1400.0} = checked
+
+      assert {:ok, confirmed} = Anomalies.confirm(id, %{confirmed_at: at, metadata: %{"score" => 4.2}})
+      assert_fields(confirmed)
+      assert %{stage: :confirmed, confirmed_at: ^at, metadata: %{"score" => 4.2}} = confirmed
+      assert {:error, :not_suspected} = Anomalies.confirm(id, %{confirmed_at: at})
+
+      assert {:ok, ended} = Anomalies.finish(id, :recovered, %{ended_at: at})
+      assert_fields(ended)
+      assert %{end_reason: :recovered, ended_at: ^at} = ended
+
+      assert {:error, :not_found} = Anomalies.record_check(id, %{latest: 1.0})
+      assert {:error, :not_found} = Anomalies.confirm(id, %{confirmed_at: at})
+      assert {:error, :not_found} = Anomalies.finish(id, :offline, %{ended_at: at})
+      assert {:error, :not_found} = Anomalies.finish(id + 1_000_000, :offline, %{ended_at: at})
+    end
+
+    test "open_for_product/2 returns plain maps of that detector's open anomalies only", context do
+      %{product: product, device: device} = context
+      {:ok, %{id: basic}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, %{id: external}} = Anomalies.suspect(product.id, external(device))
+      {:ok, %{id: ended}} = Anomalies.suspect(product.id, external(device, %{key: "cpu_usage_percent"}))
+      {:ok, _} = Anomalies.finish(ended, :offline, %{ended_at: DateTime.utc_now()})
+
+      assert [%{id: ^external} = anomaly] = Anomalies.open_for_product(product.id, "external")
+      assert_fields(anomaly)
+
+      assert [%{id: ^basic}] = Anomalies.open_for_product(product.id, "basic")
+      assert Anomalies.open_for_product(product.id, "another") == []
+    end
+
+    test "dismissed_since/2 returns plain maps of what was dismissed, and when", context do
+      %{owner: owner, org: org, product: product, device: device} = context
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, external(device))
+      {:ok, _} = owner |> server_admin() |> scope(org) |> Anomalies.dismiss(id, :not_a_problem, "Planned load test")
+
+      assert [dismissed] = Anomalies.dismissed_since(product.id, DateTime.add(DateTime.utc_now(), -1, :hour))
+      assert_plain(dismissed)
+      assert dismissed |> Map.keys() |> Enum.sort() == [:detector, :device_id, :feedback_at, :key]
+      assert %{device_id: device_id, key: "mem_used_mb", detector: "external", feedback_at: %DateTime{}} = dismissed
+      assert device_id == device.id
+
+      assert Anomalies.dismissed_since(product.id, DateTime.add(DateTime.utc_now(), 1, :hour)) == []
+    end
+
+    test "judged_product_ids/0 returns the IDs of the products in preview or on", context do
+      %{owner: owner, org: org, product: preview} = context
+      on = owner |> Fixtures.product_fixture(org, %{name: "on"}) |> set_mode(:on)
+      _off = Fixtures.product_fixture(owner, org, %{name: "off"})
+
+      owner
+      |> Fixtures.product_fixture(org, %{name: "deleted"})
+      |> set_mode(:on)
+      |> Ecto.Changeset.change(deleted_at: DateTime.truncate(DateTime.utc_now(), :second))
+      |> Repo.update!()
+
+      ids = Anomalies.judged_product_ids()
+
+      assert Enum.all?(ids, &is_integer/1)
+      assert Enum.sort(ids) == Enum.sort([preview.id, on.id])
+    end
+
+    test "two detectors each keep an anomaly open on the same device and metric", context do
+      %{product: product, device: device} = context
+      {:ok, %{id: basic}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, %{id: external}} = Anomalies.suspect(product.id, external(device))
+
+      assert {:error, :already_open} = Anomalies.suspect(product.id, external(device))
+
+      {:ok, _} = Anomalies.finish(external, :recovered, %{ended_at: DateTime.utc_now()})
+
+      assert [%{id: ^basic, ended_at: nil}] = Anomalies.open_for_product(product.id, "basic")
+      assert Anomalies.open_for_product(product.id, "external") == []
     end
   end
 

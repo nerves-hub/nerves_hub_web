@@ -23,11 +23,14 @@ defmodule NervesHub.Anomalies do
   preview (`set_preview/2`), and members don't see the setting while it's
   there.
 
-  The writes (`suspect/2`, `record_check/2`, `confirm/2`, `finish/3`) are a
-  detector's. They take and return plain maps, so a detector running in
-  another application in the cluster can call them as the basic one
-  (`NervesHub.Anomalies.BasicDetector`) does. Each one that moves an anomaly
-  to another stage announces it on the device's reports topic as
+  The writes (`suspect/2`, `record_check/2`, `confirm/2`, `finish/3`) and
+  reads (`judged_product_ids/0`, `open_for_product/2`, `dismissed_since/2`)
+  under "A detector's reads and writes" are a detector's. They take and
+  return plain data, so a detector running in another application in the
+  cluster calls them over `:erpc`, as the basic one
+  (`NervesHub.Anomalies.BasicDetector`) does here ("Detectors in other
+  applications" in `docs/anomalies.md`). Each write that moves an anomaly to
+  another stage announces it on the device's reports topic as
   `anomalies:updated`, so an open Health tab reloads.
 
   Every read for a person takes their scope, goes through
@@ -288,9 +291,10 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   The product with this ID, with its organization, unless it was deleted.
-  For the server-admin page, which reaches products in every organization,
-  so it doesn't take a scope: its caller checks the `server_role`. A number
-  no product ID can be, such as one from a URL, is `{:error, :not_found}`.
+  For the server-admin page and the basic detector's jobs, which reach
+  products in every organization, so it doesn't take a scope: the page
+  checks the `server_role`. A number no product ID can be, such as one from
+  a URL, is `{:error, :not_found}`.
   """
   @spec get_product(integer()) :: {:ok, Product.t()} | {:error, :not_found}
   def get_product(id) when not (is_integer(id) and id in 1..@max_id), do: {:error, :not_found}
@@ -300,17 +304,6 @@ defmodule NervesHub.Anomalies do
     |> where([p], p.id == ^id and is_nil(p.deleted_at))
     |> preload(:org)
     |> Repo.fetch()
-  end
-
-  @doc """
-  The products whose devices are judged: every one that isn't `:off`.
-  """
-  @spec judged_products() :: [Product.t()]
-  def judged_products() do
-    Product
-    |> where([p], p.anomalies != :off)
-    |> where([p], is_nil(p.deleted_at))
-    |> Repo.all()
   end
 
   ## A person's reads
@@ -513,8 +506,39 @@ defmodule NervesHub.Anomalies do
   ## A detector's reads and writes
 
   @doc """
-  A product's open anomalies from `detector`, as plain maps, for a check to
-  judge.
+  The IDs of the products whose devices are judged: every one that isn't
+  `:off`, and wasn't deleted.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, as the basic one's jobs do. It
+  takes and returns plain data (maps, lists, atoms, numbers, strings and
+  `DateTime`s), so a node without NervesHub's modules can use it. Changing
+  its name, its arguments or the shape of what it returns breaks that
+  application. `NervesHub.AnomaliesTest` pins the shape.
+  """
+  @spec judged_product_ids() :: [pos_integer()]
+  def judged_product_ids() do
+    Product
+    |> where([p], p.anomalies != :off)
+    |> where([p], is_nil(p.deleted_at))
+    |> order_by(:id)
+    |> select([p], p.id)
+    |> Repo.all()
+  end
+
+  @doc """
+  A product's open anomalies from `detector`, as plain maps with the fields
+  `suspect/2` returns, for a check to judge. Another detector's open
+  anomalies, even on the same device and metric, aren't among them.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, as the basic one does. It
+  takes and returns plain data (maps, lists, atoms, numbers, strings and
+  `DateTime`s), so a node without NervesHub's modules can use it. Changing
+  its name, its arguments or the shape of what it returns breaks that
+  application. `NervesHub.AnomaliesTest` pins the shape.
   """
   @spec open_for_product(pos_integer(), String.t()) :: [map()]
   def open_for_product(product_id, detector) do
@@ -530,6 +554,14 @@ defmodule NervesHub.Anomalies do
   `%{device_id, key, detector, feedback_at}`. A detector learns a metric's
   range again from after a dismissal of either kind, so the level a person
   dismissed doesn't raise it again.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, as the basic one does. It
+  takes and returns plain data (maps, lists, atoms, numbers, strings and
+  `DateTime`s), so a node without NervesHub's modules can use it. Changing
+  its name, its arguments or the shape of what it returns breaks that
+  application. `NervesHub.AnomaliesTest` pins the shape.
   """
   @spec dismissed_since(pos_integer(), DateTime.t()) :: [map()]
   def dismissed_since(product_id, %DateTime{} = since) do
@@ -549,7 +581,19 @@ defmodule NervesHub.Anomalies do
   that's `:off` is `{:error, :off}`, even for a check that began before it
   was switched off. One already open for the same device, metric and
   detector stays as it is, and this returns `{:error, :already_open}`, so a
-  check that runs twice raises nothing new.
+  check that runs twice raises nothing new. Another detector's open anomaly
+  of the same device and metric doesn't count: each detector has its own.
+
+  Returns the anomaly as a plain map of its fields, as the other writes do.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, as the basic one does. It
+  takes and returns plain data (maps, lists, atoms, numbers, strings and
+  `DateTime`s), so a node without NervesHub's modules can use it. Only a
+  changeset, for attributes it refuses, is a struct, which that node can log
+  but not read. Changing its name, its arguments or the shape of what it
+  returns breaks that application. `NervesHub.AnomaliesTest` pins the shape.
   """
   @spec suspect(pos_integer(), map()) ::
           {:ok, map()} | {:error, :not_found | :off | :already_open | Ecto.Changeset.t()}
@@ -595,6 +639,16 @@ defmodule NervesHub.Anomalies do
   @doc """
   Records what a check saw of an open anomaly: `latest`, `latest_at`, `peak`
   and `last_outside_at`. Announces nothing, since its stage hasn't changed.
+  An anomaly that has ended, or never was, is `{:error, :not_found}`.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, as the basic one does. It
+  takes and returns plain data (maps, lists, atoms, numbers, strings and
+  `DateTime`s), so a node without NervesHub's modules can use it. Only a
+  changeset, for attributes it refuses, is a struct, which that node can log
+  but not read. Changing its name, its arguments or the shape of what it
+  returns breaks that application. `NervesHub.AnomaliesTest` pins the shape.
   """
   @spec record_check(pos_integer(), map()) :: {:ok, map()} | {:error, :not_found | Ecto.Changeset.t()}
   def record_check(id, attrs) do
@@ -603,7 +657,18 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   Confirms an open anomaly that has held long enough, at `attrs.confirmed_at`,
-  along with what the check saw (`record_check/2`).
+  along with what the check saw (`record_check/2`). The basic detector
+  confirms one 12 hours after it started. One already confirmed is
+  `{:error, :not_suspected}`, and one that has ended `{:error, :not_found}`.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, as the basic one does. It
+  takes and returns plain data (maps, lists, atoms, numbers, strings and
+  `DateTime`s), so a node without NervesHub's modules can use it. Only a
+  changeset, for attributes it refuses, is a struct, which that node can log
+  but not read. Changing its name, its arguments or the shape of what it
+  returns breaks that application. `NervesHub.AnomaliesTest` pins the shape.
   """
   @spec confirm(pos_integer(), map()) :: {:ok, map()} | {:error, :not_found | :not_suspected | Ecto.Changeset.t()}
   def confirm(id, attrs) do
@@ -620,7 +685,17 @@ defmodule NervesHub.Anomalies do
   @doc """
   Ends an open anomaly at `attrs.ended_at`, because it `:recovered`, was
   `:reset` by a firmware change, or went `:offline`. A dismissal is a
-  person's (`dismiss/4`).
+  person's (`dismiss/4`). One that has already ended is
+  `{:error, :not_found}`.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, as the basic one does. It
+  takes and returns plain data (maps, lists, atoms, numbers, strings and
+  `DateTime`s), so a node without NervesHub's modules can use it. Only a
+  changeset, for attributes it refuses, is a struct, which that node can log
+  but not read. Changing its name, its arguments or the shape of what it
+  returns breaks that application. `NervesHub.AnomaliesTest` pins the shape.
   """
   @spec finish(pos_integer(), :recovered | :reset | :offline, map()) ::
           {:ok, map()} | {:error, :not_found | Ecto.Changeset.t()}

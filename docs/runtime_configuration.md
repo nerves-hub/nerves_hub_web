@@ -521,6 +521,18 @@ off for the platform. Each product can also turn them off for itself there.
 | --- | --- | --- |
 | `OUTLIERS_ENABLED` | `true` | Compare devices with their peers. Any value but `true` turns it off for every product. |
 
+## Anomalies
+
+Read in every environment. Anomalies are a device's metrics leaving the range
+they usually read (see [anomalies.md](anomalies.md)). Each product sets whether
+its devices are judged; this sets where the basic detector, the one that ships
+with NervesHub, raises anomalies among them. It needs analytics, as the
+readings and ranges are in ClickHouse.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ANOMALIES_BASIC_DETECTOR` | `on` | `on`: in every product that isn't off. `preview`: only in products in preview, so an instance running another detector keeps the basic one as a baseline only server admins see. `off`: in none. Whatever it is set to, the basic detector still ends the anomalies it already has open. Any other value stops the node from booting. |
+
 ## Firmware formats
 
 Read in every environment. Both formats are experimental, and each also has to
