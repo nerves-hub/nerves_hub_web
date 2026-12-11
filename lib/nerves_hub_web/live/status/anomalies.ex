@@ -61,7 +61,7 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
   end
 
   # Any server role reads this page, so the event checks for an admin.
-  @decorate requires_no_permission()
+  @decorate authorizes_in_body(:server_admin_only)
   def handle_event("set-mode", %{"mode" => mode}, socket) do
     if socket.assigns.current_scope.user.server_role != :admin do
       raise NervesHubWeb.UnauthorizedError
