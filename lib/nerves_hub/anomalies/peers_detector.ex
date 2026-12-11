@@ -17,9 +17,11 @@ defmodule NervesHub.Anomalies.PeersDetector do
       "Not confirmed yet";
     * found on other firmware than the episode's, it ends `:reset` and a new
       one is raised in its new group;
-    * no longer found, it ends `:offline` when the device has sent no reading
-      in 2 hours, `:reset` when its readings are on other firmware, and
-      `:recovered` otherwise.
+    * no longer found, it ends `:reset` when its readings are on other
+      firmware, and `:recovered` otherwise;
+    * found or not, it ends `:offline` once the device has sent no reading in
+      2 hours, and nothing is raised for a device that quiet. `find/3` looks
+      back a day, so it goes on finding a device for hours after it stops.
 
   An episode's range is its group's: `typical` is the group's median and
   `usual_low` to `usual_high` how far from it a device can sit before it
@@ -96,7 +98,9 @@ defmodule NervesHub.Anomalies.PeersDetector do
   end
 
   defp judge(product, found, open, now) do
-    with {:ok, last} <- last_readings(product, unfound(open, found), now) do
+    device_ids = Enum.uniq(Enum.map(open, & &1.device_id) ++ Enum.map(Map.keys(found), &elem(&1, 0)))
+
+    with {:ok, last} <- last_readings(product, device_ids, now) do
       {:ok, judge_all(product, found, open, last, now)}
     end
   end
@@ -124,14 +128,12 @@ defmodule NervesHub.Anomalies.PeersDetector do
     error in [Ch.Error, DBConnection.ConnectionError] -> {:error, error}
   end
 
-  defp unfound(open, found), do: Enum.reject(open, &Map.has_key?(found, {&1.device_id, &1.key}))
-
-  # When each device with an episode no longer found last reported, and on
-  # what firmware, so it can be told apart from one that recovered.
+  # When each device with an episode, or found, last reported, and on what
+  # firmware: one no longer found is told apart from one that recovered, and
+  # one found from readings hours old has stopped reporting.
   defp last_readings(_product, [], _now), do: {:ok, %{}}
 
-  defp last_readings(%Product{id: product_id}, open, now) do
-    device_ids = open |> Enum.map(& &1.device_id) |> Enum.uniq()
+  defp last_readings(%Product{id: product_id}, device_ids, now) do
     since = DateTime.add(now, -Outliers.period_hours(Outliers.default_period()), :hour)
 
     from(m in DeviceMetric,
@@ -164,6 +166,7 @@ defmodule NervesHub.Anomalies.PeersDetector do
 
     Enum.reduce(found, counts, fn {{device_id, key} = series, entry}, counts ->
       with false <- MapSet.member?(still_open, series),
+           false <- silent?(Map.get(last, device_id), now),
            {:ok, _anomaly} <- Anomalies.suspect(product.id, new_attrs(device_id, key, entry, now)) do
         Map.update!(counts, :raised, &(&1 + 1))
       else
@@ -186,12 +189,16 @@ defmodule NervesHub.Anomalies.PeersDetector do
   `entry` is what `Outliers.find/3` found of its device and metric now, nil
   if nothing, and `last` is when the device last reported and on what
   firmware, nil if not in the last day. `:finish` ends the episode,
-  `:confirm` confirms it, and `:check` records what was found.
+  `:confirm` confirms it, and `:check` records what was found. A device that
+  has stopped reporting ends `:offline`, found or not.
   """
   @spec judge_open(map(), map() | nil, map() | nil, DateTime.t()) ::
           {:finish, :offline | :reset | :recovered, map()} | {:confirm, map()} | {:check, map()}
-  def judge_open(anomaly, %{firmware_uuid: firmware_uuid} = entry, _last, now) do
+  def judge_open(anomaly, %{firmware_uuid: firmware_uuid} = entry, last, now) do
     cond do
+      silent?(last, now) ->
+        {:finish, :offline, %{ended_at: offline_at(anomaly, last)}}
+
       firmware_uuid != anomaly.firmware_uuid ->
         {:finish, :reset, %{ended_at: now}}
 
@@ -205,7 +212,7 @@ defmodule NervesHub.Anomalies.PeersDetector do
 
   def judge_open(anomaly, nil, last, now) do
     cond do
-      is_nil(last) or DateTime.diff(now, to_datetime(last.at), :hour) >= @offline_after_hours ->
+      silent?(last, now) ->
         {:finish, :offline, %{ended_at: offline_at(anomaly, last)}}
 
       last.firmware_uuid != anomaly.firmware_uuid ->
@@ -215,6 +222,11 @@ defmodule NervesHub.Anomalies.PeersDetector do
         {:finish, :recovered, %{ended_at: now}}
     end
   end
+
+  # Whether a device has sent no reading in `@offline_after_hours`: none in
+  # the last day is nil.
+  defp silent?(nil, _now), do: true
+  defp silent?(%{at: at}, now), do: DateTime.diff(now, to_datetime(at), :hour) >= @offline_after_hours
 
   # When the device's last reading was, or when the episode began if that
   # was later: `Outliers.find/3` looks back a day, so an episode can be
@@ -307,9 +319,9 @@ defmodule NervesHub.Anomalies.PeersDetector do
   @doc """
   A device's open peers episodes as `Outliers.find/3` gives a device, or nil for none.
 
-  So the devices list's rows and peek draw them as they drew what it found:
-  the metrics furthest out first, the firmware and memory size of the group,
-  and the group's size in `group.devices`.
+  For the devices list's rows and peek: the metrics furthest out first, the
+  firmware and memory size of the group, and the group's size in
+  `group.devices`.
   """
   @spec as_outlier([map()]) :: map() | nil
   def as_outlier([]), do: nil

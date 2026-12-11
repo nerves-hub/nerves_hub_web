@@ -306,9 +306,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     section = if params["section"] in DeviceFiltering.lists(), do: params["section"]
     family = if params["family"] in Outliers.families(), do: params["family"]
 
-    %{"section" => section, "family" => family}
-    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
-    |> Map.new()
+    Map.reject(%{"section" => section, "family" => family}, fn {_key, value} -> is_nil(value) end)
   end
 
   defp apply_filters(%{assigns: %{paginate_opts: paginate_opts}} = socket, filters) do
@@ -1379,7 +1377,8 @@ defmodule NervesHubWeb.Live.Devices.Index do
       devices = Enum.flat_map(DeviceFiltering.lists(), &sections[&1])
       total = counts["attention"] || length(devices)
 
-      # The page size is the list's own, which what's opened from here keeps.
+      # The list's own page size, not how many show here: a filter or section
+      # opened from here keeps it.
       pager = %Flop.Meta{
         current_page: 1,
         page_size: opts.pagination.page_size,
@@ -1433,9 +1432,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   # The section and family of metrics the Needs attention tab is narrowed
   # to, for the list and anything that acts on it.
   defp list_view_opts(opts, %{section: section, family: family}) do
-    opts
-    |> then(&if(section == "", do: &1, else: Map.put(&1, :section, section)))
-    |> then(&if(family == "", do: &1, else: Map.put(&1, :peers_family, family)))
+    Map.merge(opts, Map.reject(%{section: section, peers_family: family}, fn {_key, value} -> value == "" end))
   end
 
   def handle_async(

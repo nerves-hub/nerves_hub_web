@@ -130,6 +130,21 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert ended_at == started_at
     end
 
+    test "raises nothing for a device that has stopped reporting, though it's still found",
+         %{product: product, now: now} do
+      assert {:ok, %{raised: 0}} = PeersDetector.check(product.id, DateTime.add(now, 3, :hour))
+      assert Anomalies.open_for_product(product.id, "peers") == []
+    end
+
+    test "ends a found episode as offline once its device has stopped reporting",
+         %{product: product, busy: busy, now: now} do
+      {:ok, %{raised: 1}} = PeersDetector.check(product.id, now)
+
+      assert {:ok, %{raised: 0, ended: 1}} = PeersDetector.check(product.id, DateTime.add(now, 3, :hour))
+      assert Anomalies.open_for_product(product.id, "peers") == []
+      assert %Anomaly{end_reason: :offline} = Repo.get_by!(Anomaly, device_id: busy.id, detector: "peers")
+    end
+
     test "raises nothing in a product whose anomalies are off", %{product: product} = context do
       set_mode(product, :off)
 
@@ -145,7 +160,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert AuditLog |> where(resource_id: ^busy.id) |> where([a], not is_nil(a.kind)) |> Repo.all() == []
     end
 
-    test "nor does switching the product's anomalies off, which ends its episodes",
+    test "switching the product's anomalies off ends its episodes without Activity entries",
          %{product: product, busy: busy} = context do
       {:ok, %{raised: 1}} = PeersDetector.check(product.id, context.now)
       [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
