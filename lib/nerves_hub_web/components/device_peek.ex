@@ -4,21 +4,26 @@ defmodule NervesHubWeb.Components.DevicePeek do
   enough about one device to decide whether to open it, without leaving the
   list.
 
-  Its "why" section is about, in order of precedence: an update it keeps
-  failing, a warning or unhealthy health report, how long since it was seen,
-  or an update it is installing; a device with none of these has no such
-  section. On the Outliers tab it's about how the device is unlike its peers
-  instead (`NervesHubWeb.Components.Outliers.peek_section/1`). The list owns the device, its connection status and update progress; what
-  the panel loads for itself (update attempts, recent activity, the latest
-  metrics) arrives in `data`, and its sections show placeholders until then.
+  Its first section (`focus/5`) is about a problem the device has, then an
+  anomaly of its own, then how it's unlike its peers
+  (`NervesHubWeb.Components.Outliers.peek_section/1`), then an update it is
+  installing or a warning; a device with none of these has no such section.
+  Its other open anomalies are listed under it. The list owns the device,
+  its connection status, update progress and anomalies; what the panel
+  loads for itself (update attempts, recent activity, the latest metrics)
+  arrives in `data`, and its sections show placeholders until then.
   """
   use NervesHubWeb, :component
 
   import NervesHubWeb.Helpers.Authorization, only: [authorized?: 2]
 
+  alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFiltering
+  alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Components.DeviceList
   alias NervesHubWeb.Components.DevicePage.ActivityTab
   alias NervesHubWeb.Components.DeviceSleep
@@ -78,6 +83,53 @@ defmodule NervesHubWeb.Components.DevicePeek do
     end
   end
 
+  @typedoc "What the panel's first section is about, from `focus/5`."
+  @type focus :: {:reason, reason()} | {:anomaly, Anomaly.t()} | {:peers, [Anomaly.t(), ...]}
+
+  @doc """
+  What the panel's first section is about: the reason the list is narrowed
+  to (`prefer`) when the device has it, then a problem (an update it keeps
+  failing, unhealthy, not seen), then an anomaly of its own, then being
+  unlike its peers, and then `reason/3`'s update in progress or warning.
+  `anomalies` are the device's open episodes, as
+  `NervesHub.Anomalies.open_for_devices/3` gives them.
+  """
+  @spec focus(Device.t(), [Anomaly.t()], String.t(), String.t() | nil, map() | nil) :: focus()
+  def focus(device, anomalies, prefer, status, progress) do
+    own = Enum.find(anomalies, &(not Anomalies.peers?(&1)))
+    peers = Enum.filter(anomalies, &Anomalies.peers?/1)
+    reason = reason(device, status, progress)
+
+    case {prefer, own, peers} do
+      {"anomaly", %Anomaly{}, _peers} -> {:anomaly, own}
+      {"peers", _own, [_ | _]} -> {:peers, peers}
+      _other -> unpreferred_focus(reason, own, peers)
+    end
+  end
+
+  # `focus/5` once the list isn't narrowed to something the device has.
+  defp unpreferred_focus(reason, own, peers) do
+    cond do
+      problem?(reason) -> {:reason, reason}
+      match?(%Anomaly{}, own) -> {:anomaly, own}
+      peers != [] -> {:peers, peers}
+      true -> {:reason, reason}
+    end
+  end
+
+  defp problem?({:failing, _version, _failures}), do: true
+  defp problem?({:health, %{status: :unhealthy}}), do: true
+  defp problem?({:not_seen, _seconds}), do: true
+  defp problem?(_reason), do: false
+
+  defp focus_reason({:reason, reason}), do: reason
+  defp focus_reason(_unusual), do: nil
+
+  # The device's open anomalies the first section isn't about.
+  defp also({:anomaly, shown}, anomalies), do: Enum.reject(anomalies, &(&1.id == shown.id))
+  defp also({:peers, _shown}, anomalies), do: Enum.reject(anomalies, &Anomalies.peers?/1)
+  defp also(_focus, anomalies), do: anomalies
+
   defp last_seen_seconds(%Device{latest_connection: %{last_seen_at: %DateTime{} = seen}}),
     do: max(DateTime.diff(DateTime.utc_now(), seen), 0)
 
@@ -96,12 +148,14 @@ defmodule NervesHubWeb.Components.DevicePeek do
   attr(:data, AsyncResult, required: true, doc: "`%{attempts:, attempt_count:, activity:, metrics:}`, loading at first")
   attr(:current_scope, :map, required: true)
 
-  attr(:outlier, :map,
-    default: nil,
-    doc: "on the Outliers tab, the device's entry in `NervesHub.Insights.Outliers.find/3`, with its `:group`"
-  )
+  attr(:anomalies, :list, default: [], doc: "the device's open anomaly episodes the viewer sees")
+  attr(:prefer, :string, default: "", doc: "the reason the list is narrowed to")
+  attr(:time_zone, :string, default: "Etc/UTC")
 
-  attr(:comparison, AsyncResult, default: nil, doc: "with `outlier`, `NervesHub.Insights.Outliers.compare/3`")
+  attr(:comparison, AsyncResult,
+    default: nil,
+    doc: "for a device unlike its peers, `NervesHub.Insights.Outliers.compare/3`"
+  )
 
   attr(:docked, :boolean,
     default: false,
@@ -114,9 +168,13 @@ defmodule NervesHubWeb.Components.DevicePeek do
   previous and next device in place of the arrow keys.
   """
   def panel(assigns) do
+    focus = focus(assigns.device, assigns.anomalies, assigns.prefer, assigns.status, assigns.progress)
+
     assigns =
       assigns
-      |> assign(:reason, reason(assigns.device, assigns.status, assigns.progress))
+      |> assign(:focus, focus)
+      |> assign(:reason, focus_reason(focus))
+      |> assign(:also, also(focus, assigns.anomalies))
       |> assign(:online?, assigns.status == "online")
       |> assign(:sleeping?, DeviceSleep.sleeping_status?(assigns.status))
       |> assign(:path, ~p"/org/#{assigns.current_scope.org}/#{assigns.current_scope.product}/devices/#{assigns.device}")
@@ -175,8 +233,14 @@ defmodule NervesHubWeb.Components.DevicePeek do
           </div>
         </header>
 
-        <Outliers.peek_section :if={@outlier} outlier={@outlier} comparison={@comparison || AsyncResult.loading()} />
-        <.why :if={!@outlier} reason={@reason} device={@device} data={@data} />
+        <Outliers.peek_section
+          :if={match?({:peers, _}, @focus)}
+          outlier={PeersDetector.as_outlier(elem(@focus, 1))}
+          comparison={@comparison || AsyncResult.loading()}
+        />
+        <.anomaly :if={match?({:anomaly, _}, @focus)} anomaly={elem(@focus, 1)} time_zone={@time_zone} current_scope={@current_scope} />
+        <.why reason={@reason} device={@device} data={@data} />
+        <.also :if={@also != []} anomalies={@also} />
 
         <div class="flex flex-wrap items-center gap-2 border-b border-line-default px-6 py-4">
           <.button :if={@online? && authorized?(:"device:console", @current_scope)} type="link" size="sm" navigate={"#{@path}/console"}>
@@ -185,7 +249,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
           <.button :if={match?({:failing, _, _}, @reason)} type="link" size="sm" navigate={"#{@path}/firmware_history"}>
             <span class="lucide-list-restart size-3.5" aria-hidden="true"></span> Update attempts
           </.button>
-          <.button :if={@outlier || match?({:health, _}, @reason)} type="link" size="sm" navigate={"#{@path}/health"}>
+          <.button :if={@also != [] or elem(@focus, 0) != :reason or match?({:health, _}, @reason)} type="link" size="sm" navigate={"#{@path}/health"}>
             <span class="lucide-heart-pulse size-3.5" aria-hidden="true"></span> Health history
           </.button>
           <.button
@@ -269,6 +333,122 @@ defmodule NervesHubWeb.Components.DevicePeek do
     </aside>
     """
   end
+
+  attr(:anomaly, Anomaly, required: true)
+  attr(:time_zone, :string, required: true)
+  attr(:current_scope, :map, required: true)
+
+  # An anomaly of the device's own: its stage and when it began, how long the
+  # metric has been above its usual range, what it reads against that range,
+  # and for a member who may, the buttons that dismiss it. The chart behind
+  # it is on the Health tab.
+  defp anomaly(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :duration,
+        Anomalies.format_duration(DateTime.diff(DateTime.utc_now(), assigns.anomaly.started_at))
+      )
+
+    ~H"""
+    <section id="peek-why" class="border-b border-line-default px-6 py-5">
+      <p class="text-label font-medium text-anomaly-content uppercase">
+        Anomaly · {if @anomaly.stage == :confirmed, do: "Confirmed", else: "Suspected"} · since {DateTimes.to_local_string(
+          @anomaly.started_at,
+          @time_zone,
+          :short_datetime,
+          false
+        )}
+      </p>
+      <p class="mt-1.5 text-base/5.5 font-semibold text-content-strong">
+        {Anomalies.metric_name(@anomaly.key)} has been climbing for {@duration}
+      </p>
+      <dl class="mt-4 grid grid-cols-3 overflow-hidden rounded-card border border-anomaly-line">
+        <div class="px-3 py-2.5">
+          <dt class="text-label font-medium text-content-faint uppercase">Now</dt>
+          <dd class="mt-0.5 font-mono text-figure-sm font-normal text-anomaly-content">{Anomalies.format_value(@anomaly.key, @anomaly.latest)}</dd>
+        </div>
+        <div class="border-l border-line-subtle px-3 py-2.5">
+          <dt class="text-label font-medium text-content-faint uppercase">Usual</dt>
+          <dd class="mt-0.5 font-mono text-figure-sm font-normal text-content-strong">
+            {Anomalies.format_range(@anomaly.key, @anomaly.usual_low, @anomaly.usual_high)}
+          </dd>
+        </div>
+        <div class="border-l border-line-subtle px-3 py-2.5">
+          <dt class="text-label font-medium text-content-faint uppercase">Peak</dt>
+          <dd class="mt-0.5 font-mono text-figure-sm font-normal text-content-strong">{Anomalies.format_value(@anomaly.key, @anomaly.peak || @anomaly.latest)}</dd>
+        </div>
+      </dl>
+      <div :if={authorized?(:"anomaly:dismiss", @current_scope)} class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <.button
+          id="peek-anomaly-expected"
+          size="sm"
+          phx-click="peek-anomaly-dismiss"
+          phx-value-id={@anomaly.id}
+          phx-value-feedback="expected"
+          data-confirm="Dismiss it as an expected change? Its usual range is relearned from the new level."
+        >
+          Expected change
+        </.button>
+        <.button
+          id="peek-anomaly-not-a-problem"
+          size="sm"
+          phx-click="peek-anomaly-dismiss"
+          phx-value-id={@anomaly.id}
+          phx-value-feedback="not_a_problem"
+          data-confirm="Dismiss it as not a problem? It counts as a false alarm, and its usual range is relearned."
+        >
+          Not a problem
+        </.button>
+        <span class="text-xs text-content-faint">Either one ends it and teaches the detector</span>
+      </div>
+    </section>
+    """
+  end
+
+  attr(:anomalies, :list, required: true)
+
+  # The device's other open anomalies, a line each, under the first section.
+  defp also(assigns) do
+    ~H"""
+    <section id="peek-also" aria-labelledby="peek-also-title" class="border-b border-line-default px-6 py-4">
+      <h3 id="peek-also-title" class="text-label font-medium text-content-faint uppercase">Also needs attention for</h3>
+      <ul class="mt-2 flex flex-col gap-1.5">
+        <li :for={anomaly <- @anomalies} class="text-ui/5 text-content-body">
+          <.also_line anomaly={anomaly} />
+        </li>
+      </ul>
+    </section>
+    """
+  end
+
+  attr(:anomaly, Anomaly, required: true)
+
+  defp also_line(assigns) do
+    assigns =
+      assign(assigns,
+        peers?: Anomalies.peers?(assigns.anomaly),
+        duration: Anomalies.format_duration(DateTime.diff(DateTime.utc_now(), assigns.anomaly.started_at))
+      )
+
+    ~H"""
+    <span :if={@peers?}>
+      <span class="font-medium text-outlier-content">Unlike its peers for {@duration}</span>
+      · {Outliers.label(@anomaly.key)} {Outliers.value(@anomaly.key, @anomaly.latest)} against {Outliers.value(@anomaly.key, @anomaly.typical)} typical on {group_label(@anomaly)}
+    </span>
+    <span :if={!@peers?}>
+      <span class="font-medium text-anomaly-content">{if @anomaly.stage == :suspected, do: "Suspected anomaly", else: "Anomaly"} for {@duration}</span>
+      · {Anomalies.metric_name(@anomaly.key)} {Anomalies.format_value(@anomaly.key, @anomaly.latest)}, usually {Anomalies.format_range(
+        @anomaly.key,
+        @anomaly.usual_low,
+        @anomaly.usual_high
+      )}
+    </span>
+    """
+  end
+
+  # The firmware and memory size a peers episode's device was compared on.
+  defp group_label(%Anomaly{} = anomaly), do: Outliers.group_label(PeersDetector.as_outlier([anomaly]).group)
 
   attr(:reason, :any, required: true)
   attr(:device, Device, required: true)

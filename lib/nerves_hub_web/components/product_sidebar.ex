@@ -3,7 +3,9 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   The product half of a product page's sidebar: its header, switcher and page links.
 
   The header names the organization and product and counts devices online. Devices
-  shows unhealthy devices (or, failing that, warnings), Components the
+  shows the devices that need attention for a problem, as the devices list's
+  Needs attention tab counts them (`Devices.problems_count/2`), or failing
+  that, warnings. Components the
   components that need attention, Deployment groups the group
   count and any release awaiting approval, Errors the open issues and Notifications
   the total. Offline devices are never shown, since every product has some. On the
@@ -23,6 +25,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
   alias NervesHub.Accounts
   alias NervesHub.Accounts.Scope
+  alias NervesHub.Devices
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.Health
   alias NervesHub.ErrorReports
@@ -132,6 +135,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         every_device?: true,
         online: online,
         health: Map.get(Health.status_counts_by_product([product.id]), product.id, @no_health),
+        problems: Devices.problems_count(product, scope.user),
         deployment_groups: Map.get(ManagedDeployments.count_by_product([product.id]), product.id, 0),
         approvals: Workflows.awaiting_approval_in_products([product.id]),
         errors: if(product.extensions.error_reports, do: ErrorReports.status_counts(product).unresolved),
@@ -179,7 +183,11 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   ## Statuses
 
   # What a link's line says, as `{tone, text}`, or nil when there's nothing to say.
+  # The sidebar counts the devices the Needs attention tab counts as problems
+  # (unhealthy, failing updates, not seen); the switcher's rows, which only
+  # have health, count the unhealthy ones.
   defp devices_status(%{every_device?: false}), do: nil
+  defp devices_status(%{problems: n}) when is_integer(n) and n > 0, do: {:alert, "#{delimited(n)} need attention"}
   defp devices_status(%{health: %{unhealthy: n}}) when n > 0, do: {:alert, "#{delimited(n)} unhealthy"}
   defp devices_status(%{health: %{warning: 1}}), do: {:warning, "1 warning"}
   defp devices_status(%{health: %{warning: n}}) when n > 0, do: {:warning, "#{delimited(n)} warnings"}

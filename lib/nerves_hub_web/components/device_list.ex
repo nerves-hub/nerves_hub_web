@@ -12,6 +12,8 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   import Number.Delimit, only: [number_to_delimited: 2]
 
+  alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFiltering
@@ -19,6 +21,7 @@ defmodule NervesHubWeb.Components.DeviceList do
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Fleet
   alias NervesHubWeb.Components.HealthStatus
+  alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.Sorting
   alias Phoenix.LiveView.JS
 
@@ -40,15 +43,6 @@ defmodule NervesHubWeb.Components.DeviceList do
   @spec tabs() :: [%{state: String.t(), label: String.t(), dot: String.t() | nil}, ...]
   def tabs(), do: @tabs
 
-  @doc """
-  The Outliers tab, after the state tabs for members it's offered to: devices
-  unlike the others on their firmware and memory size
-  (`NervesHub.Insights.Outliers`). It isn't a state, so the API's filters
-  don't take it.
-  """
-  @spec outliers_tab() :: %{state: String.t(), label: String.t(), dot: String.t()}
-  def outliers_tab(), do: %{state: "outliers", label: "Outliers", dot: "bg-outlier"}
-
   attr(:tabs, :list, required: true, doc: "`tabs/0`, each with its `:path`")
   attr(:selected, :string, required: true, doc: "the selected tab's state")
   attr(:counts, :map, default: nil, doc: "`Devices.state_counts/3`, or nil while they load")
@@ -56,13 +50,15 @@ defmodule NervesHubWeb.Components.DeviceList do
   attr(:class, :any, default: nil)
 
   @doc """
-  The tabs above the list: All, Online, Needs attention, Updating, Offline,
-  and Outliers where it's offered.
+  The tabs above the list: All, Online, Needs attention, Updating, Offline.
+
+  Needs attention counts its problems, as the sidebar does, then in grey the
+  unusual devices held long enough to count (`+4`). The ones not counted yet
+  are only in its list.
 
   While the counts load, or are being replaced (`loading`), each shows a
   placeholder in place of its count rather than a number that's about to
-  change, as does a tab whose count isn't among them yet (Outliers, until
-  its devices are found). Outliers shows a dash if they couldn't be found.
+  change.
   """
   def state_tabs(assigns) do
     ~H"""
@@ -90,6 +86,14 @@ defmodule NervesHubWeb.Components.DeviceList do
         <span :if={counted?(tab, @counts, @loading)} class={["font-mono text-xs font-normal", tab_count_colour(tab, @counts)]}>
           {tab_count(tab, @counts)}
         </span>
+        <span
+          :if={tab.state == "attention" and counted?(tab, @counts, @loading) and (@counts["held"] || 0) > 0}
+          id="state-tab-attention-held"
+          class="-ml-1 font-mono text-xs font-normal text-content-faint"
+          title="Unusual long enough to count"
+        >
+          +{delimited(@counts["held"])}
+        </span>
       </.link>
     </nav>
     """
@@ -101,73 +105,178 @@ defmodule NervesHubWeb.Components.DeviceList do
   defp counted?(%{state: state}, counts, _loading), do: Map.has_key?(counts, state)
 
   defp tab_count(%{state: ""}, counts), do: delimited(counts["all"])
-  defp tab_count(%{state: "outliers"}, %{"outliers" => nil}), do: "—"
+  defp tab_count(%{state: "attention"}, counts), do: delimited(counts["problems"] || counts["attention"])
   defp tab_count(%{state: state}, counts), do: delimited(counts[state])
 
-  defp tab_count_colour(%{state: "attention"}, %{"attention" => count}) when count > 0, do: "text-alert-content"
-
-  defp tab_count_colour(%{state: "outliers"}, %{"outliers" => count}) when is_integer(count) and count > 0,
-    do: "text-outlier-content"
-
+  defp tab_count_colour(%{state: "attention"}, %{"problems" => count}) when count > 0, do: "text-alert-content"
   defp tab_count_colour(_tab, _counts), do: "text-content-muted"
 
   @reason_tabs [
     %{reason: "", label: "All"},
     %{reason: "unhealthy", label: "Unhealthy"},
-    %{reason: "failing", label: "Update failing"},
+    %{reason: "failing", label: "Failing"},
     %{reason: "not_seen", label: "Not seen #{@not_seen_days} d+"}
+  ]
+
+  @unusual_tabs [
+    %{reason: "anomaly", label: "Anomaly"},
+    %{reason: "peers", label: "Unlike its peers"}
   ]
 
   @doc "The Needs attention tab's reasons, in the order shown. `reason` \"\" is All."
   @spec reason_tabs() :: [%{reason: String.t(), label: String.t()}, ...]
   def reason_tabs(), do: @reason_tabs
 
-  attr(:tabs, :list,
-    required: true,
-    doc: "`reason_tabs/0`, each with its `:path`, and a `:count_key` in `counts` if it isn't the reason"
+  @doc """
+  The Needs attention tab's unusual readings, shown after its reasons where
+  the viewer sees anomalies: an anomaly of the device's own, and being
+  unlike its peers.
+  """
+  @spec unusual_tabs() :: [%{reason: String.t(), label: String.t()}, ...]
+  def unusual_tabs(), do: @unusual_tabs
+
+  attr(:tabs, :list, required: true, doc: "`reason_tabs/0`, each with its `:path`")
+  attr(:unusual_tabs, :list, default: [], doc: "those of `unusual_tabs/0` shown, each with its `:path`")
+
+  attr(:families, :list,
+    default: [],
+    doc: """
+    With the peers tab, the metric families it narrows to: `%{family:, label:, path:}`,
+    `family` "" (any metric) first
+    """
   )
 
   attr(:selected, :string, required: true, doc: "the selected reason")
+  attr(:family, :string, default: "", doc: "the selected family, with the peers tab")
   attr(:counts, :map, default: nil, doc: "`Devices.state_counts/3`, or nil while they load")
-  attr(:label, :string, default: "Why devices need attention")
 
   @doc """
   The Needs attention tab's reasons, a segmented control above its list, or a
-  row of pills that scrolls sideways on a phone. The Outliers tab's metric
-  families use it too.
+  row of pills that scrolls sideways on a phone. The unusual readings follow
+  in a control of their own, and Unlike its peers opens a menu of the
+  metrics a device can be unlike its peers on. Beside a docked peek the
+  controls can outgrow the list, so they wrap onto a second line rather than
+  scroll, which would clip that menu.
   """
   def reason_tabs(assigns) do
     ~H"""
-    <nav
+    <div
       id="reason-tabs"
-      aria-label={@label}
-      class="flex w-fit max-w-full overflow-x-auto rounded border border-line-control bg-surface-raised max-sm:scrollbar-none max-sm:w-full max-sm:gap-1.5 max-sm:rounded-none max-sm:border-0 max-sm:bg-transparent max-sm:px-4"
+      class="flex max-w-full flex-wrap items-center gap-2 max-sm:scrollbar-none max-sm:flex-nowrap max-sm:gap-1.5 max-sm:overflow-x-auto max-sm:px-4"
     >
-      <.link
-        :for={tab <- @tabs}
-        id={"reason-tab-#{if tab.reason == "", do: "all", else: tab.reason}"}
-        patch={tab.path}
-        aria-current={tab.reason == @selected && "page"}
-        class={[
-          "flex h-7 shrink-0 items-center gap-1.5 border-r border-line-control px-2.5 text-xs/4 last:border-r-0",
-          "max-sm:h-8 max-sm:rounded-full max-sm:border max-sm:px-3 max-sm:text-ui/4 max-sm:last:border-r",
-          if(tab.reason == @selected,
-            do: "bg-surface-muted font-medium text-content-strong max-sm:border-content-strong max-sm:bg-content-strong max-sm:text-surface-raised",
-            else: "text-content-body hover:bg-surface-muted/60 hover:text-content-strong max-sm:bg-surface-raised"
-          )
-        ]}
-      >
-        {tab.label}
-        <span class={["font-mono font-normal", if(tab.reason == @selected, do: "text-content-muted max-sm:text-surface-raised/70", else: "text-content-muted")]}>
-          {reason_count(tab, @counts)}
-        </span>
-      </.link>
-    </nav>
+      <nav aria-label="Why devices need attention" class={segments_class()}>
+        <.link
+          :for={tab <- @tabs}
+          id={"reason-tab-#{if tab.reason == "", do: "all", else: tab.reason}"}
+          patch={tab.path}
+          aria-current={tab.reason == @selected && "page"}
+          class={segment_class(tab.reason == @selected)}
+        >
+          {tab.label}
+          <span class={segment_count_class(tab.reason == @selected)}>{reason_count(tab, @counts)}</span>
+        </.link>
+      </nav>
+      <nav :if={@unusual_tabs != []} id="unusual-tabs" aria-label="Unusual readings" class={segments_class()}>
+        <%= for tab <- @unusual_tabs do %>
+          <.link
+            :if={tab.reason != "peers" or @families == []}
+            id={"reason-tab-#{tab.reason}"}
+            patch={tab.path}
+            aria-current={tab.reason == @selected && "page"}
+            class={segment_class(tab.reason == @selected)}
+          >
+            <.status_dot class={["size-1.5", unusual_dot(tab.reason)]} />
+            {tab.label}
+            <span class={segment_count_class(tab.reason == @selected)}>{reason_count(tab, @counts)}</span>
+          </.link>
+          <%!-- The menu comes first, so the button is its wrapper's last
+                child and draws no divider after it. --%>
+          <div :if={tab.reason == "peers" and @families != []} class="relative flex">
+            <div
+              id="peers-menu"
+              role="menu"
+              aria-label="Unlike its peers on"
+              style="display: none"
+              phx-click-away={JS.hide(to: "#peers-menu") |> JS.set_attribute({"aria-expanded", "false"}, to: "#reason-tab-peers")}
+              class={[
+                "absolute top-full right-0 z-30 mt-1 w-56 rounded-md border border-line-default bg-surface-overlay py-1 shadow-overlay",
+                "max-sm:fixed max-sm:inset-x-0 max-sm:top-auto max-sm:bottom-0 max-sm:w-auto max-sm:rounded-b-none max-sm:pb-[max(--spacing(2),env(safe-area-inset-bottom))]"
+              ]}
+            >
+              <p class="px-3 pt-1.5 pb-1 text-label font-medium text-content-faint uppercase">Unlike its peers on</p>
+              <.link
+                :for={item <- @families}
+                id={"peers-family-#{if item.family == "", do: "any", else: item.family}"}
+                role="menuitem"
+                patch={item.path}
+                phx-click={JS.hide(to: "#peers-menu") |> JS.set_attribute({"aria-expanded", "false"}, to: "#reason-tab-peers")}
+                class="flex h-8 items-center gap-2 px-3 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong max-sm:h-11"
+              >
+                <span class="w-4 shrink-0">
+                  <span :if={@selected == "peers" and @family == item.family} class="lucide-check--bold size-3.5 text-primary" aria-hidden="true"></span>
+                </span>
+                <span class="grow">{item.label}</span>
+                <span class="font-mono text-xs text-content-muted">{reason_count(%{reason: peers_count_key("peers", item.family)}, @counts)}</span>
+              </.link>
+            </div>
+            <button
+              id="reason-tab-peers"
+              type="button"
+              phx-click={JS.toggle(to: "#peers-menu") |> JS.toggle_attribute({"aria-expanded", "true", "false"})}
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="peers-menu"
+              aria-current={tab.reason == @selected && "page"}
+              class={["group cursor-pointer", segment_class(tab.reason == @selected)]}
+            >
+              <.status_dot class={["size-1.5", unusual_dot(tab.reason)]} />
+              {tab.label}<span :if={@selected == "peers" and @family != ""}>: {family_label(@families, @family)}</span>
+              <span class={segment_count_class(tab.reason == @selected)}>
+                {reason_count(%{reason: peers_count_key(@selected, @family)}, @counts)}
+              </span>
+              <span class="lucide-chevron-down size-3 text-content-muted group-aria-expanded:rotate-180" aria-hidden="true"></span>
+            </button>
+          </div>
+        <% end %>
+      </nav>
+    </div>
     """
   end
 
+  defp segments_class(),
+    do:
+      "relative flex w-fit shrink-0 rounded border border-line-control bg-surface-raised max-sm:gap-1.5 max-sm:rounded-none max-sm:border-0 max-sm:bg-transparent"
+
+  defp segment_class(selected?) do
+    [
+      "flex h-7 shrink-0 items-center gap-1.5 border-r border-line-control px-2.5 text-xs/4 last:border-r-0",
+      "max-sm:h-8 max-sm:rounded-full max-sm:border max-sm:px-3 max-sm:text-ui/4 max-sm:last:border-r",
+      if(selected?,
+        do:
+          "bg-surface-muted font-medium text-content-strong max-sm:border-content-strong max-sm:bg-content-strong max-sm:text-surface-raised",
+        else: "text-content-body hover:bg-surface-muted/60 hover:text-content-strong max-sm:bg-surface-raised"
+      )
+    ]
+  end
+
+  defp segment_count_class(selected?) do
+    [
+      "font-mono font-normal text-content-muted",
+      selected? && "max-sm:text-surface-raised/70"
+    ]
+  end
+
+  defp unusual_dot("anomaly"), do: "bg-anomaly"
+  defp unusual_dot("peers"), do: "bg-outlier"
+
+  defp peers_count_key("peers", family) when family != "", do: "peers:" <> family
+  defp peers_count_key(_selected, _family), do: "peers"
+
+  defp family_label(families, family) do
+    Enum.find_value(families, family, &(&1.family == family && &1.label))
+  end
+
   defp reason_count(_tab, nil), do: "—"
-  defp reason_count(%{count_key: key}, counts), do: delimited(counts[key])
   defp reason_count(%{reason: ""}, counts), do: delimited(counts["attention"])
   defp reason_count(%{reason: reason}, counts), do: delimited(counts[reason])
 
@@ -269,7 +378,7 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   @doc """
   Why a device needs attention, by the Needs attention tab's own rules
-  (`DeviceFiltering.reason_dynamic/1`): updates on hold after repeated
+  (`DeviceFiltering.reason_dynamic/2`): updates on hold after repeated
   failures, then unhealthy, then not seen in #{@not_seen_days} days. A not
   seen reason has no time when the device's last connection is older than
   any connection record (`Connections.last_seen_unrecorded?/2`).
@@ -311,6 +420,32 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   defp release_version(%Device{deployment_group: %{current_release: %{firmware: %{version: version}}}}), do: version
   defp release_version(_device), do: nil
+
+  @typedoc "Why a device is on the Needs attention list, from `attention_why/3`."
+  @type attention_why :: attention_reason() | {:anomaly, Anomaly.t()} | {:peers, Anomaly.t()}
+
+  @doc """
+  Why a device is on the Needs attention list: a problem first
+  (`attention_reason/2`), then an anomaly of its own, then being unlike its
+  peers. `anomalies` are its open episodes, as
+  `NervesHub.Anomalies.open_for_devices/3` gives them. `prefer` comes first
+  when the device has it, as for `attention_reason/2`.
+  """
+  @spec attention_why(Device.t(), [Anomaly.t()], String.t()) :: attention_why()
+  def attention_why(device, anomalies, prefer \\ "") do
+    own = Enum.find(anomalies, &(not Anomalies.peers?(&1)))
+    peers = Enum.find(anomalies, &Anomalies.peers?/1)
+
+    case {prefer, own, peers} do
+      {"anomaly", %Anomaly{}, _peers} -> {:anomaly, own}
+      {"peers", _own, %Anomaly{}} -> {:peers, peers}
+      _other -> attention_reason(device, prefer) || unusual_why(own, peers)
+    end
+  end
+
+  defp unusual_why(%Anomaly{} = own, _peers), do: {:anomaly, own}
+  defp unusual_why(_own, %Anomaly{} = peers), do: {:peers, peers}
+  defp unusual_why(_own, _peers), do: nil
 
   @doc """
   What put a device's health at its status, short enough for a list row:
@@ -372,16 +507,29 @@ defmodule NervesHubWeb.Components.DeviceList do
       ~s("online", "offline", or "asleep" or "overdue" for a device that said it was going to sleep, as the page tracks it)
   )
 
+  attr(:anomalies, :list, default: [], doc: "the device's open anomaly episodes the viewer sees")
   attr(:reason, :string, default: "", doc: "the reason the list is filtered to, shown first")
   attr(:peeked, :boolean, default: false)
   attr(:path, :string, required: true, doc: "the device's page")
+  attr(:now, DateTime, default: nil, doc: "what an episode's length is counted to; now by default")
 
   @doc """
-  A row of the Needs attention list: the device and why it needs attention.
-  Clicking it opens the peek; the identifier links to the device.
+  A row of the Needs attention list: the device and why it needs attention
+  (`attention_why/3`), and on the right how long an unusual reading has
+  lasted and the firmware it runs. A device unlike its peers for some other
+  reason carries a chip saying so. Clicking it opens the peek; the
+  identifier links to the device.
   """
   def attention_row(assigns) do
-    assigns = assign(assigns, :why, attention_reason(assigns.device, assigns.reason))
+    why = attention_why(assigns.device, assigns.anomalies, assigns.reason)
+
+    assigns =
+      assign(assigns,
+        why: why,
+        now: assigns.now || DateTime.utc_now(),
+        peers_chip?: not match?({:peers, _}, why) and Enum.any?(assigns.anomalies, &Anomalies.peers?/1),
+        memory: memory_size(assigns.anomalies)
+      )
 
     ~H"""
     <li
@@ -391,23 +539,28 @@ defmodule NervesHubWeb.Components.DeviceList do
       class={[
         "flex h-15 cursor-pointer scroll-mt-2 items-center gap-3 border-b border-line-subtle pr-5 last:border-b-0",
         "max-sm:h-auto max-sm:items-start max-sm:gap-2 max-sm:rounded-card max-sm:border max-sm:border-line-default max-sm:bg-surface-raised max-sm:p-3 max-sm:last:border-b",
-        if(@peeked, do: "border-l-2 border-l-primary bg-primary/6 pl-3.5", else: "pl-4 hover:bg-primary/4")
+        if(@peeked, do: "border-l-2 border-l-primary bg-primary/6 pl-5.5", else: "pl-6 hover:bg-primary/4")
       ]}
     >
       <DeviceSleep.status_mark status={@status} connection={@device.latest_connection} class="max-sm:mt-1.75" />
       <div class="flex min-w-0 grow flex-col gap-0.75 max-sm:gap-1.5">
-        <.link
-          navigate={@path}
-          phx-click={%JS{}}
-          class={[
-            "w-fit max-w-full truncate font-mono text-ui/4 text-content-strong hover:text-primary hover:underline hover:decoration-primary/40",
-            "max-sm:text-sm/4.5 max-sm:font-medium max-sm:underline max-sm:decoration-line-strong max-sm:underline-offset-3",
-            @peeked && "font-semibold"
-          ]}
-        >
-          {@device.identifier}
-        </.link>
-        <.why_line why={@why} />
+        <div class="flex min-w-0 items-center gap-2">
+          <.link
+            navigate={@path}
+            phx-click={%JS{}}
+            class={[
+              "min-w-0 truncate font-mono text-ui/4 text-content-strong hover:text-primary hover:underline hover:decoration-primary/40",
+              "max-sm:text-sm/4.5 max-sm:font-medium max-sm:underline max-sm:decoration-line-strong max-sm:underline-offset-3",
+              @peeked && "font-semibold"
+            ]}
+          >
+            {@device.identifier}
+          </.link>
+          <span :if={@peers_chip?} class="flex h-4 shrink-0 items-center rounded-xs bg-outlier-soft px-1.25 text-2xs font-medium text-outlier-content">
+            Unlike its peers
+          </span>
+        </div>
+        <.why_line why={@why} now={@now} />
         <%!-- A phone shows no peek beside the list, so the card carries a
               little more: the firmware it runs and its tags. --%>
         <p :if={@device.firmware_metadata || @device.tags not in [nil, []]} class="truncate text-xs/4 text-content-muted sm:hidden">
@@ -416,11 +569,32 @@ defmodule NervesHubWeb.Components.DeviceList do
           <span :if={@device.tags not in [nil, []]}>{Enum.join(@device.tags, ", ")}</span>
         </p>
       </div>
+      <div :if={@device.firmware_metadata || unusual?(@why)} class="flex w-27.5 shrink-0 flex-col items-end gap-0.75 text-xs/4 max-sm:hidden">
+        <span :if={unusual?(@why)} class="text-content-body">for {Anomalies.format_duration(DateTime.diff(@now, elem(@why, 1).started_at))}</span>
+        <span :if={@device.firmware_metadata} class="max-w-full truncate text-content-faint">
+          {@device.firmware_metadata.version}<span :if={@memory}> · {@memory}</span>
+        </span>
+      </div>
     </li>
     """
   end
 
+  defp unusual?({kind, _anomaly}) when kind in [:anomaly, :peers], do: true
+  defp unusual?(_why), do: false
+
+  # The memory size of the group a device is compared in, which only the
+  # peers detector's episodes carry.
+  defp memory_size(anomalies) do
+    Enum.find_value(anomalies, fn anomaly ->
+      case anomaly.metadata do
+        %{"ram_mb" => mb} when is_integer(mb) and mb > 0 -> OutliersView.memory(mb)
+        _metadata -> nil
+      end
+    end)
+  end
+
   attr(:why, :any, required: true)
+  attr(:now, DateTime, default: nil)
 
   defp why_line(%{why: {:failing, version, failures}} = assigns) do
     assigns = assign(assigns, version: version, failures: failures)
@@ -454,9 +628,121 @@ defmodule NervesHubWeb.Components.DeviceList do
     """
   end
 
+  # An anomaly of the device's own: what the metric reads, how long it has
+  # been out of its usual range, and that range.
+  defp why_line(%{why: {:anomaly, anomaly}} = assigns) do
+    assigns =
+      assign(assigns,
+        anomaly: anomaly,
+        duration: Anomalies.format_duration(DateTime.diff(assigns.now || DateTime.utc_now(), anomaly.started_at))
+      )
+
+    ~H"""
+    <span class="truncate text-xs/4 text-anomaly-content max-sm:text-ui/4 max-sm:whitespace-normal">
+      <span class="font-medium">{if @anomaly.stage == :suspected, do: "Suspected anomaly", else: "Anomaly"}</span>
+      · {Anomalies.metric_name(@anomaly.key)} {Anomalies.format_value(@anomaly.key, @anomaly.latest)} for {@duration}, usually {Anomalies.format_range(
+        @anomaly.key,
+        @anomaly.usual_low,
+        @anomaly.usual_high
+      )}
+    </span>
+    """
+  end
+
+  # Unlike its peers: what the metric reads against what's typical of them.
+  defp why_line(%{why: {:peers, anomaly}} = assigns) do
+    assigns = assign(assigns, :anomaly, anomaly)
+
+    ~H"""
+    <span class="truncate text-xs/4 text-outlier-content max-sm:text-ui/4 max-sm:whitespace-normal">
+      <span class="font-medium">Unlike its peers</span>
+      · {OutliersView.label(@anomaly.key)} {OutliersView.value(@anomaly.key, @anomaly.latest)} vs {OutliersView.value(@anomaly.key, @anomaly.typical)} typical
+    </span>
+    """
+  end
+
   defp why_line(assigns) do
     ~H"""
     <span class="truncate text-xs/4 text-content-faint">Nothing needs attention now</span>
+    """
+  end
+
+  attr(:kind, :string, required: true, doc: ~s("problems" or "unusual"))
+  attr(:count, :integer, default: nil, doc: "how many devices it holds, or nil while they're counted")
+  attr(:held, :integer, default: 0, doc: "for unusual, how many are counted")
+  attr(:class, :any, default: nil)
+
+  @doc """
+  The header over a section of the Needs attention list: Problems, which are
+  all counted, or Unusual, of which only the devices held long enough are.
+  """
+  def section_header(assigns) do
+    ~H"""
+    <li
+      id={"section-#{@kind}"}
+      class={[
+        "flex h-8.5 items-center gap-2 border-b border-line-subtle bg-surface-muted pr-5 pl-6",
+        "max-sm:h-auto max-sm:rounded-card max-sm:border-0 max-sm:bg-transparent max-sm:px-1 max-sm:pt-2",
+        @kind == "unusual" && "border-t border-t-line-default first:border-t-0 max-sm:border-t-0",
+        @class
+      ]}
+    >
+      <span :if={@kind == "problems"} class="size-1.75 shrink-0 rounded-full bg-alert" aria-hidden="true"></span>
+      <span :if={@kind == "unusual"} class="flex shrink-0 items-center gap-0.5" aria-hidden="true">
+        <span class="size-1.75 rounded-full bg-anomaly"></span>
+        <span class="size-1.75 rounded-full bg-outlier"></span>
+      </span>
+      <h2 class="text-label font-semibold tracking-[0.06em] text-content-body uppercase">
+        {if @kind == "problems", do: "Problems", else: "Unusual"}
+      </h2>
+      <span class={["font-mono text-xs", if(@kind == "problems" and (@count || 0) > 0, do: "text-alert-content", else: "text-content-body")]}>
+        {if @count, do: delimited(@count), else: "—"}
+      </span>
+      <span class="ml-auto truncate text-xs text-content-faint max-sm:hidden">
+        {if @kind == "problems",
+          do: "Unhealthy, failing updates, not seen · all counted",
+          else: "Not unhealthy · #{delimited(@held)} counted"}
+      </span>
+    </li>
+    """
+  end
+
+  attr(:count, :integer, required: true)
+
+  @doc """
+  The line in the Unusual section before the devices it doesn't count yet:
+  anomalies still suspected, and devices unlike their peers for under a day.
+  """
+  def not_counted_header(assigns) do
+    ~H"""
+    <li
+      id="section-pending"
+      class="flex h-7.5 items-center gap-2 border-b border-line-subtle pr-5 pl-10.75 text-xs/4 max-sm:h-auto max-sm:border-0 max-sm:px-1 max-sm:pt-1"
+    >
+      <span class="shrink-0 font-medium text-content-muted">Not counted yet</span>
+      <span class="shrink-0 font-mono text-content-faint">{delimited(@count)}</span>
+      <span class="truncate text-content-faint max-sm:hidden">
+        · anomalies still suspected, and devices unlike their peers for under a day
+      </span>
+    </li>
+    """
+  end
+
+  attr(:id, :string, required: true)
+  attr(:path, :string, required: true)
+  slot(:inner_block, required: true)
+
+  @doc "A row at the end of a section's first few devices that opens all of them."
+  def show_more(assigns) do
+    ~H"""
+    <li id={@id} class="border-b border-line-subtle last:border-b-0 max-sm:border-0">
+      <.link
+        patch={@path}
+        class="flex h-9 items-center pr-5 pl-10.75 text-xs/4 font-medium text-primary hover:underline max-sm:h-11 max-sm:justify-center max-sm:pl-5 light:text-indigo-600"
+      >
+        {render_slot(@inner_block)}
+      </.link>
+    </li>
     """
   end
 

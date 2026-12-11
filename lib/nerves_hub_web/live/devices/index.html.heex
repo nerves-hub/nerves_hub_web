@@ -26,10 +26,10 @@
       <.button id="phone-selection-done" type="button" phx-click="deselect-all" class="mr-1 ml-auto">Done</.button>
     </div>
     <div class={["mr-6 flex items-center gap-2 max-sm:mr-2", (@selecting? or @selected_devices != []) && "max-sm:hidden"]}>
-      <%!-- An export takes the list's filters, which can't name the devices
-            found to be outliers, so the Outliers tab doesn't offer one. --%>
+      <%!-- An export takes the list's filters, which can't name a section
+            of Needs attention or a family of metrics, so neither offers one. --%>
       <.button
-        :if={list_chrome?(@devices, @currently_filtering, @product_device_count) and @current_filters.state != "outliers"}
+        :if={list_chrome?(@devices, @currently_filtering, @product_device_count) and @section == "" and @family == ""}
         type="link"
         square
         aria-label="Export devices"
@@ -58,21 +58,21 @@
     :if={@current_filters.state == "attention" && list_chrome?(@devices, @currently_filtering, @product_device_count)}
     class={["shrink-0 px-6 pt-4 max-sm:px-0 max-sm:pt-3", peek_docked?(@current_filters, @devices, @peek_device_id) && "lg:mr-150"]}
   >
-    <DeviceList.reason_tabs tabs={@reason_tabs} selected={@current_filters.reason} counts={@state_counts} />
-  </div>
-
-  <div
-    :if={@current_filters.state == "outliers" && @outlier_tabs != [] && list_chrome?(@devices, @currently_filtering, @product_device_count)}
-    class={["shrink-0 px-6 pt-4 max-sm:px-0 max-sm:pt-3", peek_docked?(@current_filters, @devices, @peek_device_id) && "lg:mr-150"]}
-  >
-    <DeviceList.reason_tabs tabs={@outlier_tabs} selected={@current_filters.reason} counts={@state_counts} label="Outliers by metric" />
+    <DeviceList.reason_tabs
+      tabs={@reason_tabs}
+      unusual_tabs={@unusual_tabs}
+      families={@peer_families}
+      selected={@current_filters.reason}
+      family={@family}
+      counts={@state_counts}
+    />
   </div>
 
   <div
     :if={list_chrome?(@devices, @currently_filtering, @product_device_count) || @soft_deleted_devices_exist}
     class={[
       "flex shrink-0 items-start gap-2 px-6 pb-3 max-sm:px-4",
-      if(@current_filters.state == "attention" or (@current_filters.state == "outliers" and @outlier_tabs != []), do: "pt-3", else: "pt-4"),
+      if(@current_filters.state == "attention", do: "pt-3", else: "pt-4"),
       peek_docked?(@current_filters, @devices, @peek_device_id) && "lg:mr-150"
     ]}
   >
@@ -97,7 +97,7 @@
       </.badge>
     </.button>
     <.button
-      :if={@current_filters.state not in ["attention", "outliers"]}
+      :if={@current_filters.state != "attention"}
       id="columns-button"
       type="button"
       class="max-sm:hidden"
@@ -143,9 +143,9 @@
       <:loading>
         <%!-- The first load draws what's coming: the list in the shape it
               will have, with the columns the user shows, and its pager. --%>
-        <DeviceList.attention_skeleton :if={@current_filters.state in ["attention", "outliers"]} rows={8} />
+        <DeviceList.attention_skeleton :if={@current_filters.state == "attention"} rows={8} />
         <DeviceList.table_skeleton
-          :if={@current_filters.state not in ["attention", "outliers"]}
+          :if={@current_filters.state != "attention"}
           columns={visible_columns(@current_scope.user)}
           rows={min(@paginate_opts.page_size, 25)}
           sort={@current_sort}
@@ -162,26 +162,14 @@
       <%= cond do %>
         <% Enum.empty?(devices) && @paginate_opts.page_number > 1 -> %>
           <DeviceList.past_last_page class={loading_dim(@list_loading?)} />
-        <% @current_filters.state == "outliers" && @outliers && @outliers.loading -> %>
-          <DeviceList.attention_skeleton rows={8} />
-        <% @current_filters.state == "outliers" && !(@outliers && @outliers.ok?) -> %>
-          <div id="empty-tab" class={["flex flex-col items-center gap-1 pt-24 pb-16 text-center", loading_dim(@list_loading?)]}>
-            <p class="text-card-title text-content-strong">{if @outliers, do: "Outliers couldn't be found", else: "Outliers aren't available"}</p>
-            <p class="max-w-md text-ui/5 text-content-muted">
-              {if @outliers,
-                do: "The metrics they're found from didn't load. Reload the page to try again.",
-                else: outliers_unavailable(@product)}
-            </p>
-          </div>
         <% Enum.empty?(devices) && @currently_filtering && only_state_filtered?(@current_filters) -> %>
           <div id="empty-tab" class={["flex flex-col items-center gap-1 pt-24 pb-16 text-center", loading_dim(@list_loading?)]}>
             <span :if={@current_filters.state == "attention"} class="mb-3 flex size-11 items-center justify-center rounded-full bg-success-soft">
               <span class="lucide-check--bold size-4.5 text-success-content" aria-hidden="true"></span>
             </span>
-            <p class="text-card-title text-content-strong">{empty_tab_title(@current_filters)}</p>
+            <p class="text-card-title text-content-strong">{empty_tab_title(@current_filters, @family)}</p>
             <p class="max-w-md text-ui/5 text-content-muted">{empty_tab_detail(@current_filters)}</p>
           </div>
-          <OutliersView.method :if={@current_filters.state == "outliers"} groups={@outliers.result.found.groups} class="items-center text-center" />
         <% Enum.empty?(devices) && @currently_filtering -> %>
           <DeviceList.no_matches
             removable={length(no_match_removable(@current_filters))}
@@ -195,35 +183,13 @@
           <DeviceOnboarding.render product={@product} host={onboarding_nhl_host()} secret={secret} secret_reason={secret_reason} />
         <% Enum.empty?(devices) -> %>
           <DeviceList.past_last_page class={loading_dim(@list_loading?)} />
-        <% @current_filters.state == "outliers" -> %>
-          <%!-- Opens its first device in the peek as the Needs attention
-                list does. --%>
-          <ul
-            id="outlier-list"
-            phx-hook="AttentionList"
-            data-key={@list_key}
-            data-filters-open={to_string(@filters_open?)}
-            class={[
-              "overflow-clip rounded-card border border-line-default bg-surface-raised",
-              "max-sm:flex max-sm:flex-col max-sm:gap-2 max-sm:overflow-visible max-sm:border-0 max-sm:bg-transparent",
-              loading_dim(@list_loading?)
-            ]}
-          >
-            <OutliersView.row
-              :for={device <- devices}
-              :if={@outliers.result.by_id[device.id]}
-              device={device}
-              outlier={@outliers.result.by_id[device.id]}
-              status={@device_statuses.result[device.id]}
-              peeked={device.id == @peek_device_id}
-              path={~p"/org/#{@org}/#{@product}/devices/#{device}"}
-            />
-          </ul>
         <% @current_filters.state == "attention" -> %>
           <%!-- The list opens its first device in the peek on a wide screen,
                 and again whenever a different list loads (`data-key`), but
                 not on a refresh of the same one, so a closed peek stays
-                closed. --%>
+                closed. With unusual devices and no reason or section picked,
+                it shows the first few of each section, Problems then
+                Unusual, each opening the rest. --%>
           <ul
             id="attention-list"
             phx-hook="AttentionList"
@@ -235,14 +201,32 @@
               loading_dim(@list_loading?)
             ]}
           >
-            <DeviceList.attention_row
-              :for={device <- devices}
-              device={device}
-              status={@device_statuses.result[device.id]}
-              reason={@current_filters.reason}
-              peeked={device.id == @peek_device_id}
-              path={~p"/org/#{@org}/#{@product}/devices/#{device}"}
-            />
+            <%= for {section, section_devices} <- attention_sections(@sections, @section, devices) do %>
+              <DeviceList.section_header
+                :if={section}
+                kind={section}
+                count={section_count(@state_counts, section)}
+                held={@state_counts["held"] || 0}
+              />
+              <%= for {device, pending_start?} <- pending_start(section, section_devices, @anomalies) do %>
+                <DeviceList.not_counted_header :if={pending_start?} count={@state_counts["pending"] || 0} />
+                <DeviceList.attention_row
+                  device={device}
+                  anomalies={Map.get(@anomalies, device.id, [])}
+                  status={@device_statuses.result[device.id]}
+                  reason={@current_filters.reason}
+                  peeked={device.id == @peek_device_id}
+                  path={~p"/org/#{@org}/#{@product}/devices/#{device}"}
+                />
+              <% end %>
+              <DeviceList.show_more
+                :if={@sections && section_count(@state_counts, section) > length(section_devices)}
+                id={"show-more-#{section}"}
+                path={@section_paths[section]}
+              >
+                Show {number_to_delimited(section_count(@state_counts, section) - length(section_devices), precision: 0)} more{if section == "problems", do: " problems"}
+              </DeviceList.show_more>
+            <% end %>
           </ul>
         <% true -> %>
           <%!-- A phone has no column headers to sort by or select from, so
@@ -444,12 +428,7 @@
             </table>
           </div>
       <% end %>
-      <DeviceList.pager :if={devices != []} pager={@pager_meta} />
-      <OutliersView.method
-        :if={@current_filters.state == "outliers" && devices != [] && @outliers && @outliers.ok?}
-        groups={@outliers.result.found.groups}
-        class={loading_dim(@list_loading?)}
-      />
+      <DeviceList.pager :if={devices != [] and is_nil(@sections)} pager={@pager_meta} />
     </.async_result>
   </div>
 
@@ -474,10 +453,12 @@
     status={@device_statuses.result[device.id]}
     progress={@progress[device.id]}
     data={@peek}
-    outlier={peek_outlier(@current_filters, @outliers, device.id)}
+    anomalies={Map.get(@anomalies, device.id, [])}
+    prefer={@current_filters.reason}
+    time_zone={@time_zone}
     comparison={@peek_comparison}
     current_scope={@current_scope}
-    docked={@current_filters.state in ["attention", "outliers"]}
+    docked={@current_filters.state == "attention"}
   />
 
   <.live_component

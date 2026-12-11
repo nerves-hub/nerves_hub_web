@@ -2,6 +2,7 @@ import Config
 
 alias NervesHub.Accounts.Scope
 alias NervesHub.Workers.CheckAnomalies
+alias NervesHub.Workers.CheckPeers
 alias NervesHub.Workers.CleanStaleDeviceConnectionHistory
 alias NervesHub.Workers.CleanStaleDeviceConnections
 alias NervesHub.Workers.CleanUpSoftDeletedDevices
@@ -128,7 +129,8 @@ config :nerves_hub, Oban,
       {"*/15 * * * *", CleanUpSoftDeletedDevices},
       {"* * * * *", QueueStrandedChatEvents},
       {"0 3,15 * * *", ComputeAnomalyBands},
-      {"5,20,35,50 * * * *", CheckAnomalies}
+      {"5,20,35,50 * * * *", CheckAnomalies},
+      {"10 * * * *", CheckPeers}
     ]
   ],
   queues: [

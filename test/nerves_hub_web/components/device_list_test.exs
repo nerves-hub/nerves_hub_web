@@ -167,27 +167,36 @@ defmodule NervesHubWeb.Components.DeviceListTest do
       assert length(Regex.scan(~r/data-count-pending/, html)) == 5
     end
 
-    test "the Outliers tab waits for its count, and shows a dash if they couldn't be found" do
-      tabs = Enum.map(DeviceList.tabs() ++ [DeviceList.outliers_tab()], &Map.put(&1, :path, "/"))
-      counts = %{"all" => 3, "online" => 1, "attention" => 0, "updating" => 0, "offline" => 2}
+    test "Needs attention counts its problems, then in grey the unusual devices held long enough to count" do
+      tabs = Enum.map(DeviceList.tabs(), &Map.put(&1, :path, "/"))
 
-      html = render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: counts)
-      assert outliers_tab(html) =~ "data-count-pending"
+      counts = %{
+        "all" => 40,
+        "online" => 30,
+        "attention" => 33,
+        "problems" => 23,
+        "held" => 4,
+        "pending" => 6,
+        "updating" => 0,
+        "offline" => 10
+      }
 
-      html =
-        render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: Map.put(counts, "outliers", nil))
+      tab = render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: counts) |> attention_tab()
+      assert tab =~ ~r/text-alert-content[^>]*>\s*23\s*</
+      assert tab =~ ~r/id="state-tab-attention-held"[^>]*>\s*\+4\s*</
 
-      tab = outliers_tab(html)
-      refute tab =~ "data-count-pending"
-      assert tab =~ "—"
-      refute tab =~ "text-outlier-content"
+      tab =
+        render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: %{counts | "held" => 0})
+        |> attention_tab()
+
+      refute tab =~ "state-tab-attention-held"
     end
   end
 
-  defp outliers_tab(html) do
+  defp attention_tab(html) do
     html
     |> LazyHTML.from_fragment()
-    |> LazyHTML.query("#state-tab-outliers")
+    |> LazyHTML.query("#state-tab-attention")
     |> LazyHTML.to_html()
   end
 

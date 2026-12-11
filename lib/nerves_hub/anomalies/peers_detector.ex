@@ -1,0 +1,346 @@
+defmodule NervesHub.Anomalies.PeersDetector do
+  @moduledoc """
+  The peers detector: a device's metric far from those of the devices like
+  it, kept as anomaly episodes so the devices list can count and filter them
+  as it does every other reason a device needs attention.
+
+  Who a device's peers are, and what counts as far from them, is
+  `NervesHub.Insights.Outliers`: the devices on the same firmware build with
+  the same amount of memory, compared hour by hour over the last day. This
+  runs `Outliers.find/3` once an hour (`NervesHub.Workers.CheckPeers`) and
+  turns what it finds into episodes:
+
+    * a device and metric found, with nothing open, is **suspected**, from
+      the hour it was first found;
+    * found again a day after that, it's **confirmed**: it has been unlike
+      its peers for a day, which is when the devices list starts counting it;
+    * found on other firmware than the episode's, it ends `:reset` and a new
+      one is raised in its new group;
+    * no longer found, it ends `:offline` when the device has sent no reading
+      in 2 hours, `:reset` when its readings are on other firmware, and
+      `:recovered` otherwise.
+
+  An episode's range is its group's: `typical` is the group's median and
+  `usual_low` to `usual_high` how far from it a device can sit before it
+  counts as far out (`Outliers`' threshold of 4 spreads either side). Its
+  `latest` is the device's median over the day, and `direction` says whether
+  it's above (`:up`) or below (`:down`) its peers. The metadata keeps what
+  the devices list shows of it: the metric's family, the group's memory size,
+  firmware and size, and the score, share and hours from `Outliers.find/3`
+  (`as_outlier/1` puts them back together).
+
+  It writes through `NervesHub.Anomalies`, as the basic detector does, so a
+  product whose anomalies are off is never judged. Unlike the basic
+  detector's, its episodes write no Activity entries, and the Health tab
+  leaves them out: it shows the device beside its peers itself
+  (`Outliers.compare/3`).
+  """
+
+  import Ecto.Query
+
+  alias NervesHub.AnalyticsRepo
+  alias NervesHub.Anomalies
+  alias NervesHub.Devices.DeviceMetric
+  alias NervesHub.Insights.Outliers
+  alias NervesHub.Products.Product
+  alias NervesHub.Repo
+
+  require Logger
+
+  @detector "peers"
+  @version "1"
+
+  @confirm_after_hours 24
+  @offline_after_hours 2
+
+  # `Outliers`' threshold: how many spreads from its group's median a reading
+  # has to be to count as far out.
+  @threshold 4.0
+
+  @doc "The detector's name, as each of its records gives it."
+  @spec detector() :: String.t()
+  def detector(), do: @detector
+
+  @doc "The version of its rules, which goes up with any change to them."
+  @spec version() :: String.t()
+  def version(), do: @version
+
+  @doc """
+  Compares a product's devices with their peers as of `now`, and raises,
+  confirms and ends its episodes to match.
+
+  Returns how many it raised, confirmed, ended and checked, or the error
+  ClickHouse gave.
+
+  Needs analytics: callers check that it's enabled first.
+  """
+  @spec check(pos_integer(), DateTime.t()) :: {:ok, map()} | {:error, term()}
+  def check(product_id, now \\ DateTime.utc_now()) do
+    now = DateTime.truncate(now, :second)
+
+    with {:ok, product} <- fetch_product(product_id),
+         {:ok, found} <- find(product, now) do
+      judge(product, found, Anomalies.open_for_product(product.id, @detector), now)
+    end
+  end
+
+  defp judge(product, found, open, now) do
+    case last_readings(product, unfound(open, found), now) do
+      {:ok, last} -> {:ok, judge_all(product, found, open, last, now)}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp fetch_product(product_id) do
+    case Repo.get(Product, product_id) do
+      %Product{deleted_at: nil} = product -> {:ok, product}
+      _deleted_or_missing -> {:error, :not_found}
+    end
+  end
+
+  # Each device and metric `Outliers.find/3` finds, with what an episode
+  # keeps of it.
+  defp find(product, now) do
+    found = Outliers.find(product, Outliers.default_period(), now)
+    sizes = Map.new(found.groups, &{{&1.firmware_uuid, &1.ram_mb}, &1.devices})
+
+    {:ok,
+     Map.new(
+       for device <- found.devices, metric <- device.metrics do
+         {{device.id, metric.key},
+          %{
+            metric: metric,
+            firmware_uuid: device.firmware_uuid,
+            firmware: device.firmware,
+            ram_mb: device.ram_mb,
+            group_devices: Map.get(sizes, {device.firmware_uuid, device.ram_mb}, 0)
+          }}
+       end
+     )}
+  rescue
+    error in [Ch.Error, DBConnection.ConnectionError] -> {:error, error}
+  end
+
+  defp unfound(open, found), do: Enum.reject(open, &Map.has_key?(found, {&1.device_id, &1.key}))
+
+  # When each device with an episode no longer found last reported, and on
+  # what firmware, so it can be told apart from one that recovered.
+  defp last_readings(_product, [], _now), do: {:ok, %{}}
+
+  defp last_readings(%Product{id: product_id}, open, now) do
+    device_ids = open |> Enum.map(& &1.device_id) |> Enum.uniq()
+    since = DateTime.add(now, -Outliers.period_hours(Outliers.default_period()), :hour)
+
+    from(m in DeviceMetric,
+      where: m.product_id == ^product_id and m.device_id in ^device_ids and m.timestamp >= ^since,
+      where: m.firmware_uuid != "",
+      group_by: m.device_id,
+      select:
+        {m.device_id, %{at: max(m.timestamp), firmware_uuid: fragment("argMax(?, ?)", m.firmware_uuid, m.timestamp)}}
+    )
+    |> AnalyticsRepo.all()
+    |> Map.new()
+    |> then(&{:ok, &1})
+  rescue
+    error in [Ch.Error, DBConnection.ConnectionError] -> {:error, error}
+  end
+
+  defp judge_all(product, found, open, last, now) do
+    counts = %{raised: 0, confirmed: 0, ended: 0, checked: 0}
+
+    {counts, still_open} =
+      Enum.reduce(open, {counts, MapSet.new()}, fn anomaly, {counts, still_open} ->
+        series = {anomaly.device_id, anomaly.key}
+
+        case apply_open(anomaly, judge_open(anomaly, Map.get(found, series), Map.get(last, anomaly.device_id), now)) do
+          :ended -> {Map.update!(counts, :ended, &(&1 + 1)), still_open}
+          :skipped -> {counts, MapSet.put(still_open, series)}
+          outcome -> {Map.update!(counts, outcome, &(&1 + 1)), MapSet.put(still_open, series)}
+        end
+      end)
+
+    Enum.reduce(found, counts, fn {{device_id, key} = series, entry}, counts ->
+      with false <- MapSet.member?(still_open, series),
+           {:ok, _anomaly} <- Anomalies.suspect(product.id, new_attrs(device_id, key, entry, now)) do
+        Map.update!(counts, :raised, &(&1 + 1))
+      else
+        _open_or_refused -> counts
+      end
+    end)
+  end
+
+  @doc """
+  What to do with an open episode, from what `Outliers.find/3` found of its
+  device and metric now (nil if nothing), and when the device last reported
+  and on what firmware (nil if not in the last day):
+
+    * `{:finish, reason, attrs}` to end it;
+    * `{:confirm, attrs}` to confirm it;
+    * `{:check, attrs}` to record what was found.
+  """
+  @spec judge_open(map(), map() | nil, map() | nil, DateTime.t()) ::
+          {:finish, :offline | :reset | :recovered, map()} | {:confirm, map()} | {:check, map()}
+  def judge_open(anomaly, %{firmware_uuid: firmware_uuid} = entry, _last, now) do
+    cond do
+      firmware_uuid != anomaly.firmware_uuid ->
+        {:finish, :reset, %{ended_at: now}}
+
+      anomaly.stage == :suspected and DateTime.diff(now, anomaly.started_at, :hour) >= @confirm_after_hours ->
+        {:confirm, anomaly |> seen(entry, now) |> Map.put(:confirmed_at, now)}
+
+      true ->
+        {:check, seen(anomaly, entry, now)}
+    end
+  end
+
+  def judge_open(anomaly, nil, last, now) do
+    cond do
+      is_nil(last) or DateTime.diff(now, to_datetime(last.at), :hour) >= @offline_after_hours ->
+        {:finish, :offline, %{ended_at: if(last, do: to_datetime(last.at), else: anomaly.latest_at)}}
+
+      last.firmware_uuid != anomaly.firmware_uuid ->
+        {:finish, :reset, %{ended_at: now}}
+
+      true ->
+        {:finish, :recovered, %{ended_at: now}}
+    end
+  end
+
+  defp apply_open(anomaly, {:finish, reason, attrs}), do: outcome(Anomalies.finish(anomaly.id, reason, attrs), :ended)
+  defp apply_open(anomaly, {:confirm, attrs}), do: outcome(Anomalies.confirm(anomaly.id, attrs), :confirmed)
+  defp apply_open(anomaly, {:check, attrs}), do: outcome(Anomalies.record_check(anomaly.id, attrs), :checked)
+
+  # An episode that ended while the check ran is no longer open, which isn't
+  # a failure.
+  defp outcome({:ok, _anomaly}, outcome), do: outcome
+  defp outcome({:error, :not_found}, _outcome), do: :skipped
+
+  defp outcome({:error, error}, _outcome) do
+    Logger.warning("[PeersDetector] couldn't update an anomaly: #{inspect(error)}")
+    :skipped
+  end
+
+  # What a new episode records of a device and metric found far from its
+  # peers.
+  defp new_attrs(device_id, key, entry, now) do
+    %{metric: metric} = entry
+    {low, high} = range(metric)
+
+    %{
+      device_id: device_id,
+      key: key,
+      direction: direction(metric),
+      detector: @detector,
+      detector_version: @version,
+      started_at: now,
+      detected_at: now,
+      usual_low: low,
+      typical: metric.typical,
+      usual_high: high,
+      latest: metric.value,
+      latest_at: now,
+      peak: metric.value,
+      last_outside_at: now,
+      firmware_uuid: entry.firmware_uuid,
+      metadata: metadata(entry)
+    }
+  end
+
+  # What a check records of an episode found again: its latest median, the
+  # furthest it has been from its peers, and what `Outliers` scored it.
+  defp seen(anomaly, %{metric: metric} = entry, now) do
+    peak =
+      case anomaly.direction do
+        :down -> min(anomaly.peak, metric.value)
+        _up -> max(anomaly.peak, metric.value)
+      end
+
+    %{
+      latest: metric.value,
+      latest_at: now,
+      peak: peak,
+      last_outside_at: now,
+      metadata: metadata(entry)
+    }
+  end
+
+  defp metadata(%{metric: metric} = entry) do
+    %{
+      "family" => Outliers.family(metric.key),
+      "score" => metric.score,
+      "share" => metric.share,
+      "hours" => metric.hours,
+      "ram_mb" => entry.ram_mb,
+      "group_devices" => entry.group_devices,
+      "version" => entry.firmware && entry.firmware.version,
+      "platform" => entry.firmware && entry.firmware.platform
+    }
+  end
+
+  defp direction(%{direction: :low}), do: :down
+  defp direction(_high), do: :up
+
+  # How far from its group's median a reading can sit before it counts as far
+  # out. The spread isn't kept by `Outliers.find/3`, but its score is the
+  # distance in spreads.
+  defp range(%{value: value, typical: typical, score: score}) do
+    spread = if abs(score) > 0, do: abs(value - typical) / abs(score), else: 0.0
+    {typical - @threshold * spread, typical + @threshold * spread}
+  end
+
+  @doc """
+  A device's open peers episodes as `Outliers.find/3` gives a device, so the
+  devices list's rows and peek draw them as they drew what it found: the
+  metrics furthest out first, the firmware and memory size of the group, and
+  the group's size in `group.devices`. Nil for none.
+  """
+  @spec as_outlier([map()]) :: map() | nil
+  def as_outlier([]), do: nil
+
+  def as_outlier([first | _rest] = anomalies) do
+    metadata = first.metadata || %{}
+    firmware = metadata_firmware(metadata)
+    ram_mb = metadata["ram_mb"] || 0
+    firmware_uuid = first.firmware_uuid || ""
+
+    %{
+      id: first.device_id,
+      firmware_uuid: firmware_uuid,
+      firmware: firmware,
+      ram_mb: ram_mb,
+      started_at: anomalies |> Enum.map(& &1.started_at) |> Enum.min(DateTime),
+      confirmed?: Enum.any?(anomalies, &(&1.stage == :confirmed)),
+      group: %{
+        firmware_uuid: firmware_uuid,
+        firmware: firmware,
+        ram_mb: ram_mb,
+        devices: metadata["group_devices"] || 0,
+        compared?: true
+      },
+      metrics: anomalies |> Enum.map(&as_metric/1) |> Enum.sort_by(&(-abs(&1.score)))
+    }
+  end
+
+  defp metadata_firmware(%{"version" => version} = metadata) when is_binary(version),
+    do: %{version: version, platform: metadata["platform"]}
+
+  defp metadata_firmware(_metadata), do: nil
+
+  # An episode as one of `Outliers.find/3`'s metrics.
+  defp as_metric(anomaly) do
+    metadata = anomaly.metadata || %{}
+
+    %{
+      key: anomaly.key,
+      direction: if(anomaly.direction == :down, do: :low, else: :high),
+      share: metadata["share"] || 1.0,
+      hours: metadata["hours"] || 0,
+      value: anomaly.latest,
+      typical: anomaly.typical,
+      score: metadata["score"] || 0.0
+    }
+  end
+
+  defp to_datetime(%DateTime{} = at), do: DateTime.truncate(at, :second)
+  defp to_datetime(%NaiveDateTime{} = at), do: at |> DateTime.from_naive!("Etc/UTC") |> DateTime.truncate(:second)
+end

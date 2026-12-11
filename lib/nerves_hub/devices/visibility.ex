@@ -91,4 +91,62 @@ defmodule NervesHub.Devices.Visibility do
       )
     )
   end
+
+  @doc """
+  A condition on a device that holds when a user or a product API key sees
+  every device in its organization: a built-in role, or a custom role that
+  isn't limited to tags, as `NervesHub.Accounts.Scope.devices_limited?/1`
+  decides from a scope. For what's drawn from all of an organization's
+  devices, like a device's peers, which a member limited to some of them
+  mustn't see.
+
+  The devices must be the query's first binding.
+  """
+  @spec sees_every_device(User.t() | ApiKey.t() | Scope.t()) :: Ecto.Query.dynamic_expr()
+  def sees_every_device(%Scope{} = scope), do: sees_every_device(Scope.actor(scope))
+
+  def sees_every_device(%User{id: user_id}) do
+    dynamic(
+      [d],
+      fragment(
+        """
+        EXISTS (
+          SELECT 1
+          FROM org_users AS ou
+          LEFT JOIN org_roles AS r ON r.id = ou.org_role_id AND r.deleted_at IS NULL
+          WHERE ou.org_id = ?
+            AND ou.user_id = ?
+            AND ou.deleted_at IS NULL
+            AND (
+              (ou.org_role_id IS NULL AND ou.role IS NOT NULL)
+              OR cardinality(r.device_tags) = 0
+            )
+        )
+        """,
+        d.org_id,
+        ^user_id
+      )
+    )
+  end
+
+  def sees_every_device(%ApiKey{id: api_key_id}) do
+    dynamic(
+      fragment(
+        """
+        EXISTS (
+          SELECT 1
+          FROM product_api_keys AS k
+          LEFT JOIN org_roles AS r ON r.id = k.org_role_id AND r.deleted_at IS NULL
+          WHERE k.id = ?
+            AND k.deactivated_at IS NULL
+            AND (
+              (k.org_role_id IS NULL AND k.role IS NOT NULL)
+              OR cardinality(r.device_tags) = 0
+            )
+        )
+        """,
+        ^api_key_id
+      )
+    )
+  end
 end

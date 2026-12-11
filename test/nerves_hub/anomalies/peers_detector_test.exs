@@ -1,0 +1,244 @@
+defmodule NervesHub.Anomalies.PeersDetectorTest do
+  # Every query is scoped to the test's own product, so readings other tests
+  # leave in ClickHouse's `device_metrics` never reach its groups.
+  use NervesHub.DataCase, async: true
+
+  alias NervesHub.Accounts
+  alias NervesHub.Accounts.Scope
+  alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.Anomalies.PeersDetector
+  alias NervesHub.AuditLogs.AuditLog
+  alias NervesHub.Fixtures
+  alias NervesHub.Products.Product
+
+  @moduletag :tmp_dir
+
+  @hours 8
+
+  setup %{tmp_dir: tmp_dir} do
+    owner = Fixtures.user_fixture()
+    org = Fixtures.org_fixture(owner)
+    product = Fixtures.product_fixture(owner, org)
+    org_key = Fixtures.org_key_fixture(org, owner, tmp_dir)
+    firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+    other_firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+    now = DateTime.utc_now()
+
+    product = set_mode(product, :on)
+
+    context = %{owner: owner, org: org, product: product, firmware: firmware, other_firmware: other_firmware, now: now}
+
+    for device <- devices(context, 12, %{tags: ["fleet"]}) do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, %{"cpu_temp" => 46.0})
+    end
+
+    Map.put(context, :busy, hot_device(context))
+  end
+
+  describe "check/2" do
+    test "raises a suspected episode for a device far from its peers", %{product: product, busy: busy} = context do
+      assert {:ok, %{raised: 1, confirmed: 0, ended: 0}} = PeersDetector.check(product.id, context.now)
+
+      assert [anomaly] = Anomalies.open_for_product(product.id, "peers")
+
+      assert %{
+               device_id: busy_id,
+               key: "cpu_temp",
+               direction: :up,
+               detector: "peers",
+               detector_version: "1",
+               stage: :suspected,
+               latest: 73.0,
+               peak: 73.0,
+               typical: typical
+             } = anomaly
+
+      assert busy_id == busy.id
+      assert_in_delta typical, 46.0, 0.5
+      assert anomaly.usual_low < typical and typical < anomaly.usual_high
+      assert anomaly.usual_high < 73.0
+      assert anomaly.firmware_uuid == context.firmware.uuid
+
+      assert %{"family" => "temperature", "group_devices" => 13, "hours" => @hours, "share" => 1.0} =
+               anomaly.metadata
+
+      assert anomaly.metadata["version"] == context.firmware.version
+    end
+
+    test "a device below its peers goes down", %{product: product} = context do
+      [cold] = devices(context, 1)
+      Fixtures.hourly_metrics_fixture(cold, context.firmware.uuid, context.now, @hours, %{"cpu_temp" => 20.0})
+
+      assert {:ok, %{raised: 2}} = PeersDetector.check(product.id, context.now)
+
+      assert %{direction: :down} =
+               product.id |> Anomalies.open_for_product("peers") |> Enum.find(&(&1.device_id == cold.id))
+    end
+
+    test "records a check while the device stays unlike its peers, and confirms it after a day", context do
+      %{product: product, now: now} = context
+      {:ok, %{raised: 1}} = PeersDetector.check(product.id, now)
+
+      assert {:ok, %{raised: 0, checked: 1, confirmed: 0}} = PeersDetector.check(product.id, now)
+
+      Repo.update_all(Anomaly, set: [started_at: DateTime.add(now, -25, :hour)])
+
+      assert {:ok, %{confirmed: 1}} = PeersDetector.check(product.id, now)
+      confirmed_at = DateTime.truncate(now, :second)
+      assert [%{stage: :confirmed, confirmed_at: ^confirmed_at}] = Anomalies.open_for_product(product.id, "peers")
+    end
+
+    test "ends an episode as recovered once the device is back with its peers", context do
+      %{product: product, firmware: firmware, now: now} = context
+      [settled] = devices(context, 1)
+      Fixtures.hourly_metrics_fixture(settled, firmware.uuid, now, @hours, %{"cpu_temp" => 46.0})
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(settled, firmware, now))
+
+      assert {:ok, %{ended: 1}} = PeersDetector.check(product.id, now)
+      ended_at = DateTime.truncate(now, :second)
+      assert %Anomaly{end_reason: :recovered, ended_at: ^ended_at} = Repo.get!(Anomaly, id)
+    end
+
+    test "ends an episode as reset when the device's readings are on other firmware", context do
+      %{product: product, firmware: firmware, now: now} = context
+      [moved] = devices(context, 1)
+      Fixtures.hourly_metrics_fixture(moved, context.other_firmware.uuid, now, 1, %{"cpu_temp" => 46.0})
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(moved, firmware, now))
+
+      assert {:ok, _counts} = PeersDetector.check(product.id, now)
+      assert %Anomaly{end_reason: :reset} = Repo.get!(Anomaly, id)
+    end
+
+    test "ends an episode as offline when the device has stopped reporting", context do
+      %{product: product, firmware: firmware, now: now} = context
+      [quiet] = devices(context, 1)
+
+      Fixtures.hourly_metrics_fixture(quiet, firmware.uuid, DateTime.add(now, -5, :hour), 2, %{"cpu_temp" => 46.0})
+
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(quiet, firmware, now))
+
+      assert {:ok, _counts} = PeersDetector.check(product.id, now)
+      assert %Anomaly{end_reason: :offline, ended_at: ended_at} = Repo.get!(Anomaly, id)
+      assert DateTime.before?(ended_at, DateTime.add(now, -5, :hour))
+    end
+
+    test "raises nothing in a product whose anomalies are off", %{product: product} = context do
+      set_mode(product, :off)
+
+      assert {:ok, %{raised: 0}} = PeersDetector.check(product.id, context.now)
+      assert Anomalies.open_for_product(product.id, "peers") == []
+    end
+
+    test "writes no Activity entries", %{product: product, busy: busy} = context do
+      {:ok, _counts} = PeersDetector.check(product.id, context.now)
+      Repo.update_all(Anomaly, set: [started_at: DateTime.add(context.now, -25, :hour)])
+      {:ok, %{confirmed: 1}} = PeersDetector.check(product.id, context.now)
+
+      assert AuditLog |> where(resource_id: ^busy.id) |> where([a], not is_nil(a.kind)) |> Repo.all() == []
+    end
+  end
+
+  describe "a person's reads" do
+    setup %{product: product, now: now} do
+      {:ok, _counts} = PeersDetector.check(product.id, now)
+      :ok
+    end
+
+    test "leave the peers detector's out of the Health tab", %{owner: owner, org: org, busy: busy, now: now} do
+      scope = scope(owner, org)
+
+      assert Anomalies.open_for_device(scope, busy) == []
+      assert Anomalies.for_device(scope, busy, DateTime.add(now, -1, :day), now) == []
+    end
+
+    test "give the devices list each device's open episodes", %{owner: owner, org: org, product: product, busy: busy} do
+      assert %{} = by_device = Anomalies.open_for_devices(scope(owner, org), product, [busy.id])
+      assert [%Anomaly{detector: "peers", key: "cpu_temp"}] = by_device[busy.id]
+    end
+
+    test "leave the peers detector's out for a member who sees only some devices", context do
+      %{org: org, product: product, busy: busy} = context
+      member = Fixtures.user_fixture()
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["fleet"]})
+      {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
+
+      # The member sees the device, and its own anomalies, but not its peers.
+      {:ok, %{id: own_id}} =
+        Anomalies.suspect(product.id, %{open_attrs(busy, context.firmware, context.now) | detector: "basic"})
+
+      assert [%Anomaly{id: ^own_id}] = Anomalies.open_for_devices(scope(member, org, role), product, [busy.id])[busy.id]
+      assert [_basic, _peers] = Anomalies.open_for_devices(scope(context.owner, org), product, [busy.id])[busy.id]
+    end
+
+    test "can't dismiss a peers episode", %{owner: owner, org: org, product: product} do
+      [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
+
+      assert {:error, :not_found} = Anomalies.dismiss(scope(owner, org), id, :expected, nil)
+    end
+
+    test "show nothing while the product is in preview", %{owner: owner, org: org, product: product, busy: busy} do
+      product = set_mode(product, :preview)
+
+      assert Anomalies.open_for_devices(scope(owner, org), product, [busy.id]) == %{}
+    end
+  end
+
+  describe "as_outlier/1" do
+    test "puts a device's episodes back as Outliers.find/3 gives a device", %{product: product} = context do
+      {:ok, _counts} = PeersDetector.check(product.id, context.now)
+      anomalies = Repo.all(Anomaly)
+
+      assert %{
+               firmware_uuid: uuid,
+               firmware: %{version: version},
+               group: %{devices: 13},
+               confirmed?: false,
+               metrics: [%{key: "cpu_temp", direction: :high, value: 73.0, hours: @hours}]
+             } = PeersDetector.as_outlier(anomalies)
+
+      assert uuid == context.firmware.uuid
+      assert version == context.firmware.version
+    end
+
+    test "is nil for no episodes" do
+      assert PeersDetector.as_outlier([]) == nil
+    end
+  end
+
+  defp hot_device(context) do
+    [busy] = devices(context, 1, %{tags: ["fleet"]})
+    Fixtures.hourly_metrics_fixture(busy, context.firmware.uuid, context.now, @hours, %{"cpu_temp" => 73.0})
+    busy
+  end
+
+  defp open_attrs(device, firmware, now) do
+    %{
+      device_id: device.id,
+      key: "cpu_temp",
+      direction: :up,
+      detector: "peers",
+      detector_version: "1",
+      started_at: DateTime.add(now, -3, :hour),
+      detected_at: DateTime.add(now, -3, :hour),
+      usual_low: 40.0,
+      typical: 46.0,
+      usual_high: 52.0,
+      latest: 70.0,
+      latest_at: DateTime.add(now, -1, :hour),
+      peak: 70.0,
+      last_outside_at: DateTime.add(now, -1, :hour),
+      firmware_uuid: firmware.uuid,
+      metadata: %{"family" => "temperature", "group_devices" => 13}
+    }
+  end
+
+  defp devices(%{org: org, product: product, firmware: firmware}, count, attrs \\ %{}) do
+    for _ <- 1..count, do: Fixtures.device_fixture(org, product, firmware, attrs)
+  end
+
+  defp set_mode(product, mode), do: product |> Product.anomalies_changeset(mode) |> Repo.update!()
+
+  defp scope(user, org, role \\ :admin),
+    do: user |> Repo.reload!() |> Scope.for_user() |> Scope.put_org(org) |> Scope.put_role(role)
+end

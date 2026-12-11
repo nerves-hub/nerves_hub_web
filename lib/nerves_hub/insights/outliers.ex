@@ -1,8 +1,10 @@
 defmodule NervesHub.Insights.Outliers do
   @moduledoc """
-  Devices whose metrics sit far from those of the devices like them: the
-  devices list's Outliers tab, the section on a product's Insights page, and
-  the comparison on a device's Health tab.
+  Devices whose metrics sit far from those of the devices like them: what
+  the peers detector (`NervesHub.Anomalies.PeersDetector`) keeps as episodes
+  for the devices list's Needs attention tab, the section on a product's
+  Insights page, and the comparison on a device's Health tab and in the
+  devices list's peek.
 
   The platform and each product can switch all of it off, and pages ask
   `enabled?/1` before reading any of it.
@@ -142,7 +144,7 @@ defmodule NervesHub.Insights.Outliers do
           series: %{String.t() => [hour()]}
         }
 
-  # What the devices list's Outliers tab splits its devices by. Any other
+  # What the devices list's Unlike its peers reason splits its devices by. Any other
   # metric is "other".
   @families [
     {"memory", ~w(mem_used_percent mem_used_mb)},
@@ -185,12 +187,16 @@ defmodule NervesHub.Insights.Outliers do
   @spec default_period() :: String.t()
   def default_period(), do: @default_period
 
+  @doc "How many hours one of `periods/0` covers."
+  @spec period_hours(String.t()) :: pos_integer()
+  def period_hours(period), do: Map.fetch!(@periods, period)
+
   @doc "The smallest group whose devices are compared."
   @spec min_group() :: 10
   def min_group(), do: @min_group
 
   @doc """
-  The families the devices list's Outliers tab splits its devices into, in
+  The families the devices list's Unlike its peers reason splits its devices into, in
   the order it shows them: memory, temperature, CPU, load, disk, then other
   for any metric a device names itself.
   """
@@ -277,7 +283,7 @@ defmodule NervesHub.Insights.Outliers do
   @doc """
   How one device compares with its group over the last 24 hours.
 
-  The window is the devices list's Outliers tab's, so the two agree. Returns
+  The window is the one the peers detector judges over, so the two agree. Returns
   its group, each metric it reported with its median and the group's, the
   metrics it's an outlier on (as `find/3` gives them), and each metric hour
   by hour (`band/5`). Only hours when at least `min_group/0` of the group

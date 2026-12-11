@@ -10,6 +10,14 @@ defmodule NervesHub.Anomalies do
   a firmware change, the device going quiet, a person dismissing it, its
   product being switched off, or the device moving to another product.
 
+  The peers detector (`NervesHub.Anomalies.PeersDetector`) keeps Outliers'
+  findings as episodes the same way, so the devices list can count and filter
+  a device that's unlike its peers beside one with an anomaly. Its episodes
+  are kept apart from a device's own: they write no Activity entries, the
+  Health tab's reads (`open_for_device/2`, `for_device/4`) leave them out,
+  and `open_for_devices/3` leaves them out for a member who sees only some
+  devices, since a device's peers are drawn from all of them.
+
   A product turns this on with its `anomalies` mode:
 
     * `:off` (the default): nothing is judged and nothing is shown, and
@@ -50,6 +58,7 @@ defmodule NervesHub.Anomalies do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User
   alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.AuditLogs.DeviceTemplates
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFirmware
@@ -316,30 +325,79 @@ defmodule NervesHub.Anomalies do
   ## A person's reads
 
   @doc """
-  A device's open anomalies, newest first, if `scope` can see them.
+  A device's open anomalies against its own history, newest first, if
+  `scope` can see them. The peers detector's are left out: the Health tab
+  shows the device beside its peers itself.
   """
   @spec open_for_device(Scope.t(), Device.t()) :: [Anomaly.t()]
   def open_for_device(%Scope{} = scope, %Device{} = device) do
     scope
     |> device_query(device)
-    |> where([_d, a], is_nil(a.ended_at))
+    |> where([_d, a], is_nil(a.ended_at) and a.detector != ^PeersDetector.detector())
     |> order_by([_d, a], desc: a.started_at, desc: a.id)
     |> Repo.all()
   end
 
   @doc """
-  A device's anomalies that were open at any time from `from` to `until`,
-  oldest first, if `scope` can see them.
+  A device's anomalies against its own history that were open at any time
+  from `from` to `until`, oldest first, if `scope` can see them. The peers
+  detector's are left out, as in `open_for_device/2`.
   """
   @spec for_device(Scope.t(), Device.t(), DateTime.t(), DateTime.t()) :: [Anomaly.t()]
   def for_device(%Scope{} = scope, %Device{} = device, %DateTime{} = from, %DateTime{} = until) do
     scope
     |> device_query(device)
+    |> where([_d, a], a.detector != ^PeersDetector.detector())
     |> where([_d, a], a.started_at <= ^until)
     |> where([_d, a], is_nil(a.ended_at) or a.ended_at >= ^from)
     |> order_by([_d, a], asc: a.started_at, asc: a.id)
     |> Repo.all()
   end
+
+  @doc """
+  The open anomalies of each of `device_ids` that `scope` can see, keyed by
+  device ID, for the devices list's rows and peek: what each device's own
+  detectors found, newest first, then the peers detector's, furthest from
+  its peers first. A device with none isn't a key.
+
+  The peers detector's are left out for a scope that sees only some devices
+  (`Scope.devices_limited?/1`), since a device's peers are drawn from all of
+  them.
+  """
+  @spec open_for_devices(Scope.t(), Product.t(), [pos_integer()]) :: %{pos_integer() => [Anomaly.t()]}
+  def open_for_devices(_scope, _product, []), do: %{}
+
+  def open_for_devices(%Scope{} = scope, %Product{} = product, device_ids) do
+    if visible?(scope, product) do
+      Device
+      |> where([d], d.id in ^device_ids and d.product_id == ^product.id)
+      |> visible_anomalies(scope)
+      |> where([_d, a], is_nil(a.ended_at))
+      |> maybe_without_peers(Scope.devices_limited?(scope))
+      |> Repo.all()
+      |> Enum.group_by(& &1.device_id)
+      |> Map.new(fn {device_id, anomalies} -> {device_id, Enum.sort_by(anomalies, &open_order/1)} end)
+    else
+      %{}
+    end
+  end
+
+  defp maybe_without_peers(query, false), do: query
+  defp maybe_without_peers(query, true), do: where(query, [_d, a], a.detector != ^PeersDetector.detector())
+
+  # A device's own anomalies first, newest first, then how it's unlike its
+  # peers, furthest out first.
+  defp open_order(%Anomaly{detector: detector} = anomaly) do
+    if detector == PeersDetector.detector() do
+      {1, -abs((anomaly.metadata || %{})["score"] || 0), anomaly.id}
+    else
+      {0, -DateTime.to_unix(anomaly.started_at), anomaly.id}
+    end
+  end
+
+  @doc "Whether an anomaly is the peers detector's: a device unlike its peers."
+  @spec peers?(%{required(:detector) => String.t(), optional(any()) => any()}) :: boolean()
+  def peers?(%{detector: detector}), do: detector == PeersDetector.detector()
 
   @doc """
   The firmware version a device was updated to in the 7 days before an
@@ -423,6 +481,7 @@ defmodule NervesHub.Anomalies do
     |> where([d], d.org_id == ^org_id)
     |> visible_anomalies(scope)
     |> where([_d, a], a.id == ^id and is_nil(a.ended_at))
+    |> where([_d, a], a.detector != ^PeersDetector.detector())
     |> Repo.fetch()
   end
 
@@ -620,7 +679,9 @@ defmodule NervesHub.Anomalies do
         {:error, :already_open}
 
       {:ok, anomaly} ->
-        if product.anomalies == :on, do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
+        if product.anomalies == :on and not peers?(anomaly),
+          do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
+
         {:ok, anomaly}
 
       {:error, changeset} ->
@@ -736,8 +797,10 @@ defmodule NervesHub.Anomalies do
   end
 
   # Activity entries only when the product is on: in preview they'd show its
-  # members what preview hides from them.
+  # members what preview hides from them. The peers detector's write none: a
+  # device's peers change every hour, and its Activity would fill with them.
   defp audit(nil, _anomaly, _user), do: :ok
+  defp audit(_event, %Anomaly{detector: "peers"}, _user), do: :ok
 
   defp audit(event, anomaly, user) do
     %Anomaly{device: device, product: product} = Repo.preload(anomaly, [:device, :product])
@@ -752,6 +815,9 @@ defmodule NervesHub.Anomalies do
       :ok
     end
   end
+
+  # Only the Health tab listens, and it leaves the peers detector's out.
+  defp broadcast(%Anomaly{detector: "peers"}), do: :ok
 
   defp broadcast(%Anomaly{device_id: device_id}) do
     ExtensionsPubSub.broadcast_report(device_id, "anomalies:updated", %{})

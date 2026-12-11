@@ -5,6 +5,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   alias NervesHub.Accounts
   alias NervesHub.Accounts.Scope
+  alias NervesHub.Anomalies
   alias NervesHub.AuditLogs
   alias NervesHub.DeviceEvents
   alias NervesHub.Devices
@@ -68,6 +69,10 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   @default_page 1
   @default_page_size 25
+
+  # How many of each section's devices the Needs attention tab shows before
+  # a link to the rest.
+  @section_preview 5
 
   @default_pagination %{
     page_number: @default_page,
@@ -149,9 +154,13 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> assign(:peek, AsyncResult.loading())
     |> assign(:peek_comparison, nil)
     |> assign(:peek_comparing, nil)
-    |> assign(:outliers, nil)
-    |> assign(:outlier_tabs, [])
-    |> find_outliers()
+    |> assign(:anomalies, %{})
+    |> assign(:sections, nil)
+    |> assign(:section, "")
+    |> assign(:family, "")
+    |> assign(:unusual_tabs, [])
+    |> assign(:peer_families, [])
+    |> assign(:section_paths, %{})
     |> assign(:filters_open?, false)
     |> assign(:columns_open?, false)
     |> assign(:bulk_menu, nil)
@@ -168,14 +177,18 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   @decorate requires_membership()
   def handle_params(unsigned_params, _uri, %{assigns: %{product: product}} = socket) do
-    filters = unsigned_params |> DeviceFiltering.parse_filters() |> known_outlier_family()
+    unsigned_params = from_outliers_tab(unsigned_params)
+    filters = DeviceFiltering.parse_filters(unsigned_params)
     sort = DeviceFiltering.parse_sort(unsigned_params)
     changes = pagination_changes(unsigned_params)
     pagination_opts = Map.merge(@default_pagination, changes)
+    view = list_view_changes(unsigned_params)
 
     socket
     |> maybe_clear_selection(filters.state)
     |> assign(:peek_device_id, nil)
+    |> assign(:section, if(filters.state == "attention" and filters.reason == "", do: view["section"] || "", else: ""))
+    |> assign(:family, if(filters.reason == "peers", do: view["family"] || "", else: ""))
     |> assign(:current_sort, sort.sort)
     |> assign(:sort_direction, sort.sort_direction)
     |> assign(:current_filters, filters)
@@ -220,136 +233,79 @@ defmodule NervesHubWeb.Live.Devices.Index do
   end
 
   # Each tab keeps the query, filters, sort and page size, and starts again
-  # at the first page. A reason belongs to the Needs attention tab, and a
-  # metric family to the Outliers tab, so the tabs leave it behind. The
-  # Outliers tab is there for members who see every device, when the product
-  # has outliers on (`Outliers.enabled?/1`): what's typical for a group is
-  # judged from all of its devices.
-  defp assign_state_tabs(socket) do
+  # at the first page. A reason, a section and a family of metrics belong to
+  # the Needs attention tab, so the tabs leave them behind. Its unusual
+  # readings are shown where the viewer sees anomalies (`Anomalies.visible?/2`),
+  # and being unlike its peers only where the product has outliers on
+  # (`Outliers.enabled?/1`), to a member who sees every device: what's typical
+  # for a group is judged from all of its devices.
+  defp assign_state_tabs(%{assigns: %{current_scope: scope}} = socket) do
+    leave = %{"reason" => "", "section" => "", "family" => "", "page_number" => @default_page}
+
     tabs =
-      Enum.map(DeviceList.tabs() ++ outliers_tab(socket.assigns.outliers), fn tab ->
-        params = %{"state" => tab.state, "reason" => "", "page_number" => @default_page}
-        Map.put(tab, :path, self_path(socket, params))
+      Enum.map(DeviceList.tabs(), fn tab ->
+        Map.put(tab, :path, self_path(socket, Map.put(leave, "state", tab.state)))
       end)
 
     reason_tabs =
       Enum.map(DeviceList.reason_tabs(), fn tab ->
-        Map.put(tab, :path, self_path(socket, %{"reason" => tab.reason, "page_number" => @default_page}))
+        Map.put(tab, :path, self_path(socket, Map.put(leave, "reason", tab.reason)))
       end)
 
-    outlier_tabs =
-      Enum.map(outlier_tabs(socket.assigns.outliers), fn tab ->
-        Map.put(tab, :path, self_path(socket, %{"reason" => tab.reason, "page_number" => @default_page}))
-      end)
+    unusual_tabs =
+      for tab <- DeviceList.unusual_tabs(), unusual_tab?(tab.reason, scope) do
+        Map.put(tab, :path, self_path(socket, Map.put(leave, "reason", tab.reason)))
+      end
+
+    peer_families =
+      if Enum.any?(unusual_tabs, &(&1.reason == "peers")) do
+        families =
+          [%{family: "", label: "Any metric"}] ++
+            Enum.map(Outliers.families(), &%{family: &1, label: OutliersView.family_label(&1)})
+
+        Enum.map(families, fn item ->
+          Map.put(item, :path, self_path(socket, Map.merge(leave, %{"reason" => "peers", "family" => item.family})))
+        end)
+      else
+        []
+      end
+
+    section_paths =
+      Map.new(DeviceFiltering.lists(), &{&1, self_path(socket, %{leave | "section" => &1})})
 
     socket
     |> assign(:state_tabs, tabs)
     |> assign(:reason_tabs, reason_tabs)
-    |> assign(:outlier_tabs, outlier_tabs)
+    |> assign(:unusual_tabs, unusual_tabs)
+    |> assign(:peer_families, peer_families)
+    |> assign(:section_paths, section_paths)
   end
 
-  defp outliers_tab(nil), do: []
-  defp outliers_tab(_outliers), do: [DeviceList.outliers_tab()]
+  defp unusual_tab?("anomaly", scope), do: Anomalies.visible?(scope, scope.product)
+  defp unusual_tab?("peers", scope), do: Anomalies.visible?(scope, scope.product) and not Scope.devices_limited?(scope)
 
-  # All, then each family a device is out on, with how many are.
-  defp outlier_tabs(%AsyncResult{ok?: true, result: %{families: families}}) do
-    [%{reason: "", label: "All", count_key: "outliers"}] ++
-      for family <- Outliers.families(), Map.has_key?(families, family) do
-        %{reason: family, label: OutliersView.family_label(family), count_key: "outliers:#{family}"}
-      end
+  # The Outliers tab became the Needs attention tab's Unlike its peers, so
+  # an old link to it, or to one of its families, opens that.
+  defp from_outliers_tab(%{"state" => "outliers"} = params) do
+    family = if params["reason"] in Outliers.families(), do: params["reason"], else: ""
+    Map.merge(params, %{"state" => "attention", "reason" => "peers", "family" => family})
   end
 
-  defp outlier_tabs(_outliers), do: []
+  defp from_outliers_tab(params), do: params
 
-  # The Outliers tab's devices are found once, as the list opens, and kept
-  # until it closes: finding them reads a day of the product's metrics, too
-  # much to read again for each page, filter, tab or refresh. The tab's list
-  # is the devices found that the filters match. With outliers off for the
-  # product, or for the platform, nothing is read and there's no tab.
-  defp find_outliers(%{assigns: %{current_scope: scope}} = socket) do
-    if Outliers.enabled?(scope.product) and not Scope.devices_limited?(scope) do
-      product = scope.product
+  # What the Needs attention tab shows beside its filters: one section's
+  # list (`section`) in place of the first few of each, and the family of
+  # metrics Unlike its peers is narrowed to (`family`). Anything else, from
+  # an old or edited link, is dropped, as the list drops any filter it
+  # can't use.
+  defp list_view_changes(params) do
+    section = if params["section"] in DeviceFiltering.lists(), do: params["section"]
+    family = if params["family"] in Outliers.families(), do: params["family"]
 
-      socket
-      |> assign(:outliers, AsyncResult.loading())
-      |> start_async(:find_outliers, fn -> Outliers.find(product, Outliers.default_period()) end)
-    else
-      socket
-    end
+    %{"section" => section, "family" => family}
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Map.new()
   end
-
-  # Once the search for outliers ends, the Outliers tab's list, which waited
-  # for it, loads, as does any other tab's, to count the outliers under its
-  # filters. Another tab skips the reload when none were found or the search
-  # failed, since there is nothing to count.
-  defp list_outliers(%{assigns: %{current_filters: %{state: state}}} = socket, ids)
-       when state != "outliers" and ids in [nil, []],
-       do: update(socket, :state_counts, &with_no_outliers(&1, socket.assigns.outliers))
-
-  defp list_outliers(socket, _ids), do: assign_display_devices(socket)
-
-  # Counts of a list loaded before the search ended leave the outliers out.
-  # With none found, their count is 0 whatever the filters. With the search
-  # failed, it's unknown: nil, which the tab shows as a dash.
-  defp with_no_outliers(counts, %AsyncResult{ok?: true, result: %{ids: []}}) when is_map(counts),
-    do: Map.put_new(counts, "outliers", 0)
-
-  defp with_no_outliers(counts, %AsyncResult{failed: failed}) when is_map(counts) and not is_nil(failed),
-    do: Map.put(counts, "outliers", nil)
-
-  defp with_no_outliers(counts, _outliers), do: counts
-
-  # What the list keeps of `Outliers.find/3`: each device's entry with the
-  # group it was compared in, the devices in the order found, and which are
-  # out on each family.
-  defp index_outliers(%{devices: devices, groups: groups} = found) do
-    groups_by_key = Map.new(groups, &{{&1.firmware_uuid, &1.ram_mb}, &1})
-
-    entries =
-      Enum.map(devices, fn device ->
-        Map.put(device, :group, Map.fetch!(groups_by_key, {device.firmware_uuid, device.ram_mb}))
-      end)
-
-    families =
-      entries
-      |> Enum.flat_map(fn entry ->
-        entry.metrics |> Enum.map(&Outliers.family(&1.key)) |> Enum.uniq() |> Enum.map(&{&1, entry.id})
-      end)
-      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-
-    %{
-      found: found,
-      by_id: Map.new(entries, &{&1.id, &1}),
-      ids: entries |> Enum.map(& &1.id) |> Enum.uniq(),
-      families: families
-    }
-  end
-
-  # The devices the Outliers tab lists: all those found, or those out on
-  # the family picked, which may be none. Nothing until they're found, or if
-  # they couldn't be.
-  defp outlier_ids(%AsyncResult{ok?: true, result: outliers}, ""), do: outliers.ids
-
-  defp outlier_ids(%AsyncResult{ok?: true, result: outliers}, reason), do: Map.get(outliers.families, reason, [])
-
-  defp outlier_ids(_outliers, _reason), do: []
-
-  # A family the Outliers tab doesn't know, from an old or edited link, is
-  # dropped, as the list drops any filter it can't use.
-  defp known_outlier_family(%{state: "outliers", reason: reason} = filters) when reason != "" do
-    if reason in Outliers.families(), do: filters, else: %{filters | reason: ""}
-  end
-
-  defp known_outlier_family(filters), do: filters
-
-  # The Outliers tab and its families, counted with the other tabs.
-  defp outlier_counts(%AsyncResult{ok?: true, result: outliers}) do
-    outliers.families
-    |> Map.new(fn {family, ids} -> {"outliers:#{family}", ids} end)
-    |> Map.put("outliers", outliers.ids)
-  end
-
-  defp outlier_counts(_outliers), do: %{}
 
   defp apply_filters(%{assigns: %{paginate_opts: paginate_opts}} = socket, filters) do
     page_params = %{"page_number" => @default_page, "page_size" => paginate_opts.page_size}
@@ -365,7 +321,8 @@ defmodule NervesHubWeb.Live.Devices.Index do
     ~p"/org/#{scope.org}/#{scope.product}/devices?#{self_query(socket, extra)}"
   end
 
-  # The list's filters, page and sort, with `extra` changed.
+  # The list's filters, page, sort and Needs attention view, with `extra`
+  # changed.
   defp self_query(socket, extra) do
     params = Enum.into(stringify_keys(extra), socket.assigns.params)
     pagination = pagination_changes(params)
@@ -375,6 +332,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     filter
     |> Map.merge(pagination)
     |> Map.merge(sort)
+    |> Map.merge(list_view_changes(params))
   end
 
   defp refresh_device_list_timer(socket) do
@@ -442,6 +400,26 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
         socket
         |> put_flash(:info, "Reboot requested for #{device.identifier}")
+        |> noreply()
+    end
+  end
+
+  # Expected change and Not a problem on an anomaly the peek shows. Either
+  # ends it, and the list is read again, which may take the device off it.
+  @decorate requires_permission(:"anomaly:dismiss")
+  def handle_event("peek-anomaly-dismiss", %{"id" => id, "feedback" => feedback}, socket) do
+    with {id, ""} <- Integer.parse(id),
+         {:ok, feedback} <- dismiss_feedback(feedback),
+         {:ok, _anomaly} <- Anomalies.dismiss(socket.assigns.current_scope, id, feedback, nil) do
+      socket
+      |> put_flash(:info, "Anomaly dismissed.")
+      |> assign_display_devices()
+      |> noreply()
+    else
+      _not_found ->
+        socket
+        |> put_flash(:error, "That anomaly has already ended.")
+        |> assign_display_devices()
         |> noreply()
     end
   end
@@ -1250,7 +1228,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   # starts its counts.
   defp assign_facets(%{assigns: %{filters_open?: true, filters_ready?: true, current_scope: scope} = assigns} = socket) do
     key = facets_key(assigns)
-    opts = maybe_outlier_ids(%{filters: DeviceFiltering.transform_deployment_filter(assigns.current_filters)}, assigns)
+    opts = list_view_opts(%{filters: DeviceFiltering.transform_deployment_filter(assigns.current_filters)}, assigns)
     facets = DeviceFilters.facets(assigns.current_filters, assigns.firmware_versions, assigns.current_alarms)
 
     socket
@@ -1262,9 +1240,8 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   defp assign_facets(socket), do: socket
 
-  # The Outliers tab counts only the devices found, so its counts are redone
-  # once they are.
-  defp facets_key(assigns), do: :erlang.phash2({assigns.current_filters, maybe_outlier_ids(%{}, assigns)})
+  # A section or family of metrics narrows the list, so it changes the counts.
+  defp facets_key(assigns), do: :erlang.phash2({assigns.current_filters, list_view_opts(%{}, assigns)})
 
   # Counts the facets for the filters the list now shows, unless they're
   # already counted (or being counted), as they are after a refresh.
@@ -1334,20 +1311,6 @@ defmodule NervesHubWeb.Live.Devices.Index do
     end)
   end
 
-  # The Outliers tab waits for its devices to be found, and loads once they are.
-  defp assign_display_devices(
-         %{assigns: %{current_filters: %{state: "outliers"}, outliers: %AsyncResult{loading: loading}}} = socket
-       )
-       when not is_nil(loading) do
-    if socket.assigns[:devices] && socket.assigns.devices.ok? do
-      assign(socket, :list_loading?, true)
-    else
-      socket
-      |> assign(:devices, AsyncResult.loading())
-      |> assign(:device_statuses, AsyncResult.loading())
-    end
-  end
-
   defp assign_display_devices(%{assigns: %{current_scope: scope, paginate_opts: paginate_opts}} = socket) do
     list_key = list_key(socket.assigns)
 
@@ -1355,13 +1318,18 @@ defmodule NervesHubWeb.Live.Devices.Index do
       {String.to_existing_atom(socket.assigns.sort_direction), String.to_existing_atom(socket.assigns.current_sort)}
 
     opts =
-      %{
-        pagination: %{page: paginate_opts.page_number, page_size: paginate_opts.page_size},
-        sort: sort,
-        filters: DeviceFiltering.transform_deployment_filter(socket.assigns.current_filters),
-        id_counts: outlier_counts(socket.assigns.outliers)
-      }
-      |> maybe_outlier_ids(socket.assigns)
+      list_view_opts(
+        %{
+          pagination: %{page: paginate_opts.page_number, page_size: paginate_opts.page_size},
+          sort: sort,
+          filters: DeviceFiltering.transform_deployment_filter(socket.assigns.current_filters)
+        },
+        socket.assigns
+      )
+
+    families = if socket.assigns.peer_families == [], do: [], else: Outliers.families()
+    overview? = overview?(socket.assigns)
+    anomalies? = socket.assigns.unusual_tabs != []
 
     if socket.assigns[:devices] && socket.assigns.devices.ok? do
       # A different list (filters, tab, page or sort) shows the old one
@@ -1373,15 +1341,98 @@ defmodule NervesHubWeb.Live.Devices.Index do
       |> assign(:device_statuses, AsyncResult.loading())
     end
     |> start_async(:update_device_list, fn ->
-      {updated_devices, pager} = Devices.filter(scope.product, scope.user, opts)
-      state_counts = Devices.state_counts(scope.product, scope.user, opts)
+      state_counts = Devices.state_counts(scope.product, scope.user, Map.put(opts, :peer_families, families))
+      {updated_devices, pager, sections} = list_devices(scope, opts, state_counts, overview?)
       product_count = Map.get(Devices.count_by_product([scope.product.id], scope.user), scope.product.id, 0)
 
-      {updated_devices, pager, state_counts, product_count, list_key}
+      anomalies =
+        if anomalies?,
+          do: Anomalies.open_for_devices(scope, scope.product, Enum.map(updated_devices, & &1.id)),
+          else: %{}
+
+      {updated_devices, pager, state_counts, product_count, list_key, sections, anomalies}
     end)
   end
 
-  def handle_async(:update_device_list, {:ok, {updated_devices, pager, state_counts, product_count, list_key}}, socket) do
+  # The Needs attention tab, with no reason or section picked, shows the
+  # first few devices of each section when there are unusual ones, each
+  # opening the whole of it. The devices are the problems' then the unusual
+  # ones', in the order shown, so the peek's arrow keys follow the page.
+  defp list_devices(scope, opts, counts, true = _overview?) do
+    if unusual_count(counts) > 0 do
+      sections =
+        Map.new(DeviceFiltering.lists(), fn section ->
+          section_opts = Map.merge(opts, %{section: section, pagination: %{page: 1, page_size: @section_preview}})
+          {devices, _pager} = Devices.filter(scope.product, scope.user, section_opts)
+          {section, devices}
+        end)
+
+      devices = Enum.flat_map(DeviceFiltering.lists(), &sections[&1])
+      total = counts["attention"] || length(devices)
+
+      pager = %Flop.Meta{
+        current_page: 1,
+        page_size: max(length(devices), 1),
+        total_count: total,
+        total_pages: 1,
+        has_next_page?: false,
+        has_previous_page?: false
+      }
+
+      {devices, pager, sections}
+    else
+      list_devices(scope, opts, counts, false)
+    end
+  end
+
+  defp list_devices(scope, opts, _counts, _overview?) do
+    {devices, pager} = Devices.filter(scope.product, scope.user, opts)
+    {devices, pager, nil}
+  end
+
+  defp unusual_count(counts), do: (counts["held"] || 0) + (counts["pending"] || 0)
+
+  # The Needs attention list's sections, each with its devices: the first
+  # few of each that has any, one section's page, or the page under no
+  # header at all.
+  defp attention_sections(%{} = sections, _section, _devices) do
+    for section <- DeviceFiltering.lists(), sections[section] != [], do: {section, sections[section]}
+  end
+
+  defp attention_sections(nil, "", devices), do: [{nil, devices}]
+  defp attention_sections(nil, section, devices), do: [{section, devices}]
+
+  defp section_count(counts, "unusual"), do: unusual_count(counts || %{})
+  defp section_count(counts, section), do: (counts || %{})[section] || 0
+
+  # Each device, with whether the devices not counted yet start at it: the
+  # Unusual section lists the devices held long enough to count first.
+  defp pending_start("unusual", devices, anomalies) do
+    held? = fn device -> Enum.any?(Map.get(anomalies, device.id, []), &(&1.stage == :confirmed)) end
+    first = Enum.find(devices, &(not held?.(&1)))
+    Enum.map(devices, &{&1, &1 == first})
+  end
+
+  defp pending_start(_section, devices, _anomalies), do: Enum.map(devices, &{&1, false})
+
+  # Whether the Needs attention tab shows its sections' first few devices
+  # rather than one list: All, with no section picked.
+  defp overview?(%{current_filters: %{state: "attention", reason: ""}, section: ""}), do: true
+  defp overview?(_assigns), do: false
+
+  # The section and family of metrics the Needs attention tab is narrowed
+  # to, for the list and anything that acts on it.
+  defp list_view_opts(opts, %{section: section, family: family}) do
+    opts
+    |> then(&if(section == "", do: &1, else: Map.put(&1, :section, section)))
+    |> then(&if(family == "", do: &1, else: Map.put(&1, :peers_family, family)))
+  end
+
+  def handle_async(
+        :update_device_list,
+        {:ok, {updated_devices, pager, state_counts, product_count, list_key, sections, anomalies}},
+        socket
+      ) do
     %{devices: old_devices, device_statuses: old_device_statuses, paginate_opts: paginate_opts} =
       socket.assigns
 
@@ -1397,7 +1448,9 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> assign(:devices, AsyncResult.ok(old_devices, updated_devices))
     |> assign(:device_statuses, AsyncResult.ok(old_device_statuses, updated_device_statuses))
     |> assign(:received_connection_change_identifiers, %{})
-    |> assign(:state_counts, with_no_outliers(state_counts, socket.assigns.outliers))
+    |> assign(:state_counts, state_counts)
+    |> assign(:sections, sections)
+    |> assign(:anomalies, anomalies)
     |> assign(:product_device_count, product_count)
     |> assign(:list_key, list_key)
     |> assign(:list_loading?, false)
@@ -1435,23 +1488,6 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> assign(:list_loading?, false)
     |> assign(:devices, AsyncResult.failed(devices, {:exit, reason}))
     |> assign(:device_statuses, AsyncResult.ok(device_statuses, {:exit, reason}))
-    |> noreply()
-  end
-
-  def handle_async(:find_outliers, {:ok, found}, socket) do
-    outliers = index_outliers(found)
-
-    socket
-    |> assign(:outliers, AsyncResult.ok(outliers))
-    |> assign_state_tabs()
-    |> list_outliers(outliers.ids)
-    |> noreply()
-  end
-
-  def handle_async(:find_outliers, {:exit, reason}, socket) do
-    socket
-    |> assign(:outliers, AsyncResult.failed(socket.assigns.outliers, {:exit, reason}))
-    |> list_outliers(nil)
     |> noreply()
   end
 
@@ -1749,7 +1785,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   defp filter_query(%{assigns: %{current_scope: scope}} = socket) do
     opts =
-      maybe_outlier_ids(
+      list_view_opts(
         %{
           sort: {
             String.to_existing_atom(socket.assigns.sort_direction),
@@ -1762,13 +1798,6 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
     Devices.filter_query(scope.product, scope.user, opts)
   end
-
-  # The filters can't name the devices found to be outliers, so the Outliers
-  # tab hands them over itself, for the list and anything that acts on it.
-  defp maybe_outlier_ids(opts, %{current_filters: %{state: "outliers", reason: reason}, outliers: outliers}),
-    do: Map.put(opts, :ids, outlier_ids(outliers, reason))
-
-  defp maybe_outlier_ids(opts, _assigns), do: opts
 
   defp find_listed_device(%{assigns: %{devices: %AsyncResult{ok?: true, result: devices}}}, id) do
     case parse_id(id) do
@@ -1789,6 +1818,10 @@ defmodule NervesHubWeb.Live.Devices.Index do
   end
 
   defp parse_id(_id), do: nil
+
+  defp dismiss_feedback("expected"), do: {:ok, :expected}
+  defp dismiss_feedback("not_a_problem"), do: {:ok, :not_a_problem}
+  defp dismiss_feedback(_other), do: :error
 
   # The list already has the device; the peek loads what the list doesn't
   # show. Each load carries its device's id, so a slow one that lands after
@@ -1814,7 +1847,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     end)
   end
 
-  # On the Outliers tab the peek compares the device with its group: its
+  # For a device unlike its peers, the peek compares it with its group: its
   # furthest metric hour by hour, and its everyday ones. Loaded apart from
   # the rest of the peek, which shouldn't wait for ClickHouse.
   #
@@ -1824,7 +1857,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   # device is peeked by then is compared.
   defp load_peek_comparison(socket, id) do
     cond do
-      is_nil(peek_outlier(socket.assigns.current_filters, socket.assigns.outliers, id)) ->
+      not peek_peers?(socket, id) ->
         assign(socket, :peek_comparison, nil)
 
       socket.assigns.peek_comparing ->
@@ -1849,27 +1882,38 @@ defmodule NervesHubWeb.Live.Devices.Index do
   defp comparison_result(_comparison, {:ok, comparison}), do: AsyncResult.ok(comparison)
   defp comparison_result(comparison, {:exit, reason}), do: AsyncResult.failed(comparison, {:exit, reason})
 
-  # The device's entry in the outliers found, while the Outliers tab shows.
-  defp peek_outlier(%{state: "outliers"}, %AsyncResult{ok?: true, result: outliers}, id), do: outliers.by_id[id]
-  defp peek_outlier(_filters, _outliers, _id), do: nil
+  # Whether the peek opens on how the device is unlike its peers.
+  defp peek_peers?(%{assigns: assigns} = socket, id) do
+    case find_listed_device(socket, id) do
+      nil ->
+        false
+
+      device ->
+        statuses = if assigns.device_statuses.ok?, do: assigns.device_statuses.result, else: %{}
+        anomalies = Map.get(assigns.anomalies, id, [])
+        focus = DevicePeek.focus(device, anomalies, assigns.current_filters.reason, statuses[id], assigns.progress[id])
+
+        match?({:peers, _}, focus)
+    end
+  end
 
   # Which list the loaded devices are, by what was asked for rather than what
   # came back, so a refresh of the same list keeps its key. The Needs
   # attention list opens its first device in the peek when this changes.
   defp list_key(%{
          current_filters: filters,
+         section: section,
+         family: family,
          paginate_opts: paginate_opts,
          current_sort: sort,
          sort_direction: direction
        }) do
-    :erlang.phash2({filters, paginate_opts.page_number, paginate_opts.page_size, sort, direction})
+    :erlang.phash2({filters, section, family, paginate_opts.page_number, paginate_opts.page_size, sort, direction})
   end
 
-  # On the Needs attention and Outliers tabs, wide screens dock the peek
-  # beside the list, which makes room for it, rather than laying it over the
-  # list.
-  defp peek_docked?(%{state: state}, devices, id) when state in ["attention", "outliers"],
-    do: not is_nil(peek_device(devices, id))
+  # On the Needs attention tab, wide screens dock the peek beside the list,
+  # which makes room for it, rather than laying it over the list.
+  defp peek_docked?(%{state: "attention"}, devices, id), do: not is_nil(peek_device(devices, id))
 
   defp peek_docked?(_filters, _devices, _id), do: false
 
@@ -2170,7 +2214,8 @@ defmodule NervesHubWeb.Live.Devices.Index do
       assign(socket, :no_match_suggestions, nil)
     else
       %{current_scope: scope, list_key: key, deployment_groups: groups, signer_cas: signer_cas} = socket.assigns
-      id_counts = outlier_counts(socket.assigns.outliers)
+      %{family: family, section: section} = socket.assigns
+      families = if family == "", do: [], else: [family]
 
       socket
       |> assign(:no_match_suggestions, nil)
@@ -2179,13 +2224,13 @@ defmodule NervesHubWeb.Live.Devices.Index do
           removable
           |> Enum.map(fn removed ->
             without = Map.merge(filters, filter_removal(removed))
-            opts = %{filters: DeviceFiltering.transform_deployment_filter(without), id_counts: id_counts}
+            opts = %{filters: DeviceFiltering.transform_deployment_filter(without), peer_families: families}
             counts = Devices.state_counts(scope.product, scope.user, opts)
 
             %{
               key: removed,
               text: no_match_text(removed, filters, groups, signer_cas),
-              count: counts[tab_count_key(filters)] || 0
+              count: tab_count(counts, filters, family, section)
             }
           end)
           |> Enum.sort_by(& &1.count, :desc)
@@ -2205,11 +2250,18 @@ defmodule NervesHubWeb.Live.Devices.Index do
   defp no_match_text(:advanced_query, _filters, _groups, _signer_cas), do: "search"
   defp no_match_text(key, filters, groups, signer_cas), do: DeviceFilters.token_text(key, filters, groups, signer_cas)
 
-  # Which of `Devices.state_counts/3` the selected tab (or reason) shows.
-  defp tab_count_key(%{state: "attention", reason: reason}) when reason != "", do: reason
-  defp tab_count_key(%{state: "outliers", reason: reason}) when reason != "", do: "outliers:#{reason}"
-  defp tab_count_key(%{state: ""}), do: "all"
-  defp tab_count_key(%{state: state}), do: state
+  # How many of `Devices.state_counts/3` the selected tab shows, as narrowed
+  # by a reason, a family of metrics or a section.
+  defp tab_count(counts, %{state: "attention", reason: "peers"}, family, _section) when family != "",
+    do: counts["peers:" <> family] || 0
+
+  defp tab_count(counts, %{state: "attention", reason: reason}, _family, _section) when reason != "",
+    do: counts[reason] || 0
+
+  defp tab_count(counts, %{state: "attention"}, _family, "unusual"), do: unusual_count(counts)
+  defp tab_count(counts, %{state: "attention"}, _family, "problems"), do: counts["problems"] || 0
+  defp tab_count(counts, %{state: ""}, _family, _section), do: counts["all"] || 0
+  defp tab_count(counts, %{state: state}, _family, _section), do: counts[state] || 0
 
   # With no devices yet, the list looks for the first one every few seconds,
   # as the onboarding says it will, rather than every minute.
@@ -2230,22 +2282,23 @@ defmodule NervesHubWeb.Live.Devices.Index do
     Map.drop(filters, [:state, :reason]) == Map.drop(@default_filters, [:state, :reason])
   end
 
-  defp empty_tab_title(%{state: "attention", reason: "unhealthy"}), do: "No devices are unhealthy"
-  defp empty_tab_title(%{state: "attention", reason: "failing"}), do: "No devices are failing updates"
-  defp empty_tab_title(%{state: "attention", reason: "not_seen"}), do: "Every device has been seen lately"
+  defp empty_tab_title(%{state: "attention", reason: "unhealthy"}, _family), do: "No devices are unhealthy"
+  defp empty_tab_title(%{state: "attention", reason: "failing"}, _family), do: "No devices are failing updates"
+  defp empty_tab_title(%{state: "attention", reason: "not_seen"}, _family), do: "Every device has been seen lately"
+  defp empty_tab_title(%{state: "attention", reason: "anomaly"}, _family), do: "No devices have an anomaly"
+  defp empty_tab_title(%{state: "attention", reason: "peers"}, ""), do: "No devices are unlike their peers"
+  defp empty_tab_title(%{state: "attention", reason: "peers"}, "cpu"), do: "No devices are unlike their peers on CPU"
 
-  defp empty_tab_title(%{state: "outliers", reason: "cpu"}), do: "No devices are unlike their peers on CPU"
-  defp empty_tab_title(%{state: "outliers", reason: "other"}), do: "No devices are unlike their peers on other metrics"
+  defp empty_tab_title(%{state: "attention", reason: "peers"}, "other"),
+    do: "No devices are unlike their peers on other metrics"
 
-  defp empty_tab_title(%{state: "outliers", reason: reason}) when reason != "",
-    do: "No devices are unlike their peers on #{String.downcase(OutliersView.family_label(reason))}"
+  defp empty_tab_title(%{state: "attention", reason: "peers"}, family),
+    do: "No devices are unlike their peers on #{String.downcase(OutliersView.family_label(family))}"
 
-  defp empty_tab_title(%{state: state}), do: empty_tab_title(state)
-  defp empty_tab_title("attention"), do: "Nothing needs attention"
-  defp empty_tab_title("online"), do: "No devices are online"
-  defp empty_tab_title("updating"), do: "No devices are updating"
-  defp empty_tab_title("offline"), do: "Every device is online"
-  defp empty_tab_title("outliers"), do: "No devices are unlike their peers"
+  defp empty_tab_title(%{state: "attention"}, _family), do: "Nothing needs attention"
+  defp empty_tab_title(%{state: "online"}, _family), do: "No devices are online"
+  defp empty_tab_title(%{state: "updating"}, _family), do: "No devices are updating"
+  defp empty_tab_title(%{state: "offline"}, _family), do: "Every device is online"
 
   defp empty_tab_detail(%{state: "attention", reason: "unhealthy"}),
     do: "Devices show here when their health is unhealthy."
@@ -2256,29 +2309,20 @@ defmodule NervesHubWeb.Live.Devices.Index do
   defp empty_tab_detail(%{state: "attention", reason: "not_seen"}),
     do: "Devices show here when they go #{DeviceFiltering.not_seen_days()} days unseen."
 
-  defp empty_tab_detail(%{state: state}), do: empty_tab_detail(state)
+  defp empty_tab_detail(%{state: "attention", reason: "anomaly"}),
+    do: "Devices show here when a metric leaves the range it usually reads."
 
-  defp empty_tab_detail("attention"),
-    do:
-      "Every device is healthy, no update is failing, and all were seen in the last #{DeviceFiltering.not_seen_days()} days."
-
-  defp empty_tab_detail("online"), do: "Devices show here while they're connected."
-  defp empty_tab_detail("updating"), do: "Devices show here while they install an update."
-  defp empty_tab_detail("offline"), do: "Devices show here when they disconnect."
-
-  defp empty_tab_detail("outliers"),
+  defp empty_tab_detail(%{state: "attention", reason: "peers"}),
     do:
       "Devices show here when a metric sits far from the others on their firmware and memory size in at least half the hours they reported over the last day."
 
-  # Why a link to the Outliers tab, from before they were turned off or from
-  # another member, finds none.
-  defp outliers_unavailable(product) do
-    cond do
-      not Outliers.enabled_on_platform?() -> "They're turned off for this platform."
-      not product.outliers_enabled -> "They're turned off in this product's settings."
-      true -> "Finding them needs metric history, and a role that sees every device in the product."
-    end
-  end
+  defp empty_tab_detail(%{state: "attention"}),
+    do:
+      "Every device is healthy, no update is failing, and all were seen in the last #{DeviceFiltering.not_seen_days()} days."
+
+  defp empty_tab_detail(%{state: "online"}), do: "Devices show here while they're connected."
+  defp empty_tab_detail(%{state: "updating"}), do: "Devices show here while they install an update."
+  defp empty_tab_detail(%{state: "offline"}), do: "Devices show here when they disconnect."
 
   # How many filters the Filters panel has applied, for the count on its button.
   defp filter_count(filters), do: length(DeviceFilters.applied(filters))
