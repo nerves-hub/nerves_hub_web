@@ -141,8 +141,7 @@ An instance sets where the basic detector raises anomalies with
 | `off` | no product |
 
 `preview` is for an instance that runs another detector (below): the basic one
-stays as a baseline that only server admins see, and the anomalies it raises
-from then on are in preview products only.
+stays as a baseline that only server admins see.
 
 Whatever the setting, the basic detector keeps checking the anomalies it already
 has open until they end, or they'd stay open with nothing to end them. Where it

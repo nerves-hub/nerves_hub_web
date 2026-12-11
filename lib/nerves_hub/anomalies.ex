@@ -25,10 +25,9 @@ defmodule NervesHub.Anomalies do
 
   The writes (`suspect/2`, `record_check/2`, `confirm/2`, `finish/3`) and
   reads (`judged_product_ids/0`, `open_for_product/2`, `dismissed_since/2`)
-  under "A detector's reads and writes" are a detector's, which the basic
-  one (`NervesHub.Anomalies.BasicDetector`) uses. Each write that moves an
-  anomaly to another stage announces it on the device's reports topic as
-  `anomalies:updated`, so an open Health tab reloads.
+  are a detector's, which the basic one (`NervesHub.Anomalies.BasicDetector`)
+  uses. Each write that moves an anomaly to another stage announces it on the
+  device's reports topic as `anomalies:updated`, so an open Health tab reloads.
 
   Every read for a person takes their scope, goes through
   `NervesHub.Devices.Visibility.where_visible/2`, and returns nothing for a
