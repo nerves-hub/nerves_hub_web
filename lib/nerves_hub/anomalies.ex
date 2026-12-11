@@ -76,6 +76,9 @@ defmodule NervesHub.Anomalies do
   # larger integer, so a longer number typed on the admin page isn't one.
   @max_id 9_223_372_036_854_775_807
 
+  # The peers detector's name, to match its episodes on in a function head.
+  @peers PeersDetector.detector()
+
   # The fields of an anomaly a detector is given back, as a plain map.
   @fields [
     :id,
@@ -860,7 +863,7 @@ defmodule NervesHub.Anomalies do
   # members what preview hides from them. The peers detector's write none: a
   # device's peers change every hour, and its Activity would fill with them.
   defp audit(nil, _anomaly, _user), do: :ok
-  defp audit(_event, %Anomaly{detector: "peers"}, _user), do: :ok
+  defp audit(_event, %Anomaly{detector: @peers}, _user), do: :ok
 
   defp audit(event, anomaly, user) do
     %Anomaly{device: device, product: product} = Repo.preload(anomaly, [:device, :product])
@@ -877,7 +880,7 @@ defmodule NervesHub.Anomalies do
   end
 
   # Only the Health tab listens, and it leaves the peers detector's out.
-  defp broadcast(%Anomaly{detector: "peers"}), do: :ok
+  defp broadcast(%Anomaly{detector: @peers}), do: :ok
 
   defp broadcast(%Anomaly{device_id: device_id}) do
     ExtensionsPubSub.broadcast_report(device_id, "anomalies:updated", %{})

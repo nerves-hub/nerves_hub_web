@@ -396,7 +396,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
   The last two need a `viewer/1`, and match nothing without one: an episode
   counts only in a product whose mode shows it to the viewer, and a peers one
-  only for a viewer who sees every device.
+  only for a viewer who sees every device, while outliers are on for the
+  product and the platform.
   """
   @spec reason_dynamic(String.t(), viewer() | nil) :: Ecto.Query.dynamic_expr()
   def reason_dynamic(reason, viewer \\ nil)

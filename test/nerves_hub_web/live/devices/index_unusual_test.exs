@@ -96,9 +96,11 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> visit(devices_path(org, product) <> "?state=attention")
     |> assert_has("#show-more-unusual", text: "Show 2 more", timeout: 2_000)
     |> click_link("#show-more-unusual a", "Show 2 more")
-    |> assert_has("#section-unusual", text: "7", timeout: 2_000)
-    |> refute_has("#show-more-unusual")
-    |> assert_has("#attention-list li[id^='device-row-']", count: 7)
+    # The list loads again after the patch, and the section's heading already
+    # says 7 before it does, so wait for the rows.
+    |> assert_has("#attention-list li[id^='device-row-']", count: 7, timeout: 2_000)
+    |> assert_has("#section-unusual", text: "7")
+    |> refute_has("#show-more-unusual", timeout: 2_000)
   end
 
   test "Outliers narrows to a family of metrics", %{conn: conn, org: org, product: product, busy: busy} do

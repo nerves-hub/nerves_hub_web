@@ -88,11 +88,13 @@ defmodule NervesHubWeb.Components.DevicePeek do
   @type focus :: {:reason, reason()} | {:anomaly, Anomaly.t()} | {:peers, [Anomaly.t(), ...]}
 
   @doc """
-  What the panel's first section is about: the reason the list is narrowed
-  to (`prefer`) when the device has it, then a problem (an update it keeps
-  failing, unhealthy, not seen), then an anomaly of its own, then being an
-  outlier, and then `reason/3`'s update in progress or warning.
-  `anomalies` are the device's open episodes, as
+  What the panel's first section is about, in order of precedence.
+
+  An anomaly of its own or being an outlier when the list is narrowed to it
+  (`prefer` `"anomaly"` or `"peers"`) and the device has it, then a problem
+  (an update it keeps failing, unhealthy, not seen), then an anomaly of its
+  own, then being an outlier, and then `reason/3`'s update in progress or
+  warning. `anomalies` are the device's open episodes, as
   `NervesHub.Anomalies.open_for_devices/3` gives them.
   """
   @spec focus(Device.t(), [Anomaly.t()], String.t(), String.t() | nil, map() | nil) :: focus()
