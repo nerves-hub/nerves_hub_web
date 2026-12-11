@@ -98,11 +98,9 @@ defmodule NervesHub.Devices.Visibility do
   That is a built-in role, or a custom role that isn't limited to tags, as
   `NervesHub.Accounts.Scope.devices_limited?/1` decides from a scope. It
   guards what's drawn from all of an organization's devices, like a device's
-  peers, which a member limited to some of them mustn't see.
-
-  It names no device, so PostgreSQL works it out once for a query rather than
-  once for each device in every count it guards, which made the devices
-  list's counts costly enough for PostgreSQL to JIT-compile them.
+  peers, which a member limited to some of them mustn't see. It names no
+  device, so PostgreSQL works it out once per query rather than once per
+  device in every count it guards.
   """
   @spec sees_every_device(User.t() | ApiKey.t(), pos_integer()) :: Ecto.Query.dynamic_expr()
   def sees_every_device(%User{id: user_id}, org_id) do
