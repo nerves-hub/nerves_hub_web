@@ -564,16 +564,19 @@ defmodule NervesHub.AnomaliesTest do
     test "name the firmware each was raised on, and the update that reset one", context do
       %{product: product, firmware: firmware, long_ago: long_ago, now: now} = context
       member = scope(context.owner, context.org)
-      %{entries: ended} = Anomalies.page(member, product, :ended, %{}, 1, 25)
       %{entries: open} = Anomalies.page(member, product, :open, %{}, 1, 25)
 
       assert Anomalies.firmware_versions(product, open) == %{firmware.uuid => firmware.version}
 
-      install = fn version, at ->
+      raised_on = Ecto.UUID.generate()
+      Anomaly |> where(id: ^long_ago) |> Repo.update_all(set: [firmware_uuid: raised_on])
+      %{entries: ended} = Anomalies.page(member, product, :ended, %{}, 1, 25)
+
+      install = fn version, uuid, at ->
         Repo.insert!(%DeviceFirmware{
           device_id: context.second.id,
           firmware_metadata: %FirmwareMetadata{
-            uuid: Ecto.UUID.generate(),
+            uuid: uuid,
             version: version,
             product: "valid product",
             architecture: "x86_64",
@@ -583,9 +586,15 @@ defmodule NervesHub.AnomaliesTest do
         })
       end
 
-      install.("2.4.0", DateTime.add(now, -20, :day))
-      install.("2.4.1", DateTime.add(now, -10, :day) |> DateTime.add(-1, :minute))
-      install.("2.4.2", DateTime.add(now, -5, :day))
+      install.("2.4.0", raised_on, DateTime.add(now, -20, :day))
+      # Installed again while the anomaly was open: the same firmware, so not
+      # what reset it.
+      install.("2.4.0", raised_on, DateTime.add(now, -11, :day))
+      # The basic detector ends a reset at the start of the quarter-hour first
+      # read on the new firmware, which can come before the install was
+      # recorded.
+      install.("2.4.1", Ecto.UUID.generate(), now |> DateTime.add(-10, :day) |> DateTime.add(7, :minute))
+      install.("2.4.2", Ecto.UUID.generate(), DateTime.add(now, -5, :day))
 
       assert Anomalies.reset_versions(ended) == %{long_ago => "2.4.1"}
     end

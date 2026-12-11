@@ -132,17 +132,7 @@
           current_scope={@current_scope}
         />
       <% else %>
-        <div
-          :if={@anomalies != []}
-          role="row"
-          class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
-        >
-          <span role="columnheader" class="w-49 shrink-0">Device</span>
-          <span role="columnheader" class="min-w-0 flex-1">Change</span>
-          <span role="columnheader" class="w-70 shrink-0 @max-6xl:w-56">How it ended</span>
-          <span role="columnheader" class="w-36 shrink-0 @max-6xl:hidden">Lasted</span>
-          <span role="columnheader" class="w-50 shrink-0">Feedback</span>
-        </div>
+        <.ended_header :if={@anomalies != []} />
 
         <.ended_row
           :for={anomaly <- @anomalies}
@@ -190,13 +180,7 @@
       </div>
 
       <div role="table" aria-labelledby="recent-ended-title" class="flex flex-col">
-        <div role="row" class="flex h-9 shrink-0 items-center gap-4 border-y border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden">
-          <span role="columnheader" class="w-49 shrink-0">Device</span>
-          <span role="columnheader" class="min-w-0 flex-1">Change</span>
-          <span role="columnheader" class="w-70 shrink-0 @max-6xl:w-56">How it ended</span>
-          <span role="columnheader" class="w-36 shrink-0 @max-6xl:hidden">Lasted</span>
-          <span role="columnheader" class="w-50 shrink-0">Feedback</span>
-        </div>
+        <.ended_header border_top />
 
         <.ended_row
           :for={anomaly <- @recent_ended}

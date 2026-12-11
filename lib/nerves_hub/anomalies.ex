@@ -689,10 +689,12 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  What the Anomalies page's filters offer for `tab`: how many anomalies each
-  family of metrics has, with every other filter in `filters` applied (and
-  `"all"` for them all), and the firmware versions they were raised on,
-  newest upload first.
+  What the Anomalies page's filters offer for `tab`.
+
+  `:metrics` counts the anomalies in each family of metrics with every other
+  filter in `filters` applied, and `"all"` for them all. `:versions` are the
+  firmware versions any anomaly in the tab was raised on, unfiltered, newest
+  upload first.
   """
   @spec facets(Scope.t(), Product.t(), :open | :ended, map()) :: %{
           metrics: %{String.t() => non_neg_integer()},
@@ -758,11 +760,14 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  The firmware version each anomaly that ended `:reset` was reset by: the
-  device's install that came last before it ended, keyed by the anomaly's ID.
+  The firmware version each anomaly that ended `:reset` was reset by, keyed by
+  the anomaly's ID: the device's first install after the anomaly started of
+  firmware other than the one it was raised on.
 
-  Takes anomalies already read through a scope. One whose device has no
-  install before it ended has no key.
+  Not the install last before it ended: the basic detector ends one at the
+  start of the first quarter-hour read on the new firmware, which can come
+  before the install was recorded. Takes anomalies already read through a
+  scope. One whose device has no such install has no key.
   """
   @spec reset_versions([Anomaly.t()]) :: %{pos_integer() => String.t()}
   def reset_versions(anomalies) do
@@ -773,8 +778,10 @@ defmodule NervesHub.Anomalies do
     else
       installs =
         from(f in DeviceFirmware,
-          where: f.device_id == parent_as(:anomaly).device_id and f.inserted_at <= parent_as(:anomaly).ended_at,
-          order_by: [desc: f.inserted_at],
+          where: f.device_id == parent_as(:anomaly).device_id and f.inserted_at > parent_as(:anomaly).started_at,
+          where:
+            fragment("(?->>'uuid') IS DISTINCT FROM ?::text", f.firmware_metadata, parent_as(:anomaly).firmware_uuid),
+          order_by: [asc: f.inserted_at],
           limit: 1,
           select: %{version: fragment("?->>'version'", f.firmware_metadata)}
         )
@@ -801,23 +808,22 @@ defmodule NervesHub.Anomalies do
   def recently_updated(%Scope{} = scope, %Product{} = product, now \\ DateTime.utc_now()) do
     since = DateTime.add(now, -1, :day)
 
-    Device
+    earlier =
+      from(e in DeviceFirmware,
+        where: e.device_id == parent_as(:install).device_id and e.inserted_at < parent_as(:install).inserted_at
+      )
+
+    updates =
+      from(f in DeviceFirmware,
+        as: :install,
+        where: f.device_id == parent_as(:device).id and f.inserted_at >= ^since,
+        where: exists(earlier)
+      )
+
+    from(d in Device, as: :device)
     |> where([d], d.product_id == ^product.id and is_nil(d.deleted_at))
     |> Visibility.where_visible(scope)
-    |> where(
-      [d],
-      fragment(
-        """
-        EXISTS (
-          SELECT 1 FROM device_firmwares AS f
-          WHERE f.device_id = ? AND f.inserted_at >= ?
-            AND EXISTS (SELECT 1 FROM device_firmwares AS e WHERE e.device_id = f.device_id AND e.inserted_at < f.inserted_at)
-        )
-        """,
-        d.id,
-        ^since
-      )
-    )
+    |> where([d], exists(updates))
     |> group_by([d], fragment("?->>'version'", d.firmware_metadata))
     |> select([d], {fragment("?->>'version'", d.firmware_metadata), count()})
     |> Repo.all()

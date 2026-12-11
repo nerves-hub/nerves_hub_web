@@ -46,19 +46,20 @@ dismissal, so it isn't raised again for the level it reached, and they can leave
 a note of up to 280 characters.
 
 Once an anomaly has ended some other way, a member with `anomaly:feedback` can
-say from the Anomalies page whether it was **useful** or **not useful**
-(`rating`, with `rated_by_id` and `rated_at`). It's asked once per anomaly, of
-none of the peers detector's, and never of a dismissed one, whose dismissal
-already says what it was. The rating has columns of its own rather than more
-values of `feedback`: a node still on the release before it loads every row
-with the `feedback` values it knows. `/status/anomalies` counts both kinds of
-answer for each detector.
+say once from the Anomalies page whether it was **useful** or **not useful**
+(`rating`, with `rated_by_id` and `rated_at`). The peers detector's can't be
+rated, nor can a dismissed one, whose dismissal already says what it was. The
+rating has columns of its own rather than more values of `feedback`, because a
+node still on the previous release loads `feedback` as an `Ecto.Enum` and fails
+on a value it doesn't know. `/status/anomalies` counts both kinds of answer for
+each detector.
 
 While the product is on, every stage, ending, dismissal and rating of any
-detector but the peers detector is written to the device's Activity. In any mode, each is
-announced on the device's topic as `anomalies:updated` so an open Health tab
-reloads. The peers detector's anomalies do neither, and can't be dismissed: the
-device's peers decide when one ends.
+detector but the peers detector is written to the device's Activity. In any
+mode, each but a rating is announced on the device's topic as
+`anomalies:updated` so an open Health tab reloads. The peers detector's
+anomalies do neither, and can't be dismissed: the device's peers decide when
+one ends.
 
 ## Who sees them
 

@@ -346,7 +346,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   # When the basic detector last worked out the ranges, for the line beside
   # the tabs. Only where it judges the product, and only with analytics on.
   defp start_ranges(%{assigns: %{product: product}} = socket) do
-    if BasicDetector.raises_in?(product.anomalies) and Application.get_env(:nerves_hub, :analytics_enabled) do
+    if BasicDetector.raises_in?(product.anomalies) and analytics_enabled?() do
       start_async(socket, :ranges, fn -> BasicDetector.ranges_worked_out_at(product.id) end)
     else
       socket
@@ -640,6 +640,28 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
           </div>
         </div>
       </div>
+    </div>
+    """
+  end
+
+  attr(:border_top, :boolean, default: false)
+
+  # The column headers over `ended_row/1`, whose cells' widths they share: the
+  # Ended tab's and the recently ended section's.
+  def ended_header(assigns) do
+    ~H"""
+    <div
+      role="row"
+      class={[
+        "flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden",
+        @border_top && "border-t"
+      ]}
+    >
+      <span role="columnheader" class="w-49 shrink-0">Device</span>
+      <span role="columnheader" class="min-w-0 flex-1">Change</span>
+      <span role="columnheader" class="w-70 shrink-0 @max-6xl:w-56">How it ended</span>
+      <span role="columnheader" class="w-36 shrink-0 @max-6xl:hidden">Lasted</span>
+      <span role="columnheader" class="w-50 shrink-0">Feedback</span>
     </div>
     """
   end
