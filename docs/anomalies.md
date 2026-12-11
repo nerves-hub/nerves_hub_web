@@ -290,4 +290,5 @@ Once they're off, its next check ends the product's open peers anomalies
 `switched_off` and raises none, and the devices list stops showing them at once.
 
 It writes no Activity entry, at any stage or when its anomalies end because
-the product's anomalies or outliers were switched off or the device moved.
+the product's anomalies were switched off, outliers were switched off for the
+product or the platform, or the device moved.

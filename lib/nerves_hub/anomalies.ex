@@ -307,11 +307,11 @@ defmodule NervesHub.Anomalies do
   @doc """
   Ends a product's open peers episodes (`:switched_off`) and returns how many.
 
-  `PeersDetector.check/2` calls it once outliers are off for the product
-  (`Outliers.enabled?/1`): nothing compares its devices then, so an episode
-  left open would never end, and would come back from before once they were
-  on again. Writes no Activity entries and announces nothing, as no peers
-  episode does.
+  `PeersDetector.check/2` calls it once outliers are off for the product or
+  the platform (`Outliers.enabled?/1`): nothing compares its devices then, so
+  an episode left open would never end, and would come back from before once
+  they were on again. Writes no Activity entries and announces nothing, as no
+  peers episode does.
   """
   @spec end_peers(Product.t()) :: non_neg_integer()
   def end_peers(%Product{} = product) do
