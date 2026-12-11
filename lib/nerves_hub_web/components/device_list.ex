@@ -404,12 +404,12 @@ defmodule NervesHubWeb.Components.DeviceList do
   defp release_version(%Device{deployment_group: %{current_release: %{firmware: %{version: version}}}}), do: version
   defp release_version(_device), do: nil
 
-  @typedoc "Why a device is on the Needs attention list, from `attention_why/3`."
+  @typedoc "Why a device is on the Needs attention list, from `attention_why/4`."
   @type attention_why :: attention_reason() | {:anomaly, Anomaly.t()} | {:peers, Anomaly.t()}
 
   @doc """
-  Why a device is on the Needs attention list: a problem first
-  (`attention_reason/2`), then an anomaly of its own, then being an outlier.
+  Why a device is on the Needs attention list: a problem first (`attention_reason/2`), then an anomaly of its own, then being an outlier.
+
   `anomalies` are its open episodes, as
   `NervesHub.Anomalies.open_for_devices/3` gives them, the furthest-out
   outlier metric first. `prefer` comes first when the device has it, as for

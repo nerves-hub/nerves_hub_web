@@ -218,16 +218,16 @@ defmodule NervesHub.Devices.DeviceFiltering do
     do: %{anomaly_modes: ["on"], sees_every_device: Visibility.sees_every_device(actor), peers?: peers_on_platform?()}
 
   @doc """
-  Joins each device's open anomaly episodes in `product_id` to `query`
-  (which binds its devices as `:device`) once, grouped by device, and gives
-  back `viewer` with `episodes: :joined`, so the reasons and sections
-  (`reason_dynamic/2`, `section_dynamic/2`, ...) read them from that join
-  rather than each looking them up again for every device.
+  Joins each device's open anomaly episodes in `product_id` to `query` once, grouped by device.
 
-  For a query that tests many of them at once, as `NervesHub.Devices.state_counts/3`
-  does: each would otherwise be a subquery per device, which grows the query's
-  cost past where PostgreSQL compiles it before running it. A device's open
-  episodes are in its own product, since a device that moves ends them.
+  `query` binds its devices as `:device`. Gives back `viewer` with
+  `episodes: :joined`, so the reasons and sections (`reason_dynamic/2`,
+  `section_dynamic/2`, ...) read them from that join rather than each looking
+  them up again for every device. For a query that tests many of them at
+  once, as `NervesHub.Devices.state_counts/3` does: each would otherwise be a
+  subquery per device, which grows the query's cost past where PostgreSQL
+  compiles it before running it. A device's open episodes are in its own
+  product, since a device that moves ends them.
   """
   @spec join_open_episodes(Ecto.Query.t(), viewer(), pos_integer()) :: {Ecto.Query.t(), viewer()}
   def join_open_episodes(query, %{anomaly_modes: modes} = viewer, product_id) do
@@ -289,7 +289,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   @spec reasons() :: [String.t()]
   def reasons(), do: @reasons
 
-  @doc "The reasons that are problems, which the Needs attention tab counts first."
+  @doc "The reasons that are problems, which the Needs attention tab lists first."
   @spec problems() :: [String.t()]
   def problems(), do: @problems
 

@@ -93,14 +93,13 @@ defmodule NervesHub.Devices.Visibility do
   end
 
   @doc """
-  A condition on a device that holds when a user or a product API key sees
-  every device in its organization: a built-in role, or a custom role that
-  isn't limited to tags, as `NervesHub.Accounts.Scope.devices_limited?/1`
-  decides from a scope. For what's drawn from all of an organization's
-  devices, like a device's peers, which a member limited to some of them
-  mustn't see.
+  A condition on a device that holds when a user or a product API key sees every device in its organization.
 
-  The devices must be the query's first binding.
+  That is a built-in role, or a custom role that isn't limited to tags, as
+  `NervesHub.Accounts.Scope.devices_limited?/1` decides from a scope. For
+  what's drawn from all of an organization's devices, like a device's peers,
+  which a member limited to some of them mustn't see. The devices must be the
+  query's first binding.
   """
   @spec sees_every_device(User.t() | ApiKey.t() | Scope.t()) :: Ecto.Query.dynamic_expr()
   def sees_every_device(%Scope{} = scope), do: sees_every_device(Scope.actor(scope))
