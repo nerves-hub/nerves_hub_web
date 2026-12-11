@@ -358,8 +358,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   end
 
   @doc """
-  How a section's list is ordered before its sort: the unusual list puts
-  the held devices first. Nothing for any other section.
+  How a section's list is ordered before its sort: the unusual list puts the held devices first, and any other section adds nothing.
   """
   @spec section_order(String.t() | nil, viewer() | nil) :: Keyword.t()
   def section_order("unusual", viewer), do: [desc: held_dynamic(viewer)]
