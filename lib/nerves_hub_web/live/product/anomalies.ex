@@ -526,8 +526,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   attr(:time_zone, :string, required: true)
   attr(:current_scope, :any, required: true)
 
-  # An open anomaly: its device, what changed, its stage, when it started,
-  # the firmware it was raised on, its last day, and a menu.
   def open_row(assigns) do
     ~H"""
     <div
@@ -636,8 +634,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   attr(:time_zone, :string, required: true)
   attr(:current_scope, :any, required: true)
 
-  # An anomaly that has ended: its device, how far it went, how it ended, how
-  # long it lasted, and whether it was useful.
   def ended_row(assigns) do
     ~H"""
     <div

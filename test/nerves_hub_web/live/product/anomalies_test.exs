@@ -94,7 +94,7 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       %{product: set_mode(product, :on)}
     end
 
-    test "lists only the open ones, and counts the ones that ended this week", context do
+    test "lists only the open ones, and counts the ones that ended in the last 7 days", context do
       %{conn: conn, org: org, product: product, device: device} = context
       open = anomaly(product, device)
       recovered = ended(product, device, :recovered, %{key: "cpu_usage_percent", peak: 70.0})
@@ -114,7 +114,7 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       |> refute_has("#anomaly-#{open.id}")
     end
 
-    test "says when nothing is open, even with some that ended this week", context do
+    test "says when nothing is open, even with some that ended", context do
       %{conn: conn, org: org, product: product, device: device} = context
       recovered = ended(product, device, :recovered)
 
