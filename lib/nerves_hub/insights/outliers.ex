@@ -170,9 +170,10 @@ defmodule NervesHub.Insights.Outliers do
   end
 
   @doc """
-  Whether the platform compares devices with their peers at all
-  (`OUTLIERS_ENABLED`, on unless set otherwise). A product's own setting
-  counts only while this is on.
+  Whether the platform compares devices with their peers at all.
+
+  Set by `OUTLIERS_ENABLED`, on unless set otherwise. A product's own
+  `outliers_enabled` counts only while this is on.
   """
   @spec enabled_on_platform?() :: boolean()
   def enabled_on_platform?(), do: Application.get_env(:nerves_hub, :outliers_enabled, true)
