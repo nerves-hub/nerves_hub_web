@@ -17,6 +17,8 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
   alias NervesHub.Products.Product
   alias NervesHubWeb.Components.DateTimes
 
+  require Logger
+
   @decorate requires_no_permission()
   def mount(_params, _session, socket) do
     socket
@@ -78,6 +80,16 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
 
     case result do
       {:ok, product} ->
+        # This reaches into any organization, and preview is kept from its
+        # members, so the record of who did it is the server's log rather
+        # than the organization's Activity.
+        Logger.info("A server admin changed a product's anomalies mode",
+          user_id: socket.assigns.current_scope.user.id,
+          org_id: product.org_id,
+          product_id: product.id,
+          anomalies: product.anomalies
+        )
+
         socket
         |> assign_product(product)
         |> put_flash(:info, mode_flash(product))
