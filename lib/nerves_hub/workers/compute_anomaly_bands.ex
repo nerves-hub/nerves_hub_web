@@ -2,7 +2,8 @@ defmodule NervesHub.Workers.ComputeAnomalyBands do
   @moduledoc """
   Works out the basic anomaly detector's usual ranges
   (`NervesHub.Anomalies.BasicDetector.compute_bands/2`), at 03:00 and 15:00
-  UTC.
+  UTC, and for one product as it's switched on or put into preview
+  (`NervesHub.Anomalies.switch/2`, `NervesHub.Anomalies.set_preview/2`).
 
   Run by cron with no arguments, it queues one job per product whose
   anomalies aren't off, and each of those works out one product's ranges.
