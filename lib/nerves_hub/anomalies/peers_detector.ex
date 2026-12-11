@@ -43,7 +43,6 @@ defmodule NervesHub.Anomalies.PeersDetector do
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products.Product
-  alias NervesHub.Repo
 
   require Logger
 
@@ -71,16 +70,15 @@ defmodule NervesHub.Anomalies.PeersDetector do
   Compares a product's devices with their peers as of `now`, and raises,
   confirms and ends its episodes to match.
 
-  Returns how many it raised, confirmed, ended and checked, or the error
-  ClickHouse gave.
-
-  Needs analytics: callers check that it's enabled first.
+  Returns how many it raised, confirmed, ended and checked. Returns
+  `{:error, :not_found}` for a missing or deleted product, or else the error
+  ClickHouse gave. Needs analytics: callers check that it's enabled first.
   """
   @spec check(pos_integer(), DateTime.t()) :: {:ok, map()} | {:error, term()}
   def check(product_id, now \\ DateTime.utc_now()) do
     now = DateTime.truncate(now, :second)
 
-    with {:ok, product} <- fetch_product(product_id) do
+    with {:ok, product} <- Anomalies.get_product(product_id) do
       check_product(product, Outliers.enabled?(product), now)
     end
   end
@@ -97,16 +95,8 @@ defmodule NervesHub.Anomalies.PeersDetector do
   end
 
   defp judge(product, found, open, now) do
-    case last_readings(product, unfound(open, found), now) do
-      {:ok, last} -> {:ok, judge_all(product, found, open, last, now)}
-      {:error, error} -> {:error, error}
-    end
-  end
-
-  defp fetch_product(product_id) do
-    case Repo.get(Product, product_id) do
-      %Product{deleted_at: nil} = product -> {:ok, product}
-      _deleted_or_missing -> {:error, :not_found}
+    with {:ok, last} <- last_readings(product, unfound(open, found), now) do
+      {:ok, judge_all(product, found, open, last, now)}
     end
   end
 
