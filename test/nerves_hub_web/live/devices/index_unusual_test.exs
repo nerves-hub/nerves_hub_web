@@ -1,7 +1,8 @@
 defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
   # The Needs attention tab's unusual devices: anomalies of their own, and
-  # devices unlike their peers (the peers detector's episodes).
-  use NervesHubWeb.ConnCase.Browser, async: false
+  # devices unlike their peers (the peers detector's episodes). Outliers off
+  # for the platform is in `IndexUnusualOutliersOffTest`, which can't be async.
+  use NervesHubWeb.ConnCase.Browser, async: true
 
   alias NervesHub.Accounts
   alias NervesHub.Anomalies
@@ -361,24 +362,6 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
       |> refute_has("#device-row-#{busy.id}", text: "Outlier")
       |> visit(devices_path(org, product) <> "?state=attention&reason=peers")
       |> refute_has("#device-row-#{busy.id}", timeout: 2_000)
-    end
-
-    test "for the platform, Needs attention lists no outliers", %{
-      conn: conn,
-      org: org,
-      product: product,
-      busy: busy,
-      own: own
-    } do
-      Application.put_env(:nerves_hub, :outliers_enabled, false)
-      on_exit(fn -> Application.put_env(:nerves_hub, :outliers_enabled, true) end)
-
-      conn
-      |> visit(devices_path(org, product) <> "?state=attention")
-      |> assert_has("#device-row-#{own.id}", timeout: 2_000)
-      |> refute_has("#reason-tab-peers")
-      |> refute_has("#section-pending")
-      |> refute_has("#device-row-#{busy.id}")
     end
   end
 

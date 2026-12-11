@@ -124,8 +124,8 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(quiet, firmware, now))
 
       assert {:ok, _counts} = PeersDetector.check(product.id, now)
-      # Its last reading was before the episode began, which can't end
-      # before it started.
+      # Its last reading was before the episode began, and an episode can't
+      # end before it started.
       assert %Anomaly{end_reason: :offline, started_at: started_at, ended_at: ended_at} = Repo.get!(Anomaly, id)
       assert ended_at == started_at
     end
@@ -286,4 +286,120 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
 
   defp scope(user, org, role \\ :admin),
     do: user |> Repo.reload!() |> Scope.for_user() |> Scope.put_org(org) |> Scope.put_role(role)
+end
+
+defmodule NervesHub.Anomalies.PeersDetectorJudgeOpenTest do
+  # judge_open/4 on plain maps, without the ClickHouse readings the module
+  # above sets up for every test.
+  use ExUnit.Case, async: true
+
+  alias NervesHub.Anomalies.PeersDetector
+
+  @now ~U[2026-12-01 12:00:00Z]
+
+  describe "judge_open/4" do
+    test "ends it offline once the device has sent nothing in two hours, at its last reading" do
+      last = %{at: DateTime.add(@now, -2, :hour), firmware_uuid: "fw"}
+
+      assert {:check, _attrs} =
+               PeersDetector.judge_open(open(), entry(), %{last | at: DateTime.add(@now, -1, :hour)}, @now)
+
+      assert {:finish, :offline, %{ended_at: ended_at}} = PeersDetector.judge_open(open(), entry(), last, @now)
+      assert ended_at == last.at
+      assert {:finish, :offline, %{ended_at: ^ended_at}} = PeersDetector.judge_open(open(), nil, last, @now)
+    end
+
+    test "ends it offline when the episode began, if that was after the last reading" do
+      started_at = DateTime.add(@now, -3, :hour)
+      last = %{at: DateTime.add(@now, -5, :hour), firmware_uuid: "fw"}
+
+      assert {:finish, :offline, %{ended_at: ^started_at}} =
+               PeersDetector.judge_open(open(%{started_at: started_at}), entry(), last, @now)
+    end
+
+    test "ends it offline at its latest reading when the device sent nothing in the last day" do
+      latest_at = DateTime.add(@now, -20, :hour)
+
+      assert {:finish, :offline, %{ended_at: ^latest_at}} =
+               PeersDetector.judge_open(open(%{latest_at: latest_at}), nil, nil, @now)
+    end
+
+    test "resets it when the device moved to other firmware, found or not" do
+      last = %{at: @now, firmware_uuid: "other"}
+
+      assert {:finish, :reset, %{ended_at: @now}} =
+               PeersDetector.judge_open(open(), entry(%{firmware_uuid: "other"}), last, @now)
+
+      assert {:finish, :reset, %{ended_at: @now}} = PeersDetector.judge_open(open(), nil, last, @now)
+    end
+
+    test "recovers it when nothing is found on the same firmware" do
+      assert {:finish, :recovered, %{ended_at: @now}} =
+               PeersDetector.judge_open(open(), nil, %{at: @now, firmware_uuid: "fw"}, @now)
+    end
+
+    test "confirms a suspected one half an hour short of a day, and only a suspected one" do
+      last = %{at: @now, firmware_uuid: "fw"}
+      day = 24 * 60 - 30
+
+      assert {:check, _attrs} =
+               PeersDetector.judge_open(
+                 open(%{started_at: DateTime.add(@now, -(day - 1), :minute)}),
+                 entry(),
+                 last,
+                 @now
+               )
+
+      started_at = DateTime.add(@now, -day, :minute)
+
+      assert {:confirm, %{confirmed_at: @now, latest: 70.0, latest_at: @now}} =
+               PeersDetector.judge_open(open(%{started_at: started_at}), entry(), last, @now)
+
+      assert {:check, attrs} =
+               PeersDetector.judge_open(open(%{started_at: started_at, stage: :confirmed}), entry(), last, @now)
+
+      refute Map.has_key?(attrs, :confirmed_at)
+    end
+
+    test "keeps the peak furthest out in its direction" do
+      last = %{at: @now, firmware_uuid: "fw"}
+
+      assert {:check, %{peak: 75.0, last_outside_at: @now}} =
+               PeersDetector.judge_open(open(%{peak: 75.0}), entry(), last, @now)
+
+      assert {:check, %{peak: 70.0}} = PeersDetector.judge_open(open(%{peak: 65.0}), entry(), last, @now)
+
+      assert {:check, %{peak: 20.0}} =
+               PeersDetector.judge_open(open(%{direction: :down, peak: 20.0}), entry(%{value: 25.0}), last, @now)
+
+      assert {:check, %{peak: 25.0}} =
+               PeersDetector.judge_open(open(%{direction: :down, peak: 30.0}), entry(%{value: 25.0}), last, @now)
+    end
+  end
+
+  defp open(attrs \\ %{}) do
+    Map.merge(
+      %{
+        stage: :suspected,
+        direction: :up,
+        firmware_uuid: "fw",
+        started_at: DateTime.add(@now, -3, :hour),
+        latest_at: DateTime.add(@now, -1, :hour),
+        peak: 70.0
+      },
+      attrs
+    )
+  end
+
+  defp entry(attrs \\ %{}) do
+    {firmware_uuid, attrs} = Map.pop(attrs, :firmware_uuid, "fw")
+
+    %{
+      firmware_uuid: firmware_uuid,
+      firmware: nil,
+      ram_mb: 512,
+      group_devices: 13,
+      metric: Map.merge(%{key: "cpu_temp", value: 70.0, score: 5.0, share: 1.0, hours: 8}, attrs)
+    }
+  end
 end

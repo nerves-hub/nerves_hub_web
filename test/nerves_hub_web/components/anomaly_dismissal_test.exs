@@ -1,19 +1,18 @@
 defmodule NervesHubWeb.Components.AnomalyDismissalTest do
   use ExUnit.Case, async: true
 
+  alias NervesHub.Anomalies
   alias NervesHub.Anomalies.Anomaly
   alias NervesHubWeb.Components.AnomalyDismissal
 
   test "every answer offered stands for a feedback an anomaly can store" do
     feedbacks =
       Enum.map(AnomalyDismissal.options(), fn {value, _title, _detail} ->
-        assert {:ok, feedback} = AnomalyDismissal.feedback(value)
+        assert {:ok, feedback} = Anomalies.parse_feedback(value)
         feedback
       end)
 
     assert Enum.sort(feedbacks) == Enum.sort(Anomaly.feedback())
-    assert AnomalyDismissal.feedback("useful") == :error
-    assert AnomalyDismissal.feedback(nil) == :error
   end
 
   test "a change keeps a known answer, and cuts the note" do

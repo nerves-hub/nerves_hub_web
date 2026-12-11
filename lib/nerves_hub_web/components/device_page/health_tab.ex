@@ -337,7 +337,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   def hooked_event("anomaly-dismiss-open", %{"id" => id, "feedback" => feedback}, socket) do
     anomaly = Enum.find(socket.assigns.open_anomalies, &(Integer.to_string(&1.id) == id))
 
-    if anomaly && match?({:ok, _}, AnomalyDismissal.feedback(feedback)) do
+    if anomaly && match?({:ok, _}, Anomalies.parse_feedback(feedback)) do
       socket
       |> assign(:anomaly_dismiss, %{id: anomaly.id, feedback: feedback, note: ""})
       |> halt()
@@ -374,7 +374,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     %{current_scope: scope} = socket.assigns
 
     with {id, ""} <- Integer.parse(id),
-         {:ok, feedback} <- AnomalyDismissal.feedback(feedback),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
          {:ok, _anomaly} <- Anomalies.dismiss(scope, id, feedback, params["note"]) do
       socket
       |> assign(:anomaly_dismiss, nil)

@@ -104,9 +104,9 @@ device the tab lists, suspected anomalies included. With no reason picked it
 shows two sections, Problems then Unusual, and the Unusual section lists the
 devices whose anomalies are only suspected last, under "Not confirmed yet".
 
-A device's peek shows its anomaly, with the same dismissal as the Health tab,
-or how it's an outlier, and lists any problem the device also has under
-"Also needs attention for".
+A device's peek shows its anomaly, with the Health tab's two dismissals but no
+note, or how it's an outlier, and lists any problem the device also has and its
+other open anomalies under "Also needs attention for".
 
 ## The Anomalies page
 
@@ -300,8 +300,8 @@ the same amount of memory, compared hour by hour over the last day; how far is
 too far is `NervesHub.Insights.Outliers`' rule, a score of 4 spreads from the
 group's median in at least half the device's hours, in a group of at least 10.
 
-`Workers.CheckPeers` runs `Outliers.find/3` for each product that isn't off once
-an hour, at minute 10 so the hour that just ended has been written out, and
+`Workers.CheckPeers` runs `Outliers.find/3` once an hour for each product that
+isn't off, at minute 10 so the hour that just ended has been written out, and
 turns what it finds into anomalies:
 
 - A device and metric found with nothing open is suspected, unless the device
@@ -325,8 +325,11 @@ never its size (memory size, disk size, free disk).
 It follows the product's anomaly mode like the basic detector, rather than the
 Outliers section of Insights, which shows outliers whatever the mode. It also
 needs outliers on for the product and the platform (`Outliers.enabled?/1`).
-Once they're off, its next check ends the product's open peers anomalies
-`switched_off` and raises none, and the devices list stops showing them at once.
+Turning them off for the product ends its open peers anomalies `switched_off`
+at once (`Anomalies.switch_outliers/2`); with them off for the platform, the
+next hourly run does. None is raised while they're off, and the devices list
+stops showing them at once.
 
 It writes no Activity entry, at any stage or when its anomalies end because
-the product's anomalies or outliers were switched off or the device moved.
+the product's anomalies were switched off, outliers were switched off for the
+product or the platform, or the device moved.

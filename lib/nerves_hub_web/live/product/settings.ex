@@ -498,7 +498,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   defp set_outliers(socket, enabled) do
     name = socket.assigns.product.name
 
-    update_setting(socket, %{outliers_enabled: enabled}, fn ->
+    update_setting(socket, &Anomalies.switch_outliers(&1, enabled), fn ->
       "Turned outliers #{(enabled && "on") || "off"} for #{name}."
     end)
   end
@@ -575,8 +575,13 @@ defmodule NervesHubWeb.Live.Product.Settings do
     |> Enum.map(fn {name, details} -> Map.put(details, :name, name) end)
   end
 
-  defp update_setting(socket, attrs, message) do
-    case Products.update_product(socket.assigns.product, attrs) do
+  # Saves `attrs` to the product, or runs `save` on it, which returns
+  # `{:ok, product}` or `{:error, changeset}`.
+  defp update_setting(socket, attrs, message) when is_map(attrs),
+    do: update_setting(socket, &Products.update_product(&1, attrs), message)
+
+  defp update_setting(socket, save, message) do
+    case save.(socket.assigns.product) do
       {:ok, product} ->
         socket
         |> assign(:product, product)

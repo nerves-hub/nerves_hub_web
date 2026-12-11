@@ -6,6 +6,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   import Ecto.Query
 
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Devices.AdvancedQuery.Compiler
   alias NervesHub.Devices.AdvancedQuery.Schema
   alias NervesHub.Devices.Visibility
@@ -177,11 +178,11 @@ defmodule NervesHub.Devices.DeviceFiltering do
   def states(), do: @states
 
   @typedoc """
-  What whoever lists devices can see of their anomalies, from `viewer/1`.
+  What whoever lists devices can see of their anomalies, from `viewer/2`.
 
   `anomaly_modes` are the product modes that show anomalies to them, and
-  `sees_every_device` is a condition on a device that holds when they see
-  every device in its organization. A device unlike its peers needs that,
+  `sees_every_device` is a condition that holds when they see every device
+  in the organization. A device unlike its peers needs that,
   since its peers are drawn from all of them. `peers?` is whether the
   platform compares devices with their peers at all. `episodes` is set once
   `join_open_episodes/3` has joined each device's open episodes to the query,
@@ -195,29 +196,33 @@ defmodule NervesHub.Devices.DeviceFiltering do
         }
 
   @doc """
-  What a user or product API key can see of devices' anomalies, as the
-  `anomaly` and `peers` reasons need it.
+  What a user or product API key can see of the anomalies of devices in
+  organization `org_id`, as the `anomaly` and `peers` reasons need it.
 
   nil is for a caller that has already established its actor sees every
   device. Anomalies show in a product that's on, and to a server admin in one
   in preview too, as `NervesHub.Anomalies.visible?/2` decides. A device unlike
   its peers shows only to one who sees every device
-  (`Visibility.sees_every_device/1`), and only while outliers are on for its
+  (`Visibility.sees_every_device/2`), and only while outliers are on for its
   product and the platform (`Outliers.enabled?/1`). `NervesHub.Devices` puts
   it in the filters as `:viewer`, which no params can set.
   """
-  @spec viewer(User.t() | ApiKey.t() | nil) :: viewer()
-  def viewer(nil), do: %{anomaly_modes: ["on"], sees_every_device: dynamic(true), peers?: peers_on_platform?()}
+  @spec viewer(User.t() | ApiKey.t() | nil, pos_integer()) :: viewer()
+  def viewer(nil, _org_id), do: %{anomaly_modes: ["on"], sees_every_device: dynamic(true), peers?: peers_on_platform?()}
 
-  def viewer(%User{server_role: :admin} = user),
+  def viewer(%User{server_role: :admin} = user, org_id),
     do: %{
       anomaly_modes: ["on", "preview"],
-      sees_every_device: Visibility.sees_every_device(user),
+      sees_every_device: Visibility.sees_every_device(user, org_id),
       peers?: peers_on_platform?()
     }
 
-  def viewer(actor),
-    do: %{anomaly_modes: ["on"], sees_every_device: Visibility.sees_every_device(actor), peers?: peers_on_platform?()}
+  def viewer(actor, org_id),
+    do: %{
+      anomaly_modes: ["on"],
+      sees_every_device: Visibility.sees_every_device(actor, org_id),
+      peers?: peers_on_platform?()
+    }
 
   @doc """
   Joins each device's open anomaly episodes in `product_id` to `query` once, grouped by device.
@@ -233,7 +238,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
   """
   @spec join_open_episodes(Ecto.Query.t(), viewer(), pos_integer()) :: {Ecto.Query.t(), viewer()}
   def join_open_episodes(query, %{anomaly_modes: modes} = viewer, product_id) do
-    # "peers" is `PeersDetector.detector/0`.
+    peers = PeersDetector.detector()
+
     episodes =
       from(a in "device_anomalies",
         join: p in "products",
@@ -243,14 +249,21 @@ defmodule NervesHub.Devices.DeviceFiltering do
         group_by: a.device_id,
         select: %{
           device_id: a.device_id,
-          own_stages: fragment("array_agg(?) FILTER (WHERE ? <> 'peers')", a.stage, a.detector),
+          own_stages: fragment("array_agg(?) FILTER (WHERE ? <> ?)", a.stage, a.detector, type(^peers, :string)),
           peers_stages:
-            fragment("array_agg(?) FILTER (WHERE ? = 'peers' AND ?)", a.stage, a.detector, p.outliers_enabled),
+            fragment(
+              "array_agg(?) FILTER (WHERE ? = ? AND ?)",
+              a.stage,
+              a.detector,
+              type(^peers, :string),
+              p.outliers_enabled
+            ),
           peers_families:
             fragment(
-              "array_agg(?->>'family') FILTER (WHERE ? = 'peers' AND ?)",
+              "array_agg(?->>'family') FILTER (WHERE ? = ? AND ?)",
               a.metadata,
               a.detector,
+              type(^peers, :string),
               p.outliers_enabled
             )
         }
@@ -289,10 +302,6 @@ defmodule NervesHub.Devices.DeviceFiltering do
   @doc "The reasons a device can need attention, each a filter of the Needs attention tab."
   @spec reasons() :: [String.t()]
   def reasons(), do: @reasons
-
-  @doc "The reasons that are problems, which the Needs attention tab lists first."
-  @spec problems() :: [String.t()]
-  def problems(), do: @problems
 
   @doc "The Needs attention tab's sections, in the order it lists them (`section_dynamic/2`)."
   @spec sections() :: [String.t()]
@@ -349,8 +358,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   end
 
   @doc """
-  How a section's list is ordered before its sort: the unusual list puts
-  the held devices first. Nothing for any other section.
+  How a section's list is ordered before its sort: the unusual list puts the held devices first, and any other section adds nothing.
   """
   @spec section_order(String.t() | nil, viewer() | nil) :: Keyword.t()
   def section_order("unusual", viewer), do: [desc: held_dynamic(viewer)]
@@ -393,7 +401,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
     * `"peers"` - it's unlike the devices like it: an open episode from the
       peers detector (`NervesHub.Anomalies.PeersDetector`)
 
-  The last two need a `viewer/1`, and match nothing without one: an episode
+  The last two need a `viewer/2`, and match nothing without one: an episode
   counts only in a product whose mode shows it to the viewer, and a peers one
   only for a viewer who sees every device, while outliers are on for the
   product and the platform.
@@ -415,8 +423,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # `NervesHub.Anomalies` reads them for a person: one of the device's own
   # detectors' (`:own`), or the peers detector's (`:peers`), which also needs
   # a viewer who sees every device, optionally on one family of metrics.
-  # "peers" is `PeersDetector.detector/0`. Each is one lookup of the device's
-  # open episodes, by `device_anomalies_open_index`.
+  # Each is one lookup of the device's open episodes, by
+  # `device_anomalies_open_index`.
   defp episode_dynamic(_kind, _stages, nil, _family), do: dynamic(false)
 
   # Read from `join_open_episodes/3`'s join instead. A device with none has
@@ -437,13 +445,14 @@ defmodule NervesHub.Devices.DeviceFiltering do
           WHERE a.device_id = ?
             AND a.org_id = ?
             AND a.ended_at IS NULL
-            AND a.detector <> 'peers'
+            AND a.detector <> ?
             AND a.stage = ANY(?)
             AND p.anomalies = ANY(?)
         )
         """,
         d.id,
         d.org_id,
+        type(^PeersDetector.detector(), :string),
         type(^stages, {:array, :string}),
         type(^modes, {:array, :string})
       )
@@ -478,7 +487,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
             WHERE a.device_id = ?
               AND a.org_id = ?
               AND a.ended_at IS NULL
-              AND a.detector = 'peers'
+              AND a.detector = ?
               AND a.stage = ANY(?)
               AND p.anomalies = ANY(?)
               AND p.outliers_enabled
@@ -487,6 +496,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
           """,
           d.id,
           d.org_id,
+          type(^PeersDetector.detector(), :string),
           type(^stages, {:array, :string}),
           type(^modes, {:array, :string}),
           ^family,

@@ -125,7 +125,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   def handle_event("dismiss-open", %{"id" => id, "feedback" => feedback}, socket) do
     anomaly = Enum.find(socket.assigns.anomalies, &(Integer.to_string(&1.id) == to_string(id) and is_nil(&1.ended_at)))
 
-    if anomaly && match?({:ok, _}, AnomalyDismissal.feedback(feedback)) do
+    if anomaly && match?({:ok, _}, Anomalies.parse_feedback(feedback)) do
       socket
       |> assign(:dismissing, %{anomaly: anomaly, feedback: feedback, note: ""})
       |> noreply()
@@ -158,7 +158,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   @decorate requires_permission(:"anomaly:dismiss")
   def handle_event("dismiss", %{"anomaly_id" => id, "feedback" => feedback} = params, socket) do
     with {id, ""} <- Integer.parse(to_string(id)),
-         {:ok, feedback} <- AnomalyDismissal.feedback(feedback),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
          {:ok, _anomaly} <- Anomalies.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
       socket
       |> assign(:dismissing, nil)

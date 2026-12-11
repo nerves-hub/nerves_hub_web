@@ -387,8 +387,9 @@ when adding or removing one.
   it on and off from the product's settings, server admins put a product in
   preview at `/status/anomalies` (`live/status/anomalies.ex`, its socket
   guarded by `Mounts.RequireServerRole`), and dismissing one needs
-  `anomaly:dismiss`, checked in the scope's organization. Every place that
-  dismisses one asks the same two answers (`Components.AnomalyDismissal`). Saying whether one
+  `anomaly:dismiss`, checked in the scope's organization. The dialogs that
+  dismiss one with a note share their two answers (`Components.AnomalyDismissal`),
+  and every dismissal reads its answer with `parse_feedback/1`. Saying whether one
   that ended was useful (`rate/3`, its own `rating` columns, once, never for a
   dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
   Anomalies page (`live/product/anomalies.ex`) lists the open and the ended,
@@ -405,8 +406,8 @@ when adding or removing one.
   unlike its peers (`Insights.Outliers`) as an episode with detector
   `peers`, checked every hour (`Workers.CheckPeers`) and confirmed once it
   has lasted a day. It follows the same mode, and also needs outliers on for
-  the product (`Outliers.enabled?/1`), ending its open episodes as switched
-  off when they're turned off. It writes no Activity entry, announces
+  the product and the platform (`Outliers.enabled?/1`), ending its open
+  episodes as switched off when they're turned off. It writes no Activity entry, announces
   nothing, can't be dismissed, and is left out of the Health tab, which
   compares the device with its peers itself. A detector writes through
   `suspect/2`, `record_check/2`, `confirm/2` and `finish/3`, and reads through
@@ -541,9 +542,10 @@ when adding or removing one.
   state tabs (All, Online, Needs attention, Updating, Offline) and row cells;
   each tab is a `state` filter in `DeviceFiltering`, counted together by
   `Devices.state_counts/3` in one query. That query reads each device's open
-  anomaly episodes once (`DeviceFiltering.join_open_episodes/3`): a lookup
-  for every count that needs them, on every device, costs enough that
-  PostgreSQL JIT-compiles the query first, a second on each list load.
+  anomaly episodes once (`DeviceFiltering.join_open_episodes/3`), and asks
+  once whether the viewer sees every device (`Visibility.sees_every_device/2`):
+  done per count and per device, either costs enough that PostgreSQL
+  JIT-compiles the query, adding a second to each list load.
   Needs attention is a list rather than the table,
   split by why (`reason`): the problems (unhealthy, failing, not seen in 14
   days), then, where the product's anomalies are visible, an anomaly of the

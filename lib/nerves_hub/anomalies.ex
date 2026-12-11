@@ -307,13 +307,31 @@ defmodule NervesHub.Anomalies do
   defp queue_ranges(_product, _was), do: :ok
 
   @doc """
+  A product's members turning outliers on or off for it (`outliers_enabled`).
+
+  Turning them off ends the product's open peers episodes (`end_peers/1`) in
+  the same transaction, so turning them back on before the next hourly check
+  starts every device over rather than bringing its episode back as it was.
+  """
+  @spec switch_outliers(Product.t(), boolean()) :: {:ok, Product.t()} | {:error, Ecto.Changeset.t()}
+  def switch_outliers(%Product{} = product, enabled) when is_boolean(enabled) do
+    Repo.transact(fn ->
+      with {:ok, product} <- product |> Product.changeset(%{outliers_enabled: enabled}) |> Repo.update() do
+        _ended = if not enabled, do: end_peers(product)
+        {:ok, product}
+      end
+    end)
+  end
+
+  @doc """
   Ends a product's open peers episodes (`:switched_off`) and returns how many.
 
-  `PeersDetector.check/2` calls it once outliers are off for the product
-  (`Outliers.enabled?/1`): nothing compares its devices then, so an episode
-  left open would never end, and would come back from before once they were
-  on again. Writes no Activity entries and announces nothing, as no peers
-  episode does.
+  `switch_outliers/2` calls it as a product's outliers are turned off, and
+  the hourly check (`Workers.CheckPeers`, `PeersDetector.check/2`) once
+  outliers are off for the product or the platform (`Outliers.enabled?/1`):
+  nothing compares its devices then, so an episode left open would never
+  end, and would come back from before once they were on again. Writes no Activity entries and announces nothing, as no
+  peers episode does.
   """
   @spec end_peers(Product.t()) :: non_neg_integer()
   def end_peers(%Product{} = product) do
@@ -394,9 +412,9 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  A device's anomalies against its own history that were open from `from` to `until`, oldest first.
+  A device's anomalies against its own history that were open at any time from `from` to `until`, oldest first.
 
-  Only if `scope` can see them. The peers detector's are left out, as in
+  Only those `scope` can see. The peers detector's are left out, as in
   `open_for_device/2`.
   """
   @spec for_device(Scope.t(), Device.t(), DateTime.t(), DateTime.t()) :: [Anomaly.t()]
@@ -528,6 +546,20 @@ defmodule NervesHub.Anomalies do
       _error -> :ok
     end)
   end
+
+  @doc """
+  The feedback a dismissal form sends (`"expected"` or `"not_a_problem"`) as
+  the atom `dismiss/4` takes, or `:error` for anything else.
+  """
+  @spec parse_feedback(term()) :: {:ok, :expected | :not_a_problem} | :error
+  def parse_feedback(feedback) when is_binary(feedback) do
+    case Enum.find(Anomaly.feedback(), &(Atom.to_string(&1) == feedback)) do
+      nil -> :error
+      feedback -> {:ok, feedback}
+    end
+  end
+
+  def parse_feedback(_feedback), do: :error
 
   defp fetch_open_visible(%Scope{org: %Org{id: org_id}} = scope, id) do
     Device

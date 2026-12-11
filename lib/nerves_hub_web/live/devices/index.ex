@@ -27,7 +27,6 @@ defmodule NervesHubWeb.Live.Devices.Index do
   alias NervesHub.Tracker
   alias NervesHubWeb.Components.AddDevice
   alias NervesHubWeb.Components.AdvancedSearch
-  alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.BulkBar
   alias NervesHubWeb.Components.CAHelpers
   alias NervesHubWeb.Components.DeviceColumns
@@ -412,7 +411,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   @decorate requires_permission(:"anomaly:dismiss")
   def handle_event("peek-anomaly-dismiss", %{"id" => id, "feedback" => feedback}, socket) do
     with {id, ""} <- Integer.parse(id),
-         {:ok, feedback} <- AnomalyDismissal.feedback(feedback),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
          {:ok, _anomaly} <- Anomalies.dismiss(socket.assigns.current_scope, id, feedback, nil) do
       socket
       |> put_flash(:info, "Anomaly dismissed.")
@@ -2285,8 +2284,8 @@ defmodule NervesHubWeb.Live.Devices.Index do
   defp tab_count(counts, %{state: "attention", reason: reason}, _family, _section) when reason != "",
     do: counts[reason] || 0
 
-  defp tab_count(counts, %{state: "attention"}, _family, "unusual"), do: unusual_count(counts)
-  defp tab_count(counts, %{state: "attention"}, _family, "problems"), do: counts["problems"] || 0
+  defp tab_count(counts, %{state: "attention"}, _family, section) when section != "", do: section_count(counts, section)
+
   defp tab_count(counts, %{state: ""}, _family, _section), do: counts["all"] || 0
   defp tab_count(counts, %{state: state}, _family, _section), do: counts[state] || 0
 

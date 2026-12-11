@@ -1,10 +1,15 @@
 defmodule NervesHubWeb.Components.AnomalyDismissal do
   @moduledoc """
-  The two answers a member gives when dismissing an anomaly, shared by every
-  place that asks: the device's Health tab, the devices list's peek and the
-  product's Anomalies page.
+  The two answers a member gives when dismissing an anomaly with a note,
+  shared by the dialogs that ask them: the device's Health tab's and the
+  product's Anomalies page's. The devices list's peek sends either answer
+  without one.
+
+  `NervesHub.Anomalies.parse_feedback/1` turns an answer's value into the
+  feedback `dismiss/4` takes.
   """
 
+  alias NervesHub.Anomalies
   alias NervesHub.Anomalies.Anomaly
 
   @typedoc "A dismissal being filled in: the answer's value and the note so far."
@@ -23,12 +28,6 @@ defmodule NervesHubWeb.Components.AnomalyDismissal do
     ]
   end
 
-  @doc "The feedback an answer's value stands for, or `:error` for anything else."
-  @spec feedback(term()) :: {:ok, :expected | :not_a_problem} | :error
-  def feedback("expected"), do: {:ok, :expected}
-  def feedback("not_a_problem"), do: {:ok, :not_a_problem}
-  def feedback(_other), do: :error
-
   @doc """
   A dismissal being filled in, with the answer and note from a form's change
   event. An answer that isn't one of `options/0` keeps the one it had, and
@@ -36,7 +35,11 @@ defmodule NervesHubWeb.Components.AnomalyDismissal do
   """
   @spec change(dismissing(), map()) :: dismissing()
   def change(dismissing, params) do
-    feedback = if match?({:ok, _}, feedback(params["feedback"])), do: params["feedback"], else: dismissing.feedback
+    feedback =
+      if match?({:ok, _}, Anomalies.parse_feedback(params["feedback"])),
+        do: params["feedback"],
+        else: dismissing.feedback
+
     note = if is_binary(params["note"]), do: String.slice(params["note"], 0, Anomaly.note_max_length())
 
     %{dismissing | feedback: feedback, note: note || dismissing.note}
