@@ -118,8 +118,9 @@ defmodule NervesHub.Products.Product do
   end
 
   @doc """
-  Sets whether the product's devices are judged for anomalies. Who may set
-  which mode is `NervesHub.Anomalies`' to decide.
+  Sets whether the product's devices are judged for anomalies.
+
+  Who may set which mode is `NervesHub.Anomalies`' to decide.
   """
   @spec anomalies_changeset(t(), :off | :preview | :on) :: Ecto.Changeset.t()
   def anomalies_changeset(%__MODULE__{} = product, mode) when mode in [:off, :preview, :on] do
