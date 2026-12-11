@@ -199,6 +199,8 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
               <:col :let={row} label="Confirmed" numeric>{row.confirmed}</:col>
               <:col :let={row} label="Expected change" numeric>{row.expected}</:col>
               <:col :let={row} label="Not a problem" numeric>{row.not_a_problem}</:col>
+              <:col :let={row} label="Useful" numeric>{row.useful}</:col>
+              <:col :let={row} label="Not useful" numeric>{row.not_useful}</:col>
             </.table>
           </section>
 

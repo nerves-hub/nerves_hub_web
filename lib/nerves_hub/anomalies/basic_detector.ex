@@ -188,6 +188,49 @@ defmodule NervesHub.Anomalies.BasicDetector do
     end
   end
 
+  # The hours, in UTC, `Workers.ComputeAnomalyBands` runs at: its cron line in
+  # `config/config.exs` says the same.
+  @range_hours [3, 15]
+
+  @doc """
+  When a product's usual ranges were last worked out, or nil if they never
+  have been, read from ClickHouse.
+  """
+  @spec ranges_worked_out_at(pos_integer()) :: {:ok, DateTime.t() | nil} | {:error, term()}
+  def ranges_worked_out_at(product_id) do
+    sql = "SELECT maxOrNull(computed_at) FROM anomaly_bands WHERE product_id = {$0:UInt64}"
+
+    case AnalyticsRepo.query(sql, [product_id], timeout: to_timeout(second: 30)) do
+      {:ok, %{rows: [[nil]]}} -> {:ok, nil}
+      {:ok, %{rows: [[%NaiveDateTime{} = at]]}} -> {:ok, DateTime.from_naive!(at, "Etc/UTC")}
+      {:ok, %{rows: [[%DateTime{} = at]]}} -> {:ok, at}
+      {:ok, %{rows: _rows}} -> {:ok, nil}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  @doc "When the usual ranges are next worked out, after `now`: at 03:00 or 15:00 UTC."
+  @spec next_ranges_at(DateTime.t()) :: DateTime.t()
+  def next_ranges_at(%DateTime{} = now) do
+    today = DateTime.to_date(now)
+
+    [today, Date.add(today, 1)]
+    |> Enum.flat_map(fn date -> Enum.map(@range_hours, &DateTime.new!(date, Time.new!(&1, 0, 0))) end)
+    |> Enum.find(&DateTime.after?(&1, now))
+  end
+
+  @doc "How long a metric has to stay above its range before it's suspected: K quarter-hours."
+  @spec suspect_after_minutes() :: 45
+  def suspect_after_minutes(), do: @run * 15
+
+  @doc "How long after it started a suspected anomaly is confirmed."
+  @spec confirm_after_hours() :: 12
+  def confirm_after_hours(), do: @confirm_after_hours
+
+  @doc "How many days of a device's readings its usual ranges are worked out from."
+  @spec history_days() :: 7
+  def history_days(), do: @history_days
+
   defp bands_sql() do
     """
     INSERT INTO anomaly_bands (computed_at, product_id, device_id, key, firmware_uuid, low, typical, high, means, first_at)

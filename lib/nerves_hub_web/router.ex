@@ -499,6 +499,7 @@ defmodule NervesHubWeb.Router do
       live("/org/:org_name/:product_name/insights", Insights)
       live("/org/:org_name/:product_name/components", Components)
       live("/org/:org_name/:product_name/components/:namespace/:vendor/:model", ComponentModel)
+      live("/org/:org_name/:product_name/anomalies", Live.Product.Anomalies)
       live("/org/:org_name/:product_name/errors", Errors)
       live("/org/:org_name/:product_name/errors/:id", ErrorGroup)
       live("/org/:org_name/:product_name/devices", Live.Devices.Index)

@@ -35,8 +35,8 @@ It ends in one of six ways (`end_reason`):
 | `moved` | The device moved to another product, which judges it afresh from its own readings. The Activity entry stays with the organization it was raised in. |
 
 A member with `anomaly:dismiss` dismisses an open anomaly of any detector but
-the peers detector from the device's Health tab or its peek in the devices
-list, as either:
+the peers detector from the device's Health tab, its peek in the devices list
+or the product's Anomalies page, as either:
 
 - **Expected change:** it changed on purpose.
 - **Not a problem:** nothing was wrong. It counts as a false alarm.
@@ -45,8 +45,17 @@ Either way the metric's usual range is learned again from readings after the
 dismissal, so it isn't raised again for the level it reached, and they can leave
 a note of up to 280 characters.
 
-While the product is on, every stage, ending and dismissal of any detector but
-the peers detector is written to the device's Activity. In any mode, each is
+Once an anomaly has ended some other way, a member with `anomaly:feedback` can
+say from the Anomalies page whether it was **useful** or **not useful**
+(`rating`, with `rated_by_id` and `rated_at`). It's asked once per anomaly, of
+none of the peers detector's, and never of a dismissed one, whose dismissal
+already says what it was. The rating has columns of its own rather than more
+values of `feedback`: a node still on the release before it loads every row
+with the `feedback` values it knows. `/status/anomalies` counts both kinds of
+answer for each detector.
+
+While the product is on, every stage, ending, dismissal and rating of any
+detector but the peers detector is written to the device's Activity. In any mode, each is
 announced on the device's topic as `anomalies:updated` so an open Health tab
 reloads. The peers detector's anomalies do neither, and can't be dismissed: the
 device's peers decide when one ends.
@@ -58,7 +67,7 @@ A product's anomaly setting (`products.anomalies`) is one of three modes:
 | Mode | Devices judged | Who sees what's raised |
 | --- | --- | --- |
 | `off` (the default) | No | Nobody. |
-| `preview` | Yes | Server admins on the device's Health tab, and any `server_role` at `/status/anomalies`. No Activity entries are written. |
+| `preview` | Yes | Server admins on the device's Health tab and the product's Anomalies page, and any `server_role` at `/status/anomalies`. No Activity entries are written. |
 | `on` | Yes | The product's members. |
 
 A server admin puts a product into preview, or takes it out, at
@@ -97,6 +106,35 @@ devices whose anomalies are only suspected last, under "Not confirmed yet".
 A device's peek shows its anomaly, with the same dismissal as the Health tab,
 or how it's an outlier, and lists any problem the device also has under
 "Also needs attention for".
+
+## The Anomalies page
+
+Where a product's anomalies are visible, its sidebar links to its Anomalies page
+(`/org/:org_name/:product_name/anomalies`, `NervesHubWeb.Live.Product.Anomalies`)
+with the number open. The page lists every anomaly but the peers detector's,
+whose devices the devices list already shows, and none of a deleted device. It
+reads through the person's scope like every other read, so a member limited to
+tagged devices sees only theirs, and the sidebar counts only those.
+
+It has two tabs:
+
+- **Open:** the confirmed first, then the suspected, each the longest running
+  first, with what the metric reads now against its usual range, when it
+  started, the firmware it was raised on and its last day. The last day is read
+  from ClickHouse in a task and shows a dash when there is nothing to draw, or
+  when analytics is off or doesn't answer. A row's menu opens the device's
+  health or dismisses it. Below, the five that ended most recently in the last
+  7 days, with a link to the Ended tab.
+- **Ended:** newest first, with how each ended, how long it lasted and the
+  dismissal or rating it got, or the Useful and Not useful buttons.
+
+Both filter by family of metric (`Anomalies.metric_families/0`; a metric from a
+detector in another application is "other"), stage or ending, firmware version
+and device. A note beside the tabs says when the basic detector last worked out
+the product's usual ranges and when it next will
+(`BasicDetector.ranges_worked_out_at/1`, `next_ranges_at/1`), and the footer
+names the devices updated in the last day, which aren't judged until their new
+firmware has a day of readings. The page reloads every minute.
 
 ## The basic detector
 
