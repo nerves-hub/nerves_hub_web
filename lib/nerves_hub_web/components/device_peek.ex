@@ -4,10 +4,12 @@ defmodule NervesHubWeb.Components.DevicePeek do
   enough about one device to decide whether to open it, without leaving the
   list.
 
-  Its first section (`focus/5`) is about a problem the device has, then an
-  anomaly of its own, then how it's an outlier, unlike its peers
-  (`NervesHubWeb.Components.Outliers.peek_section/1`), then an update it is
-  installing or a warning; a device with none of these has no such section.
+  Its first section (`focus/5`) is about what the list is narrowed to, when
+  that's an anomaly or an outlier the device has, and otherwise a problem
+  the device has, then an anomaly of its own, then how it's an outlier,
+  unlike its peers (`NervesHubWeb.Components.Outliers.peek_section/1`), then
+  an update it is installing or a warning; a device with none of these has
+  no such section.
   Its other open anomalies are listed under it, after its problem when the
   first section is about an anomaly or an outlier. The list owns the device,
   its connection status, update progress and anomalies; what the panel

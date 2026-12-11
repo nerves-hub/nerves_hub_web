@@ -1399,6 +1399,19 @@ defmodule NervesHubWeb.Live.Devices.Index do
     {devices, pager, nil}
   end
 
+  # An opened section with nothing left in it (its devices recovered, or
+  # outliers were switched off) goes back to the overview, which shows what
+  # else needs attention, rather than saying nothing does. With filters
+  # applied, the list's no-matches state says why it's empty instead.
+  defp leave_empty_section(%{assigns: %{section: section, current_filters: filters}} = socket, counts)
+       when section != "" do
+    if section_count(counts, section) == 0 and only_state_filtered?(filters),
+      do: push_patch(socket, to: self_path(socket, %{"section" => "", "page_number" => @default_page})),
+      else: socket
+  end
+
+  defp leave_empty_section(socket, _counts), do: socket
+
   defp unusual_count(counts), do: (counts["held"] || 0) + (counts["pending"] || 0)
 
   # The Needs attention list's sections, each with its devices: the first
@@ -1481,6 +1494,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
       assign(socket, :progress, progress)
     end)
     |> compare_if_peers()
+    |> leave_empty_section(state_counts)
     |> noreply()
   end
 

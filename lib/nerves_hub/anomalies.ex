@@ -413,12 +413,10 @@ defmodule NervesHub.Anomalies do
 
   For the devices list's rows and peek: what each device's own detectors
   found, newest first, then the peers detector's, furthest from its peers
-  first. A device with none isn't a key.
-
-  The peers detector's are left out for a scope that sees only some devices
-  (`Scope.devices_limited?/1`), since a device's peers are drawn from all of
-  them, and where outliers are off for the product or the platform
-  (`Outliers.enabled?/1`).
+  first. A device with none isn't a key. The peers detector's are left out
+  for a scope that sees only some devices (`Scope.devices_limited?/1`), since
+  a device's peers are drawn from all of them, and where outliers are off for
+  the product or the platform (`Outliers.enabled?/1`).
   """
   @spec open_for_devices(Scope.t(), Product.t(), [pos_integer()]) :: %{pos_integer() => [Anomaly.t()]}
   def open_for_devices(_scope, _product, []), do: %{}

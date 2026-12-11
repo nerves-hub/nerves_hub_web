@@ -507,9 +507,10 @@ defmodule NervesHubWeb.Components.DeviceList do
   @doc """
   A row of the Needs attention list: the device and why it needs attention
   (`attention_why/4`), and on the right how long an unusual reading has
-  lasted and the firmware it runs. A device listed for another reason that
-  is also an outlier carries a chip saying so. Clicking it opens the peek;
-  the identifier links to the device.
+  lasted, the firmware it runs and, for an outlier, the memory size it's
+  compared on. A device listed for another reason that is also an outlier
+  carries a chip saying so. Clicking it opens the peek; the identifier links
+  to the device.
   """
   def attention_row(assigns) do
     why = attention_why(assigns.device, assigns.anomalies, assigns.reason, assigns.family)

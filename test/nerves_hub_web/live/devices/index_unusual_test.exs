@@ -103,6 +103,28 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> refute_has("#show-more-unusual", timeout: 2_000)
   end
 
+  test "an opened section with nothing left goes back to what else needs attention", %{
+    conn: conn,
+    org: org,
+    product: product,
+    busy: busy
+  } do
+    {:ok, _} = Devices.Health.save_device_health(%{device_id: busy.id, status: :unhealthy})
+
+    for detector <- ["peers", "basic"], %{id: id} <- Anomalies.open_for_product(product.id, detector) do
+      {:ok, _} = Anomalies.finish(id, :recovered, %{ended_at: DateTime.utc_now()})
+    end
+
+    conn
+    |> visit(devices_path(org, product) <> "?state=attention&section=unusual")
+    |> unwrap(fn view ->
+      assert assert_patch(view, 2_000) == devices_path(org, product) <> "?state=attention"
+      render(view)
+    end)
+    |> assert_has("#device-row-#{busy.id}", text: "Unhealthy", timeout: 2_000)
+    |> refute_has("#empty-tab")
+  end
+
   test "the overview keeps the list's page size for what's opened from it", %{
     conn: conn,
     org: org,
