@@ -2288,8 +2288,8 @@ defmodule NervesHubWeb.Live.Devices.Index do
   defp tab_count(counts, %{state: "attention", reason: reason}, _family, _section) when reason != "",
     do: counts[reason] || 0
 
-  defp tab_count(counts, %{state: "attention"}, _family, "unusual"), do: unusual_count(counts)
-  defp tab_count(counts, %{state: "attention"}, _family, "problems"), do: counts["problems"] || 0
+  defp tab_count(counts, %{state: "attention"}, _family, section) when section != "", do: section_count(counts, section)
+
   defp tab_count(counts, %{state: ""}, _family, _section), do: counts["all"] || 0
   defp tab_count(counts, %{state: state}, _family, _section), do: counts[state] || 0
 
