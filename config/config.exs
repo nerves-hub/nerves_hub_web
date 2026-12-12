@@ -128,6 +128,7 @@ config :nerves_hub, Oban,
       {"45 * * * *", DeleteEndedUpdateAttempts},
       {"*/15 * * * *", CleanUpSoftDeletedDevices},
       {"* * * * *", QueueStrandedChatEvents},
+      # `BasicDetector`'s `@range_hours` repeats these hours for the Anomalies page.
       {"0 3,15 * * *", ComputeAnomalyBands},
       {"5,20,35,50 * * * *", CheckAnomalies},
       {"10 * * * *", CheckPeers}

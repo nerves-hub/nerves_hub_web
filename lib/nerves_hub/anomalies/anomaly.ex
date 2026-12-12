@@ -20,6 +20,10 @@ defmodule NervesHub.Anomalies.Anomaly do
     * `:moved`: the device moved to another product, which judges it from its
       own readings.
 
+  Once it has ended, other than by a dismissal, which already says what it
+  was, a person can say whether it was useful (`rating`), from the product's
+  Anomalies page.
+
   The range it left (`usual_low`, `typical`, `usual_high`) is copied when it's
   raised and never changes. A range worked out again later takes in the rise,
   and would make the episode look recovered.
@@ -42,6 +46,7 @@ defmodule NervesHub.Anomalies.Anomaly do
   @stages [:suspected, :confirmed]
   @end_reasons [:recovered, :reset, :offline, :dismissed, :switched_off, :moved]
   @feedback [:expected, :not_a_problem]
+  @ratings [:useful, :not_useful]
 
   @note_max_length 280
 
@@ -82,6 +87,10 @@ defmodule NervesHub.Anomalies.Anomaly do
     field(:feedback_at, :utc_datetime)
     field(:note, :string)
 
+    field(:rating, Ecto.Enum, values: @ratings)
+    belongs_to(:rated_by, User)
+    field(:rated_at, :utc_datetime)
+
     field(:metadata, :map, default: %{})
 
     timestamps()
@@ -98,6 +107,10 @@ defmodule NervesHub.Anomalies.Anomaly do
   @doc "What a person can say an anomaly was, when dismissing it."
   @spec feedback() :: [:expected | :not_a_problem, ...]
   def feedback(), do: @feedback
+
+  @doc "What a person can say of an anomaly that has ended: whether it was useful."
+  @spec ratings() :: [:useful | :not_useful, ...]
+  def ratings(), do: @ratings
 
   @doc "The longest note a dismissal can carry."
   @spec note_max_length() :: 280
@@ -195,6 +208,21 @@ defmodule NervesHub.Anomalies.Anomaly do
       ended_at: now,
       feedback_by_id: user.id,
       feedback_at: now
+    )
+  end
+
+  @doc """
+  A person saying whether an anomaly that has ended was useful.
+
+  `NervesHub.Anomalies.rate/3` refuses one that's open, dismissed (its
+  dismissal already says what it was) or already rated before it gets here.
+  """
+  @spec rate_changeset(t(), User.t(), :useful | :not_useful) :: Ecto.Changeset.t()
+  def rate_changeset(%__MODULE__{} = anomaly, %User{} = user, rating) when rating in @ratings do
+    change(anomaly,
+      rating: rating,
+      rated_by_id: user.id,
+      rated_at: DateTime.truncate(DateTime.utc_now(), :second)
     )
   end
 

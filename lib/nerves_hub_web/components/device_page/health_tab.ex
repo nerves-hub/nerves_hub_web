@@ -14,6 +14,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.HealthProfiles
+  alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Components.DeviceHealth.AlarmsRow
   alias NervesHubWeb.Components.DeviceHealth.MetricLabels
@@ -336,7 +337,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   def hooked_event("anomaly-dismiss-open", %{"id" => id, "feedback" => feedback}, socket) do
     anomaly = Enum.find(socket.assigns.open_anomalies, &(Integer.to_string(&1.id) == id))
 
-    if anomaly && feedback in ["expected", "not_a_problem"] do
+    if anomaly && match?({:ok, _}, Anomalies.parse_feedback(feedback)) do
       socket
       |> assign(:anomaly_dismiss, %{id: anomaly.id, feedback: feedback, note: ""})
       |> halt()
@@ -354,7 +355,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     with %{id: id} = dismissing <- socket.assigns.anomaly_dismiss,
          true <- params["anomaly_id"] == Integer.to_string(id) do
       socket
-      |> assign(:anomaly_dismiss, changed_dismissal(dismissing, params))
+      |> assign(:anomaly_dismiss, AnomalyDismissal.change(dismissing, params))
       |> halt()
     else
       _closed_or_another -> halt(socket)
@@ -871,7 +872,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       <input type="hidden" name="anomaly_id" value={@anomaly.id} />
       <p class="px-3.5 pt-3 pb-1 text-ui/4.5 font-semibold text-content-strong">What was it?</p>
       <div role="radiogroup" aria-label="What was it?">
-        <label :for={{value, title, detail} <- dismiss_options()} class="flex cursor-pointer items-start gap-2.5 px-3.5 py-2.5">
+        <label :for={{value, title, detail} <- AnomalyDismissal.options()} class="flex cursor-pointer items-start gap-2.5 px-3.5 py-2.5">
           <span class="flex h-4.5 shrink-0 items-center">
             <input
               type="radio"
@@ -903,21 +904,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       </div>
     </form>
     """
-  end
-
-  defp dismiss_options() do
-    [
-      {"expected", "Expected change", "It changed on purpose. Its usual range is relearned from the new level."},
-      {"not_a_problem", "Not a problem",
-       "Nothing was wrong. It counts as a false alarm, and its usual range is relearned too."}
-    ]
-  end
-
-  defp changed_dismissal(dismissing, params) do
-    feedback = if params["feedback"] in ["expected", "not_a_problem"], do: params["feedback"], else: dismissing.feedback
-    note = if is_binary(params["note"]), do: String.slice(params["note"], 0, Anomalies.Anomaly.note_max_length())
-
-    %{dismissing | feedback: feedback, note: note || dismissing.note}
   end
 
   # One reading in the Now card: a label, the value with its unit, a bar with

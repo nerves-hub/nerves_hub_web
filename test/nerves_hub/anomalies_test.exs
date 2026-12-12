@@ -7,6 +7,7 @@ defmodule NervesHub.AnomaliesTest do
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Devices
+  alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Extensions.PubSub
   alias NervesHub.Firmwares.FirmwareMetadata
@@ -386,6 +387,275 @@ defmodule NervesHub.AnomaliesTest do
       install.("2.4.1", DateTime.add(now, -2, :day))
       assert Anomalies.update_before(anomaly) == "2.4.1"
       assert id == anomaly.id
+    end
+  end
+
+  describe "rate/3" do
+    test "says once whether one that ended was useful, with an Activity entry", context do
+      %{owner: owner, org: org, product: product, device: device} = context
+      set_mode(product, :on)
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, _} = Anomalies.finish(id, :recovered, %{ended_at: DateTime.utc_now()})
+
+      assert {:ok, %Anomaly{rating: :useful} = anomaly} = Anomalies.rate(scope(owner, org), id, :useful)
+      assert anomaly.rated_by_id == owner.id
+      assert anomaly.rated_at
+
+      assert {:error, :already_rated} = Anomalies.rate(scope(owner, org), id, :not_useful)
+      assert %Anomaly{rating: :useful} = Repo.get!(Anomaly, id)
+      assert [%{detector: "basic", useful: 1, not_useful: 0}] = Anomalies.counts_by_detector(product)
+
+      assert :anomaly_useful in kinds(device)
+
+      assert AuditLog
+             |> where(resource_id: ^device.id, kind: :anomaly_useful)
+             |> select([a], a.description)
+             |> Repo.one!() =~ "marked the memory anomaly on device #{device.identifier} useful"
+    end
+
+    test "refuses one still open, one dismissed and one of the peers detector's", context do
+      %{owner: owner, org: org, product: product, device: device} = context
+      set_mode(product, :on)
+      member = scope(owner, org)
+
+      {:ok, %{id: open}} = Anomalies.suspect(product.id, attrs(device))
+      assert {:error, :not_found} = Anomalies.rate(member, open, :useful)
+
+      {:ok, _} = Anomalies.dismiss(member, open, :expected, nil)
+      assert {:error, :not_found} = Anomalies.rate(member, open, :useful)
+
+      {:ok, %{id: peers}} = Anomalies.suspect(product.id, attrs(device, %{detector: "peers"}))
+      {:ok, _} = Anomalies.finish(peers, :recovered, %{ended_at: DateTime.utc_now()})
+      assert {:error, :not_found} = Anomalies.rate(member, peers, :not_useful)
+    end
+
+    test "can't reach one the scope can't see, and writes nothing in preview", context do
+      %{owner: owner, org: org, product: product, device: device} = context
+      set_mode(product, :preview)
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, _} = Anomalies.finish(id, :offline, %{ended_at: DateTime.utc_now()})
+
+      assert {:error, :not_found} = Anomalies.rate(scope(owner, org), id, :useful)
+
+      other_org = Fixtures.org_fixture(owner, %{name: "other-org"})
+      admin = server_admin(owner)
+      assert {:error, :not_found} = Anomalies.rate(scope(admin, other_org), id, :useful)
+
+      assert {:ok, %Anomaly{rating: :not_useful}} = Anomalies.rate(scope(admin, org), id, :not_useful)
+      refute :anomaly_not_useful in kinds(device)
+    end
+  end
+
+  describe "the Anomalies page's reads" do
+    setup %{org: org, product: product, firmware: firmware, device: device} do
+      product = set_mode(product, :on)
+      now = DateTime.truncate(DateTime.utc_now(), :second)
+      second = Fixtures.device_fixture(org, product, firmware, %{identifier: "kiosk-load"})
+      third = Fixtures.device_fixture(org, product, firmware, %{tags: ["support"]})
+
+      {:ok, %{id: confirmed}} =
+        Anomalies.suspect(
+          product.id,
+          attrs(device, %{started_at: DateTime.add(now, -2, :day), firmware_uuid: firmware.uuid})
+        )
+
+      {:ok, _} = Anomalies.confirm(confirmed, %{confirmed_at: DateTime.add(now, -1, :day)})
+
+      {:ok, %{id: suspected}} =
+        Anomalies.suspect(product.id, attrs(second, %{key: "load_5min", started_at: DateTime.add(now, -1, :hour)}))
+
+      {:ok, %{id: recovered}} =
+        Anomalies.suspect(
+          product.id,
+          attrs(third, %{key: "cpu_usage_percent", started_at: DateTime.add(now, -3, :day)})
+        )
+
+      {:ok, _} = Anomalies.finish(recovered, :recovered, %{ended_at: DateTime.add(now, -1, :day)})
+
+      {:ok, %{id: long_ago}} =
+        Anomalies.suspect(
+          product.id,
+          attrs(second, %{key: "disk_used_percentage", started_at: DateTime.add(now, -12, :day)})
+        )
+
+      {:ok, _} = Anomalies.finish(long_ago, :reset, %{ended_at: DateTime.add(now, -10, :day)})
+
+      # The devices list shows the peers detector's, so the page leaves them out.
+      {:ok, _} = Anomalies.suspect(product.id, attrs(third, %{detector: "peers"}))
+
+      %{
+        product: product,
+        now: now,
+        second: second,
+        third: third,
+        confirmed: confirmed,
+        suspected: suspected,
+        recovered: recovered,
+        long_ago: long_ago
+      }
+    end
+
+    test "list the open ones confirmed first and the ended ones newest first", context do
+      member = scope(context.owner, context.org)
+      %{confirmed: confirmed, suspected: suspected, recovered: recovered, long_ago: long_ago} = context
+
+      assert %{entries: [%{id: ^confirmed}, %{id: ^suspected}], total: 2} =
+               Anomalies.page(member, context.product, :open, %{}, 1, 25)
+
+      assert %{entries: [%{id: ^recovered, device: %{latest_connection: _}}, %{id: ^long_ago}], total: 2} =
+               Anomalies.page(member, context.product, :ended, %{}, 1, 25)
+
+      assert %{entries: [%{id: ^suspected}], total: 2} = Anomalies.page(member, context.product, :open, %{}, 2, 1)
+    end
+
+    test "filter by metric, stage, ending, firmware, search and when it ended", context do
+      member = scope(context.owner, context.org)
+      %{product: product, confirmed: confirmed, suspected: suspected, recovered: recovered} = context
+      ids = fn tab, filters -> Enum.map(Anomalies.page(member, product, tab, filters, 1, 25).entries, & &1.id) end
+
+      assert ids.(:open, %{metric: "memory"}) == [confirmed]
+      assert ids.(:open, %{metric: "load"}) == [suspected]
+      assert ids.(:open, %{metric: "other"}) == []
+      assert ids.(:open, %{stage: :suspected}) == [suspected]
+      assert ids.(:open, %{firmware: context.firmware.version}) == [confirmed]
+      assert ids.(:open, %{firmware: "0.0.0-none"}) == []
+      assert ids.(:open, %{search: "LOAD"}) == [suspected]
+      assert ids.(:open, %{search: "%"}) == []
+      assert ids.(:ended, %{ending: :recovered}) == [recovered]
+    end
+
+    test "count what the page counts", context do
+      member = scope(context.owner, context.org)
+      since = DateTime.add(context.now, -7, :day)
+
+      assert Anomalies.page_counts(member, context.product, since) == %{open: 2, ended: 1}
+
+      assert Anomalies.open_count(member, context.product) == 2
+
+      assert %{metrics: %{"all" => 2, "memory" => 1, "load" => 1}, versions: [version]} =
+               Anomalies.facets(member, context.product, :open, %{})
+
+      assert version == context.firmware.version
+
+      # The metric counts keep the other filters but not the metric's own.
+      assert %{metrics: %{"all" => 1, "load" => 1}} =
+               Anomalies.facets(member, context.product, :open, %{metric: "memory", stage: :suspected})
+    end
+
+    test "leave out deleted devices, and what the scope can't see", context do
+      %{owner: owner, org: org, product: product} = context
+      since = DateTime.add(context.now, -7, :day)
+
+      {:ok, _} = Devices.delete_device(context.second)
+      assert Anomalies.open_count(scope(owner, org), product) == 1
+
+      member = Fixtures.user_fixture()
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
+      {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
+      limited = scope(member, org)
+
+      recovered = context.recovered
+      assert Anomalies.open_count(limited, product) == 0
+      assert %{entries: [%{id: ^recovered}]} = Anomalies.page(limited, product, :ended, %{}, 1, 25)
+      assert %{open: 0, ended: 1} = Anomalies.page_counts(limited, product, since)
+
+      product = set_mode(product, :preview)
+      assert Anomalies.open_count(scope(owner, org), product) == 0
+      assert Anomalies.page(scope(owner, org), product, :open, %{}, 1, 25) == %{entries: [], total: 0}
+      assert Anomalies.page_counts(scope(owner, org), product, since) == %{open: 0, ended: 0}
+      assert owner |> server_admin() |> scope(org) |> Anomalies.open_count(product) == 1
+    end
+
+    test "name the firmware each was raised on, and the update that reset one", context do
+      %{product: product, firmware: firmware, long_ago: long_ago, now: now} = context
+      member = scope(context.owner, context.org)
+      %{entries: open} = Anomalies.page(member, product, :open, %{}, 1, 25)
+
+      assert Anomalies.firmware_versions(product, open) == %{firmware.uuid => firmware.version}
+
+      raised_on = Ecto.UUID.generate()
+      Anomaly |> where(id: ^long_ago) |> Repo.update_all(set: [firmware_uuid: raised_on])
+      %{entries: ended} = Anomalies.page(member, product, :ended, %{}, 1, 25)
+
+      install = fn version, uuid, at ->
+        Repo.insert!(%DeviceFirmware{
+          device_id: context.second.id,
+          firmware_metadata: %FirmwareMetadata{
+            uuid: uuid,
+            version: version,
+            product: "valid product",
+            architecture: "x86_64",
+            platform: "platform"
+          },
+          inserted_at: %{at | microsecond: {0, 6}}
+        })
+      end
+
+      install.("2.4.0", raised_on, DateTime.add(now, -20, :day))
+      # Installed again while the anomaly was open: the same firmware, so not
+      # what reset it.
+      install.("2.4.0", raised_on, DateTime.add(now, -11, :day))
+      # The basic detector ends a reset at the start of the quarter-hour first
+      # read on the new firmware, which can come before the install was
+      # recorded.
+      install.("2.4.1", Ecto.UUID.generate(), now |> DateTime.add(-10, :day) |> DateTime.add(7, :minute))
+      install.("2.4.2", Ecto.UUID.generate(), DateTime.add(now, -5, :day))
+
+      assert Anomalies.reset_versions(ended) == %{long_ago => "2.4.1"}
+    end
+
+    test "count the devices updated in the last day, by version", context do
+      %{org: org, product: product, firmware: firmware, now: now} = context
+      device = Repo.reload!(context.device)
+      member = scope(context.owner, org)
+
+      install = fn device, at ->
+        Repo.insert!(%DeviceFirmware{
+          device_id: device.id,
+          firmware_metadata: device.firmware_metadata,
+          inserted_at: %{at | microsecond: {0, 6}}
+        })
+      end
+
+      device_ids = Device |> where(product_id: ^product.id) |> select([d], d.id) |> Repo.all()
+      Repo.delete_all(where(DeviceFirmware, [f], f.device_id in ^device_ids))
+      assert Anomalies.recently_updated(member, product, now) == []
+
+      # A first install isn't an update.
+      install.(device, DateTime.add(now, -1, :hour))
+      assert Anomalies.recently_updated(member, product, now) == []
+
+      fresh = Fixtures.device_fixture(org, product, firmware) |> Repo.reload!()
+      install.(fresh, DateTime.add(now, -3, :day))
+      install.(fresh, DateTime.add(now, -2, :hour))
+
+      assert Anomalies.recently_updated(member, product, now) == [{firmware.version, 1}]
+    end
+
+    test "read the last day of each open one's metric from ClickHouse", context do
+      %{product: product, firmware: firmware, now: now} = context
+      device = context.device
+      member = scope(context.owner, context.org)
+      %{entries: open} = Anomalies.page(member, product, :open, %{}, 1, 25)
+      until = %{now | minute: div(now.minute, 15) * 15, second: 0}
+
+      :ok =
+        Fixtures.quarter_metrics_fixture(device, firmware.uuid, until, 4, fn quarter ->
+          %{"mem_used_mb" => 1200 + quarter, "cpu_usage_percent" => 5}
+        end)
+
+      assert {:ok, points} = Anomalies.last_day(product, open, now)
+      assert [{%DateTime{}, 1204.0}, _, _, {%DateTime{}, 1201.0}] = Map.fetch!(points, {device.id, "mem_used_mb"})
+      refute Map.has_key?(points, {device.id, "cpu_usage_percent"})
+
+      assert Anomalies.last_day(product, [], now) == {:ok, %{}}
+    end
+
+    test "sort metrics into the page's families" do
+      assert Anomalies.metric_family("load_15min") == "load"
+      assert Anomalies.metric_family("mem_used_percent") == "memory"
+      assert Anomalies.metric_family("temperature") == "other"
+      assert [{"memory", "Memory"} | _] = Anomalies.metric_families()
     end
   end
 

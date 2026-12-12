@@ -162,6 +162,9 @@ defmodule NervesHubWeb.CoreComponents do
   13px text, for a badge that stands as a card's figure rather than sits in a
   row.
 
+  `anomaly` is for a count of anomalies, in their own colour rather than a
+  status's.
+
   `count` is for a number on its own, such as the count beside a section's
   title: an 18px circle that widens for more digits, outlined when neutral.
   A `primary` count is filled with the brand colour, for something waiting on
@@ -173,7 +176,7 @@ defmodule NervesHubWeb.CoreComponents do
       <.badge tone="alert">Failing</.badge>
       <.badge tone="success" dot>Healthy</.badge>
   """
-  attr(:tone, :string, default: "neutral", values: ~w(neutral primary notice success warning alert waiting))
+  attr(:tone, :string, default: "neutral", values: ~w(neutral primary notice success warning alert waiting anomaly))
   attr(:size, :string, default: "sm", values: ~w(sm md))
   attr(:dot, :boolean, default: false)
   attr(:count, :boolean, default: false)
@@ -208,6 +211,7 @@ defmodule NervesHubWeb.CoreComponents do
   defp badge_dot("warning"), do: "bg-warning"
   defp badge_dot("alert"), do: "bg-alert"
   defp badge_dot("waiting"), do: "bg-waiting"
+  defp badge_dot("anomaly"), do: "bg-anomaly"
 
   # A neutral count is outlined, so it holds its shape beside a label without
   # reading as a status.
@@ -222,6 +226,8 @@ defmodule NervesHubWeb.CoreComponents do
   defp badge_tone("warning", _count), do: "bg-warning-soft text-warning-content"
   defp badge_tone("alert", _count), do: "bg-alert-soft text-alert-content"
   defp badge_tone("waiting", _count), do: "bg-waiting-soft text-waiting-content"
+  # Not a status: an anomaly keeps to its own violet (`anomaly` in app.css).
+  defp badge_tone("anomaly", _count), do: "bg-anomaly-soft text-anomaly-content"
 
   @doc """
   Renders a tag: a label a user gave something, such as a device tag, or an

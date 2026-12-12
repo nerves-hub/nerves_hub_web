@@ -128,7 +128,11 @@ defmodule NervesHub.Accounts.Permissions do
      [
        # Dismissing one ends it, and makes the detector relearn the metric's
        # usual range, so it takes more than seeing the device.
-       {:"anomaly:dismiss", :manage, :optional, "Dismiss anomalies"}
+       {:"anomaly:dismiss", :manage, :optional, "Dismiss anomalies"},
+       # Saying whether an anomaly that has ended was useful changes nothing on
+       # the device, but it's how a detector's versions are compared, and it
+       # writes an Activity entry under the member's name.
+       {:"anomaly:feedback", :manage, :optional, "Say whether anomalies were useful"}
      ]},
     {"Firmware and archives",
      [
@@ -211,6 +215,7 @@ defmodule NervesHub.Accounts.Permissions do
     device:set-deployment-group
     support_script:run
     anomaly:dismiss
+    anomaly:feedback
   )
 
   # Custom roles store their permissions as strings. Only these are read back,

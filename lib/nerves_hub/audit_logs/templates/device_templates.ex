@@ -106,6 +106,20 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
     AuditLogs.audit!(actor, device, description, kind: :anomaly_dismissed)
   end
 
+  @spec audit_anomaly_rated(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok
+  def audit_anomaly_rated(actor, device, %Anomaly{rating: rating} = anomaly) do
+    {what, kind} =
+      case rating do
+        :useful -> {"useful", :anomaly_useful}
+        :not_useful -> {"not useful", :anomaly_not_useful}
+      end
+
+    description =
+      "#{AuditLogs.actor_name(actor)} marked the #{in_sentence(anomaly_name(anomaly))} anomaly on device #{device.identifier} #{what}"
+
+    AuditLogs.audit!(actor, device, description, kind: kind)
+  end
+
   defp anomaly_name(anomaly), do: Anomalies.metric_name(anomaly.key)
 
   # "Memory" reads "memory" mid-sentence, and "CPU" stays as it is.

@@ -387,7 +387,16 @@ when adding or removing one.
   it on and off from the product's settings, server admins put a product in
   preview at `/status/anomalies` (`live/status/anomalies.ex`, its socket
   guarded by `Mounts.RequireServerRole`), and dismissing one needs
-  `anomaly:dismiss`, checked in the scope's organization. The basic detector
+  `anomaly:dismiss`, checked in the scope's organization. The dialogs that
+  dismiss one with a note share their two answers (`Components.AnomalyDismissal`),
+  and every dismissal reads its answer with `parse_feedback/1`. Saying whether one
+  that ended was useful (`rate/3`, its own `rating` columns, once, never for a
+  dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
+  Anomalies page (`live/product/anomalies.ex`) lists the open and the ended,
+  filtered by metric family, stage or ending, firmware and device, through
+  `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
+  from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
+  answer; its sidebar link carries `open_count/2`. The basic detector
   (`BasicDetector`) works out each device's usual ranges into ClickHouse's
   `anomaly_bands` twice a day and checks 15-minute means against them every
   quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
@@ -408,7 +417,8 @@ when adding or removing one.
   shapes). Each stage and dismissal of any other detector's announces
   `anomalies:updated` on the device's topic, and writes an
   Activity entry (`anomaly_suspected`, `anomaly_confirmed`, `anomaly_ended`,
-  `anomaly_dismissed`) only while the product is on. Both detectors'
+  `anomaly_dismissed`) only while the product is on, as a rating does
+  (`anomaly_useful`, `anomaly_not_useful`) without announcing it. Both detectors'
   episodes are reasons a device needs attention in the devices list (see
   `components/device_list.ex` below). See [docs/anomalies.md](docs/anomalies.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
@@ -586,7 +596,7 @@ when adding or removing one.
   `components/product_sidebar.ex` is the sidebar's product
   half on a product's pages (`Layouts.sidebar/1`): the product switcher and
   the page links, each carrying what needs looking at on its page (devices
-  that need attention, a release awaiting approval, open errors), counted as the page
+  that need attention, a release awaiting approval, open errors, open anomalies), counted as the page
   mounts. On a phone the sidebar is a drawer, and the top bar reads menu
   button, then the page's breadcrumb (or the product and page names when it
   has none), then the avatar, which holds the user menu the drawer leaves out.
