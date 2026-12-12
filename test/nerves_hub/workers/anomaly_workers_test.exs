@@ -117,6 +117,46 @@ defmodule NervesHub.Workers.AnomalyWorkersTest do
     end
   end
 
+  describe "ComputeAnomalyBands after a save" do
+    setup %{products: products} do
+      user = Fixtures.user_fixture()
+      %{product: products.on, user: user}
+    end
+
+    test "does nothing once a newer save has queued its own", %{product: product, user: user} do
+      {:ok, product} =
+        Anomalies.save_metrics(product, [%{key: "cpu_usage_percent", resolution: 1.0, min_change: 5.0}], user)
+
+      {:ok, product} =
+        Anomalies.save_metrics(product, [%{key: "cpu_usage_percent", resolution: 1.0, min_change: 9.0}], user)
+
+      reject(&AnalyticsRepo.query/3)
+      assert :ok = perform_job(ComputeAnomalyBands, %{product_id: product.id, metrics_version: 1})
+    end
+
+    test "works out the ranges for the save it was queued by", %{product: product, user: user} do
+      {:ok, product} =
+        Anomalies.save_metrics(product, [%{key: "cpu_usage_percent", resolution: 1.0, min_change: 5.0}], user)
+
+      expect(AnalyticsRepo, :query, fn _sql, params, _opts ->
+        assert List.last(params) == 1
+        {:ok, %{rows: []}}
+      end)
+
+      assert :ok = perform_job(ComputeAnomalyBands, %{product_id: product.id, metrics_version: 1})
+    end
+
+    test "the cron's job isn't queued while a save's job is waiting", %{product: product, user: user} do
+      {:ok, product} =
+        Anomalies.save_metrics(product, [%{key: "cpu_usage_percent", resolution: 1.0, min_change: 5.0}], user)
+
+      assert :ok = perform_job(ComputeAnomalyBands, %{})
+
+      assert [%{args: %{"metrics_version" => 1}}] =
+               all_enqueued(worker: ComputeAnomalyBands, args: %{product_id: product.id})
+    end
+  end
+
   defp peers_episode(device, firmware) do
     now = DateTime.utc_now(:second)
 

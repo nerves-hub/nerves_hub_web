@@ -4,6 +4,7 @@ defmodule NervesHub.Products.Product do
   import Ecto.Changeset
 
   alias NervesHub.Accounts.Org
+  alias NervesHub.Anomalies.Metric
   alias NervesHub.Archives.Archive
   alias NervesHub.Devices.CACertificate
   alias NervesHub.Devices.Device
@@ -85,6 +86,14 @@ defmodule NervesHub.Products.Product do
     # platform can switch outliers off for every product too.
     field(:outliers_enabled, :boolean, default: true)
 
+    # The metrics anomalies watch in the product, empty until its members
+    # choose their own (`NervesHub.Anomalies.metrics/1` gives the defaults
+    # then), and the version every save moves on. Like `anomalies`, not one of
+    # `@settings`: saving it ends anomalies and starts new ranges, so it
+    # changes through `NervesHub.Anomalies.save_metrics/3` alone.
+    embeds_many(:anomaly_metrics, Metric, on_replace: :delete)
+    field(:anomaly_metrics_version, :integer, default: 0)
+
     embeds_one(:extensions, ProductExtensionsSetting, on_replace: :update)
 
     field(:device_count, :integer, virtual: true)
@@ -125,6 +134,57 @@ defmodule NervesHub.Products.Product do
   @spec anomalies_changeset(t(), :off | :preview | :on) :: Ecto.Changeset.t()
   def anomalies_changeset(%__MODULE__{} = product, mode) when mode in [:off, :preview, :on] do
     change(product, anomalies: mode)
+  end
+
+  @max_anomaly_metrics 7
+
+  @doc "The most metrics anomalies can watch in a product."
+  @spec max_anomaly_metrics() :: 7
+  def max_anomaly_metrics(), do: @max_anomaly_metrics
+
+  @doc """
+  Checks a list of metrics for anomalies to watch, each a map of
+  `NervesHub.Anomalies.Metric` fields: at least one and at most
+  `max_anomaly_metrics/0`, each metric once.
+
+  Only checks: `NervesHub.Anomalies.save_metrics/3` decides what's stored.
+  """
+  @spec anomaly_metrics_changeset(t(), [map()]) :: Ecto.Changeset.t()
+  def anomaly_metrics_changeset(%__MODULE__{} = product, metrics) when is_list(metrics) do
+    product
+    |> cast(%{anomaly_metrics: metrics}, [])
+    |> cast_embed(:anomaly_metrics, with: &Metric.changeset/2)
+    |> validate_anomaly_metrics()
+  end
+
+  defp validate_anomaly_metrics(changeset) do
+    metrics = get_field(changeset, :anomaly_metrics)
+    keys = Enum.map(metrics, & &1.key)
+
+    cond do
+      metrics == [] ->
+        add_error(changeset, :anomaly_metrics, "should have at least one metric")
+
+      length(metrics) > @max_anomaly_metrics ->
+        add_error(changeset, :anomaly_metrics, "should have at most %{count} metrics", count: @max_anomaly_metrics)
+
+      length(Enum.uniq(keys)) < length(keys) ->
+        add_error(changeset, :anomaly_metrics, "has a metric more than once")
+
+      true ->
+        changeset
+    end
+  end
+
+  @doc """
+  Stores the metrics anomalies watch, already checked, and moves the version
+  on. An empty list stores the defaults.
+  """
+  @spec put_anomaly_metrics_changeset(t(), [Metric.t()]) :: Ecto.Changeset.t()
+  def put_anomaly_metrics_changeset(%__MODULE__{} = product, metrics) when is_list(metrics) do
+    product
+    |> change(anomaly_metrics_version: product.anomaly_metrics_version + 1)
+    |> put_embed(:anomaly_metrics, metrics)
   end
 
   defp validate(changeset) do
