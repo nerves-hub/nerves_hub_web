@@ -8,10 +8,10 @@ defmodule NervesHubWeb.ProductController do
   plug(:require_membership when action in [:devices_export])
 
   @doc """
-  The devices list's export: the devices its filters and sort list, as the
-  devices CSV (`NervesHub.Devices.DeviceCSV`). `include_certificates=true`
-  adds their certificates. The API's `GET .../devices/export` sends the same
-  file.
+  The devices list's export, as the devices CSV (`NervesHub.Devices.DeviceCSV`).
+
+  Sends the devices the list's filters and sort select. `include_certificates=true`
+  adds their certificates. The API's `GET .../devices/export` sends the same file.
   """
   def devices_export(%{assigns: %{current_scope: scope}} = conn, params) do
     sort = DeviceFiltering.parse_sort(params)

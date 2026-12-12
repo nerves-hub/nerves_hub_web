@@ -139,7 +139,6 @@ defmodule NervesHub.Devices.DeviceCSV do
     if certificates?, do: row ++ [certificates_cell(device)], else: row
   end
 
-  # One blank line between certificates.
   defp certificates_cell(device) do
     Enum.map_join(device.device_certificates, "\n\n", &(&1 |> certificate_text() |> String.trim_trailing()))
   end
@@ -338,8 +337,9 @@ defmodule NervesHub.Devices.DeviceCSV do
   end
 
   @doc """
-  Read tags as an import does, from a `tags` cell or the import's `tags`
-  header: comma-separated, or a list. The message of an error says what's
+  Read tags as an import does, from a `tags` cell or the import's `tags` header.
+
+  Takes a comma-separated string or a list. The error's message says what's
   wrong with them, for a problem under `"tags"`.
   """
   @spec cast_tags(String.t() | [String.t()]) :: {:ok, [String.t()]} | {:error, String.t()}
