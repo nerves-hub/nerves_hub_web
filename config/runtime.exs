@@ -110,11 +110,10 @@ else
 end
 
 basic_anomaly_detector =
-  case System.get_env("ANOMALIES_BASIC_DETECTOR", "on") do
-    "on" -> :on
-    "preview" -> :preview
-    "off" -> :off
-    other -> raise "ANOMALIES_BASIC_DETECTOR must be on, preview or off, not #{inspect(other)}"
+  case System.get_env("ANOMALIES_BASIC_DETECTOR", "true") do
+    "true" -> true
+    "false" -> false
+    other -> raise "ANOMALIES_BASIC_DETECTOR must be true or false, not #{inspect(other)}"
   end
 
 # Health evaluations a device's reports queue, rather than run in the call that
@@ -146,10 +145,12 @@ config :nerves_hub,
   # Devices compared with their peers (`NervesHub.Insights.Outliers`). On
   # unless switched off here, and each product can switch it off for itself.
   outliers_enabled: System.get_env("OUTLIERS_ENABLED", "true") == "true",
-  # Which products the basic anomaly detector raises anomalies in
-  # (`NervesHub.Anomalies.BasicDetector.raises_in?/1`): every product that
-  # isn't off (`:on`), only those in preview, or none. It finishes the ones it
-  # has open either way.
+  # Whether the instance has anomalies (`NervesHub.Anomalies.enabled?/0`),
+  # which each product then switches on for itself, and whether the basic
+  # detector raises them (`NervesHub.Anomalies.BasicDetector.raises_in?/1`).
+  # An instance with another detector in the cluster can turn the basic one
+  # off and keep anomalies on. It finishes the ones it has open either way.
+  anomalies_enabled: System.get_env("ANOMALIES_ENABLED", "true") == "true",
   basic_anomaly_detector: basic_anomaly_detector,
   from_email: System.get_env("FROM_EMAIL", "no-reply@nerves-hub.org"),
   email_sender: System.get_env("EMAIL_SENDER", "NervesHub"),

@@ -82,6 +82,14 @@ ends its open anomalies, and once its members turn it on, the Health tab's
 Anomalies lane shows those within the span its charts cover, with any note a
 server admin left when dismissing one. They have no Activity entries.
 
+An instance can have anomalies off altogether, with `ANOMALIES_ENABLED=false`
+(`Anomalies.enabled?/0`). Then no product's devices are judged and nobody sees
+an anomaly, whatever the product's mode. The Anomalies card is gone from
+products' settings and `/status/anomalies` can't put a product in preview. Each
+product keeps its mode and its anomalies, so turning anomalies on again carries
+on from there. Which detectors raise them is a separate setting: see "Where it
+raises them" below.
+
 Switching a product off ends its open anomalies as `switched_off`, with an
 Activity entry for each if it was on. Once it's off, a detector can't raise
 another there (`suspect/2` returns `{:error, :off}`), even from a check that
@@ -197,31 +205,24 @@ With analytics off, nothing is judged.
 
 ### Where it raises them
 
-An instance sets where the basic detector raises anomalies with
-`ANOMALIES_BASIC_DETECTOR` (`BasicDetector.raises_in?/1`):
-
-| Value | The basic detector raises anomalies in |
-| --- | --- |
-| `on` (the default) | every product that isn't off |
-| `preview` | products in preview only |
-| `off` | no product |
-
-`preview` is for an instance that runs another detector (below): the basic one
-stays as a baseline that only server admins see.
+The basic detector raises anomalies in every product that isn't off, unless
+the instance sets `ANOMALIES_BASIC_DETECTOR=false` (`BasicDetector.raises_in?/1`).
+An instance that runs another detector (below) turns the basic one off and
+leaves anomalies on (`ANOMALIES_ENABLED`), so products' members see only the
+other detector's. With anomalies off, it raises none either.
 
 Whatever the setting, the basic detector keeps checking the anomalies it already
 has open until they end, or they'd stay open with nothing to end them. Where it
 can't raise, it works out no ranges, and a product with none of its anomalies
 open costs no ClickHouse query.
 
-So a product that's on when the setting changes to `preview` or `off` keeps its
-open basic anomalies until they end. Its members saw them raised, so they keep
+So a product that's on when the basic detector is turned off keeps its open
+basic anomalies until they end. Its members saw them raised, so they keep
 seeing them, and the Activity entries for how they end, rather than have them
-vanish partway. None come from preview, as a product leaves preview only by being
-switched off, which ends its open anomalies.
+vanish partway.
 
-With `preview`, a device in a preview product can have two anomalies open for
-the same metric, one from each detector. Only server admins see them.
+With the basic detector on beside another, a device can have two anomalies open
+for the same metric, one from each detector.
 
 ### Where the constants came from
 
@@ -262,10 +263,10 @@ node without NervesHub's modules can use it. Their docs say so, and
 
 | Function | What it's for |
 | --- | --- |
-| `judged_product_ids/0` | The IDs of the products to judge: every one that isn't off. |
+| `judged_product_ids/0` | The IDs of the products to judge: every one that isn't off, and none with anomalies off for the instance. |
 | `open_for_product/2` | A product's open anomalies from one detector, to judge. |
 | `dismissed_since/2` | What people dismissed in a product, to learn ranges again from after it. |
-| `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off. |
+| `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off or the instance has anomalies off. |
 | `record_check/2` | Record what a check saw of an open anomaly. |
 | `confirm/2` | Confirm an open anomaly. `{:error, :not_suspected}` if it's already confirmed. |
 | `finish/3` | End an open anomaly as `recovered`, `reset` or `offline`. |

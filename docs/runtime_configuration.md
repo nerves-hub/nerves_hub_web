@@ -527,14 +527,15 @@ platform. Each product can also turn them off for itself there.
 ## Anomalies
 
 Read in every environment. Anomalies are a device's metrics leaving the range
-they usually read (see [anomalies.md](anomalies.md)). Each product sets whether
-its devices are judged; this sets where the basic detector, the one that ships
-with NervesHub, raises anomalies among them. It needs analytics, as the
-readings and ranges are in ClickHouse.
+they usually read (see [anomalies.md](anomalies.md)). With them on, each product
+sets whether its devices are judged. The basic detector, the one that ships with
+NervesHub, is one of the detectors that can raise them. They need analytics, as
+the readings and ranges are in ClickHouse.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ANOMALIES_BASIC_DETECTOR` | `on` | `on`: in every product that isn't off. `preview`: only in products in preview, so an instance running another detector keeps the basic one as a baseline only server admins see. `off`: in none. Whatever it is set to, the basic detector still checks the anomalies it already has open until they end, and members of a product that's on see those until then. Any other value stops the node from booting. |
+| `ANOMALIES_ENABLED` | `true` | Anomalies for the instance. Any value but `true` turns them off: no product is judged or shows any, whatever its own setting, and none can be switched on or put in preview. Each product keeps its setting and its anomalies for when they're turned on again. |
+| `ANOMALIES_BASIC_DETECTOR` | `true` | Whether the basic detector raises anomalies, in every product that isn't off. `false` leaves them to another detector in the cluster. Either way, it still checks the anomalies it already has open until they end, and members of a product that's on see those until then. Any value but `true` or `false` stops the node from booting. |
 
 ## Firmware formats
 

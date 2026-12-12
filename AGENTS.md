@@ -400,9 +400,12 @@ when adding or removing one.
   (`BasicDetector`) works out each device's usual ranges into ClickHouse's
   `anomaly_bands` twice a day and checks 15-minute means against them every
   quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
-  `anomalies` queue), raising anomalies only where `ANOMALIES_BASIC_DETECTOR`
-  lets it (`BasicDetector.raises_in?/1`) but ending the ones it has open
-  everywhere. The peers detector (`PeersDetector`) keeps a device that's
+  `anomalies` queue), raising anomalies unless `ANOMALIES_BASIC_DETECTOR` is
+  false (`BasicDetector.raises_in?/1`) but ending the ones it has open
+  everywhere. `ANOMALIES_ENABLED` turns anomalies off for the instance
+  (`enabled?/0`): `visible?/2` is false, `judged_product_ids/0` empty and
+  `suspect/2` refused everywhere, and no product can be switched on or put
+  in preview. The peers detector (`PeersDetector`) keeps a device that's
   unlike its peers (`Insights.Outliers`) as an episode with detector
   `peers`, checked every hour (`Workers.CheckPeers`) and confirmed once it
   has lasted a day. It follows the same mode, and also needs outliers on for

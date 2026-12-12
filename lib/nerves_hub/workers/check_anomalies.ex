@@ -4,11 +4,11 @@ defmodule NervesHub.Workers.CheckAnomalies do
   (`NervesHub.Anomalies.BasicDetector.check/3`), at minutes 5, 20, 35 and 50,
   so the analytics buffer has written out the quarter-hour that just ended.
 
-  Run by cron with no arguments, it queues one job per product whose
-  anomalies aren't off, and each of those checks one product. A product never
-  has more than one job waiting or running, however long ago it was queued,
-  so checks that fall behind don't pile up. Only where analytics is on, since
-  the readings are in ClickHouse.
+  Run by cron with no arguments, it queues one job per product whose anomalies
+  aren't off, to check that product, and none where the instance has anomalies
+  off (`Anomalies.enabled?/0`). A product never has more than one job waiting
+  or running, however long ago it was queued, so checks that fall behind don't
+  pile up. Only where analytics is on, since the readings are in ClickHouse.
 
   Each job reads its product's mode as it runs, and raises anomalies only
   where the instance's setting lets the basic detector

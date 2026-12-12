@@ -64,14 +64,11 @@ defmodule NervesHub.Anomalies.BasicDetector do
 
   ## Where it raises them
 
-  An instance sets which judged products the basic detector raises anomalies
-  in (`ANOMALIES_BASIC_DETECTOR`, read into `:basic_anomaly_detector`), so one
-  that runs another detector in the cluster can keep this one as a baseline
-  only server admins see, or turn it off (`raises_in?/1`):
-
-    * `:on` (the default): every product that isn't off;
-    * `:preview`: only products in preview;
-    * `:off`: none.
+  It raises anomalies in every product that's judged, on or in preview,
+  unless the instance turns it off (`ANOMALIES_BASIC_DETECTOR`, read into
+  `:basic_anomaly_detector`), as one that runs another detector in the
+  cluster does, or has anomalies off altogether
+  (`NervesHub.Anomalies.enabled?/0`). See `raises_in?/1`.
 
   Wherever it can't raise, it works out no ranges, and a check only judges
   the anomalies it already has open, until they end. Left alone, they'd stay
@@ -139,19 +136,17 @@ defmodule NervesHub.Anomalies.BasicDetector do
   def keys(), do: @keys
 
   @doc """
-  Whether the instance's setting (`:basic_anomaly_detector`: `:on`, `:preview`
-  or `:off`) lets it raise anomalies in a product with this anomalies mode.
-  Never in a product that's off.
+  Whether it raises anomalies in a product with this anomalies mode.
+
+  Never in a product that's off, and in none where the instance has it off
+  (`:basic_anomaly_detector`, true by default) or has anomalies off
+  (`NervesHub.Anomalies.enabled?/0`).
   """
   @spec raises_in?(Anomalies.mode()) :: boolean()
   def raises_in?(:off), do: false
 
-  def raises_in?(mode) do
-    case Application.get_env(:nerves_hub, :basic_anomaly_detector, :on) do
-      :on -> true
-      :preview -> mode == :preview
-      :off -> false
-    end
+  def raises_in?(_mode) do
+    Anomalies.enabled?() and Application.get_env(:nerves_hub, :basic_anomaly_detector, true)
   end
 
   ## Ranges

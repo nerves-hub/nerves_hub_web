@@ -31,6 +31,11 @@ defmodule NervesHub.Anomalies do
   preview (`set_preview/2`), and members don't see the setting while it's
   there.
 
+  An instance can have anomalies off altogether (`enabled?/0`), whatever each
+  product's mode. Which detectors raise them is a separate setting: the basic
+  detector can be off while another detector in the cluster raises them
+  (`BasicDetector.raises_in?/1`).
+
   The writes (`suspect/2`, `record_check/2`, `confirm/2`, `finish/3`) and
   reads (`judged_product_ids/0`, `open_for_product/2`, `dismissed_since/2`)
   are a detector's, which the basic one (`NervesHub.Anomalies.BasicDetector`)
@@ -126,13 +131,29 @@ defmodule NervesHub.Anomalies do
   ## Who sees them
 
   @doc """
+  Whether the instance has anomalies at all (`ANOMALIES_ENABLED`, read into `:anomalies_enabled`, on by default).
+
+  With it off, no product's devices are judged and nobody sees an anomaly,
+  whatever the product's mode: `visible?/2` is false, `judged_product_ids/0`
+  is empty, `suspect/2` refuses as it does for a product that's off, and no
+  product can be switched on or put in preview. Modes and anomalies are kept
+  as they are, so turning it on again carries on from there, and the
+  anomalies still open are judged again from then.
+  """
+  @spec enabled?() :: boolean()
+  def enabled?(), do: Application.get_env(:nerves_hub, :anomalies_enabled, true)
+
+  @doc """
   Whether `scope` sees anomalies in `product` at all: always when it's `:on`,
-  and only for a server admin when it's in `:preview`.
+  and only for a server admin when it's in `:preview`. Never where the
+  instance has them off (`enabled?/0`).
   """
   @spec visible?(Scope.t() | nil, Product.t()) :: boolean()
-  def visible?(_scope, %Product{anomalies: :on}), do: true
-  def visible?(%Scope{user: %User{server_role: :admin}}, %Product{anomalies: :preview}), do: true
-  def visible?(_scope, _product), do: false
+  def visible?(scope, product), do: enabled?() and visible_in_mode?(scope, product)
+
+  defp visible_in_mode?(_scope, %Product{anomalies: :on}), do: true
+  defp visible_in_mode?(%Scope{user: %User{server_role: :admin}}, %Product{anomalies: :preview}), do: true
+  defp visible_in_mode?(_scope, _product), do: false
 
   @doc """
   How a metric a detector judges is named, such as "Memory" for `mem_used_mb`.
@@ -207,12 +228,17 @@ defmodule NervesHub.Anomalies do
   rather than at the next twice-daily refresh. Switching off ends the
   product's open anomalies (`:switched_off`), with an Activity entry for each
   but the peers detector's, since the product was on. Refused while the
-  product is in preview, which only a server admin ends.
+  product is in preview, which only a server admin ends, and switching on is
+  refused where the instance has anomalies off (`enabled?/0`).
   """
   @spec switch(Product.t(), :on | :off) ::
-          {:ok, Product.t()} | {:error, :in_preview | :not_found | Ecto.Changeset.t()}
+          {:ok, Product.t()} | {:error, :disabled | :in_preview | :not_found | Ecto.Changeset.t()}
   def switch(%Product{} = product, mode) when mode in [:on, :off] do
-    change_mode(product, mode, :preview, :in_preview)
+    if mode == :on and not enabled?() do
+      {:error, :disabled}
+    else
+      change_mode(product, mode, :preview, :in_preview)
+    end
   end
 
   @doc """
@@ -222,12 +248,17 @@ defmodule NervesHub.Anomalies do
   turning a product on. Taking it out ends its open anomalies
   (`:switched_off`) with no Activity entries, as preview writes none. A
   product that's `:on` is refused: turning it on, and off again, is the
-  product's own call (`switch/2`).
+  product's own call (`switch/2`). Putting one in is refused where the
+  instance has anomalies off (`enabled?/0`).
   """
   @spec set_preview(Product.t(), :preview | :off) ::
-          {:ok, Product.t()} | {:error, :on | :not_found | Ecto.Changeset.t()}
+          {:ok, Product.t()} | {:error, :disabled | :on | :not_found | Ecto.Changeset.t()}
   def set_preview(%Product{} = product, mode) when mode in [:preview, :off] do
-    change_mode(product, mode, :on, :on)
+    if mode == :preview and not enabled?() do
+      {:error, :disabled}
+    else
+      change_mode(product, mode, :on, :on)
+    end
   end
 
   # Reads the product's mode again under a lock and refuses a change out of
@@ -1061,7 +1092,8 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   The IDs of the products whose devices are judged: every one that isn't
-  `:off`, and wasn't deleted.
+  `:off`, and wasn't deleted. None where the instance has anomalies off
+  (`enabled?/0`).
 
   ## Called over `:erpc` by other applications in the cluster
 
@@ -1070,12 +1102,16 @@ defmodule NervesHub.Anomalies do
   """
   @spec judged_product_ids() :: [pos_integer()]
   def judged_product_ids() do
-    Product
-    |> where([p], p.anomalies != :off)
-    |> where([p], is_nil(p.deleted_at))
-    |> order_by(:id)
-    |> select([p], p.id)
-    |> Repo.all()
+    if enabled?() do
+      Product
+      |> where([p], p.anomalies != :off)
+      |> where([p], is_nil(p.deleted_at))
+      |> order_by(:id)
+      |> select([p], p.id)
+      |> Repo.all()
+    else
+      []
+    end
   end
 
   @doc """
@@ -1126,7 +1162,8 @@ defmodule NervesHub.Anomalies do
 
   The device has to be in the product, and the product has to be judged: one
   that's `:off` is `{:error, :off}`, even for a check that began before it
-  was switched off. One already open for the same device, metric and
+  was switched off, and so is every product where the instance has anomalies
+  off (`enabled?/0`). One already open for the same device, metric and
   detector stays as it is, and this returns `{:error, :already_open}`, so a
   check that runs twice raises nothing new. Another detector's open anomaly
   of the same device and metric doesn't count: each detector has its own.
@@ -1269,14 +1306,18 @@ defmodule NervesHub.Anomalies do
   # waits out a switch to `:off` under way (`change_mode/4`), so nothing is
   # raised in a product that has just ended its open anomalies.
   defp lock_judged_product(product_id) do
-    Product
-    |> where(id: ^product_id)
-    |> where([p], is_nil(p.deleted_at))
-    |> lock("FOR SHARE")
-    |> Repo.fetch()
-    |> case do
-      {:ok, %Product{anomalies: :off}} -> {:error, :off}
-      found -> found
+    if enabled?() do
+      Product
+      |> where(id: ^product_id)
+      |> where([p], is_nil(p.deleted_at))
+      |> lock("FOR SHARE")
+      |> Repo.fetch()
+      |> case do
+        {:ok, %Product{anomalies: :off}} -> {:error, :off}
+        found -> found
+      end
+    else
+      {:error, :off}
     end
   end
 

@@ -59,23 +59,22 @@ defmodule NervesHub.Workers.BasicAnomalyDetectorSettingTest do
 
   describe "BasicDetector.raises_in?/1" do
     test "follows the setting, and never raises in a product that's off" do
-      for {setting, preview, on} <- [{:on, true, true}, {:preview, true, false}, {:off, false, false}] do
+      for setting <- [true, false] do
         put_setting(setting)
 
         refute BasicDetector.raises_in?(:off)
-        assert BasicDetector.raises_in?(:preview) == preview
-        assert BasicDetector.raises_in?(:on) == on
+        assert BasicDetector.raises_in?(:preview) == setting
+        assert BasicDetector.raises_in?(:on) == setting
       end
     end
   end
 
   describe "CheckAnomalies" do
     for {setting, where, open} <- [
-          {:on, "products on and in preview", [preview: 1, on: 1]},
-          {:preview, "products in preview only", [preview: 1, on: 0]},
-          {:off, "no product", [preview: 0, on: 0]}
+          {true, "products on and in preview", [preview: 1, on: 1]},
+          {false, "no product", [preview: 0, on: 0]}
         ] do
-      test "with #{setting}, raises anomalies in #{where}", %{products: products, until: until} do
+      test "set to #{setting}, raises anomalies in #{where}", %{products: products, until: until} do
         for {_mode, %{product: product, firmware: firmware, device: device}} <- products do
           # A day steady at about 1,000 MB, worked out into a range, then a
           # step up to 1,200 MB for the last hour.
@@ -128,7 +127,7 @@ defmodule NervesHub.Workers.BasicAnomalyDetectorSettingTest do
       Fixtures.quarter_metrics_fixture(recovers, firmware.uuid, until, 8, %{"mem_used_mb" => 1020})
       Fixtures.quarter_metrics_fixture(resets, Ecto.UUID.generate(), until, 8, %{"mem_used_mb" => 1200})
 
-      put_setting(:off)
+      put_setting(false)
       assert :ok = perform_job(CheckAnomalies, %{product_id: product.id})
 
       end_reasons =
@@ -143,7 +142,7 @@ defmodule NervesHub.Workers.BasicAnomalyDetectorSettingTest do
 
     test "reads nothing from ClickHouse where it can't raise and has nothing open", %{products: products} do
       reject(&AnalyticsRepo.query/3)
-      put_setting(:preview)
+      put_setting(false)
 
       assert :ok = perform_job(CheckAnomalies, %{product_id: products.on.product.id})
     end
@@ -151,11 +150,10 @@ defmodule NervesHub.Workers.BasicAnomalyDetectorSettingTest do
 
   describe "ComputeAnomalyBands" do
     for {setting, where, bands} <- [
-          {:on, "products on and in preview", [preview: 1, on: 1]},
-          {:preview, "products in preview only", [preview: 1, on: 0]},
-          {:off, "no product", [preview: 0, on: 0]}
+          {true, "products on and in preview", [preview: 1, on: 1]},
+          {false, "no product", [preview: 0, on: 0]}
         ] do
-      test "with #{setting}, works out ranges in #{where}", %{products: products, until: until} do
+      test "set to #{setting}, works out ranges in #{where}", %{products: products, until: until} do
         for {_mode, %{firmware: firmware, device: device}} <- products do
           Fixtures.quarter_metrics_fixture(device, firmware.uuid, until, 120, %{"mem_used_mb" => 1000})
         end
