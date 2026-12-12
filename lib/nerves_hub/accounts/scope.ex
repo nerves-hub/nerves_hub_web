@@ -1,4 +1,13 @@
 defmodule NervesHub.Accounts.Scope do
+  @moduledoc """
+  Who is acting and where: the signed in user or the product API key, and the
+  org and product a request is about, with the role and permissions held there.
+
+  `pending_invites` is how many invitations are waiting on the user, which the
+  web UI counts as each page mounts (`NervesHubWeb.Mounts.PendingInvites`) for
+  the dot on their avatar. It's 0 everywhere else.
+  """
+
   alias NervesHub.Accounts.Org
   alias NervesHub.Accounts.OrgRole
   alias NervesHub.Accounts.Permissions
@@ -6,11 +15,18 @@ defmodule NervesHub.Accounts.Scope do
   alias NervesHub.Products.ApiKey
   alias NervesHub.Products.Product
 
-  defstruct api_key: nil, org: nil, permissions: MapSet.new(), product: nil, role: nil, user: nil
+  defstruct api_key: nil,
+            org: nil,
+            pending_invites: 0,
+            permissions: MapSet.new(),
+            product: nil,
+            role: nil,
+            user: nil
 
   @type t :: %__MODULE__{
           api_key: ApiKey.t() | nil,
           org: Org.t() | nil,
+          pending_invites: non_neg_integer(),
           permissions: MapSet.t(Permissions.permission()),
           product: Product.t() | nil,
           role: Permissions.built_in_role() | OrgRole.t() | nil,

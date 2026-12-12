@@ -1,9 +1,12 @@
 import Config
 
 alias NervesHub.Accounts.Scope
+alias NervesHub.Workers.CheckAnomalies
+alias NervesHub.Workers.CheckPeers
 alias NervesHub.Workers.CleanStaleDeviceConnectionHistory
 alias NervesHub.Workers.CleanStaleDeviceConnections
 alias NervesHub.Workers.CleanUpSoftDeletedDevices
+alias NervesHub.Workers.ComputeAnomalyBands
 alias NervesHub.Workers.DeleteEndedUpdateAttempts
 alias NervesHub.Workers.DeleteExpiredCLISessionRecords
 alias NervesHub.Workers.ExpireInflightUpdates
@@ -124,7 +127,11 @@ config :nerves_hub, Oban,
       {"*/5 * * * *", ExpireInflightUpdates},
       {"45 * * * *", DeleteEndedUpdateAttempts},
       {"*/15 * * * *", CleanUpSoftDeletedDevices},
-      {"* * * * *", QueueStrandedChatEvents}
+      {"* * * * *", QueueStrandedChatEvents},
+      # `BasicDetector`'s `@range_hours` repeats these hours for the Anomalies page.
+      {"0 3,15 * * *", ComputeAnomalyBands},
+      {"5,20,35,50 * * * *", CheckAnomalies},
+      {"10 * * * *", CheckPeers}
     ]
   ],
   queues: [
@@ -143,15 +150,20 @@ config :nerves_hub, Oban,
     truncation: 1,
     slack: 5,
     chat_webhooks: 5,
-    webhooks: 10
+    webhooks: 10,
+    # So the anomaly detector reads ClickHouse for one product at a time.
+    anomalies: 1
   ]
 
-# How much of a metric report NervesHub will store. Metric names are
+# How much of a metric report NervesHub will store, and how many metric names
+# one product's devices may hold between them over 30 days. Metric names are
 # device-defined, and they become a `LowCardinality` column in ClickHouse, JSONB
 # keys in PostgreSQL and entries in the advanced-query autosuggest list, so one
 # confused client can widen all three permanently. Overridable in a deployment
-# with `DEVICE_METRICS_MAX_KEYS_PER_REPORT`; see `NervesHub.Devices.Metrics`.
-config :nerves_hub, :device_metrics, max_keys_per_report: 20
+# with `DEVICE_METRICS_MAX_KEYS_PER_REPORT` and
+# `DEVICE_METRICS_MAX_KEYS_PER_PRODUCT`; see `NervesHub.Devices.Metrics` and
+# `NervesHub.Devices.MetricKeys`.
+config :nerves_hub, :device_metrics, max_keys_per_report: 20, max_keys_per_product: 50
 
 config :nerves_hub, :scopes,
   user: [

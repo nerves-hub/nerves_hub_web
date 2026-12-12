@@ -228,6 +228,53 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
     |> assert_has("#component-history", text: "sensor_model 2026.10 → 2026.11", timeout: 2000)
   end
 
+  test "a container shows its image as its version, with its digests in the panel", %{
+    conn: conn,
+    org: org,
+    product: product,
+    device: device
+  } do
+    container = fn image, digest ->
+      %{
+        "namespace" => "container",
+        "vendor" => "ghcr.io",
+        "model" => "nerves-hub/nerves-hub",
+        "serial" => "shop/web",
+        "name" => "Web",
+        "versions" => %{
+          "image" => image,
+          "image_digest" => "sha256:" <> String.duplicate(digest, 64),
+          "image_id" => "sha256:" <> String.duplicate(digest, 64)
+        }
+      }
+    end
+
+    sync(device, [container.("2.5.3", "a")])
+    sync(device, [container.("2.6.0", "b")])
+    sync(device, [container.("2.6.0", "c")])
+    :ok = Buffer.flush(DeviceComponentHistory)
+    [web] = Components.list_for_device(device)
+
+    conn
+    |> visit(components_path(org, product, device))
+    |> assert_has("#components-list th", text: "Version")
+    |> assert_has("#components-list td", text: "Container")
+    |> assert_has("#component-#{web.id} td", text: "2.6.0")
+    |> unwrap(&render_click(&1, "set-component-view", %{"view" => "grid"}))
+    |> assert_has("#component-card-#{web.id}", text: "2.6.0")
+    |> visit(components_path(org, product, device) <> "?component=#{web.id}")
+    |> assert_has("#component-panel header p", text: "2.6.0")
+    |> assert_has("#component-panel dt", text: "Image")
+    |> refute_has("#component-panel dt", text: "Firmware")
+    |> refute_has("#component-version-image")
+    |> assert_has("#component-version-image_digest dd", text: "sha256:" <> String.duplicate("c", 64))
+    |> assert_has("#component-version-image_id dd", text: "sha256:" <> String.duplicate("c", 64))
+    |> assert_has("#component-history span", text: "Image 2.5.3 → 2.6.0", exact: true, timeout: 2000)
+    |> assert_has("#component-history li",
+      text: "image_digest sha256:#{String.duplicate("b", 64)} → sha256:#{String.duplicate("c", 64)}"
+    )
+  end
+
   test "forgets a component once asked", %{conn: conn, org: org, product: product, device: device} do
     sync(device, [@door])
     [door] = Components.list_for_device(device)

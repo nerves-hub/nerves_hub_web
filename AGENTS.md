@@ -119,7 +119,13 @@ when adding or removing one.
 - `devices.ex` / `devices/` — device lifecycle, connections, health status
   (judged off the report path: reports queue an evaluation per device on a
   per-node `HealthEvaluation.Queue` with a fixed number of workers, so a slow
-  ClickHouse never holds up a device's message), metrics, firmware update
+  ClickHouse never holds up a device's message), metrics (stored through
+  `Metrics.record/3`, which trims each report to 20 names; `MetricKeys` also
+  holds each product's devices to 50 names between them besides the default
+  set over 30 days, keeping the names it holds in Postgres behind a per-node
+  cache, so the report path never asks ClickHouse which names a product has,
+  and a name a node's cache lacks is settled under a lock on the product's
+  row), firmware update
   attempts (`device_update_attempt.ex`, one row per attempt in
   `device_update_attempts`: a device has at most one in progress, which is its
   `:inflight_update` and the lock a partial unique index keeps, and an attempt
@@ -174,6 +180,13 @@ when adding or removing one.
   stored as a string), and a device that says it is going to sleep is shown
   as asleep until it is due back rather than offline; see
   [docs/device_sleep.md](docs/device_sleep.md).
+  The metadata a device reports about itself (where it was installed, its
+  board revision) is merged into its connection's `metadata` column by
+  `Devices.ReportedMetadata.merge/2`, so a reconnect resets it. It arrives
+  as the device channel's `report_device_metadata` message, or in health
+  reports from older firmware, and both must keep going through that one
+  function, which drops keys the platform writes there itself and anything
+  over its size limits; see [docs/device_metadata.md](docs/device_metadata.md).
   The web UI's devices list (`Devices.filter/3`), the API's
   (`get_devices_by_org_id_and_product_id_with_pager/3`) and
   `Devices.list_summaries/3`, which other applications in the cluster call for
@@ -196,8 +209,10 @@ when adding or removing one.
   only creates devices the instance doesn't already have.
 - `managed_deployments.ex` / `managed_deployments/` — deployment groups and the
   `Distributed.Orchestrator` (one per deployment). A release with a workflow
-  is walked a step at a time (`Workflows`, `WorkflowCoordinator`); each step
-  transition is announced to webhooks and Slack (`WorkflowEvents`).
+  is walked a step at a time (`Workflows`, `WorkflowCoordinator`), unless it
+  keeps the current release's firmware: steps stage firmware, so it gets
+  none. Each step transition is announced to webhooks and Slack
+  (`WorkflowEvents`).
   `Rollout` is how far a release has got, for the web UI: each group's and
   step's device counts from Postgres alone, the group's status (paused,
   stopped, awaiting approval, ...), and the devices it won't reach without
@@ -237,10 +252,54 @@ when adding or removing one.
   or state change for a component no snapshot listed is dropped, and the
   extension asks the device for its set. A component reports the version of
   everything it holds as a `versions` map (`"firmware"` plus any
-  configuration or model), not one firmware version. The wire contract is
+  configuration or model), not one firmware version. Pages show one of
+  them as its version (`DeviceComponent.version/1`): a container's
+  `image`, anything else's `firmware`. The wire contract is
   [docs/components.md](docs/components.md); how a Linux device reports its
   containers as components, and how updating them is meant to work, is
   [docs/containers.md](docs/containers.md).
+- `component_artifacts.ex` / `component_artifacts/`: the files a product's
+  components can be updated to: one version of one `versions` key of one
+  model (`ComponentArtifact`), stored like archives. A file is read before
+  it's stored (`inspect_file/2`): a Zigbee OTA file's header gives the
+  manufacturer and version (`ZigbeeOTA`), a UF2 file's blocks give the chip
+  family (`UF2`), a gzipped OCI image layout gives a container image's
+  digests and platform (`DockerArchive`), and anything else is a `binary`.
+  `check_model/2` keeps each to the models it can be for. A container model
+  can also add an image from its registry (`image_reference`), which is a
+  row with no file: `look_up_image/4` reads it from the registry once
+  (`ImageRegistry`, each request checked as a webhook's is), or, for a
+  private image, `image_from_index/4` reads it from its index as given,
+  sending nothing (in the web UI or `POST .../component_artifacts/images`), and
+  `add_image/5` pins its digest. An image goes by more than one digest, so
+  a component reporting any of `ComponentArtifact.versions/1` (`version`
+  plus `alternate_versions`) runs it, wherever done is counted. A deployment
+  release carries artifacts
+  (`ManagedDeployments.ReleaseComponentArtifact`), at most one for each key
+  of each model and one image for each container, whichever key it fills,
+  picked from `release_choices/2` in the New release dialog or by UUID in
+  the releases API. An artifact a release carries can't be deleted.
+- `component_updates.ex` / `component_updates/` - sending a release's
+  component artifacts to a device and keeping how each update goes, over
+  the `components` extension. A device is sent the whole list
+  (`target_versions/2`) only while its group is active, its updates aren't
+  Off and it runs the release's firmware: as the extension attaches (at most
+  three times a minute, however often the device joins), when it asks, and
+  when its group gets a release that keeps the firmware or is
+  resumed (`components/updated` on the group's topic, which each device's
+  channel hands to its extension). The orchestrator plays no part. Each
+  artifact on each device has an `update_id` (`DeviceUpdate`), and each
+  component the device reports on a `ComponentStatus`; an `installed` one is
+  settled as done, failed or can't confirm by the next snapshot listing it
+  (`settle/2`). The device picks the components, the order and the retries.
+  A group's Overview counts how each artifact of its current release is
+  going (`ComponentUpdates.Rollout`), over the components on the group's
+  devices that run the release's firmware. Each component counts in one
+  state only: done (it reports the version, sent or not), failed, can't
+  confirm, waiting, updating or not yet. Only the newest `retry` of an update
+  counts. A model's page lists the components whose update failed
+  (`failures/3`) and sends them all again (`retry_failures/3`), each as the
+  next `retry` with a new `update_id`.
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).
@@ -309,6 +368,69 @@ when adding or removing one.
   (`device_firmwares`), both in Postgres. History keeps only changes, so the shares are walked back
   from today's live counts and are shares of today's fleet. A version's
   release is the first deployment group given it, or its upload if none was.
+  `insights/outliers.ex` finds the devices whose metrics stand out from the
+  others on the same firmware and memory size (their group), from
+  ClickHouse: each device's hourly median of each metric is scored against
+  its group's median and spread that hour, and a metric counts when it's far
+  off in at least half of the device's hours. A group under 10 devices isn't
+  compared (so `find/3` reads nothing for a product with fewer), and sizes
+  (memory, disk) aren't judged. The only thing stored is what the peers
+  detector keeps (`anomalies/` below), which runs `find/3` once an hour;
+  otherwise `find/3` runs when Insights opens and again when its period
+  changes, `spread/5` when Insights picks a group, and `compare/3` when a
+  device's Health tab or a peek in the devices list opens.
+  All of it needs analytics on, and none of it is shown to a member who sees
+  only some devices, since every group is drawn from all of them. The
+  platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`,
+  switched from its General settings) can turn all of it off, and both are
+  on unless they do. `Outliers.enabled?/1` says whether a product has it,
+  analytics included, so a new place that shows outliers or peers asks it
+  before calling `find/3`, `spread/5`, `compare/3` or `band/5`, and reads
+  nothing from ClickHouse when it's off.
+- `anomalies.ex` / `anomalies/` - a device's metric leaving the range it
+  usually reads, judged against its own history rather than its peers'. Each
+  episode is a row of `device_anomalies` (suspected, confirmed, then ended as
+  recovered, reset, offline, dismissed, switched off or moved), one open per
+  device, metric and detector. A product's `anomalies` mode is `off`, `preview`
+  or `on`: `visible?/2` shows preview only to server admins, and every read for
+  a person takes their scope and goes through `where_visible/2`. Members switch
+  it on and off from the product's settings, server admins put a product in
+  preview at `/status/anomalies` (`live/status/anomalies.ex`, its socket
+  guarded by `Mounts.RequireServerRole`), and dismissing one needs
+  `anomaly:dismiss`, checked in the scope's organization. The dialogs that
+  dismiss one with a note share their two answers (`Components.AnomalyDismissal`),
+  and every dismissal reads its answer with `parse_feedback/1`. Saying whether one
+  that ended was useful (`rate/3`, its own `rating` columns, once, never for a
+  dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
+  Anomalies page (`live/product/anomalies.ex`) lists the open and the ended,
+  filtered by metric family, stage or ending, firmware and device, through
+  `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
+  from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
+  answer; its sidebar link carries `open_count/2`. The basic detector
+  (`BasicDetector`) works out each device's usual ranges into ClickHouse's
+  `anomaly_bands` twice a day and checks 15-minute means against them every
+  quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
+  `anomalies` queue), raising anomalies only where `ANOMALIES_BASIC_DETECTOR`
+  lets it (`BasicDetector.raises_in?/1`) but ending the ones it has open
+  everywhere. The peers detector (`PeersDetector`) keeps a device that's
+  unlike its peers (`Insights.Outliers`) as an episode with detector
+  `peers`, checked every hour (`Workers.CheckPeers`) and confirmed once it
+  has lasted a day. It follows the same mode, and also needs outliers on for
+  the product and the platform (`Outliers.enabled?/1`), ending its open
+  episodes as switched off when they're turned off. It writes no Activity entry, announces
+  nothing, can't be dismissed, and is left out of the Health tab, which
+  compares the device with its peers itself. A detector writes through
+  `suspect/2`, `record_check/2`, `confirm/2` and `finish/3`, and reads through
+  `judged_product_ids/0`, `open_for_product/2` and `dismissed_since/2`, all of
+  which take and return plain data, since a detector in another application
+  in the cluster calls them over `:erpc` (`NervesHub.AnomaliesTest` pins the
+  shapes). Each stage and dismissal of any other detector's announces
+  `anomalies:updated` on the device's topic, and writes an
+  Activity entry (`anomaly_suspected`, `anomaly_confirmed`, `anomaly_ended`,
+  `anomaly_dismissed`) only while the product is on, as a rating does
+  (`anomaly_useful`, `anomaly_not_useful`) without announcing it. Both detectors'
+  episodes are reasons a device needs attention in the devices list (see
+  `components/device_list.ex` below). See [docs/anomalies.md](docs/anomalies.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).
 - `audit_logs.ex` / `audit_logs/` - the audit log, written from the templates
@@ -348,6 +470,18 @@ when adding or removing one.
   `analytics_repo.ex`, `application.ex`. `list_query.ex` holds what the
   contexts' list functions share: escaping a search for `ilike` and reading a
   page number or size from params.
+- Anything a device sends that is written to a `jsonb` column is checked
+  with `Helpers.JSONB` first (`storable?/1`, `fits?/2`) and dropped if it
+  fails. PostgreSQL refuses a NUL character or invalid UTF-8 by failing the
+  whole write, MsgPack can decode a non-string key or a struct, and a raise
+  in a device's channel takes the channel down, so a device that sends it
+  on every join loops through crash and reconnect. A connection's `metadata`
+  is checked again where it's written: `Connections.merge_update_metadata/2`
+  refuses it and caps the row at 16 KiB. Metadata the device reports about
+  itself is trimmed by `Devices.ReportedMetadata`, which drops the keys other
+  messages write there (`location`, `connection_types`,
+  `device_api_version`), and written by `Connections.merge_reported_metadata/4`,
+  which caps the row at 32 of the device's keys as well as at 16 KiB.
 
 ### `lib/nerves_hub_web/` (web)
 
@@ -362,7 +496,20 @@ when adding or removing one.
   drawn from `Devices.ConnectionTimeline`: time offline with why it began and
   where the device came back, and reconnects too quick to count as offline.
   Hovering or tapping an offline span darkens the charts' matching Offline
-  bands (the `ConnectionLane` hook). The Firmware History tab draws
+  bands (the `ConnectionLane` hook). The Health tab also sets the device
+  beside its peers (`Outliers.compare/3`, once as the tab opens): a peers
+  line under each reading, a row naming what it's unlike them on, and the
+  peers' band behind each chart (the `healthPeers` plugin in the `Chart`
+  hook). The 3 hour and 1 day charts take their band from the comparison;
+  only 7 days reads it again (`Outliers.band/5`). Where anomalies are visible
+  (`Anomalies.visible?/2`), the tab reads the device's over the span the charts
+  show, as it opens, when the span changes and on `anomalies:updated`: each
+  open one gets a callout above Now (with Expected change and Not a problem
+  for a member with `anomaly:dismiss`), a chip beside the health badge and a
+  Usual line on its reading, every one in the span gets a bar in the Anomalies
+  lane under the connection lane (`components/device_page/anomaly_lane.ex`),
+  and its chart draws the usual range and where the metric left it (the
+  `healthAnomalies` plugin in the `Chart` hook). The Firmware History tab draws
   `Devices.FirmwareHistory` down a rail; a run's attempts open under it 25 at
   a time and filter by the reason clicked, held per run in the tab's
   `history_runs` assign, and the timeline is read again a second after an
@@ -393,16 +540,37 @@ when adding or removing one.
 - `components/` - shared function/live components. `components/fleet_composition.ex`
   draws `NervesHub.Insights` on a product's Insights page, and
   `components/fleet_trends.ex` its trends row as SVG drawn on the server.
+  `components/outliers.ex` draws a device that's unlike its peers wherever
+  it shows (the devices list's chip and peek, the Insights section of strips
+  per group, the Health tab's chip), and writes the copy, all in
+  fuchsia (`outlier` in `app.css`): an outlier isn't unhealthy, so it keeps
+  out of the status colours.
   `components/fleet.ex`
   sums up how a set of products is doing (Needs attention, online meters,
   health chips), for the organizations home page and an organization's
   Products tab. `components/device_list.ex` holds a product's devices list's
   state tabs (All, Online, Needs attention, Updating, Offline) and row cells;
   each tab is a `state` filter in `DeviceFiltering`, counted together by
-  `Devices.state_counts/3`. Needs attention is a list rather than the table,
-  split by why (`reason`: unhealthy, failing, not seen in 14 days); its
-  definition lives in `DeviceFiltering.reason_dynamic/1`, and the row text in
-  `DeviceList.attention_reason/2` must agree with it. Clicking a row (anywhere but its checkbox or
+  `Devices.state_counts/3` in one query. That query reads each device's open
+  anomaly episodes once (`DeviceFiltering.join_open_episodes/3`), and asks
+  once whether the viewer sees every device (`Visibility.sees_every_device/2`):
+  done per count and per device, either costs enough that PostgreSQL
+  JIT-compiles the query, adding a second to each list load.
+  Needs attention is a list rather than the table,
+  split by why (`reason`): the problems (unhealthy, failing, not seen in 14
+  days), then, where the product's anomalies are visible, an anomaly of the
+  device's own and unlike its peers (the peers detector's episodes, which a
+  member who sees only some devices never gets, and which `family=` narrows
+  to `Outliers.families/0`). Its definitions live in
+  `DeviceFiltering.reason_dynamic/2`, and the row text in
+  `DeviceList.attention_why/4` must agree with them. Its reasons are one
+  segmented control, the problems then Anomaly and Outliers. The tab, its All
+  reason and the sidebar's Devices line ("N need attention",
+  `Devices.attention_count/2`) all count every device it lists, problems and
+  unusual alike. With no reason picked it opens on two sections, Problems
+  then Unusual (`DeviceFiltering.lists/0`, the `section` param once one is
+  opened whole), each showing its first five, and Unusual lists the ones not
+  confirmed yet last. An old `state=outliers` link opens the peers reason. Clicking a row (anywhere but its checkbox or
   identifier, which links to the device) opens `components/device_peek.ex`,
   a side panel for that device that only opens on a device the page lists;
   the `DevicePeek` hook gives it ↑ ↓ ↵ esc. The Filters button opens
@@ -437,14 +605,30 @@ when adding or removing one.
   Filters panel and the bulk bar's popovers become sheets from the bottom.
   `components/product_sidebar.ex` is the sidebar's product
   half on a product's pages (`Layouts.sidebar/1`): the product switcher and
-  the page links, each carrying what needs looking at on its page (unhealthy
-  devices, a release awaiting approval, open errors), counted as the page
+  the page links, each carrying what needs looking at on its page (devices
+  that need attention, a release awaiting approval, open errors, open anomalies), counted as the page
   mounts. On a phone the sidebar is a drawer, and the top bar reads menu
   button, then the page's breadcrumb (or the product and page names when it
   has none), then the avatar, which holds the user menu the drawer leaves out.
   The user menu's contents are one component, `Layouts.user_menu_items/1`,
   shared by the sidebar's footer, that avatar and the header of pages without
-  a sidebar, so a new link goes there once. A button that opens a menu points
+  a sidebar, so a new link goes there once. While invitations to join an
+  organization wait on the user (`Accounts.list_pending_invites_for_user/1`:
+  pending, to their address, from an org they aren't in), every
+  avatar that opens the menu carries a dot and the menu leads with an
+  Invitations row. Both read the scope's `pending_invites`, which
+  `NervesHubWeb.Mounts.PendingInvites` counts as each page mounts, and lead
+  to the Account page's Invitations tab, where the user joins or declines
+  without the emailed link. Joining without the link trusts the account's
+  address, so only an account that has proved it reads that address's mail
+  (`users.email_verified_at`, set by `User.prove_email/1`) has any. Every
+  older account has a `confirmed_at` without that proof, so until the account
+  is proven, its invitations arrive by email only, and the Profile tab offers
+  a link that proves it (`Accounts.deliver_email_verification/2`, followed
+  signed in at `/account/verify-email/:token`). Anyone can sign up with someone
+  else's address, so a confirmation link proves it only in a browser that is
+  signed in to the account, or signs in to it within ten minutes
+  (`Accounts.prove_pending_email/2`). A button that opens a menu points
   its chevron the way the menu opens (up in the footer, down for the product
   switcher) and flips it while open, read from its `aria-expanded`.
   Every detail, new and edit page draws its breadcrumb with
@@ -471,7 +655,25 @@ when adding or removing one.
   list. Reading names and units are a convention (`temperature` is °C), so a
   name it doesn't know is shown as sent. A product's Components page
   (`live/product/components.ex`) counts them by model, and its sidebar link
-  carries the number missing.
+  carries the number missing. Each model opens its own page
+  (`live/product/component_model.ex`, at
+  `components/:namespace/:vendor/:model`), which lists its versions by
+  `versions` key: the files uploaded for each, with how many components run
+  them and which groups' current releases send them
+  (`ComponentArtifacts.sent_by/1`), then the versions reported that nobody
+  uploaded, then a Didn't update card of the components whose update failed,
+  with Retry all for a member with `deployment_group:release:manage`. A
+  container model's page lists its images in one list instead, newest
+  first, then the images running that nobody added. Its columns narrow
+  when the page is under 72rem wide, and under 62.5rem each row stacks
+  onto three lines, by restyling the same cells; the Didn't update card's
+  rows follow it on both kinds of model page. Both pages upload
+  a version through `components/component_artifact_upload.ex`, which reads
+  the file as soon as it's picked; from the Components page it keeps the
+  models the file can be for and asks which when more than one is left. On
+  a container model's page it adds an image from its registry, looked up in
+  a task as the reference is typed, from its index file (a private image),
+  or from an uploaded archive.
   `components/product_list.ex` holds what the firmware and archive lists
   share: the footer pager, the sort arrow, and how a UUID, a size and an
   upload time are written.
@@ -481,8 +683,10 @@ when adding or removing one.
   by the user's `deployment_group_view` preference. A group's page
   (`live/deployment_groups/show.ex`) opens on its Overview
   (`components/deployment_group_page/overview.ex`): a callout for a held
-  step, the rollout and its steps, the devices the release didn't reach, and
-  the release and matching rules. What both share (status badges, step bars,
+  step, the rollout and its steps, how each component artifact the release
+  carries is going (`components/deployment_group_page/component_rollout.ex`,
+  only for a release that carries some), the devices the release didn't
+  reach, and the release and matching rules. What both share (status badges, step bars,
   the approve and skip dialogs, and `DeploymentGroups.act/3`, which acts
   through `Workflows.act_on_held_step/3` so a step somebody already dealt with
   is refused) is in `components/deployment_groups.ex`, along
@@ -496,7 +700,11 @@ when adding or removing one.
   Both pages reload their counts every few seconds while open. The group
   page's other tabs are LiveComponents in `components/deployment_group_page/`:
   Releases (the release history, and the New and Edit release dialogs, opened
-  from `?new=release`; deleting a delta asks first, since every group sending
+  from `?new=release`; with components on, New release has a select for
+  each key of each model on the group's devices that has a version uploaded,
+  starting at what the current release carries, keeps what it carries for a
+  key with no select, and warns when a release that keeps the firmware skips
+  the workflow; deleting a delta asks first, since every group sending
   the release shares it, and Remove connecting code only empties the field
   until the dialog is saved), Stats (`?release=` picks a release or `all`; its
   update history numbers load in a task and only when the choice changes), Activity
@@ -525,7 +733,8 @@ when adding or removing one.
   `components/product_settings.ex`. General is titled cards in two columns,
   like the device page's Settings tab, and draws its toggles with
   `components/switch.ex`. Anything there that changes every device, or can't
-  be undone, asks first in a `Dialog.confirm/1` that one assign drives
+  be undone, or takes something from every member's pages (turning outliers
+  off), asks first in a `Dialog.confirm/1` that one assign drives
   (`@confirm` on General, `@dialog` on API keys); each event that opens one
   checks the same permission as the event that acts. API keys uses it for its
   create form and deactivating a key too, and for the one-time key, which sets

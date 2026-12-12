@@ -4,6 +4,7 @@ defmodule NervesHub.ProductNotifications do
   alias NervesHub.Accounts.Scope
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Device
+  alias NervesHub.Helpers.UTF8
   alias NervesHub.Integrations
   alias NervesHub.Integrations.ChatWebhooks
   alias NervesHub.Integrations.ChatWebhooks.ChatWebhook
@@ -382,6 +383,44 @@ defmodule NervesHub.ProductNotifications do
     )
   end
 
+  @doc """
+  Raises that a device reported metadata that couldn't all be stored.
+
+  `reasons` is what `NervesHub.Devices.ReportedMetadata.trim/1` gives, `:full`
+  when the report would take the connection past its key or size limit, or
+  `:not_an_object`; `count` is how many keys were dropped. What was kept is
+  stored, so without this nothing says the device page is missing some of the
+  device's metadata.
+
+  Deduplicated on the device and the reasons, not on the keys dropped, which a
+  device could make endless. The reasons are in the key because
+  `insert_and_notify!/1` doesn't update the metadata of a notification raised
+  again, and they change with the connection: one raised for `full` says none
+  of the report was stored, which stops being true once the device
+  reconnects. There are only so many sets of reasons, so a device gets only so
+  many rows. The card counts devices, not rows.
+  """
+  @spec create_invalid_device_metadata_notification!(
+          DeviceInfo.t(),
+          [atom()],
+          non_neg_integer(),
+          String.t() | nil
+        ) :: Notification.t()
+  def create_invalid_device_metadata_notification!(device_info, reasons, count, example_key) do
+    raise!(
+      %Product{id: device_info.product_id},
+      :invalid_device_metadata,
+      :warning,
+      %{
+        identifier: device_info.device_identifier,
+        reasons: Enum.map(reasons, &Atom.to_string/1),
+        count: count,
+        example_key: example_key
+      },
+      "invalid_device_metadata-#{Enum.join(reasons, "+")}-#{device_info.device_identifier}"
+    )
+  end
+
   @spec create_missing_firmware_metadata_notification!(device :: Device.t()) :: Notification.t()
   def create_missing_firmware_metadata_notification!(device) do
     raise!(
@@ -411,6 +450,34 @@ defmodule NervesHub.ProductNotifications do
   end
 
   @doc """
+  A product's devices hold as many metric names as the product may, so new
+  names a device reported were dropped.
+
+  The rest of the report was kept. Raised to the operator because nothing else
+  would notice: the device goes on reporting, and the missing readings look
+  like metrics the firmware simply doesn't collect. See
+  `NervesHub.Devices.MetricKeys` for the limit.
+
+  One per product, however many devices or names run into the limit, since
+  it's the product's limit. `example_key` and the device are the first that
+  did.
+  """
+  @spec create_metric_keys_limit_notification!(DeviceInfo.t(), String.t(), pos_integer()) :: Notification.t()
+  def create_metric_keys_limit_notification!(device_info, example_key, max_keys) do
+    raise!(
+      %Product{id: device_info.product_id},
+      :metric_keys_limit,
+      :warning,
+      %{
+        identifier: device_info.device_identifier,
+        example_key: UTF8.truncate(example_key, 256),
+        max_keys: max_keys
+      },
+      "metric_keys_limit"
+    )
+  end
+
+  @doc """
   A device reported metric names too long to store.
 
   The readings were discarded; the rest of the report was kept. Raised to the
@@ -431,7 +498,7 @@ defmodule NervesHub.ProductNotifications do
       :warning,
       %{
         identifier: device_info.device_identifier,
-        example_key: String.slice(example_key, 0, 256),
+        example_key: UTF8.truncate(example_key, 256),
         count: count,
         max_bytes: max_bytes
       },

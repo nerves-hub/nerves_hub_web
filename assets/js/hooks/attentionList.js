@@ -1,6 +1,6 @@
-// The Needs attention list (NervesHubWeb.Live.Devices.Index). On a screen wide
-// enough to dock the peek beside the list, it opens the first device in the
-// peek, so the list reads as a list and its detail.
+// The Needs attention and Outliers lists (NervesHubWeb.Live.Devices.Index). On
+// a screen wide enough to dock the peek beside the list, it opens the first
+// device in the peek, so the list reads as a list and its detail.
 //
 // It does so once for each list it's shown: on arriving at the tab, and again
 // when `data-key` changes, which it does when a different list loads (another

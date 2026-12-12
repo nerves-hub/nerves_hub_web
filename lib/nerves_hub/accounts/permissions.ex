@@ -124,6 +124,16 @@ defmodule NervesHub.Accounts.Permissions do
        {:"device:clear-penalty-box", :manage, :optional, "Clear a device's penalty box"},
        {:"device:set-deployment-group", :manage, :optional, "Move a device into a deployment group"}
      ]},
+    {"Anomalies",
+     [
+       # Dismissing one ends it, and makes the detector relearn the metric's
+       # usual range, so it takes more than seeing the device.
+       {:"anomaly:dismiss", :manage, :optional, "Dismiss anomalies"},
+       # Saying whether an anomaly that has ended was useful changes nothing on
+       # the device, but it's how a detector's versions are compared, and it
+       # writes an Activity entry under the member's name.
+       {:"anomaly:feedback", :manage, :optional, "Say whether anomalies were useful"}
+     ]},
     {"Firmware and archives",
      [
        # Firmware images and archives can carry secrets, so downloading one
@@ -133,7 +143,11 @@ defmodule NervesHub.Accounts.Permissions do
        {:"firmware:delete", :manage, :optional, "Delete firmware"},
        {:"archive:download", :manage, :optional, "Download archives"},
        {:"archive:upload", :manage, :optional, "Upload archives"},
-       {:"archive:delete", :manage, :optional, "Delete archives"}
+       {:"archive:delete", :manage, :optional, "Delete archives"},
+       # A component version is sent to devices only once a release includes
+       # it, which `deployment_group:release:manage` covers.
+       {:"component_artifact:upload", :manage, :optional, "Upload component versions"},
+       {:"component_artifact:delete", :manage, :optional, "Delete component versions"}
      ]},
     {"Deployment groups",
      [
@@ -200,6 +214,8 @@ defmodule NervesHub.Accounts.Permissions do
     device:clear-penalty-box
     device:set-deployment-group
     support_script:run
+    anomaly:dismiss
+    anomaly:feedback
   )
 
   # Custom roles store their permissions as strings. Only these are read back,

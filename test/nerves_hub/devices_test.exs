@@ -7,6 +7,7 @@ defmodule NervesHub.DevicesTest do
   alias NervesHub.Accounts.Org
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies
   alias NervesHub.AuditLogs
   alias NervesHub.DeploymentOrchestratorEvents
   alias NervesHub.DeviceEvents
@@ -43,6 +44,7 @@ defmodule NervesHub.DevicesTest do
   alias NervesHub.ManagedDeployments.InflightDeploymentCheck
   alias NervesHub.Products
   alias NervesHub.Products.Notification
+  alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Support.EspIdf
   alias NervesHub.Support.Fwup
@@ -1233,7 +1235,7 @@ defmodule NervesHub.DevicesTest do
       assert page.pagination == %{current_page: 1, page_size: 100, total_count: 1, total_pages: 1}
 
       assert page.state_counts |> Map.keys() |> Enum.sort() ==
-               ~w(all attention failing not_seen offline online unhealthy updating)
+               ~w(all anomaly attention failing held not_seen offline online peers pending problems unhealthy updating)
 
       assert [summary] = page.devices
       device = Repo.reload!(online)
@@ -4891,7 +4893,12 @@ defmodule NervesHub.DevicesTest do
                "offline" => 2,
                "unhealthy" => 1,
                "failing" => 1,
-               "not_seen" => 1
+               "not_seen" => 1,
+               "anomaly" => 0,
+               "peers" => 0,
+               "problems" => 3,
+               "held" => 0,
+               "pending" => 0
              }
     end
 
@@ -4906,7 +4913,12 @@ defmodule NervesHub.DevicesTest do
                "offline" => 1,
                "unhealthy" => 0,
                "failing" => 1,
-               "not_seen" => 0
+               "not_seen" => 0,
+               "anomaly" => 0,
+               "peers" => 0,
+               "problems" => 1,
+               "held" => 0,
+               "pending" => 0
              }
     end
 
@@ -4946,7 +4958,14 @@ defmodule NervesHub.DevicesTest do
     test "lists each reason's devices, as many as it counts", context do
       %{product: product, user: user, device: device, device3: device3, failing: failing} = context
       counts = Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters()})
-      expected = %{"unhealthy" => [device.id], "failing" => [failing.id], "not_seen" => [device3.id]}
+
+      expected = %{
+        "unhealthy" => [device.id],
+        "failing" => [failing.id],
+        "not_seen" => [device3.id],
+        "anomaly" => [],
+        "peers" => []
+      }
 
       for reason <- DeviceFiltering.reasons() do
         filters = %{DeviceFiltering.default_filters() | state: "attention", reason: reason}
@@ -4956,5 +4975,176 @@ defmodule NervesHub.DevicesTest do
         assert Enum.map(devices, & &1.id) == expected[reason], "#{reason} listed the wrong devices"
       end
     end
+  end
+
+  describe "the Needs attention tab's anomalies" do
+    # device: unhealthy, and an anomaly of its own; device2: an anomaly of its
+    # own, confirmed; device3: unlike its peers on memory, suspected.
+    setup %{product: product, device: device, device2: device2, device3: device3} do
+      product = set_anomalies(product, :on)
+      {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => "unhealthy"})
+
+      {:ok, _} = Anomalies.suspect(product.id, episode(device, "basic"))
+      {:ok, %{id: confirmed}} = Anomalies.suspect(product.id, episode(device2, "basic"))
+      {:ok, _} = Anomalies.confirm(confirmed, %{confirmed_at: DateTime.utc_now()})
+      {:ok, _} = Anomalies.suspect(product.id, episode(device3, "peers", %{"family" => "memory"}))
+
+      %{product: product}
+    end
+
+    test "count as reasons, and split the tab into sections", %{product: product, user: user} do
+      counts = Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters()})
+
+      assert Map.take(counts, ~w(attention unhealthy anomaly peers problems held pending)) == %{
+               "attention" => 3,
+               "unhealthy" => 1,
+               "anomaly" => 2,
+               "peers" => 1,
+               "problems" => 1,
+               "held" => 1,
+               "pending" => 1
+             }
+    end
+
+    test "list each section's devices, as many as it counts", context do
+      %{product: product, user: user, device: device, device2: device2, device3: device3} = context
+      counts = Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters()})
+      expected = %{"problems" => [device.id], "held" => [device2.id], "pending" => [device3.id]}
+
+      for section <- DeviceFiltering.sections() do
+        filters = %{DeviceFiltering.default_filters() | state: "attention"}
+        opts = %{sort: {:asc, :identifier}, filters: filters, section: section}
+        {devices, meta} = Devices.filter(product, user, opts)
+
+        assert meta.total_count == counts[section]
+        assert Enum.map(devices, & &1.id) == expected[section], "#{section} listed the wrong devices"
+      end
+    end
+
+    test "list the unusual devices held first, whatever the sort", context do
+      %{product: product, user: user, device2: device2, device3: device3} = context
+      filters = %{DeviceFiltering.default_filters() | state: "attention"}
+
+      for direction <- [:asc, :desc] do
+        opts = %{sort: {direction, :identifier}, filters: filters, section: "unusual"}
+        {devices, meta} = Devices.filter(product, user, opts)
+
+        assert meta.total_count == 2
+        assert Enum.map(devices, & &1.id) == [device2.id, device3.id]
+      end
+    end
+
+    test "count every device the tab lists for the sidebar", %{product: product, user: user} do
+      assert Devices.attention_count(product, user) == 3
+    end
+
+    test "narrow the peers reason to a family of metrics", %{product: product, user: user, device3: device3} do
+      counts =
+        Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters(), peer_families: ~w(memory cpu)})
+
+      assert %{"peers:memory" => 1, "peers:cpu" => 0} = counts
+
+      filters = %{DeviceFiltering.default_filters() | reason: "peers"}
+      {devices, _meta} = Devices.filter(product, user, %{filters: filters, peers_family: "memory"})
+      assert Enum.map(devices, & &1.id) == [device3.id]
+
+      assert {[], _meta} = Devices.filter(product, user, %{filters: filters, peers_family: "cpu"})
+    end
+
+    test "count nothing while the product's anomalies are off", %{product: product, user: user} do
+      set_anomalies(product, :off)
+      counts = Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters()})
+
+      assert Map.take(counts, ~w(attention anomaly peers held pending)) == %{
+               "attention" => 1,
+               "anomaly" => 0,
+               "peers" => 0,
+               "held" => 0,
+               "pending" => 0
+             }
+    end
+
+    test "count and list no device unlike its peers while the product's outliers are off", context do
+      %{product: product, user: user} = context
+      {:ok, product} = Products.update_product(product, %{outliers_enabled: false})
+
+      counts =
+        Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters(), peer_families: ~w(memory)})
+
+      assert %{"anomaly" => 2, "peers" => 0, "peers:memory" => 0} = counts
+
+      assert {[], _meta} =
+               Devices.filter(product, user, %{filters: %{DeviceFiltering.default_filters() | reason: "peers"}})
+    end
+
+    test "count in preview for a server admin only", %{product: product, user: user} do
+      set_anomalies(product, :preview)
+
+      assert %{"anomaly" => 0, "peers" => 0} = Devices.state_counts(product, user, %{filters: %{}})
+
+      admin = user |> Changeset.change(server_role: :admin) |> Repo.update!()
+      assert %{"anomaly" => 2, "peers" => 1} = Devices.state_counts(product, admin, %{filters: %{}})
+    end
+
+    test "leave the peers detector's out for a member who sees only some devices", context do
+      %{org: org, product: product, device2: device2, device3: device3} = context
+      for d <- [device2, device3], do: {:ok, _} = Devices.update_device(d, %{tags: ["support"]})
+
+      member = Fixtures.user_fixture()
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
+      {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
+
+      assert %{"all" => 2, "anomaly" => 1, "peers" => 0, "pending" => 0} =
+               Devices.state_counts(product, member, %{filters: %{}})
+
+      assert {[], _meta} =
+               Devices.filter(product, member, %{filters: %{DeviceFiltering.default_filters() | reason: "peers"}})
+    end
+
+    test "count for list_summaries/3's caller as for the web UI", %{product: product, user: user} do
+      {:ok, page} = Devices.list_summaries(product, user, %{filters: %{reason: "peers"}})
+
+      assert %{"peers" => 1, "problems" => 1, "held" => 1} = page.state_counts
+      assert [_device3] = page.devices
+    end
+
+    test "can't be widened by a viewer in the filters a caller passes", context do
+      %{org: org, product: product, device3: device3} = context
+      {:ok, _} = Devices.update_device(device3, %{tags: ["support"]})
+
+      member = Fixtures.user_fixture()
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
+      {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
+
+      viewer = %{anomaly_modes: ["on"], sees_every_device: Ecto.Query.dynamic(true), peers?: true}
+      {:ok, page} = Devices.list_summaries(product, member, %{filters: %{viewer: viewer, reason: "peers"}})
+
+      assert page.devices == []
+      assert page.state_counts["peers"] == 0
+    end
+  end
+
+  defp set_anomalies(product, mode), do: product |> Product.anomalies_changeset(mode) |> Repo.update!()
+
+  defp episode(device, detector, metadata \\ %{}) do
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+
+    %{
+      device_id: device.id,
+      key: "mem_used_percent",
+      detector: detector,
+      detector_version: "1",
+      started_at: DateTime.add(now, -1, :hour),
+      detected_at: now,
+      usual_low: 20.0,
+      typical: 30.0,
+      usual_high: 40.0,
+      latest: 80.0,
+      latest_at: now,
+      peak: 80.0,
+      last_outside_at: now,
+      firmware_uuid: nil,
+      metadata: metadata
+    }
   end
 end

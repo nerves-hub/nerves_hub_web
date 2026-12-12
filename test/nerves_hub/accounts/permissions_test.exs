@@ -9,6 +9,8 @@ defmodule NervesHub.Accounts.PermissionsTest do
   # the checks into a catalog must not change what a built-in role can do.
   # (`network_identity:view` was dropped then too: nothing ever checked it.)
   @built_in_minimums %{
+    "anomaly:dismiss": :manage,
+    "anomaly:feedback": :manage,
     "archive:delete": :manage,
     "archive:download": :manage,
     "archive:upload": :manage,
@@ -18,6 +20,8 @@ defmodule NervesHub.Accounts.PermissionsTest do
     "chat_webhook:create": :manage,
     "chat_webhook:delete": :manage,
     "chat_webhook:update": :manage,
+    "component_artifact:delete": :manage,
+    "component_artifact:upload": :manage,
     "deployment_group:create": :manage,
     "deployment_group:delete": :manage,
     "deployment_group:release:manage": :manage,

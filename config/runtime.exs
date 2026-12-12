@@ -109,6 +109,14 @@ else
   end
 end
 
+basic_anomaly_detector =
+  case System.get_env("ANOMALIES_BASIC_DETECTOR", "on") do
+    "on" -> :on
+    "preview" -> :preview
+    "off" -> :off
+    other -> raise "ANOMALIES_BASIC_DETECTOR must be on, preview or off, not #{inspect(other)}"
+  end
+
 # Health evaluations a device's reports queue, rather than run in the call that
 # delivered them. See `NervesHub.Devices.HealthEvaluation.Queue`. Unset, the
 # concurrency is half the analytics pool, and at most 10.
@@ -135,6 +143,14 @@ config :nerves_hub,
   esp_idf_firmware_enabled: System.get_env("ESP_IDF_FIRMWARE_ENABLED", "false") == "true",
   atomvm_firmware_enabled: System.get_env("ATOMVM_FIRMWARE_ENABLED", "false") == "true",
   rauc_firmware_enabled: System.get_env("RAUC_FIRMWARE_ENABLED", "false") == "true",
+  # Devices compared with their peers (`NervesHub.Insights.Outliers`). On
+  # unless switched off here, and each product can switch it off for itself.
+  outliers_enabled: System.get_env("OUTLIERS_ENABLED", "true") == "true",
+  # Which products the basic anomaly detector raises anomalies in
+  # (`NervesHub.Anomalies.BasicDetector.raises_in?/1`): every product that
+  # isn't off (`:on`), only those in preview, or none. It finishes the ones it
+  # has open either way.
+  basic_anomaly_detector: basic_anomaly_detector,
   from_email: System.get_env("FROM_EMAIL", "no-reply@nerves-hub.org"),
   email_sender: System.get_env("EMAIL_SENDER", "NervesHub"),
   support_email_platform_name: System.get_env("SUPPORT_EMAIL_PLATFORM_NAME", "NervesHub"),
@@ -150,7 +166,8 @@ config :nerves_hub,
     String.to_integer(System.get_env("DEVICE_LAST_SEEN_UPDATE_INTERVAL_JITTER_SECONDS", "300")),
   device_connection_update_limit: String.to_integer(System.get_env("DEVICE_CONNECTION_UPDATE_LIMIT", "100000")),
   device_metrics: [
-    max_keys_per_report: String.to_integer(System.get_env("DEVICE_METRICS_MAX_KEYS_PER_REPORT", "20"))
+    max_keys_per_report: String.to_integer(System.get_env("DEVICE_METRICS_MAX_KEYS_PER_REPORT", "20")),
+    max_keys_per_product: String.to_integer(System.get_env("DEVICE_METRICS_MAX_KEYS_PER_PRODUCT", "50"))
   ],
   mapbox_access_token: System.get_env("MAPBOX_ACCESS_TOKEN"),
   extension_config: [

@@ -90,6 +90,26 @@ defmodule NervesHubWeb.ProductSidebarTest do
       |> assert_has("#user-menu a[href='/orgs']", text: "Organizations")
       |> assert_has("#user-menu a[href='/logout']", text: "Log out")
       |> assert_has("#user-menu button[data-theme-option='system']")
+      |> refute_has(".invites-dot")
+      |> refute_has("#user-menu a[href='/account/invitations']")
+    end
+
+    test "marks the avatar and leads with the invitations waiting on the user", %{
+      conn: conn,
+      user: user,
+      org: org,
+      product: product
+    } do
+      admin = Fixtures.user_fixture()
+      inviting_org = Fixtures.org_fixture(admin, %{name: "Halcyon"})
+      {:ok, _} = Accounts.invite(%{"email" => user.email, "role" => "view"}, inviting_org, admin)
+
+      conn
+      |> visit_product(org, product)
+      |> assert_has("#user-menu-toggle .invites-dot")
+      |> assert_has("#phone-user-menu-toggle[aria-label='Your profile, 1 invitation'] .invites-dot")
+      |> assert_has("#user-menu a[href='/account/invitations']", text: "Invitations")
+      |> assert_has("#phone-user-menu a[href='/account/invitations']", text: "Invitations")
     end
   end
 
@@ -97,17 +117,33 @@ defmodule NervesHubWeb.ProductSidebarTest do
     test "say nothing when there's nothing to look at", %{conn: conn, org: org, product: product} do
       conn
       |> visit_product(org, product)
-      |> refute_has("#nav-devices", text: "unhealthy")
+      |> refute_has("#nav-devices", text: "need attention")
       |> refute_has("#nav-deployment-groups", text: "awaiting approval")
       |> refute_has("#product-sidebar[data-attention]")
     end
 
-    test "count unhealthy devices under Devices", %{conn: conn, org: org, product: product, device: device} do
+    test "count the devices that need attention under Devices, as the devices list does", %{
+      conn: conn,
+      org: org,
+      product: product,
+      firmware: firmware,
+      device: device
+    } do
       {:ok, _} = Health.save_device_health(%{device_id: device.id, status: :unhealthy})
+
+      # Updates on hold after failing, the second of the list's problems.
+      failing = Fixtures.device_fixture(org, product, firmware)
+
+      failing
+      |> Ecto.Changeset.change(%{
+        consecutive_failed_updates: 3,
+        updates_blocked_until: DateTime.utc_now() |> DateTime.add(1, :hour) |> DateTime.truncate(:second)
+      })
+      |> Repo.update!()
 
       conn
       |> visit_product(org, product)
-      |> assert_has("#nav-devices", text: "1 unhealthy")
+      |> assert_has("#nav-devices", text: "2 need attention")
       |> assert_has("#product-sidebar[data-attention='alert']")
     end
 

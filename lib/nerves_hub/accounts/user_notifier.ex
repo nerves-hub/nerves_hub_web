@@ -32,6 +32,7 @@ defmodule NervesHub.Accounts.UserNotifier do
   alias NervesHub.Emails.TwoFactorRecoveryCodesTemplate
   alias NervesHub.Emails.UpdateEmailTemplate
   alias NervesHub.Emails.UserInviteTemplate
+  alias NervesHub.Emails.VerifyEmailTemplate
   alias NervesHub.Emails.WelcomeTemplate
   alias NervesHub.SwooshMailer, as: Mailer
   alias NervesHub.Workers.SendEmail
@@ -57,6 +58,14 @@ defmodule NervesHub.Accounts.UserNotifier do
         confirmation_url: confirmation_url
       })
     )
+  end
+
+  @doc """
+  Sends the link that verifies a user's address, see
+  `NervesHub.Accounts.deliver_email_verification/2`.
+  """
+  def deliver_email_verification(user, verification_url) do
+    Oban.insert(job("verify_email", user, %{user_name: user.name, verification_url: verification_url}))
   end
 
   def deliver_password_updated(user, reset_url) do
@@ -300,6 +309,7 @@ defmodule NervesHub.Accounts.UserNotifier do
   defp template_module("two_factor_recovery_codes"), do: TwoFactorRecoveryCodesTemplate
   defp template_module("update_email"), do: UpdateEmailTemplate
   defp template_module("user_invite"), do: UserInviteTemplate
+  defp template_module("verify_email"), do: VerifyEmailTemplate
   defp template_module("welcome"), do: WelcomeTemplate
 
   defp subject_for("confirmation", _assigns), do: "#{platform_name()}: Confirm your account"
@@ -347,6 +357,8 @@ defmodule NervesHub.Accounts.UserNotifier do
 
   defp subject_for("user_invite", %{org_name: org_name}),
     do: "#{platform_name()}: You have been invited to join #{org_name}"
+
+  defp subject_for("verify_email", _assigns), do: "#{platform_name()}: Verify your email address"
 
   defp subject_for("welcome", %{user_name: user_name}), do: "#{platform_name()}: Welcome #{user_name}!"
 

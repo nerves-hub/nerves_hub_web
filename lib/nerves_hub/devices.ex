@@ -9,6 +9,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.Accounts.PubSub, as: AccessPubSub
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies
   alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.AuditLogs.DeviceTemplates
@@ -139,6 +140,8 @@ defmodule NervesHub.Devices do
     flop = %Flop{page: pagination[:page], page_size: pagination[:page_size]}
     opts = Map.put(opts, :filters, display_deleted_by_default(opts[:filters] || %{}))
 
+    opts = Map.put(opts, :viewer, DeviceFiltering.viewer(opts[:visible_to], org_id))
+
     {devices, meta} =
       opts[:visible_to]
       |> list_query()
@@ -209,6 +212,13 @@ defmodule NervesHub.Devices do
   match, sorted by `opts[:sort]` (identifier by default), with nothing loaded
   but the devices.
 
+  The Needs attention tab can be narrowed further: `opts[:section]` to one
+  of `DeviceFiltering.sections/0` or `DeviceFiltering.lists/0`, and
+  `opts[:peers_family]` to the devices unlike their peers on one family of
+  metrics (`DeviceFiltering.peers_family_dynamic/2`). The `"unusual"` list
+  puts its held devices ahead of the sort (`DeviceFiltering.section_order/2`).
+  Which anomalies count is decided for `user` (`DeviceFiltering.viewer/2`).
+
   `filter/3` pages it, and the devices list's counts, bulk actions and export
   start from it.
   """
@@ -217,7 +227,29 @@ defmodule NervesHub.Devices do
     user
     |> list_query()
     |> join_pinned(user)
-    |> filter_list(product.id, opts)
+    |> filter_list(product.id, Map.put(opts, :viewer, DeviceFiltering.viewer(user, product.org_id)))
+  end
+
+  @doc """
+  How many of the product's devices `user` can see need attention, as the product sidebar shows it.
+
+  Every device the Needs attention tab lists with no filters, problems and
+  unusual alike. Reads each device's open anomaly episodes once
+  (`DeviceFiltering.join_open_episodes/3`), as the tab's own counts do.
+  """
+  @spec attention_count(Product.t(), User.t()) :: non_neg_integer()
+  def attention_count(product, user) do
+    filters = DeviceFiltering.transform_deployment_filter(DeviceFiltering.default_filters())
+
+    {query, viewer} =
+      product
+      |> filter_query(user, %{filters: filters})
+      |> DeviceFiltering.join_open_episodes(DeviceFiltering.viewer(user, product.org_id), product.id)
+
+    query
+    |> where(^DeviceFiltering.state_dynamic("attention", viewer))
+    |> exclude(:order_by)
+    |> Repo.aggregate(:count)
   end
 
   @doc """
@@ -244,28 +276,45 @@ defmodule NervesHub.Devices do
 
   @doc """
   How many of the devices `filter/3` would list fall in each of the devices
-  list's tabs, keyed `"all"` and by `DeviceFiltering.states/0`, and in each
-  of the Needs attention tab's reasons, keyed by `DeviceFiltering.reasons/0`.
+  list's tabs, keyed `"all"` and by `DeviceFiltering.states/0`, in each of
+  the Needs attention tab's reasons, keyed by `DeviceFiltering.reasons/0`,
+  and in each of its sections, keyed by `DeviceFiltering.sections/0`.
 
-  Counted with the rest of `opts`' filters applied but not its `:state` or
-  `:reason`, so every tab and reason shows how many devices it would list if
-  picked. A device can need attention for more than one reason, so the
-  reasons can add up to more than the tab. One query.
+  Counted with the rest of `opts`' filters applied but not its `:state`,
+  `:reason`, `:section` or `:peers_family`, so every tab and reason
+  shows how many devices it would list if picked. A device can need attention
+  for more than one reason, so the reasons can add up to more than the tab.
+  `"attention"` is what the tab, its All reason and the product's sidebar
+  count. One query, which reads each device's open anomaly episodes once
+  (`DeviceFiltering.join_open_episodes/3`) for every count that needs them.
+
+  `opts[:peer_families]`, a list of `Outliers.families/0`, counts the devices
+  unlike their peers on each as well, keyed `"peers:<family>"`.
   """
   @spec state_counts(Product.t(), User.t(), map()) :: %{String.t() => non_neg_integer()}
   def state_counts(product, user, opts) do
-    opts = Map.update(opts, :filters, %{}, &Map.drop(&1, [:state, :reason]))
+    {families, opts} = Map.pop(opts, :peer_families, [])
 
-    product
-    |> filter_query(user, opts)
-    |> count_states()
+    opts =
+      opts
+      |> Map.drop([:section, :peers_family])
+      |> Map.update(:filters, %{}, &Map.drop(&1, [:state, :reason]))
+
+    {query, viewer} =
+      product
+      |> filter_query(user, opts)
+      |> DeviceFiltering.join_open_episodes(DeviceFiltering.viewer(user, product.org_id), product.id)
+
+    count_states(query, viewer, families)
   end
 
   # `state_counts/3` of a query built without a tab or reason.
-  defp count_states(query) do
+  defp count_states(query, viewer, families) do
     conditions =
-      Enum.map(DeviceFiltering.states(), &{&1, DeviceFiltering.state_dynamic(&1)}) ++
-        Enum.map(DeviceFiltering.reasons(), &{&1, DeviceFiltering.reason_dynamic(&1)})
+      Enum.map(DeviceFiltering.states(), &{&1, DeviceFiltering.state_dynamic(&1, viewer)}) ++
+        Enum.map(DeviceFiltering.reasons(), &{&1, DeviceFiltering.reason_dynamic(&1, viewer)}) ++
+        Enum.map(DeviceFiltering.sections(), &{&1, DeviceFiltering.section_dynamic(&1, viewer)}) ++
+        Enum.map(families, &{"peers:" <> &1, DeviceFiltering.peers_family_dynamic(&1, viewer)})
 
     counts =
       Map.new(conditions, fn {key, condition} ->
@@ -443,6 +492,7 @@ defmodule NervesHub.Devices do
 
     with {:ok, advanced_query} <- interpret_advanced_query(filters[:advanced_query], product.id) do
       {tab, tab_filters} = listed_tab(filters)
+      viewer = DeviceFiltering.viewer(user, product.org_id)
 
       filters =
         filters
@@ -453,15 +503,19 @@ defmodule NervesHub.Devices do
       matching =
         user
         |> list_query()
-        |> filter_list(product.id, Map.put(opts, :filters, filters))
+        |> filter_list(
+          product.id,
+          opts |> Map.drop([:section, :peers_family]) |> Map.merge(%{filters: filters, viewer: viewer})
+        )
 
-      counts = count_states(matching)
+      {counted, counted_viewer} = DeviceFiltering.join_open_episodes(matching, viewer, product.id)
+      counts = count_states(counted, counted_viewer, [])
       total = Map.fetch!(counts, tab)
       {page, page_size} = summaries_page(opts)
 
       ids =
         matching
-        |> DeviceFiltering.build_filters(tab_filters)
+        |> DeviceFiltering.build_filters(Map.put(tab_filters, :viewer, viewer))
         |> limit(^page_size)
         |> offset(^((page - 1) * page_size))
         |> select([device: d], d.id)
@@ -623,19 +677,43 @@ defmodule NervesHub.Devices do
   # are listed, and the `display_deleted` filter is dropped then. Otherwise
   # `deleted = "true"` would be ANDed with `deleted_at IS NULL` and match
   # nothing.
+  #
+  # `opts[:viewer]` decides which anomalies the attention filters count, and
+  # always replaces any `:viewer` in the filters: a caller over `:erpc` could
+  # otherwise pass its own.
   defp filter_list(query, product_id, opts) do
     {advanced_query, filters} = Map.pop(opts[:filters] || %{}, :advanced_query)
     names_deleted? = AdvancedQuery.references_column?(advanced_query, product_id, "deleted")
     filters = if names_deleted?, do: Map.delete(filters, :display_deleted), else: filters
+    filters = Map.put(filters, :viewer, opts[:viewer])
     sort = opts[:sort] || {:asc, :identifier}
 
     query
     |> where([device: d], d.product_id == ^product_id)
+    |> where_section(opts[:section], opts[:viewer])
     |> DeviceFiltering.sort(sort)
     |> DeviceFiltering.build_filters(filters)
+    |> where_peers_family(opts[:peers_family], opts[:viewer])
     |> AdvancedQuery.apply_to_query(advanced_query, product_id)
     |> break_ties(sort)
   end
+
+  # A section's order comes ahead of the list's sort, which only orders the
+  # devices within it.
+  defp where_section(query, section, viewer) do
+    if section in DeviceFiltering.sections() or section in DeviceFiltering.lists() do
+      query
+      |> where(^DeviceFiltering.section_dynamic(section, viewer))
+      |> order_by(^DeviceFiltering.section_order(section, viewer))
+    else
+      query
+    end
+  end
+
+  defp where_peers_family(query, family, viewer) when is_binary(family) and family != "",
+    do: where(query, ^DeviceFiltering.peers_family_dynamic(family, viewer))
+
+  defp where_peers_family(query, _family, _viewer), do: query
 
   # Postgres returns devices that tie on every sort key in whatever order it
   # finds them, and that order can change between one page's query and the
@@ -1385,6 +1463,9 @@ defmodule NervesHub.Devices do
       from(c in DeviceComponent, where: c.device_id == ^device.id),
       set: [product_id: product.id, updated_at: DateTime.utc_now()]
     )
+    # Its open anomalies end, from the device as it was before the move, so
+    # their Activity entries stay with the organization they were raised in.
+    |> Multi.run(:anomalies, fn _, _ -> Anomalies.end_for_move(device, product) end)
     # From the device as it was before the move, whose org the keys come from.
     # Committed before `DeviceEvents.moved_product/1` below disconnects the
     # device, which is sent its new org's keys when it reconnects.

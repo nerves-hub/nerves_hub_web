@@ -3,7 +3,7 @@ defmodule NervesHubWeb.Live.Product.Components do
   What a product's devices are connected to, as each device last reported it:
   how many components are working and how many are missing, then every model
   by namespace, with how many there are, how many are missing, and the
-  firmware they run.
+  versions they run: a container's image, anything else's firmware.
 
   Read from Postgres alone (`NervesHub.Devices.Components`), once the page has
   connected and only while the extension is on, so the static render and a
@@ -18,10 +18,12 @@ defmodule NervesHubWeb.Live.Product.Components do
 
   use NervesHubWeb, :live_view
 
+  import NervesHubWeb.Components.ComponentPages, only: [bar: 1, model_path: 2, percent: 2, spread: 1]
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
 
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceComponent
+  alias NervesHubWeb.Components.ComponentArtifactUpload
   alias NervesHubWeb.Components.EarlyRelease
   alias NervesHubWeb.Mounts.RequireEveryDevice
 
@@ -45,14 +47,28 @@ defmodule NervesHubWeb.Live.Product.Components do
     |> ok()
   end
 
-  defp assign_models(socket, _product, false), do: socket |> assign(:groups, []) |> assign(:models_capped?, false)
+  defp assign_models(socket, _product, false),
+    do: socket |> assign(:models, []) |> assign(:groups, []) |> assign(:models_capped?, false)
 
   defp assign_models(socket, product, true) do
     models = Components.models(product)
 
     socket
+    |> assign(:models, models)
     |> assign(:groups, group(models))
     |> assign(:models_capped?, length(models) >= Components.max_models())
+  end
+
+  @impl Phoenix.LiveView
+  @decorate requires_membership()
+  def handle_params(params, _uri, socket) do
+    %{current_scope: scope, models: models} = socket.assigns
+    uploading? = params["upload"] == "artifact" and models != [] and authorized?(:"component_artifact:upload", scope)
+    if Map.get(socket.assigns, :uploading?, false) and !uploading?, do: ComponentArtifactUpload.discard_closed_uploads()
+
+    socket
+    |> assign(:uploading?, uploading?)
+    |> noreply()
   end
 
   # Models by namespace, namespaces in the order the docs list them and any
@@ -73,6 +89,12 @@ defmodule NervesHubWeb.Live.Product.Components do
         <div class="flex items-center gap-2">
           <h1 class="text-card-title text-content-strong">Components</h1>
           <EarlyRelease.badge id="components-early-release" feature="Components" />
+        </div>
+
+        <div :if={@models != [] and authorized?(:"component_artifact:upload", @current_scope)} class="flex shrink-0 items-center gap-2 sm:mr-6">
+          <.button style="primary" type="link" patch={~p"/org/#{@current_scope.org}/#{@product}/components?upload=artifact"}>
+            <span class="lucide-upload" aria-hidden="true"></span><span class="max-sm:hidden">Upload artifact</span>
+          </.button>
         </div>
       </:top_bar>
 
@@ -142,16 +164,18 @@ defmodule NervesHubWeb.Live.Product.Components do
               <span class="grow">Model</span>
               <span class="w-37.5 shrink-0">On devices</span>
               <span class="w-55 shrink-0">Status</span>
-              <span class="w-65 shrink-0">Firmware</span>
+              <span class="w-65 shrink-0">Version</span>
+              <span class="w-4 shrink-0"></span>
             </div>
             <section :for={{namespace, models} <- @groups}>
               <div class="flex h-8.5 items-center gap-2 border-b border-line-subtle bg-surface-muted px-4 text-xs">
                 <span class="font-semibold text-content-strong">{DeviceComponent.namespace_label(namespace)}</span>
                 <span class="font-mono text-2xs text-content-faint">{namespace}</span>
               </div>
-              <div
+              <.link
                 :for={model <- models}
-                class="flex min-h-15 items-center gap-4 border-b border-line-subtle px-4 py-2.5 last:border-b-0 @max-3xl:flex-wrap @max-3xl:gap-y-3"
+                navigate={model_path(@current_scope, model)}
+                class="flex min-h-15 items-center gap-4 border-b border-line-subtle px-4 py-2.5 last:border-b-0 hover:bg-surface-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring @max-3xl:flex-wrap @max-3xl:gap-y-3"
               >
                 <div class="flex min-w-0 grow basis-0 flex-col gap-0.75 @max-3xl:basis-full">
                   <span class="truncate text-ui/4 font-medium text-content-strong">{DeviceComponent.model_label(model)}</span>
@@ -170,12 +194,13 @@ defmodule NervesHubWeb.Live.Product.Components do
                   </span>
                 </div>
                 <div class="flex w-65 shrink-0 flex-col gap-1.5">
-                  <.bar segments={firmware_segments(model.firmware_versions)} total={model.count} />
+                  <.bar segments={version_segments(model.versions)} total={model.count} />
                   <span class="truncate text-xs text-content-muted">
-                    <.firmware_line versions={model.firmware_versions} total={model.count} />
+                    <.version_line versions={model.versions} total={model.count} />
                   </span>
                 </div>
-              </div>
+                <span class="lucide-chevron-right size-4 text-content-faint @max-3xl:hidden" aria-hidden="true"></span>
+              </.link>
             </section>
             <p :if={@models_capped?} id="components-models-capped" class="border-t border-line-default px-4 py-2.5 text-xs text-content-muted">
               Showing the {Components.max_models()} most common models.
@@ -183,18 +208,21 @@ defmodule NervesHubWeb.Live.Product.Components do
           </div>
         </div>
       </div>
+
+      <.live_component
+        :if={@uploading?}
+        module={ComponentArtifactUpload}
+        id="component-artifact-upload"
+        current_scope={@current_scope}
+        models={@models}
+        fixed_model={false}
+        title="Upload a component artifact"
+        hint="A Zigbee OTA file, a .uf2 file, or any file a device installs on a component"
+        on_cancel={JS.patch(~p"/org/#{@current_scope.org}/#{@product}/components")}
+      >
+        <:subtitle>Nothing is sent to a device until a release includes it.</:subtitle>
+      </.live_component>
     </NervesHubWeb.Layouts.sidebar>
-    """
-  end
-
-  attr(:segments, :list, required: true, doc: "`{count, class}`, in order")
-  attr(:total, :integer, required: true)
-
-  defp bar(assigns) do
-    ~H"""
-    <div class="flex h-1.5 w-full gap-0.5 overflow-clip rounded-full bg-surface-muted" aria-hidden="true">
-      <div :for={{count, class} <- @segments} :if={count > 0} class={["h-full shrink-0", class]} style={"width: #{count / @total * 100}%"}></div>
-    </div>
     """
   end
 
@@ -202,7 +230,7 @@ defmodule NervesHubWeb.Live.Product.Components do
   attr(:total, :integer, required: true)
 
   # The two most common versions with their share, then how many don't say.
-  defp firmware_line(assigns) do
+  defp version_line(assigns) do
     {named, unnamed} = Enum.split_with(assigns.versions, fn {version, _count} -> version end)
 
     assigns =
@@ -225,7 +253,7 @@ defmodule NervesHubWeb.Live.Product.Components do
 
   # The most common version darkest, the next lighter, the rest and those
   # that don't say lightest.
-  defp firmware_segments(versions) do
+  defp version_segments(versions) do
     {named, unnamed} = Enum.split_with(versions, fn {version, _count} -> version end)
 
     segments =
@@ -245,20 +273,5 @@ defmodule NervesHubWeb.Live.Product.Components do
       end
 
     segments ++ [{Enum.sum_by(unnamed, &elem(&1, 1)), "bg-line-default"}]
-  end
-
-  defp spread(%{count: count, devices: devices}) when count == devices,
-    do: "one on #{if devices == 1, do: "1 device", else: "each of #{delimited(devices)} devices"}"
-
-  defp spread(%{devices: devices}), do: "on #{count_noun(devices, "device", "devices")}"
-
-  defp percent(_part, 0), do: "0%"
-
-  defp percent(part, whole) do
-    case part / whole * 100 do
-      share when share >= 99.95 and part < whole -> "99.9%"
-      share when share == trunc(share) -> "#{trunc(share)}%"
-      share -> "#{:erlang.float_to_binary(share, decimals: 1) |> String.trim_trailing(".0")}%"
-    end
   end
 end

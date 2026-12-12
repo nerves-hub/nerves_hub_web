@@ -12,6 +12,8 @@ defmodule NervesHub.Extensions.HealthReportTest do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Devices.HealthEvaluation.Queue
+  alias NervesHub.Devices.MetricKeys
+  alias NervesHub.Devices.Metrics
   alias NervesHub.Extensions.Health
   alias NervesHub.Extensions.State
   alias NervesHub.Fixtures
@@ -80,6 +82,22 @@ defmodule NervesHub.Extensions.HealthReportTest do
              Connections.get_latest_for_device(device.id)
   end
 
+  # The same limits as the device channel's `report_device_metadata`, since
+  # both go through `ReportedMetadata.merge/2`.
+  test "metadata over the limits is dropped and the rest stored", %{device: device, state: state} do
+    :ok =
+      report(state, %{
+        "metadata" => %{
+          "serial_number" => "SN-1234",
+          "location" => %{"latitude" => 0},
+          "notes" => String.duplicate("a", 300)
+        }
+      })
+
+    assert %{metadata: %{"serial_number" => "SN-1234"} = metadata} = Connections.get_latest_for_device(device.id)
+    assert map_size(metadata) == 1
+  end
+
   test "a report whose alarms are not a map leaves stored alarms alone", %{device: device, state: state} do
     :ok = report(state, %{"alarms" => %{"HighTemp" => "too hot"}})
     :ok = report(state, %{"alarms" => ["HighTemp"]})
@@ -93,6 +111,67 @@ defmodule NervesHub.Extensions.HealthReportTest do
     :ok = report(state, %{"metrics" => %{"cpu_usage_percent" => 12.0}})
 
     assert [{"HighTemp", "too hot", %DateTime{}}] = Alarms.current_alarms_for_device(device)
+  end
+
+  test "metadata can't replace keys other messages write", %{device: device, state: state} do
+    :ok = Connections.merge_update_metadata(state.device_info.connection_ref, %{"location" => %{"latitude" => 1}})
+
+    :ok =
+      report(state, %{
+        "metadata" => %{
+          "location" => "the lab",
+          "connection_types" => ["x"],
+          "device_api_version" => "9.9.9",
+          "serial_number" => "SN-1234"
+        }
+      })
+
+    assert %{metadata: metadata} = Connections.get_latest_for_device(device.id)
+    assert metadata["location"] == %{"latitude" => 1}
+    assert metadata["serial_number"] == "SN-1234"
+    refute Map.has_key?(metadata, "connection_types")
+    refute Map.has_key?(metadata, "device_api_version")
+  end
+
+  test "entries jsonb can't hold are dropped and the rest kept", %{device: device, state: state} do
+    :ok =
+      report(state, %{
+        "metadata" => %{
+          "nul" => "a\0b",
+          "invalid" => <<0xFF>>,
+          "struct" => %Msgpax.Ext{type: 1, data: "x"},
+          1 => "integer key",
+          "" => "empty key",
+          "serial_number" => "SN-1234"
+        }
+      })
+
+    assert %{metadata: %{"serial_number" => "SN-1234"} = metadata} = Connections.get_latest_for_device(device.id)
+    assert map_size(metadata) == 1
+  end
+
+  # At the default limit, since the limit is application config and these tests
+  # run alongside others: reports of new names, one report's worth at a time,
+  # until the device's product runs out of room partway through one.
+  test "names past the product's limit are left out and the rest of the report stored", %{
+    device: device,
+    state: state
+  } do
+    per_report = Metrics.max_keys_per_report()
+    reports = div(MetricKeys.max_keys_per_product(), per_report) + 1
+
+    for n <- 1..reports do
+      names = Map.new(1..per_report, &{"report_#{n}_metric_#{String.pad_leading(to_string(&1), 2, "0")}", &1})
+
+      :ok = report(state, %{"metrics" => names, "metadata" => %{"report" => n}})
+    end
+
+    room = MetricKeys.max_keys_per_product() - (reports - 1) * per_report
+    latest = device.id |> Metrics.get_latest_metric_set() |> Map.delete("timestamp") |> Map.keys()
+
+    assert length(latest) == room
+    assert Enum.all?(latest, &String.starts_with?(&1, "report_#{reports}_"))
+    assert %{metadata: %{"report" => ^reports}} = Connections.get_latest_for_device(device.id)
   end
 
   test "a report carrying neither alarms nor metadata still records status", %{device: device, state: state} do

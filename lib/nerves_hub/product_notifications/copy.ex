@@ -14,6 +14,9 @@ defmodule NervesHub.ProductNotifications.Copy do
   """
 
   alias NervesHub.Branding
+  alias NervesHub.Devices.Connections
+  alias NervesHub.Devices.ReportedMetadata
+  alias NervesHub.Helpers.UTF8
   alias NervesHub.Products.Notification
 
   @type text :: %{title: String.t(), message: String.t()}
@@ -25,6 +28,8 @@ defmodule NervesHub.ProductNotifications.Copy do
     device_bulk_create: ~w(created failed),
     duplicate_device_identifier: ~w(identifier),
     extension_failure: ~w(identifier extension reason),
+    invalid_device_metadata: ~w(identifier reasons count),
+    metric_keys_limit: ~w(identifier example_key max_keys),
     missing_firmware_metadata: ~w(identifier),
     oversized_metric_keys: ~w(identifier example_key count max_bytes),
     slack_subscription_disabled: ~w(channel reason),
@@ -105,6 +110,11 @@ defmodule NervesHub.ProductNotifications.Copy do
 
   defp detail(:extension_failure, %{"extension" => extension}), do: extension
 
+  defp detail(:invalid_device_metadata, %{"reasons" => ["not_an_object"]}), do: "not an object"
+
+  defp detail(:invalid_device_metadata, %{"count" => count}),
+    do: "#{delimited(count)} #{plural(count, "key", "keys")} dropped"
+
   defp detail(:oversized_metric_keys, %{"count" => count}),
     do: "#{delimited(count)} long #{plural(count, "name", "names")}"
 
@@ -127,6 +137,8 @@ defmodule NervesHub.ProductNotifications.Copy do
   defp title(:device_bulk_create, _m), do: "A device import finished."
   defp title(:duplicate_device_identifier, _m), do: "A device tried to connect with an identifier already in use."
   defp title(:extension_failure, _m), do: "A device could not start an extension."
+  defp title(:invalid_device_metadata, _m), do: "A device reported metadata #{platform()} couldn't store."
+  defp title(:metric_keys_limit, _m), do: "Devices reported more metric names than #{platform()} keeps for a product."
   defp title(:missing_firmware_metadata, _m), do: "A device connected without firmware metadata."
   defp title(:oversized_metric_keys, _m), do: "A device reported metric names too long to store."
   defp title(:slack_subscription_disabled, _m), do: "Slack notifications were turned off."
@@ -195,6 +207,32 @@ defmodule NervesHub.ProductNotifications.Copy do
       "usually in the device's firmware."
   end
 
+  defp message(:invalid_device_metadata, %{"reasons" => ["not_an_object"]} = m, form) do
+    "#{it(form, m)} sent metadata that wasn't an object of names and values, so none of it was stored. " <>
+      "Check the metadata its firmware reports."
+  end
+
+  defp message(:invalid_device_metadata, m, form) do
+    count = m["count"]
+    such_as = if key = m["example_key"], do: ", such as '#{key}'", else: ""
+    # A full connection refuses the whole report, so none of it was kept.
+    rest = if "full" in m["reasons"], do: "none of that report was stored", else: "the rest was kept"
+
+    "#{it(form, m)} sent metadata with #{metadata_problems(m["reasons"])}. " <>
+      "#{delimited(count)} #{plural(count, "key was", "keys were")} dropped#{such_as}, and #{rest}."
+  end
+
+  # About the product, so the card and the full copy say the same.
+  defp message(:metric_keys_limit, m, _form) do
+    max = m["max_keys"]
+
+    "Devices in this product have reported #{delimited(max)} metric names besides the default ones in the last 30 days, " <>
+      "as many as #{platform()} keeps for a product. New names are dropped, such as '#{m["example_key"]}' " <>
+      "from the device '#{m["identifier"]}', and readings with the names it keeps are stored as before. " <>
+      "A name frees its place once no device has reported it for 30 days, so check whether the firmware puts " <>
+      "something that changes, such as a counter or a serial number, in its metric names."
+  end
+
   defp message(:missing_firmware_metadata, m, form) do
     "#{it(form, m)} reported no firmware UUID (`nerves_fw_uuid` in its U-Boot environment), " <>
       "so #{platform()} can't tell which firmware it's running. Check the device's firmware."
@@ -202,9 +240,11 @@ defmodule NervesHub.ProductNotifications.Copy do
 
   defp message(:oversized_metric_keys, m, form) do
     count = m["count"]
+    # Rows stored before the example was cut by bytes can hold one of any length.
+    example = UTF8.truncate(m["example_key"], 64)
 
     "#{it(form, m)} sent #{delimited(count)} #{plural(count, "metric", "metrics")} with names longer than " <>
-      "#{m["max_bytes"]} bytes, starting with '#{String.slice(m["example_key"], 0, 64)}'. " <>
+      "#{m["max_bytes"]} bytes, starting with '#{example}'. " <>
       "Those readings were dropped and the rest of the report was kept. " <>
       "Shorten the metric names the device reports."
   end
@@ -284,6 +324,18 @@ defmodule NervesHub.ProductNotifications.Copy do
     }
   end
 
+  defp rolled_up(:invalid_device_metadata, count, _m) do
+    %{
+      title: "#{delimited(count)} devices reported metadata #{platform()} couldn't store.",
+      message:
+        "#{platform()} drops keys it sets itself, empty or overlong names, text it can't store, " <>
+          "values too long to store, and keys past the first #{ReportedMetadata.max_keys()}, and stores the rest. " <>
+          "A connection holds at most #{ReportedMetadata.max_keys()} of a device's keys and #{max_metadata_kib()} KiB, " <>
+          "and refuses what won't fit. " <>
+          "Metadata that isn't an object isn't stored."
+    }
+  end
+
   defp rolled_up(:missing_firmware_metadata, count, _m) do
     %{
       title: "#{delimited(count)} devices connected without firmware metadata.",
@@ -335,6 +387,46 @@ defmodule NervesHub.ProductNotifications.Copy do
       message: "They connected to the management host#{instead_of}, and were redirected."
     }
   end
+
+  defp max_metadata_kib(), do: div(Connections.max_metadata_bytes(), 1024)
+
+  # Why `ReportedMetadata` dropped keys, in the order it checks.
+  defp metadata_problems(reasons) when is_list(reasons) do
+    reasons
+    |> Enum.flat_map(fn
+      "reserved" ->
+        ["names #{platform()} sets itself"]
+
+      "unnamed" ->
+        ["a key with no name"]
+
+      "not_text" ->
+        ["text it can't store, such as a NUL character"]
+
+      "too_long" ->
+        [
+          "names over #{ReportedMetadata.max_key_bytes()} bytes or values over #{ReportedMetadata.max_value_bytes()} bytes as JSON"
+        ]
+
+      "too_many" ->
+        ["more than #{ReportedMetadata.max_keys()} keys"]
+
+      "full" ->
+        [
+          "more than its connection holds (at most #{ReportedMetadata.max_keys()} of its keys and #{max_metadata_kib()} KiB)"
+        ]
+
+      _unknown ->
+        []
+    end)
+    |> case do
+      [] -> "keys it couldn't store"
+      [one] -> one
+      problems -> Enum.join(Enum.drop(problems, -1), ", ") <> " and " <> List.last(problems)
+    end
+  end
+
+  defp metadata_problems(_reasons), do: "keys it couldn't store"
 
   defp it(:card, _m), do: "It"
   defp it(:full, m), do: "The device '#{m["identifier"]}'"

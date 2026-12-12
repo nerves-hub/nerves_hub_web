@@ -35,6 +35,7 @@
     "GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}"
   ],
   "words": [
+    "buildx",
     "Consolas",
     "Cuatro",
     "Espressif",
@@ -189,6 +190,9 @@
     "zigbee",
     "raspberrypi",
     "Sonoff",
-    "SNZB"
+    "SNZB",
+    "armhf",
+    "armv",
+    "mipsle"
   ]
 }

@@ -38,8 +38,10 @@
         <span class="lucide-upload size-4" aria-hidden="true"></span>
       </.button>
       <%!-- Exports what the list shows, its filters and sort included, as the
-            devices CSV, which Import devices reads back. --%>
-      <div :if={list_chrome?(@devices, @currently_filtering, @product_device_count)} class="relative">
+            devices CSV, which Import devices reads back. The export takes the
+            list's filters, which can't name a section of Needs attention or a
+            family of metrics, so it's hidden while either is picked. --%>
+      <div :if={list_chrome?(@devices, @currently_filtering, @product_device_count) and @section == "" and @family == ""} class="relative">
         <.button
           id="export-devices-toggle"
           type="button"
@@ -103,7 +105,14 @@
     :if={@current_filters.state == "attention" && list_chrome?(@devices, @currently_filtering, @product_device_count)}
     class={["shrink-0 px-6 pt-4 max-sm:px-0 max-sm:pt-3", peek_docked?(@current_filters, @devices, @peek_device_id) && "lg:mr-150"]}
   >
-    <DeviceList.reason_tabs tabs={@reason_tabs} selected={@current_filters.reason} counts={@state_counts} />
+    <DeviceList.reason_tabs
+      tabs={@reason_tabs}
+      unusual_tabs={@unusual_tabs}
+      families={@peer_families}
+      selected={@current_filters.reason}
+      family={@family}
+      counts={@state_counts}
+    />
   </div>
 
   <div
@@ -205,7 +214,7 @@
             <span :if={@current_filters.state == "attention"} class="mb-3 flex size-11 items-center justify-center rounded-full bg-success-soft">
               <span class="lucide-check--bold size-4.5 text-success-content" aria-hidden="true"></span>
             </span>
-            <p class="text-card-title text-content-strong">{empty_tab_title(@current_filters)}</p>
+            <p class="text-card-title text-content-strong">{empty_tab_title(@current_filters, @family)}</p>
             <p class="max-w-md text-ui/5 text-content-muted">{empty_tab_detail(@current_filters)}</p>
           </div>
         <% Enum.empty?(devices) && @currently_filtering -> %>
@@ -225,7 +234,9 @@
           <%!-- The list opens its first device in the peek on a wide screen,
                 and again whenever a different list loads (`data-key`), but
                 not on a refresh of the same one, so a closed peek stays
-                closed. --%>
+                closed. With unusual devices and no reason or section picked,
+                it shows the first few of each section, Problems then
+                Unusual, each opening the rest. --%>
           <ul
             id="attention-list"
             phx-hook="AttentionList"
@@ -237,14 +248,32 @@
               loading_dim(@list_loading?)
             ]}
           >
-            <DeviceList.attention_row
-              :for={device <- devices}
-              device={device}
-              status={@device_statuses.result[device.id]}
-              reason={@current_filters.reason}
-              peeked={device.id == @peek_device_id}
-              path={~p"/org/#{@org}/#{@product}/devices/#{device}"}
-            />
+            <%= for {section, section_devices} <- attention_sections(@sections, @section, devices) do %>
+              <DeviceList.section_header
+                :if={section}
+                kind={section}
+                count={section_count(@state_counts, section)}
+              />
+              <%= for {device, pending_start?} <- pending_start(section, section_devices, @anomalies) do %>
+                <DeviceList.not_confirmed_header :if={pending_start?} count={@state_counts["pending"] || 0} />
+                <DeviceList.attention_row
+                  device={device}
+                  anomalies={Map.get(@anomalies, device.id, [])}
+                  status={@device_statuses.result[device.id]}
+                  reason={@current_filters.reason}
+                  family={@family}
+                  peeked={device.id == @peek_device_id}
+                  path={~p"/org/#{@org}/#{@product}/devices/#{device}"}
+                />
+              <% end %>
+              <DeviceList.show_more
+                :if={@sections && section_count(@state_counts, section) > length(section_devices)}
+                id={"show-more-#{section}"}
+                path={@section_paths[section]}
+              >
+                Show {number_to_delimited(section_count(@state_counts, section) - length(section_devices), precision: 0)} more{if section == "problems", do: " problems"}
+              </DeviceList.show_more>
+            <% end %>
           </ul>
         <% true -> %>
           <%!-- A phone has no column headers to sort by or select from, so
@@ -446,7 +475,7 @@
             </table>
           </div>
       <% end %>
-      <DeviceList.pager :if={devices != []} pager={@pager_meta} />
+      <DeviceList.pager :if={devices != [] and is_nil(@sections)} pager={@pager_meta} />
     </.async_result>
   </div>
 
@@ -471,6 +500,11 @@
     status={@device_statuses.result[device.id]}
     progress={@progress[device.id]}
     data={@peek}
+    anomalies={Map.get(@anomalies, device.id, [])}
+    prefer={@current_filters.reason}
+    family={@family}
+    time_zone={@time_zone}
+    comparison={@peek_comparison}
     current_scope={@current_scope}
     docked={@current_filters.state == "attention"}
   />

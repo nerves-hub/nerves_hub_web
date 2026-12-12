@@ -153,6 +153,33 @@
   --color-waiting-content: var(--color-sky-400);
   --color-waiting-soft: color-mix(in oklab, var(--color-waiting) 15%, transparent);
 
+  /* Unlike its peers: a device whose metrics sit far from the others on its
+     firmware and memory size (`NervesHub.Insights.Outliers`). Not a problem
+     in itself, so it stays out of the red/amber scale, and fuchsia rather
+     than the chart's blue, which is the device's own line. `outlier` marks a
+     dot, `outlier-mark` a line or a point on a chart. */
+  --color-outlier: var(--color-fuchsia-500);
+  --color-outlier-mark: var(--color-fuchsia-400);
+  --color-outlier-content: var(--color-fuchsia-300);
+  --color-outlier-soft: color-mix(in oklab, var(--color-outlier) 15%, transparent);
+
+  /* Off its usual range: a device's metric leaving the range its own history
+     set (`NervesHub.Anomalies`). Not a health status (the device may still
+     be healthy) and not an outlier (judged against itself, not its peers),
+     so violet. `anomaly` marks a dot or an open episode's bar, `anomaly-mark`
+     a line or an icon, `anomaly-strong` a solid pill under white text,
+     `anomaly-line` a border, `anomaly-wash` a callout's background, and
+     `anomaly-ended` / `anomaly-ended-edge` an episode that has ended. */
+  --color-anomaly: var(--color-violet-500);
+  --color-anomaly-mark: var(--color-violet-400);
+  --color-anomaly-strong: var(--color-violet-600);
+  --color-anomaly-content: var(--color-violet-300);
+  --color-anomaly-soft: color-mix(in oklab, var(--color-anomaly) 15%, transparent);
+  --color-anomaly-line: color-mix(in oklab, var(--color-anomaly) 35%, transparent);
+  --color-anomaly-wash: color-mix(in oklab, var(--color-anomaly) 7%, transparent);
+  --color-anomaly-ended: color-mix(in oklab, var(--color-anomaly) 25%, transparent);
+  --color-anomaly-ended-edge: color-mix(in oklab, var(--color-anomaly) 60%, transparent);
+
   /* Danger — solid destructive CTAs (e.g. "Delete account"). Distinct from
      `alert` (red-500 feedback/state): a heavier red-600 fill with white text,
      identical in both themes. */
@@ -370,6 +397,16 @@
   --color-alert-soft: var(--color-red-50);
   --color-waiting-content: var(--color-sky-700);
   --color-waiting-soft: var(--color-sky-50);
+  --color-outlier-mark: var(--color-fuchsia-600);
+  --color-outlier-content: var(--color-fuchsia-800);
+  --color-outlier-soft: var(--color-fuchsia-100);
+  --color-anomaly-mark: var(--color-violet-600);
+  --color-anomaly-content: var(--color-violet-800);
+  --color-anomaly-soft: var(--color-violet-100);
+  --color-anomaly-line: var(--color-violet-200);
+  --color-anomaly-wash: var(--color-violet-50);
+  --color-anomaly-ended: var(--color-violet-200);
+  --color-anomaly-ended-edge: var(--color-violet-400);
 
   /* Thin letters read paler than a filled dot, so a step darker on white. */
   --color-status-asleep: var(--color-emerald-600);
@@ -532,6 +569,16 @@ html:has(#product-sidebar[data-attention="waiting"]) .menu-attention {
     135deg,
     var(--color-offline-hatch) 0 1.6px,
     var(--color-offline-fill) 1.6px 5px
+  );
+}
+
+/* Components sent but that can't confirm the update, on a group's rollout:
+   success in diagonal stripes over the bar's track. */
+@utility success-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-success) 0 2px,
+    var(--color-line-subtle) 2px 4px
   );
 }
 

@@ -14,6 +14,13 @@ defmodule NervesHubWeb.CoreComponentsTest do
     |> String.split()
   end
 
+  defp input_parts(html) do
+    doc = LazyHTML.from_fragment(html)
+    classes = doc |> LazyHTML.query("input") |> LazyHTML.attribute("class") |> List.first() |> String.split()
+
+    {classes, LazyHTML.query(doc, "span.lucide-lock--bold")}
+  end
+
   describe "status_dot/1" do
     test "is 8px when the caller sets no size" do
       assigns = %{}
@@ -44,6 +51,45 @@ defmodule NervesHubWeb.CoreComponentsTest do
 
       assert "size-1.5" in classes
       refute "size-2" in classes
+    end
+  end
+
+  describe "input/1" do
+    test "draws a read-only one muted, with a lock" do
+      assigns = %{}
+
+      html = rendered_to_string(~H|<.input name="email" type="email" value="a@b.co" label="Email" readonly />|)
+      {classes, lock} = input_parts(html)
+
+      assert "bg-surface-muted" in classes
+      assert "border-line-default" in classes
+      refute "bg-surface-raised" in classes
+      assert Enum.count(lock) == 1
+    end
+
+    test "draws one you can type in raised, with no lock" do
+      assigns = %{}
+
+      html = rendered_to_string(~H|<.input name="email" type="email" value="a@b.co" label="Email" />|)
+      {classes, lock} = input_parts(html)
+
+      assert "bg-surface-raised" in classes
+      refute "bg-surface-muted" in classes
+      assert Enum.empty?(lock)
+    end
+
+    test "keeps the error edge on a read-only one with errors" do
+      assigns = %{}
+
+      html =
+        rendered_to_string(
+          ~H|<.input name="email" type="email" value="a@b.co" label="Email" readonly errors={["is invalid"]} />|
+        )
+
+      {classes, _lock} = input_parts(html)
+
+      assert "border-alert" in classes
+      refute "border-line-default" in classes
     end
   end
 end

@@ -3,6 +3,8 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
   Templates for and handling of audit logging for device operations.
   """
 
+  alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Archives.Archive
   alias NervesHub.AuditLogs
   alias NervesHub.DeviceLink.DeviceInfo
@@ -46,6 +48,88 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
 
   defp via(nil), do: ""
   defp via(source), do: " from #{source}"
+
+  ## Anomalies
+
+  # Written by `NervesHub.Anomalies` only while the device's product has
+  # anomalies on: in preview, the Activity tab would show its members what
+  # preview hides from them.
+
+  @spec audit_anomaly_suspected(Device.t(), Anomaly.t()) :: :ok
+  def audit_anomaly_suspected(device, anomaly) do
+    description =
+      "#{anomaly_name(anomaly)} anomaly suspected on device #{device.identifier}: #{anomaly_reading(anomaly)}"
+
+    AuditLogs.audit!(device, device, description, kind: :anomaly_suspected)
+  end
+
+  @spec audit_anomaly_confirmed(Device.t(), Anomaly.t()) :: :ok
+  def audit_anomaly_confirmed(device, anomaly) do
+    held = Anomalies.format_duration(DateTime.diff(anomaly.confirmed_at, anomaly.started_at))
+
+    description =
+      "#{anomaly_name(anomaly)} anomaly confirmed on device #{device.identifier}, after holding #{held}: #{anomaly_reading(anomaly)}"
+
+    AuditLogs.audit!(device, device, description, kind: :anomaly_confirmed)
+  end
+
+  @spec audit_anomaly_ended(Device.t(), Anomaly.t()) :: :ok
+  def audit_anomaly_ended(device, anomaly) do
+    lasted = Anomalies.format_duration(DateTime.diff(anomaly.ended_at, anomaly.started_at))
+
+    how =
+      case anomaly.end_reason do
+        :recovered -> "back in its usual range #{lasted} after it began"
+        :reset -> "the device moved to other firmware, #{lasted} after it began"
+        :offline -> "the device stopped reporting, #{lasted} after it began"
+        :switched_off -> "anomalies were switched off for its product, #{lasted} after it began"
+        :moved -> "the device moved to another product, #{lasted} after it began"
+      end
+
+    description = "#{anomaly_name(anomaly)} anomaly ended on device #{device.identifier}: #{how}"
+    AuditLogs.audit!(device, device, description, kind: :anomaly_ended)
+  end
+
+  @spec audit_anomaly_dismissed(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok
+  def audit_anomaly_dismissed(actor, device, anomaly) do
+    what =
+      case anomaly.feedback do
+        :expected -> "an expected change"
+        :not_a_problem -> "not a problem"
+      end
+
+    note = if anomaly.note in [nil, ""], do: "", else: ": \"#{anomaly.note}\""
+
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the #{in_sentence(anomaly_name(anomaly))} anomaly on device #{device.identifier} as #{what}#{note}"
+
+    AuditLogs.audit!(actor, device, description, kind: :anomaly_dismissed)
+  end
+
+  @spec audit_anomaly_rated(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok
+  def audit_anomaly_rated(actor, device, %Anomaly{rating: rating} = anomaly) do
+    {what, kind} =
+      case rating do
+        :useful -> {"useful", :anomaly_useful}
+        :not_useful -> {"not useful", :anomaly_not_useful}
+      end
+
+    description =
+      "#{AuditLogs.actor_name(actor)} marked the #{in_sentence(anomaly_name(anomaly))} anomaly on device #{device.identifier} #{what}"
+
+    AuditLogs.audit!(actor, device, description, kind: kind)
+  end
+
+  defp anomaly_name(anomaly), do: Anomalies.metric_name(anomaly.key)
+
+  # "Memory" reads "memory" mid-sentence, and "CPU" stays as it is.
+  defp in_sentence(<<first::utf8, rest::binary>> = name) do
+    if name == String.upcase(name), do: name, else: String.downcase(<<first::utf8>>) <> rest
+  end
+
+  defp anomaly_reading(anomaly) do
+    "#{Anomalies.format_value(anomaly.key, anomaly.latest)}, usually #{Anomalies.format_range(anomaly.key, anomaly.usual_low, anomaly.usual_high)}"
+  end
 
   ## Shared secrets
 

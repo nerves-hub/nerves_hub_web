@@ -162,8 +162,13 @@ defmodule NervesHubWeb.CoreComponents do
   13px text, for a badge that stands as a card's figure rather than sits in a
   row.
 
+  `anomaly` is for a count of anomalies, in their own colour rather than a
+  status's.
+
   `count` is for a number on its own, such as the count beside a section's
   title: an 18px circle that widens for more digits, outlined when neutral.
+  A `primary` count is filled with the brand colour, for something waiting on
+  the user, such as their invitations.
 
   ## Examples
 
@@ -171,7 +176,7 @@ defmodule NervesHubWeb.CoreComponents do
       <.badge tone="alert">Failing</.badge>
       <.badge tone="success" dot>Healthy</.badge>
   """
-  attr(:tone, :string, default: "neutral", values: ~w(neutral notice success warning alert waiting))
+  attr(:tone, :string, default: "neutral", values: ~w(neutral primary notice success warning alert waiting anomaly))
   attr(:size, :string, default: "sm", values: ~w(sm md))
   attr(:dot, :boolean, default: false)
   attr(:count, :boolean, default: false)
@@ -200,11 +205,13 @@ defmodule NervesHubWeb.CoreComponents do
     do: "inline-flex items-center gap-1.25 py-0.75 pr-2.25 pl-1.75 text-ui/4 font-medium"
 
   defp badge_dot("neutral"), do: "bg-content-faint"
+  defp badge_dot("primary"), do: "bg-primary light:bg-indigo-600"
   defp badge_dot("notice"), do: "bg-notice"
   defp badge_dot("success"), do: "bg-success"
   defp badge_dot("warning"), do: "bg-warning"
   defp badge_dot("alert"), do: "bg-alert"
   defp badge_dot("waiting"), do: "bg-waiting"
+  defp badge_dot("anomaly"), do: "bg-anomaly"
 
   # A neutral count is outlined, so it holds its shape beside a label without
   # reading as a status.
@@ -212,11 +219,15 @@ defmodule NervesHubWeb.CoreComponents do
     do: "bg-line-subtle text-content-body ring-1 ring-line-default ring-inset light:bg-surface-muted"
 
   defp badge_tone("neutral", _count), do: "bg-base-800 text-content-body"
+  # indigo-600 in light, as a primary button is, for the white text's contrast.
+  defp badge_tone("primary", _count), do: "bg-primary text-primary-content light:bg-indigo-600"
   defp badge_tone("notice", _count), do: "bg-notice-soft text-notice-content"
   defp badge_tone("success", _count), do: "bg-success-soft text-success-content"
   defp badge_tone("warning", _count), do: "bg-warning-soft text-warning-content"
   defp badge_tone("alert", _count), do: "bg-alert-soft text-alert-content"
   defp badge_tone("waiting", _count), do: "bg-waiting-soft text-waiting-content"
+  # Not a status: an anomaly keeps to its own violet (`anomaly` in app.css).
+  defp badge_tone("anomaly", _count), do: "bg-anomaly-soft text-anomaly-content"
 
   @doc """
   Renders a tag: a label a user gave something, such as a device tag, or an
@@ -877,7 +888,12 @@ defmodule NervesHubWeb.CoreComponents do
   end
 
   # All other inputs text, datetime-local, url, password, etc. are handled here...
+  #
+  # A read-only one is the design system's read-only field: a muted fill, a
+  # quiet edge all round and a lock, so it doesn't pass for one you can type in.
   def input(assigns) do
+    assigns = assign(assigns, :readonly, Map.get(assigns.rest, :readonly) not in [nil, false])
+
     ~H"""
     <div>
       <.label :if={@label_action == []} for={@id}>{@label}</.label>
@@ -885,18 +901,28 @@ defmodule NervesHubWeb.CoreComponents do
         <.label for={@id}>{@label}</.label>
         {render_slot(@label_action)}
       </div>
-      <input
-        type={@type}
-        name={@name}
-        id={@id}
-        value={Phoenix.HTML.Form.normalize_value(@type, @value)}
-        class={[
-          "mt-2 block w-full rounded bg-surface-raised px-2 py-1.5 text-content-muted focus:ring-2 sm:text-sm",
-          @errors == [] && "border-line-control border-b-line-strong focus:ring-focus-ring",
-          @errors != [] && "border-alert focus:ring-alert"
-        ]}
-        {@rest}
-      />
+      <div class="relative mt-2">
+        <input
+          type={@type}
+          name={@name}
+          id={@id}
+          value={Phoenix.HTML.Form.normalize_value(@type, @value)}
+          class={[
+            "block w-full rounded px-2 py-1.5 text-content-muted focus:ring-2 sm:text-sm",
+            !@readonly && "bg-surface-raised",
+            @readonly && "bg-surface-muted pr-7.5",
+            @errors == [] && !@readonly && "border-line-control border-b-line-strong focus:ring-focus-ring",
+            @errors == [] && @readonly && "border-line-default focus:ring-focus-ring",
+            @errors != [] && "border-alert focus:ring-alert"
+          ]}
+          {@rest}
+        />
+        <span
+          :if={@readonly}
+          class="pointer-events-none absolute top-1/2 right-2 lucide-lock--bold size-3.5 -translate-y-1/2 text-content-faint"
+          aria-hidden="true"
+        ></span>
+      </div>
       <p :if={assigns[:hint]} class="mt-1 text-xs text-content-muted">{@hint}</p>
       <.error :for={msg <- @errors}>{msg}</.error>
     </div>
