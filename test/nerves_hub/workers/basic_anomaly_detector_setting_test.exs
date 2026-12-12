@@ -82,7 +82,7 @@ defmodule NervesHub.Workers.BasicAnomalyDetectorSettingTest do
             %{"mem_used_mb" => 1000 + rem(quarter, 4) * 20}
           end)
 
-          :ok = BasicDetector.compute_bands(product.id, DateTime.add(until, -2, :hour))
+          :ok = BasicDetector.compute_bands(product, DateTime.add(until, -2, :hour))
 
           Fixtures.quarter_metrics_fixture(device, firmware.uuid, until, 8, fn quarter ->
             %{"mem_used_mb" => if(quarter <= 4, do: 1200, else: 1020)}
