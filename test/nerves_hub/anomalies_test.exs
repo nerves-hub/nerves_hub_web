@@ -197,7 +197,7 @@ defmodule NervesHub.AnomaliesTest do
 
     test "checks of many anomalies are recorded in one read and one write", %{product: product, device: device} do
       [first, second, ended, refused] =
-        for key <- ~w(mem_used_mb cpu_usage_percent load_1min load_5min) do
+        for key <- ~w(mem_used_mb cpu_usage_percent load_15min load_5min) do
           {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device, %{key: key, metadata: %{"score" => 4.0}}))
           id
         end
