@@ -6,6 +6,8 @@ defmodule NervesHub.AnomaliesEnabledSettingTest do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.BasicDetector
+  alias NervesHub.Devices
+  alias NervesHub.Devices.DeviceFiltering
   alias NervesHub.Fixtures
   alias NervesHub.Products.Product
   alias NervesHub.Workers.CheckAnomalies
@@ -108,6 +110,20 @@ defmodule NervesHub.AnomaliesEnabledSettingTest do
 
     assert {:ok, %Product{anomalies: :off}} = Anomalies.switch(products.on, :off)
     assert {:ok, %Product{anomalies: :off}} = Anomalies.set_preview(products.preview, :off)
+  end
+
+  test "off, the devices list counts no device for its anomalies", %{user: user, products: products, device: device} do
+    {:ok, _} = Anomalies.suspect(products.on.id, attrs(device))
+    counts = fn -> Devices.state_counts(products.on, user, %{filters: DeviceFiltering.default_filters()}) end
+
+    assert %{"attention" => 1, "anomaly" => 1} = counts.()
+    assert Devices.attention_count(products.on, user) == 1
+
+    put_setting(false)
+
+    assert %{"attention" => 0, "anomaly" => 0} = counts.()
+    assert Devices.attention_count(products.on, user) == 0
+    assert DeviceFiltering.viewer(%{user | server_role: :admin}, products.on.org_id).anomaly_modes == []
   end
 
   test "off, the basic detector raises nowhere, whatever its own setting" do
