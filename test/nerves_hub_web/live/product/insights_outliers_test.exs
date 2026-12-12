@@ -4,6 +4,8 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
 
   alias NervesHub.Fixtures
   alias NervesHub.Products
+  alias NervesHub.Products.Product
+  alias NervesHub.Repo
 
   # Three groups on one firmware, told apart by memory: twelve 2 GB devices,
   # one of them pinned at 80% CPU; ten 4 GB devices that agree; and three
@@ -32,6 +34,8 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
     firmware: firmware
   } do
     devices = "/org/#{org.name}/#{product.name}/devices"
+    # The devices list's Needs attention tab lists them only while anomalies are on.
+    product |> Product.anomalies_changeset(:on) |> Repo.update!()
 
     conn
     |> visit(insights_path(org, product))
@@ -40,12 +44,28 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
     |> assert_has("#outlier-groups [role=tab]", text: "#{firmware.version} · 4 GB")
     |> assert_has("#outlier-strip-cpu_usage_percent", text: "typical 11%", timeout: 2_000)
     |> assert_has("#outlier-strip-cpu_usage_percent", text: "1 device")
-    |> assert_has("#outlier-strip-cpu_usage_percent a[href='#{devices}?state=outliers&reason=cpu']", text: "View")
+    |> assert_has("#outlier-strip-cpu_usage_percent a[href='#{devices}?state=attention&reason=peers&family=cpu']",
+      text: "View"
+    )
     |> assert_has("#outlier-strip-mem_used_percent", text: "None")
     |> assert_has("#outliers",
       text: "Not compared: #{firmware.version} · 8 GB has 3 devices, under the 10 a group needs."
     )
-    |> assert_has("#outliers a[href='#{devices}?state=outliers']", text: "All 1 in the Outliers tab")
+    |> assert_has("#outliers a[href='#{devices}?state=attention&reason=peers']",
+      text: "Outliers in Needs attention"
+    )
+  end
+
+  test "doesn't link to the devices list while the product's anomalies are off", %{
+    conn: conn,
+    org: org,
+    product: product
+  } do
+    conn
+    |> visit(insights_path(org, product))
+    |> assert_has("#outlier-strip-cpu_usage_percent", text: "1 device", timeout: 2_000)
+    |> refute_has("#outlier-strip-cpu_usage_percent a")
+    |> refute_has("#outliers a", text: "Needs attention")
   end
 
   test "another group is picked from its tab", %{conn: conn, org: org, product: product, firmware: firmware} do
@@ -110,7 +130,7 @@ defmodule NervesHubWeb.Live.Product.InsightsOutliersTest do
     |> assert_has("#outliers-period [aria-pressed=true]", text: "7 days")
     |> assert_has("#outlier-strip-cpu_usage_percent", text: "1 device", timeout: 2_000)
     |> refute_has("#outlier-strip-cpu_usage_percent a")
-    |> refute_has("#outliers a", text: "in the Outliers tab")
+    |> refute_has("#outliers a", text: "Needs attention")
   end
 
   describe "without analytics" do

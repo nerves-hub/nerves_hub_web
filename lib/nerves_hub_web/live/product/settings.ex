@@ -5,6 +5,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   import NervesHubWeb.Components.Switch, only: [switch: 1]
   import Number.Delimit, only: [number_to_delimited: 2]
 
+  alias NervesHub.Anomalies
   alias NervesHub.DeviceLink
   alias NervesHub.Devices
   alias NervesHub.Devices.BulkActions
@@ -376,6 +377,38 @@ defmodule NervesHubWeb.Live.Product.Settings do
     end
   end
 
+  ## Anomalies
+
+  # Either way asks first: turning it on starts checking every device, and
+  # turning it off hides what it has found.
+  @decorate requires_permission(:"product:update")
+  def handle_event("prepare-anomalies", params, socket) do
+    mode = if params["value"] == "on", do: :on, else: :off
+
+    socket
+    |> assign(:confirm, %{kind: :anomalies, mode: mode})
+    |> noreply()
+  end
+
+  @decorate requires_permission(:"product:update")
+  def handle_event("set-anomalies", %{"mode" => mode}, socket) do
+    mode = if mode == "on", do: :on, else: :off
+    socket = assign(socket, :confirm, nil)
+
+    case Anomalies.switch(socket.assigns.product, mode) do
+      {:ok, product} ->
+        socket
+        |> assign(:product, product)
+        |> put_flash(:info, if(mode == :on, do: "Watching for anomalies.", else: "Stopped watching for anomalies."))
+        |> noreply()
+
+      {:error, _reason} ->
+        socket
+        |> put_flash(:error, "Failed to update the setting. Please contact support if this problem persists.")
+        |> noreply()
+    end
+  end
+
   @decorate requires_membership()
   def handle_event("cancel-confirm", _params, socket) do
     noreply(assign(socket, :confirm, nil))
@@ -465,7 +498,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   defp set_outliers(socket, enabled) do
     name = socket.assigns.product.name
 
-    update_setting(socket, %{outliers_enabled: enabled}, fn ->
+    update_setting(socket, &Anomalies.switch_outliers(&1, enabled), fn ->
       "Turned outliers #{(enabled && "on") || "off"} for #{name}."
     end)
   end
@@ -542,8 +575,13 @@ defmodule NervesHubWeb.Live.Product.Settings do
     |> Enum.map(fn {name, details} -> Map.put(details, :name, name) end)
   end
 
-  defp update_setting(socket, attrs, message) do
-    case Products.update_product(socket.assigns.product, attrs) do
+  # Saves `attrs` to the product, or runs `save` on it, which returns
+  # `{:ok, product}` or `{:error, changeset}`.
+  defp update_setting(socket, attrs, message) when is_map(attrs),
+    do: update_setting(socket, &Products.update_product(&1, attrs), message)
+
+  defp update_setting(socket, save, message) do
+    case save.(socket.assigns.product) do
       {:ok, product} ->
         socket
         |> assign(:product, product)
@@ -619,6 +657,10 @@ defmodule NervesHubWeb.Live.Product.Settings do
   # Cancel, and the switch would stay off with the extension still on.
   defp asking_to_turn_off?(%{kind: :extension_off, extension: key}, key), do: true
   defp asking_to_turn_off?(_confirm, _key), do: false
+
+  # Drawn as asked while the dialog asks, as an extension's switch is.
+  defp anomalies_on?(_product, %{kind: :anomalies, mode: mode}), do: mode == :on
+  defp anomalies_on?(product, _confirm), do: product.anomalies == :on
 
   # Off while the platform has outliers off, or has no analytics to find them
   # in, whatever the product's own setting, and off while the dialog asks, as
@@ -744,10 +786,10 @@ defmodule NervesHubWeb.Live.Product.Settings do
     ~H"""
     <Dialog.confirm id="confirm-dialog" title={"Turn off outliers for #{@product.name}?"} on_cancel={JS.push("cancel-confirm")} wide>
       <p>
-        Its devices stop being compared with their peers, for everyone. Nothing is lost: outliers are worked out from metric history as each page opens, so turning them back on brings them back.
+        Its devices stop being compared with their peers, for everyone. Nothing is lost: outliers are worked out from metric history, so turning them back on brings them back within the hour, though a device waits a day again before its outlier is confirmed.
       </p>
       <ul class="flex flex-col gap-1.5 rounded-card bg-surface-muted px-3 py-2.5 text-content-body">
-        <li class="flex gap-2"><span class="text-content-faint">•</span><span>The devices list has no Outliers tab</span></li>
+        <li class="flex gap-2"><span class="text-content-faint">•</span><span>Needs attention lists no outliers</span></li>
         <li class="flex gap-2"><span class="text-content-faint">•</span><span>Insights has no outliers section</span></li>
         <li class="flex gap-2"><span class="text-content-faint">•</span><span>A device's Health tab doesn't show its peers</span></li>
       </ul>
@@ -767,6 +809,34 @@ defmodule NervesHubWeb.Live.Product.Settings do
       <p>Devices that sign in with it can't connect again until they're given another one. It stays in the list, marked deactivated.</p>
       <:actions>
         <.button style="danger-solid" phx-click="deactivate-shared-secret" phx-value-shared_secret_id={@auth.id}>Deactivate secret</.button>
+      </:actions>
+    </Dialog.confirm>
+    """
+  end
+
+  defp confirm_dialog(%{confirm: %{kind: :anomalies, mode: :on}} = assigns) do
+    ~H"""
+    <Dialog.confirm id="confirm-dialog" title={"Watch for anomalies in #{@product.name}?"} on_cancel={JS.push("cancel-confirm")} wide>
+      <p>
+        Each device's memory, CPU, load and disk are checked every 15 minutes against the range it usually reads. One that climbs above it shows on the device's Health tab and in its Activity.
+      </p>
+      <ul class="flex flex-col gap-1.5 rounded-card bg-surface-muted px-3 py-2.5 text-content-body">
+        <li class="flex gap-2"><span class="text-content-faint">•</span><span>A device needs a day of readings on its firmware before it has a usual range</span></li>
+        <li class="flex gap-2"><span class="text-content-faint">•</span><span>Members who can dismiss anomalies mark each one as expected or not a problem</span></li>
+      </ul>
+      <:actions>
+        <.button style="primary" phx-click="set-anomalies" phx-value-mode="on">Turn on</.button>
+      </:actions>
+    </Dialog.confirm>
+    """
+  end
+
+  defp confirm_dialog(%{confirm: %{kind: :anomalies, mode: :off}} = assigns) do
+    ~H"""
+    <Dialog.confirm id="confirm-dialog" title="Stop watching for anomalies?" on_cancel={JS.push("cancel-confirm")}>
+      <p>Checks stop, and any anomaly still open ends. The ones already found no longer show. They're kept, and show again if it's turned back on.</p>
+      <:actions>
+        <.button style="contrast" phx-click="set-anomalies" phx-value-mode="off">Turn off</.button>
       </:actions>
     </Dialog.confirm>
     """

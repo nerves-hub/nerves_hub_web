@@ -58,12 +58,12 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersOffTest do
     |> unwrap(&render_async/1)
     |> assert_has("#health-tile-cpu", text: "80")
     |> assert_has("#cpu_usage_percent-chart")
-    |> refute_has("#health-now", text: "Unlike its peers")
+    |> refute_has("#health-now", text: "Outlier")
     |> refute_has("#health-peers-group")
     |> refute_has("#health-tile-cpu", text: "Peers")
     |> refute_has("#health-peers")
-    |> refute_has("#health-chart-cpu_usage_percent", text: "Unlike its peers")
-    |> refute_has("#health-peers-legend")
+    |> refute_has("#health-chart-cpu_usage_percent", text: "Outlier")
+    |> refute_has("#health-chart-legend", text: "Peers, typical and spread")
     |> refute_has("#cpu_usage_percent-chart[data-peers*='typical']")
   end
 

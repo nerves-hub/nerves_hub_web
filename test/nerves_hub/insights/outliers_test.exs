@@ -304,7 +304,7 @@ defmodule NervesHub.Insights.OutliersTest do
     assert Enum.sort(values) == Enum.sort(for {device, i} <- Enum.with_index(small), do: {device.id, 20.0 + i})
   end
 
-  test "families/0 and family/1 sort metrics for the Outliers tab" do
+  test "families/0 and family/1 sort metrics for the Outliers reason" do
     assert Outliers.families() == ~w(memory temperature cpu load disk other)
     assert Outliers.family("mem_used_mb") == "memory"
     assert Outliers.family("load_15min") == "load"

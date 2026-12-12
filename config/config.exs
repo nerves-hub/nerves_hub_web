@@ -1,9 +1,12 @@
 import Config
 
 alias NervesHub.Accounts.Scope
+alias NervesHub.Workers.CheckAnomalies
+alias NervesHub.Workers.CheckPeers
 alias NervesHub.Workers.CleanStaleDeviceConnectionHistory
 alias NervesHub.Workers.CleanStaleDeviceConnections
 alias NervesHub.Workers.CleanUpSoftDeletedDevices
+alias NervesHub.Workers.ComputeAnomalyBands
 alias NervesHub.Workers.DeleteEndedUpdateAttempts
 alias NervesHub.Workers.DeleteExpiredCLISessionRecords
 alias NervesHub.Workers.ExpireInflightUpdates
@@ -124,7 +127,11 @@ config :nerves_hub, Oban,
       {"*/5 * * * *", ExpireInflightUpdates},
       {"45 * * * *", DeleteEndedUpdateAttempts},
       {"*/15 * * * *", CleanUpSoftDeletedDevices},
-      {"* * * * *", QueueStrandedChatEvents}
+      {"* * * * *", QueueStrandedChatEvents},
+      # `BasicDetector`'s `@range_hours` repeats these hours for the Anomalies page.
+      {"0 3,15 * * *", ComputeAnomalyBands},
+      {"5,20,35,50 * * * *", CheckAnomalies},
+      {"10 * * * *", CheckPeers}
     ]
   ],
   queues: [
@@ -143,7 +150,9 @@ config :nerves_hub, Oban,
     truncation: 1,
     slack: 5,
     chat_webhooks: 5,
-    webhooks: 10
+    webhooks: 10,
+    # So the anomaly detector reads ClickHouse for one product at a time.
+    anomalies: 1
   ]
 
 # How much of a metric report NervesHub will store, and how many metric names

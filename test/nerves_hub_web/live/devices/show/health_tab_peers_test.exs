@@ -38,7 +38,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
 
     conn
     |> visit(health_path(org, product, busy))
-    |> assert_has("#health-now", text: "Unlike its peers · 1 metric", timeout: 2_000)
+    |> assert_has("#health-now", text: "Outlier · 1 metric", timeout: 2_000)
     |> assert_has("#health-peers-group", text: "Compared with 11 others on #{firmware.version} · 2 GB")
     |> assert_has("#health-peers-group a[href='#{insights}']")
     # The group's median takes in every device, the outlier too: 10.55%.
@@ -46,9 +46,10 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     |> assert_has("#health-tile-memory", text: "Peers 30%")
     |> assert_has("#health-peers", text: "CPU has run 69 points above its peers in every hour it reported")
     |> assert_has("#health-peers a[href='#{insights}']", text: "Others like it on Insights")
-    |> assert_has("#health-chart-cpu_usage_percent", text: "Unlike its peers")
-    |> refute_has("#health-chart-mem_used_percent", text: "Unlike its peers")
+    |> assert_has("#health-chart-cpu_usage_percent", text: "Outlier")
+    |> refute_has("#health-chart-mem_used_percent", text: "Outlier")
     |> assert_has("#cpu_usage_percent-chart[data-peers*='typical']")
+    |> assert_has("#health-chart-legend", text: "Peers, typical and spread")
   end
 
   test "the 15 minute load chart is marked when the device is out on both load averages", %{
@@ -72,7 +73,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     # Only the 15 minute chart is drawn when a device reports both.
     conn
     |> visit(health_path(org, product, busy))
-    |> assert_has("#health-chart-load_15min", text: "Unlike its peers", timeout: 2_000)
+    |> assert_has("#health-chart-load_15min", text: "Outlier", timeout: 2_000)
     |> refute_has("#health-chart-load_1min")
   end
 
@@ -107,9 +108,9 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     conn
     |> visit(health_path(org, product, peer))
     |> assert_has("#health-tile-cpu", text: "Peers 11%", timeout: 2_000)
-    |> refute_has("#health-now", text: "Unlike its peers")
+    |> refute_has("#health-now", text: "Outlier")
     |> refute_has("#health-peers")
-    |> refute_has("#health-chart-cpu_usage_percent", text: "Unlike its peers")
+    |> refute_has("#health-chart-cpu_usage_percent", text: "Outlier")
   end
 
   test "a device with too few others to compare says so", %{
@@ -148,7 +149,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     |> assert_has("#health-tile-cpu")
     |> refute_has("#health-peers-group")
     |> refute_has("#health-tile-cpu", text: "Peers")
-    |> refute_has("#health-now", text: "Unlike its peers")
+    |> refute_has("#health-now", text: "Outlier")
   end
 
   # The device's readings over the eight hours before `until`, on its

@@ -510,16 +510,31 @@ warning on boot if it isn't.
 ## Outliers
 
 Read in every environment. Outliers are devices whose metrics are unlike the
-others on the same firmware and memory size: the devices list's Outliers tab
-and its peek, a section on a product's Insights page, and the peers on a
-device's Health tab. They are worked out from ClickHouse as those pages open,
-so they need analytics, and nothing is stored. With this off, no product shows
-them and none of them is read, and a product's General settings say they're
-off for the platform. Each product can also turn them off for itself there.
+others on the same firmware and memory size: devices unlike their peers under
+the devices list's Needs attention tab, a section on a product's Insights page,
+and the peers on a device's Health tab. Insights, the Health tab and the devices
+list's peek work them out from ClickHouse as they open, and the peers detector
+does once an hour, keeping what it finds as anomalies for Needs attention
+([anomalies.md](anomalies.md#the-peers-detector)), so they need analytics. With
+this off, no product shows them and none of them is read, the peers detector
+ends what it kept, and a product's General settings say they're off for the
+platform. Each product can also turn them off for itself there.
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `OUTLIERS_ENABLED` | `true` | Compare devices with their peers. Any value but `true` turns it off for every product. |
+
+## Anomalies
+
+Read in every environment. Anomalies are a device's metrics leaving the range
+they usually read (see [anomalies.md](anomalies.md)). Each product sets whether
+its devices are judged; this sets where the basic detector, the one that ships
+with NervesHub, raises anomalies among them. It needs analytics, as the
+readings and ranges are in ClickHouse.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ANOMALIES_BASIC_DETECTOR` | `on` | `on`: in every product that isn't off. `preview`: only in products in preview, so an instance running another detector keeps the basic one as a baseline only server admins see. `off`: in none. Whatever it is set to, the basic detector still checks the anomalies it already has open until they end, and members of a product that's on see those until then. Any other value stops the node from booting. |
 
 ## Firmware formats
 

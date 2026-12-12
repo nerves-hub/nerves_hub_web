@@ -6,6 +6,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   alias NervesHub.Accounts
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User.DisplayPreferences
+  alias NervesHub.Anomalies
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.ConnectionTimeline
   alias NervesHub.Devices.Metrics
@@ -13,10 +14,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.HealthProfiles
+  alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Components.DeviceHealth.AlarmsRow
   alias NervesHubWeb.Components.DeviceHealth.MetricLabels
   alias NervesHubWeb.Components.DeviceHealth.StatusBadge
+  alias NervesHubWeb.Components.DevicePage.AnomalyLane
   alias NervesHubWeb.Components.DevicePage.ConnectionLane
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.Utils
@@ -105,9 +108,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> assign(:connection_timeline, nil)
     |> assign(:zoom, nil)
     |> assign(:peer_bands_reading, nil)
+    |> assign(:anomaly_updates, %{})
+    |> assign(:anomaly_dismiss, nil)
     |> async_assign_charts()
     |> load_offline_periods()
     |> load_peers()
+    |> load_anomalies()
     |> cont()
   end
 
@@ -131,7 +137,14 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       :zoom,
       :peers,
       :peer_bands,
-      :peer_bands_reading
+      :peer_bands_reading,
+      :anomalies_shown?,
+      :anomalies,
+      :open_anomalies,
+      :anomaly_bands,
+      :anomaly_updates,
+      :anomaly_dismiss,
+      :anomalies_read_at
     ]
   end
 
@@ -228,6 +241,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> update_charts()
     |> load_offline_periods()
     |> load_peer_bands()
+    |> load_anomalies()
     |> halt()
   end
 
@@ -262,6 +276,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> assign(:zoom, nil)
     |> update_from_and_until_timestamps()
     |> push_time_frame()
+    |> load_anomalies()
     |> halt()
   end
 
@@ -316,6 +331,71 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     end
   end
 
+  # Expected change and Not a problem open the "What was it?" popover with
+  # that answer picked, for one of the anomalies the callouts show.
+  @decorate requires_permission(:"anomaly:dismiss")
+  def hooked_event("anomaly-dismiss-open", %{"id" => id, "feedback" => feedback}, socket) do
+    anomaly = Enum.find(socket.assigns.open_anomalies, &(Integer.to_string(&1.id) == id))
+
+    if anomaly && match?({:ok, _}, Anomalies.parse_feedback(feedback)) do
+      socket
+      |> assign(:anomaly_dismiss, %{id: anomaly.id, feedback: feedback, note: ""})
+      |> halt()
+    else
+      halt(socket)
+    end
+  end
+
+  # Keeps the answer and the note as they're changed. The page re-renders the
+  # popover whenever its anomaly does, and the browser keeps only the input
+  # in focus, so without this a check confirming it would put back the answer
+  # the button picked and empty the note.
+  @decorate requires_permission(:"anomaly:dismiss")
+  def hooked_event("anomaly-dismiss-change", params, socket) do
+    with %{id: id} = dismissing <- socket.assigns.anomaly_dismiss,
+         true <- params["anomaly_id"] == Integer.to_string(id) do
+      socket
+      |> assign(:anomaly_dismiss, AnomalyDismissal.change(dismissing, params))
+      |> halt()
+    else
+      _closed_or_another -> halt(socket)
+    end
+  end
+
+  @decorate requires_membership()
+  def hooked_event("anomaly-dismiss-cancel", _params, socket) do
+    socket
+    |> assign(:anomaly_dismiss, nil)
+    |> halt()
+  end
+
+  @decorate requires_permission(:"anomaly:dismiss")
+  def hooked_event("anomaly-dismiss", %{"anomaly_id" => id, "feedback" => feedback} = params, socket) do
+    %{current_scope: scope} = socket.assigns
+
+    with {id, ""} <- Integer.parse(id),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
+         {:ok, _anomaly} <- Anomalies.dismiss(scope, id, feedback, params["note"]) do
+      socket
+      |> assign(:anomaly_dismiss, nil)
+      |> load_anomalies()
+      |> put_flash(:info, "Anomaly dismissed.")
+      |> halt()
+    else
+      {:error, %Ecto.Changeset{}} ->
+        socket
+        |> put_flash(:error, "A note can be up to #{Anomalies.Anomaly.note_max_length()} characters.")
+        |> halt()
+
+      _not_found ->
+        socket
+        |> assign(:anomaly_dismiss, nil)
+        |> load_anomalies()
+        |> put_flash(:error, "That anomaly has already ended.")
+        |> halt()
+    end
+  end
+
   @decorate requires_membership()
   def hooked_event(_event, _params, socket), do: {:cont, socket}
 
@@ -365,12 +445,21 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> halt()
   end
 
+  # Sent by `NervesHub.Anomalies` whenever one of the device's anomalies is
+  # raised, confirmed, ended or dismissed.
+  def hooked_info(%Broadcast{event: "anomalies:updated"}, socket) do
+    socket
+    |> load_anomalies()
+    |> halt()
+  end
+
   def hooked_info(:tick, socket) do
     socket
     |> schedule_tick()
     |> update_from_and_until_timestamps()
     |> push_time_frame()
     |> load_offline_periods()
+    |> load_anomalies()
     |> halt()
   end
 
@@ -389,12 +478,31 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       phx-mounted={JS.remove_class("opacity-0")}
       class="tab-content flex w-full flex-col gap-4 p-4 opacity-0 transition-all duration-500 sm:p-6 phx-click-loading:opacity-50"
     >
+      <.anomaly_callout
+        :for={anomaly <- @open_anomalies}
+        anomaly={anomaly}
+        update={@anomaly_updates[anomaly.id]}
+        warning={warning_eta(anomaly, @threshold_specs, @latest_metrics)}
+        now={@anomalies_read_at}
+        time_zone={@time_zone}
+        dismissing={@anomaly_dismiss}
+        current_scope={@current_scope}
+      />
+
       <section id="health-now" class={card_class()}>
         <div class="flex min-h-12 flex-wrap items-center justify-between gap-x-3.5 gap-y-1 px-4 py-2.5 sm:py-0">
           <div class="flex items-center gap-2.5">
             <h2 class="text-sm/4.5 font-semibold text-content-strong">Now</h2>
             <StatusBadge.render :if={@health_enabled? && Enum.any?(@latest_metrics)} health={@device.latest_health} stale?={@stale?} />
             <OutliersView.chip :if={@health_enabled? && outlying(@peers) != []} count={length(outlying(@peers))} />
+            <span
+              :if={@open_anomalies != []}
+              id="health-anomaly-chip"
+              class="flex h-5 items-center gap-1.25 rounded-full bg-anomaly-soft pr-2 pl-1.5 text-xs font-medium whitespace-nowrap text-anomaly-content"
+            >
+              <span class="size-1.5 shrink-0 rounded-full bg-anomaly" aria-hidden="true"></span>
+              {anomaly_chip_text(@open_anomalies)}
+            </span>
           </div>
           <div :if={@health_enabled? && Enum.any?(@latest_metrics)} class="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-content-faint">
             <.peers_note :if={peer_group(@peers)} group={peer_group(@peers)} path={peers_path(@org, @product, peer_group(@peers))} />
@@ -445,6 +553,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
             spec={@threshold_specs[tile.key]}
             engaged={Enum.find(@engaged, fn {_level, key, _reason} -> key in tile.keys end)}
             peer={peer_for(tile, @peers)}
+            usual={tile_usual(tile, @open_anomalies, @latest_metrics)}
           />
         </div>
 
@@ -454,7 +563,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-subtle px-4 pt-3 pb-3.5 text-ui/4.5"
         >
           <span class="lucide-chart-scatter size-4 text-outlier-mark" aria-hidden="true"></span>
-          <span class="font-medium text-content-strong">Unlike its peers</span>
+          <span class="font-medium text-content-strong">Outlier</span>
           <span class="min-w-0 flex-1 text-content-muted max-sm:basis-full">
             <span :for={{metric, index} <- Enum.with_index(outlying(@peers))}>{if index > 0, do: "; "}<span class="font-medium text-content-body">{OutliersView.label(metric.key, @custom_health_labels)}</span>
             has run {OutliersView.how_far(metric, "its peers")} {OutliersView.how_long(metric)}</span>
@@ -490,18 +599,30 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           <%!-- On a phone the time frame takes the width, beside the chart
                 style, with how to zoom under them. --%>
           <div class="flex items-center gap-3.5 max-sm:basis-full max-sm:flex-wrap max-sm:gap-2">
-            <span :if={peer_bands?(@peer_bands)} id="health-peers-legend" class="hidden items-center gap-3 text-xs text-content-muted lg:flex">
+            <span
+              :if={peer_bands?(@peer_bands) || anomaly_bands?(@anomaly_bands)}
+              id="health-chart-legend"
+              class="hidden items-center gap-3 text-xs text-content-muted lg:flex"
+            >
               <span class="flex items-center gap-1.5">
                 <span class="h-0.5 w-3.5 rounded-full bg-(--color-chart-1)" aria-hidden="true"></span> This device
               </span>
-              <span class="flex items-center gap-1.5">
+              <span :if={peer_bands?(@peer_bands)} class="flex items-center gap-1.5">
                 <span class="relative h-2 w-3.5 rounded-xs bg-content-faint/20" aria-hidden="true">
                   <span class="absolute inset-x-0 top-0.75 h-px bg-content-faint"></span>
                 </span>
                 Peers, typical and spread
               </span>
+              <span :if={anomaly_bands?(@anomaly_bands)} class="flex items-center gap-1.5">
+                <span class="h-2.5 w-3.5 rounded-xs bg-anomaly/22" aria-hidden="true"></span> Usual range
+              </span>
             </span>
-            <span :if={@analytics_enabled && !@zoom && !peer_bands?(@peer_bands)} class="hidden text-xs text-content-faint md:inline">Drag across a chart to zoom</span>
+            <span
+              :if={@analytics_enabled && !@zoom && !peer_bands?(@peer_bands) && !anomaly_bands?(@anomaly_bands)}
+              class="hidden text-xs text-content-faint md:inline"
+            >
+              Drag across a chart to zoom
+            </span>
             <span :if={@analytics_enabled && !@zoom} class="order-last basis-full text-xs text-content-muted sm:hidden">
               Pinch a chart to zoom · tap for a reading
             </span>
@@ -546,6 +667,18 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           until={if @zoom, do: elem(@zoom, 1), else: @charts_until_timestamp}
           now={@connection_timeline.read_at}
           time_zone={@time_zone}
+          axis={!@anomalies_shown?}
+        />
+
+        <AnomalyLane.lane
+          :if={@anomalies_shown?}
+          id="health-anomaly-lane"
+          anomalies={@anomalies}
+          from={if @zoom, do: elem(@zoom, 0), else: @charts_from_timestamp}
+          until={if @zoom, do: elem(@zoom, 1), else: @charts_until_timestamp}
+          now={@anomalies_read_at}
+          time_zone={@time_zone}
+          first={!@connection_timeline}
         />
 
         <div class="grid grid-cols-1 gap-x-8 px-4 pb-2 lg:grid-cols-2">
@@ -587,7 +720,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
               </div>
               <div class="flex shrink-0 items-center gap-2 text-xs">
                 <span :if={outlying_key?(@peers, key)} class="flex items-center gap-1.25 font-medium text-outlier-content">
-                  <span class="size-1.5 shrink-0 rounded-full bg-outlier" aria-hidden="true"></span> Unlike its peers
+                  <span class="size-1.5 shrink-0 rounded-full bg-outlier" aria-hidden="true"></span> Outlier
+                </span>
+                <span :if={anomaly_open?(@anomaly_bands, key)} class="flex items-center gap-1.25 font-medium text-anomaly-content">
+                  <span class="size-1.5 shrink-0 rounded-full bg-anomaly" aria-hidden="true"></span> Anomaly
                 </span>
                 <.chart_status key={key} value={@latest_metrics[key]} spec={@threshold_specs[key]} />
                 <span :if={is_number(@latest_metrics[key])} class="text-ui/5 font-medium text-content-strong">
@@ -621,6 +757,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
                   data-time-unit={get_time_unit(@time_frame)}
                   data-offline={Jason.encode!(@offline_periods)}
                   data-peers={Jason.encode!(@peer_bands[key] || [])}
+                  data-anomalies={Jason.encode!(@anomaly_bands[key] || [])}
                   data-chart-style={DisplayPreferences.health_chart_style(@user.display_preferences)}
                 ></canvas>
                 <div :if={!@has_chart_data[key] && Enum.empty?(chart_data)} class="absolute inset-0 flex items-center justify-center bg-surface-raised/80 px-6 text-center">
@@ -641,6 +778,134 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp card_class(),
     do: "flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised shadow-card"
 
+  # An open anomaly above the Now card: how long the metric has been above its
+  # usual range, what it reads, when it began and whether an update came
+  # before it, and for a member who may, the buttons that dismiss it.
+  attr(:anomaly, Anomalies.Anomaly, required: true)
+  attr(:update, :string, default: nil, doc: "the version the device was updated to before it began")
+  attr(:warning, :map, default: nil, doc: "when it reaches its Warning threshold, from `warning_eta/3`")
+  attr(:now, DateTime, required: true)
+  attr(:time_zone, :string, required: true)
+  attr(:dismissing, :map, default: nil, doc: "the anomaly and answer the popover is open on")
+  attr(:current_scope, Scope, required: true)
+
+  defp anomaly_callout(assigns) do
+    ~H"""
+    <section
+      id={"anomaly-#{@anomaly.id}"}
+      aria-label={"#{Anomalies.metric_name(@anomaly.key)} anomaly"}
+      class="flex items-start gap-3.5 rounded-card border border-anomaly-line bg-anomaly-wash p-4 max-sm:flex-wrap max-sm:gap-3"
+    >
+      <span class="flex size-8 shrink-0 items-center justify-center rounded-sm bg-anomaly-soft" aria-hidden="true">
+        <span class="lucide-trending-up size-4 text-anomaly-mark"></span>
+      </span>
+      <div class="flex min-w-0 grow basis-0 flex-col gap-1.25 max-sm:basis-[calc(100%-2.75rem)]">
+        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <h2 class="text-card-title/5 text-content-strong">
+            {Anomalies.metric_name(@anomaly.key)} has been climbing for {Anomalies.format_duration(DateTime.diff(@now, @anomaly.started_at))}
+          </h2>
+          <span
+            :if={@anomaly.stage == :confirmed}
+            class="flex h-5 shrink-0 items-center rounded-full bg-anomaly-strong px-1.75 text-xs font-medium text-white"
+          >
+            Confirmed
+          </span>
+          <span
+            :if={@anomaly.stage == :suspected}
+            class="flex h-5 shrink-0 items-center rounded-full border border-anomaly-line bg-surface-raised px-1.75 text-xs font-medium text-anomaly-content"
+          >
+            Suspected
+          </span>
+        </div>
+        <p class="max-w-190 text-ui/5 text-content-body">
+          {Anomalies.format_value(@anomaly.key, @anomaly.latest)} now, up from a usual {Anomalies.format_range(@anomaly.key, @anomaly.usual_low, @anomaly.usual_high)}.
+          It began {DateTimes.to_local_string(@anomaly.started_at, @time_zone, :short_date, false)} at {DateTimes.to_local_string(@anomaly.started_at, @time_zone, :time, false)}
+          {if @update, do: "after an update to #{@update}", else: "with no update before it"}.<span :if={@warning}>
+            At this rate it reaches {@warning.label} around {DateTimes.to_local_string(@warning.at, @time_zone, :short_date, false)}.
+          </span>
+        </p>
+        <p class="pt-0.5 text-xs text-content-muted">
+          Suspected {DateTimes.to_local_string(@anomaly.detected_at, @time_zone, :short_datetime, false)}
+          <span :if={@anomaly.confirmed_at}>
+            · confirmed {DateTimes.to_local_string(@anomaly.confirmed_at, @time_zone, :short_datetime, false)}, after holding {Anomalies.format_duration(
+              DateTime.diff(@anomaly.confirmed_at, @anomaly.started_at)
+            )}
+          </span>
+        </p>
+      </div>
+      <div :if={authorized?(:"anomaly:dismiss", @current_scope)} class="relative flex shrink-0 items-center gap-2 max-sm:basis-full max-sm:pl-11.5">
+        <.button size="sm" phx-click="anomaly-dismiss-open" phx-value-id={@anomaly.id} phx-value-feedback="expected">
+          Expected change
+        </.button>
+        <.button size="sm" phx-click="anomaly-dismiss-open" phx-value-id={@anomaly.id} phx-value-feedback="not_a_problem">
+          Not a problem
+        </.button>
+        <.dismiss_popover
+          :if={@dismissing && @dismissing.id == @anomaly.id}
+          anomaly={@anomaly}
+          feedback={@dismissing.feedback}
+          note={@dismissing.note}
+        />
+      </div>
+    </section>
+    """
+  end
+
+  attr(:anomaly, Anomalies.Anomaly, required: true)
+  attr(:feedback, :string, required: true)
+  attr(:note, :string, required: true)
+
+  # "What was it?": the answer the button picked, which can be changed, and a
+  # note, both kept on the server as they change. A sheet from the bottom on
+  # a phone.
+  defp dismiss_popover(assigns) do
+    ~H"""
+    <form
+      id={"anomaly-dismiss-#{@anomaly.id}"}
+      phx-change="anomaly-dismiss-change"
+      phx-submit="anomaly-dismiss"
+      phx-click-away="anomaly-dismiss-cancel"
+      phx-window-keydown="anomaly-dismiss-cancel"
+      phx-key="Escape"
+      class="absolute top-full right-0 z-20 mt-2 flex w-80 flex-col rounded-md border border-line-default bg-surface-overlay shadow-overlay max-sm:fixed max-sm:inset-x-0 max-sm:top-auto max-sm:bottom-0 max-sm:mt-0 max-sm:w-auto max-sm:rounded-b-none"
+    >
+      <input type="hidden" name="anomaly_id" value={@anomaly.id} />
+      <p class="px-3.5 pt-3 pb-1 text-ui/4.5 font-semibold text-content-strong">What was it?</p>
+      <div role="radiogroup" aria-label="What was it?">
+        <label :for={{value, title, detail} <- AnomalyDismissal.options()} class="flex cursor-pointer items-start gap-2.5 px-3.5 py-2.5">
+          <span class="flex h-4.5 shrink-0 items-center">
+            <input
+              type="radio"
+              name="feedback"
+              value={value}
+              checked={@feedback == value}
+              class="size-4 border-line-strong bg-surface-raised text-primary checked:border-current checked:bg-current checked:bg-none checked:inset-ring-3 checked:inset-ring-surface-raised focus:ring-0 focus:ring-offset-0 focus-visible:ring-2 focus-visible:ring-focus-ring light:text-indigo-600"
+            />
+          </span>
+          <span class="flex flex-col gap-0.5">
+            <span class="text-ui/4.5 font-medium text-content-strong">{title}</span>
+            <span class="text-xs text-content-muted">{detail}</span>
+          </span>
+        </label>
+      </div>
+      <div class="px-3.5 pt-1.5 pb-3">
+        <textarea
+          name="note"
+          phx-debounce="300"
+          maxlength={Anomalies.Anomaly.note_max_length()}
+          aria-label="Note"
+          placeholder="Add a note (optional)"
+          class="h-14 w-full resize-none rounded border border-line-control border-b-line-strong bg-surface-raised px-2.5 py-2 text-ui/4.5 text-content-strong placeholder:text-content-faint focus:border-primary focus:ring-3 focus:ring-primary/20 focus:outline-none max-sm:text-base"
+        >{@note}</textarea>
+      </div>
+      <div class="flex justify-end gap-2 border-t border-line-subtle px-3.5 py-2.5">
+        <.button size="sm" phx-click="anomaly-dismiss-cancel">Cancel</.button>
+        <.button size="sm" style="primary" type="submit">Dismiss</.button>
+      </div>
+    </form>
+    """
+  end
+
   # One reading in the Now card: a label, the value with its unit, a bar with
   # the thresholds marked on it for a percentage, and under that the
   # thresholds, or why the metric engaged in the level's colour.
@@ -648,6 +913,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   attr(:spec, :map, default: nil)
   attr(:engaged, :any, default: nil)
   attr(:peer, :map, default: nil, doc: "what the device's peers read, from `peer_for/2`")
+  attr(:usual, :string, default: nil, doc: "its usual range while it has an open anomaly, from `tile_usual/3`")
 
   defp tile(%{tile: %{kind: :load}} = assigns) do
     ~H"""
@@ -665,7 +931,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       </div>
       <span class="text-xs text-content-faint sm:hidden">1 · 5 · 15 min</span>
       <.tile_footnote spec={@spec} engaged={@engaged} prefix="15 min: " />
-      <.peer_line :if={@peer} peer={@peer} />
+      <.peer_line :if={@peer || @usual} peer={@peer} usual={@usual} />
     </div>
     """
   end
@@ -705,20 +971,31 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       </div>
       <div :if={!@tile.percent} class="h-4 max-sm:hidden"></div>
       <.tile_footnote spec={@spec} engaged={@engaged} unit={@tile.unit} prefix="" class={@tile.percent && "max-sm:col-span-2"} />
-      <.peer_line :if={@peer} peer={@peer} class={@tile.percent && "max-sm:col-span-2"} />
+      <.peer_line :if={@peer || @usual} peer={@peer} usual={@usual} class={@tile.percent && "max-sm:col-span-2"} />
     </div>
     """
   end
 
-  attr(:peer, :map, required: true)
+  attr(:peer, :map, default: nil)
+  attr(:usual, :string, default: nil)
   attr(:class, :any, default: nil)
 
-  # Under a reading: what its peers read, and how far off it is when it's
-  # unlike them.
-  defp peer_line(assigns) do
+  # Under a reading: its usual range while it has an open anomaly, then what
+  # its peers read, and how far off it is when it's unlike them.
+  defp peer_line(%{usual: nil} = assigns) do
     ~H"""
     <span class={["text-xs", if(@peer.outlier, do: "text-outlier-content", else: "text-content-faint"), @class]}>
       Peers{peer_window(@peer.key)} {OutliersView.value(@peer.key, @peer.typical)}<span :if={@peer.outlier}> · {OutliersView.how_far(@peer.outlier)}</span>
+    </span>
+    """
+  end
+
+  defp peer_line(assigns) do
+    ~H"""
+    <span class={["text-xs font-medium text-content-muted", @class]}>
+      <span class="text-anomaly-content">{@usual}</span><span :if={@peer} class={@peer.outlier && "text-outlier-content"}> · Peers{peer_window(@peer.key)} {OutliersView.value(@peer.key, @peer.typical)}<span :if={
+        @peer.outlier
+      }> · {OutliersView.how_far(@peer.outlier)}</span></span>
     </span>
     """
   end
@@ -866,6 +1143,161 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     socket
     |> assign(:peer_bands, bands)
     |> push_event("peer-bands", %{bands: bands})
+  end
+
+  # The device's anomalies over the span the charts show, reaching back to a
+  # zoom's start as the connection lane does, in one query: the lane draws
+  # them all, the callouts and the chip the open ones. Only while the
+  # product's mode lets the viewer see them (`Anomalies.visible?/2`).
+  defp load_anomalies(socket) do
+    %{current_scope: scope, product: product, device: device} = socket.assigns
+
+    if Anomalies.visible?(scope, product) do
+      %{charts_from_timestamp: from, charts_until_timestamp: until} = socket.assigns
+
+      from =
+        case socket.assigns.zoom do
+          {zoom_from, _zoom_until} -> earliest(zoom_from, from)
+          nil -> from
+        end
+
+      anomalies = Anomalies.for_device(scope, device, from, until)
+      open = anomalies |> Enum.filter(&is_nil(&1.ended_at)) |> Enum.sort_by(& &1.started_at, {:desc, DateTime})
+      bands = anomaly_bands(anomalies, socket.assigns.latest_metrics, until)
+
+      # Whether an update came before each one doesn't change while it's
+      # open, so it's read once.
+      updates =
+        Map.new(open, fn anomaly ->
+          {anomaly.id,
+           Map.get_lazy(socket.assigns.anomaly_updates, anomaly.id, fn -> Anomalies.update_before(anomaly) end)}
+        end)
+
+      dismissing =
+        with %{id: id} = dismissing <- socket.assigns.anomaly_dismiss,
+             true <- Enum.any?(open, &(&1.id == id)) do
+          dismissing
+        else
+          _ended -> nil
+        end
+
+      socket
+      |> assign(:anomalies_shown?, true)
+      |> assign(:anomalies, anomalies)
+      |> assign(:open_anomalies, open)
+      |> assign(:anomaly_bands, bands)
+      |> assign(:anomaly_updates, updates)
+      |> assign(:anomaly_dismiss, dismissing)
+      |> assign(:anomalies_read_at, until)
+      |> push_event("anomaly-bands", %{bands: bands})
+    else
+      socket
+      |> assign(:anomalies_shown?, false)
+      |> assign(:anomalies, [])
+      |> assign(:open_anomalies, [])
+      |> assign(:anomaly_bands, %{})
+      |> assign(:anomaly_updates, %{})
+      |> assign(:anomaly_dismiss, nil)
+      |> assign(:anomalies_read_at, nil)
+    end
+  end
+
+  # Each chart's usual ranges as the chart hook draws them, in unix
+  # milliseconds and the chart's own unit: the range from the week before the
+  # anomaly began, which it was learned from, to when it ended (or now), and
+  # when the metric left it. Memory is judged in megabytes, so its range is
+  # turned into a share of the total for the percentage chart.
+  defp anomaly_bands(anomalies, latest_metrics, now) do
+    for key <- metrics_to_chart(latest_metrics), into: %{} do
+      bands =
+        for anomaly <- anomalies,
+            scale = chart_scale(anomaly.key, key, latest_metrics) do
+          %{
+            learned: DateTime.to_unix(DateTime.add(anomaly.started_at, -7, :day), :millisecond),
+            from: DateTime.to_unix(anomaly.started_at, :millisecond),
+            until: DateTime.to_unix(anomaly.ended_at || now, :millisecond),
+            low: anomaly.usual_low * scale,
+            high: anomaly.usual_high * scale,
+            open: is_nil(anomaly.ended_at)
+          }
+        end
+
+      {key, bands}
+    end
+  end
+
+  # What an anomaly's readings are multiplied by to read in a chart's or
+  # tile's unit, or nil when they're different metrics.
+  defp chart_scale(key, key, _metrics), do: 1
+
+  defp chart_scale("mem_used_mb", "mem_used_percent", %{"mem_size_mb" => size}) when is_number(size) and size > 0,
+    do: 100 / size
+
+  defp chart_scale(_anomaly_key, _key, _metrics), do: nil
+
+  defp anomaly_bands?(bands), do: Enum.any?(bands, fn {_key, ranges} -> ranges != [] end)
+
+  defp anomaly_open?(bands, key), do: Enum.any?(Map.get(bands, key, []), & &1.open)
+
+  # "Anomaly · Memory", or "Anomalies · Memory, CPU".
+  defp anomaly_chip_text([anomaly]), do: "Anomaly · #{Anomalies.metric_name(anomaly.key)}"
+
+  defp anomaly_chip_text(anomalies) do
+    names = anomalies |> Enum.map(&Anomalies.metric_name(&1.key)) |> Enum.uniq() |> Enum.join(", ")
+    "Anomalies · #{names}"
+  end
+
+  # "Usual 64–68%" under a reading with an open anomaly, in the tile's unit.
+  # The load tile shows the 1 minute average largest, so another window says
+  # which.
+  defp tile_usual(tile, open_anomalies, metrics) do
+    Enum.find_value(open_anomalies, &usual_text(tile, &1, metrics))
+  end
+
+  defp usual_text(%{kind: :load, keys: keys}, anomaly, _metrics) do
+    if anomaly.key in keys do
+      "Usual#{peer_window(anomaly.key)} #{Anomalies.format_range(anomaly.key, anomaly.usual_low, anomaly.usual_high)}"
+    end
+  end
+
+  defp usual_text(tile, anomaly, metrics) do
+    case chart_scale(anomaly.key, tile.key, metrics) do
+      nil -> nil
+      scale -> "Usual #{Anomalies.format_range(tile.key, anomaly.usual_low * scale, anomaly.usual_high * scale)}"
+    end
+  end
+
+  @warning_horizon_days 14
+
+  # When a rising metric reaches its Warning threshold at the rate it has
+  # risen since the anomaly began: the threshold as the tile names it and the
+  # time. Nil without a Warning threshold to rise to, when it isn't rising,
+  # when it has run less than an hour (too short to say a rate), when it's
+  # already past it, or when it's more than 14 days off.
+  defp warning_eta(anomaly, specs, metrics) do
+    with %{"start_mean" => start} when is_number(start) <- anomaly.metadata,
+         {key, scale} <- warning_key(anomaly.key, specs, metrics),
+         %{operator: :gte, warning: warning} when is_number(warning) <- specs[key],
+         seconds when seconds >= 3600 <- DateTime.diff(anomaly.latest_at, anomaly.started_at),
+         rate when rate > 0 <- (anomaly.latest - start) * scale / seconds,
+         left when left > 0 <- warning - anomaly.latest * scale,
+         eta when eta <= @warning_horizon_days * 86_400 <- round(left / rate) do
+      %{
+        label: "Warning #{with_unit(Utils.format_number(warning), value_unit(key))}",
+        at: DateTime.add(anomaly.latest_at, eta)
+      }
+    else
+      _no_eta -> nil
+    end
+  end
+
+  # The metric whose Warning threshold an anomaly's metric would reach: its
+  # own, or for memory judged in megabytes, the share used.
+  defp warning_key(anomaly_key, specs, metrics) do
+    Enum.find_value([anomaly_key, "mem_used_percent"], fn key ->
+      scale = chart_scale(anomaly_key, key, metrics)
+      if scale && specs[key], do: {key, scale}
+    end)
   end
 
   # The group the device was compared in, once it has been.

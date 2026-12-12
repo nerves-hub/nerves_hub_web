@@ -364,11 +364,11 @@ when adding or removing one.
   its group's median and spread that hour, and a metric counts when it's far
   off in at least half of the device's hours. A group under 10 devices isn't
   compared (so `find/3` reads nothing for a product with fewer), and sizes
-  (memory, disk) aren't judged. Nothing is stored or
-  scheduled: `find/3` runs when the devices list or Insights opens (not on
-  every page, filter or poll) and again when Insights' period changes,
-  `spread/5` when Insights picks a group, and `compare/3` when a device's
-  Health tab or a peek on the Outliers tab opens.
+  (memory, disk) aren't judged. The only thing stored is what the peers
+  detector keeps (`anomalies/` below), which runs `find/3` once an hour;
+  otherwise `find/3` runs when Insights opens and again when its period
+  changes, `spread/5` when Insights picks a group, and `compare/3` when a
+  device's Health tab or a peek in the devices list opens.
   All of it needs analytics on, and none of it is shown to a member who sees
   only some devices, since every group is drawn from all of them. The
   platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`,
@@ -377,6 +377,50 @@ when adding or removing one.
   analytics included, so a new place that shows outliers or peers asks it
   before calling `find/3`, `spread/5`, `compare/3` or `band/5`, and reads
   nothing from ClickHouse when it's off.
+- `anomalies.ex` / `anomalies/` - a device's metric leaving the range it
+  usually reads, judged against its own history rather than its peers'. Each
+  episode is a row of `device_anomalies` (suspected, confirmed, then ended as
+  recovered, reset, offline, dismissed, switched off or moved), one open per
+  device, metric and detector. A product's `anomalies` mode is `off`, `preview`
+  or `on`: `visible?/2` shows preview only to server admins, and every read for
+  a person takes their scope and goes through `where_visible/2`. Members switch
+  it on and off from the product's settings, server admins put a product in
+  preview at `/status/anomalies` (`live/status/anomalies.ex`, its socket
+  guarded by `Mounts.RequireServerRole`), and dismissing one needs
+  `anomaly:dismiss`, checked in the scope's organization. The dialogs that
+  dismiss one with a note share their two answers (`Components.AnomalyDismissal`),
+  and every dismissal reads its answer with `parse_feedback/1`. Saying whether one
+  that ended was useful (`rate/3`, its own `rating` columns, once, never for a
+  dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
+  Anomalies page (`live/product/anomalies.ex`) lists the open and the ended,
+  filtered by metric family, stage or ending, firmware and device, through
+  `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
+  from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
+  answer; its sidebar link carries `open_count/2`. The basic detector
+  (`BasicDetector`) works out each device's usual ranges into ClickHouse's
+  `anomaly_bands` twice a day and checks 15-minute means against them every
+  quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
+  `anomalies` queue), raising anomalies only where `ANOMALIES_BASIC_DETECTOR`
+  lets it (`BasicDetector.raises_in?/1`) but ending the ones it has open
+  everywhere. The peers detector (`PeersDetector`) keeps a device that's
+  unlike its peers (`Insights.Outliers`) as an episode with detector
+  `peers`, checked every hour (`Workers.CheckPeers`) and confirmed once it
+  has lasted a day. It follows the same mode, and also needs outliers on for
+  the product and the platform (`Outliers.enabled?/1`), ending its open
+  episodes as switched off when they're turned off. It writes no Activity entry, announces
+  nothing, can't be dismissed, and is left out of the Health tab, which
+  compares the device with its peers itself. A detector writes through
+  `suspect/2`, `record_check/2`, `confirm/2` and `finish/3`, and reads through
+  `judged_product_ids/0`, `open_for_product/2` and `dismissed_since/2`, all of
+  which take and return plain data, since a detector in another application
+  in the cluster calls them over `:erpc` (`NervesHub.AnomaliesTest` pins the
+  shapes). Each stage and dismissal of any other detector's announces
+  `anomalies:updated` on the device's topic, and writes an
+  Activity entry (`anomaly_suspected`, `anomaly_confirmed`, `anomaly_ended`,
+  `anomaly_dismissed`) only while the product is on, as a rating does
+  (`anomaly_useful`, `anomaly_not_useful`) without announcing it. Both detectors'
+  episodes are reasons a device needs attention in the devices list (see
+  `components/device_list.ex` below). See [docs/anomalies.md](docs/anomalies.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).
 - `audit_logs.ex` / `audit_logs/` - the audit log, written from the templates
@@ -447,7 +491,15 @@ when adding or removing one.
   line under each reading, a row naming what it's unlike them on, and the
   peers' band behind each chart (the `healthPeers` plugin in the `Chart`
   hook). The 3 hour and 1 day charts take their band from the comparison;
-  only 7 days reads it again (`Outliers.band/5`). The Firmware History tab draws
+  only 7 days reads it again (`Outliers.band/5`). Where anomalies are visible
+  (`Anomalies.visible?/2`), the tab reads the device's over the span the charts
+  show, as it opens, when the span changes and on `anomalies:updated`: each
+  open one gets a callout above Now (with Expected change and Not a problem
+  for a member with `anomaly:dismiss`), a chip beside the health badge and a
+  Usual line on its reading, every one in the span gets a bar in the Anomalies
+  lane under the connection lane (`components/device_page/anomaly_lane.ex`),
+  and its chart draws the usual range and where the metric left it (the
+  `healthAnomalies` plugin in the `Chart` hook). The Firmware History tab draws
   `Devices.FirmwareHistory` down a rail; a run's attempts open under it 25 at
   a time and filter by the reason clicked, held per run in the tab's
   `history_runs` assign, and the timeline is read again a second after an
@@ -479,8 +531,8 @@ when adding or removing one.
   draws `NervesHub.Insights` on a product's Insights page, and
   `components/fleet_trends.ex` its trends row as SVG drawn on the server.
   `components/outliers.ex` draws a device that's unlike its peers wherever
-  it shows (the devices list's Outliers rows and peek, the Insights section
-  of strips per group, the Health tab's chip), and writes the copy, all in
+  it shows (the devices list's chip and peek, the Insights section of strips
+  per group, the Health tab's chip), and writes the copy, all in
   fuchsia (`outlier` in `app.css`): an outlier isn't unhealthy, so it keeps
   out of the status colours.
   `components/fleet.ex`
@@ -489,16 +541,26 @@ when adding or removing one.
   Products tab. `components/device_list.ex` holds a product's devices list's
   state tabs (All, Online, Needs attention, Updating, Offline) and row cells;
   each tab is a `state` filter in `DeviceFiltering`, counted together by
-  `Devices.state_counts/3`. Needs attention is a list rather than the table,
-  split by why (`reason`: unhealthy, failing, not seen in 14 days); its
-  definition lives in `DeviceFiltering.reason_dynamic/1`, and the row text in
-  `DeviceList.attention_reason/2` must agree with it. Outliers (`state=outliers`,
-  `reason` one of `Outliers.families/0`) is a list too, of the devices
-  `Outliers.find/3` finds over the last day, once in a task as the list
-  opens. They aren't a filter: the LiveView passes their IDs to
-  `Devices.filter/3` and `state_counts/3` as `opts[:ids]` and
-  `opts[:id_counts]`, so the API and the cluster callers never see the
-  state, and the API refuses it. Clicking a row (anywhere but its checkbox or
+  `Devices.state_counts/3` in one query. That query reads each device's open
+  anomaly episodes once (`DeviceFiltering.join_open_episodes/3`), and asks
+  once whether the viewer sees every device (`Visibility.sees_every_device/2`):
+  done per count and per device, either costs enough that PostgreSQL
+  JIT-compiles the query, adding a second to each list load.
+  Needs attention is a list rather than the table,
+  split by why (`reason`): the problems (unhealthy, failing, not seen in 14
+  days), then, where the product's anomalies are visible, an anomaly of the
+  device's own and unlike its peers (the peers detector's episodes, which a
+  member who sees only some devices never gets, and which `family=` narrows
+  to `Outliers.families/0`). Its definitions live in
+  `DeviceFiltering.reason_dynamic/2`, and the row text in
+  `DeviceList.attention_why/4` must agree with them. Its reasons are one
+  segmented control, the problems then Anomaly and Outliers. The tab, its All
+  reason and the sidebar's Devices line ("N need attention",
+  `Devices.attention_count/2`) all count every device it lists, problems and
+  unusual alike. With no reason picked it opens on two sections, Problems
+  then Unusual (`DeviceFiltering.lists/0`, the `section` param once one is
+  opened whole), each showing its first five, and Unusual lists the ones not
+  confirmed yet last. An old `state=outliers` link opens the peers reason. Clicking a row (anywhere but its checkbox or
   identifier, which links to the device) opens `components/device_peek.ex`,
   a side panel for that device that only opens on a device the page lists;
   the `DevicePeek` hook gives it ↑ ↓ ↵ esc. The Filters button opens
@@ -533,8 +595,8 @@ when adding or removing one.
   Filters panel and the bulk bar's popovers become sheets from the bottom.
   `components/product_sidebar.ex` is the sidebar's product
   half on a product's pages (`Layouts.sidebar/1`): the product switcher and
-  the page links, each carrying what needs looking at on its page (unhealthy
-  devices, a release awaiting approval, open errors), counted as the page
+  the page links, each carrying what needs looking at on its page (devices
+  that need attention, a release awaiting approval, open errors, open anomalies), counted as the page
   mounts. On a phone the sidebar is a drawer, and the top bar reads menu
   button, then the page's breadcrumb (or the product and page names when it
   has none), then the avatar, which holds the user menu the drawer leaves out.

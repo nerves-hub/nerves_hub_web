@@ -3,6 +3,7 @@ defmodule NervesHubWeb.Components.DeviceListTest do
 
   import Phoenix.LiveViewTest
 
+  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceHealth
@@ -131,6 +132,21 @@ defmodule NervesHubWeb.Components.DeviceListTest do
     end
   end
 
+  describe "attention_why/4" do
+    defp peers_episode(key, family), do: %Anomaly{detector: "peers", key: key, metadata: %{"family" => family}}
+
+    test "shows an outlier's furthest-out metric, or the one in the family the list is narrowed to" do
+      # Furthest out first, as `Anomalies.open_for_devices/3` gives them.
+      cpu = peers_episode("cpu_usage_percent", "cpu")
+      memory = peers_episode("mem_used_percent", "memory")
+      device = device([])
+
+      assert DeviceList.attention_why(device, [cpu, memory], "peers") == {:peers, cpu}
+      assert DeviceList.attention_why(device, [cpu, memory], "peers", "memory") == {:peers, memory}
+      assert DeviceList.attention_why(device, [cpu, memory], "peers", "disk") == {:peers, cpu}
+    end
+  end
+
   describe "health_summary/1" do
     test "names the metric and its reading" do
       reasons = %{"unhealthy" => %{"mem_used_percent" => %{"value" => 94.4, "threshold" => 90}}}
@@ -167,27 +183,31 @@ defmodule NervesHubWeb.Components.DeviceListTest do
       assert length(Regex.scan(~r/data-count-pending/, html)) == 5
     end
 
-    test "the Outliers tab waits for its count, and shows a dash if they couldn't be found" do
-      tabs = Enum.map(DeviceList.tabs() ++ [DeviceList.outliers_tab()], &Map.put(&1, :path, "/"))
-      counts = %{"all" => 3, "online" => 1, "attention" => 0, "updating" => 0, "offline" => 2}
+    test "Needs attention counts every device it lists, problems and unusual alike" do
+      tabs = Enum.map(DeviceList.tabs(), &Map.put(&1, :path, "/"))
 
-      html = render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: counts)
-      assert outliers_tab(html) =~ "data-count-pending"
+      counts = %{
+        "all" => 40,
+        "online" => 30,
+        "attention" => 33,
+        "problems" => 23,
+        "held" => 4,
+        "pending" => 6,
+        "updating" => 0,
+        "offline" => 10
+      }
 
-      html =
-        render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: Map.put(counts, "outliers", nil))
-
-      tab = outliers_tab(html)
-      refute tab =~ "data-count-pending"
-      assert tab =~ "—"
-      refute tab =~ "text-outlier-content"
+      tab = render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: counts) |> attention_tab()
+      assert tab =~ ~r/text-alert-content[^>]*>\s*33\s*</
+      refute tab =~ ~r/>\s*23\s*</
+      refute tab =~ ~r/>\s*\+4\s*</
     end
   end
 
-  defp outliers_tab(html) do
+  defp attention_tab(html) do
     html
     |> LazyHTML.from_fragment()
-    |> LazyHTML.query("#state-tab-outliers")
+    |> LazyHTML.query("#state-tab-attention")
     |> LazyHTML.to_html()
   end
 

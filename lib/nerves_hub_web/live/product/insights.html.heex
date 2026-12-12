@@ -53,6 +53,7 @@
       group={@outlier_group}
       spread={@outlier_spread}
       devices_path={@devices_path}
+      peers_listed={Anomalies.visible?(@current_scope, @product)}
     />
 
     <FleetTrends.row :if={@trends} trends={@trends} period={@trends_period} composition={@composition} rows={@version_rows} adoption_view={@adoption_view} releases={@release_annotations} />
