@@ -1112,6 +1112,9 @@ defmodule NervesHub.AnomaliesTest do
       product = set_mode(product, :on)
       other = Fixtures.device_fixture(org, product, firmware)
 
+      signal = %{key: "wifi_rssi", direction: :down, resolution: 1.0, min_change: 6.0}
+      {:ok, product} = Anomalies.save_metrics(product, defaults() ++ [signal], owner)
+
       {:ok, _} = Anomalies.suspect(product.id, attrs(device))
       {:ok, _} = Anomalies.suspect(product.id, attrs(other))
       {:ok, _} = Anomalies.suspect(product.id, attrs(device, %{key: "wifi_rssi", direction: :down}))

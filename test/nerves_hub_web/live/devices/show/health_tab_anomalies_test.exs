@@ -139,9 +139,12 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
     end
 
     test "a metric watched for a fall is written as falling below its range", context do
-      %{conn: conn, org: org, product: product, device: device} = context
+      %{conn: conn, org: org, product: product, device: device, user: user} = context
       product = set_mode(product, :on)
       now = DateTime.truncate(DateTime.utc_now(), :second)
+
+      signal = %{key: "wifi_rssi", direction: :down, resolution: 1.0, min_change: 6.0}
+      {:ok, product} = Anomalies.save_metrics(product, [signal], user)
 
       {:ok, %{id: id}} =
         Anomalies.suspect(product.id, %{

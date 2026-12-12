@@ -488,8 +488,11 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
   end
 
   describe "a metric watched for a fall" do
-    setup %{product: product} do
-      %{product: set_mode(product, :on)}
+    setup %{product: product, user: user} do
+      signal = %{key: "wifi_rssi", direction: :down, resolution: 1.0, min_change: 6.0}
+      {:ok, product} = product |> set_mode(:on) |> Anomalies.save_metrics([signal], user)
+
+      %{product: product}
     end
 
     test "ended at its lowest", %{conn: conn, org: org, product: product, device: device} do
