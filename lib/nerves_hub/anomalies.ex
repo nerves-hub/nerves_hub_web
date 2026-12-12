@@ -1255,10 +1255,9 @@ defmodule NervesHub.Anomalies do
   Returns a map of each ID to what `record_check/2` would have returned for
   it: `{:ok, anomaly}`, `{:error, :not_found}` for one that has ended or never
   was, or `{:error, changeset}` for attributes it refuses, which leaves the
-  others recorded. It reads and writes them all in two queries, where
-  `record_check/2` takes four for each, so a check judging every open anomaly
-  in a product doesn't run a transaction per anomaly. An ID given twice is
-  recorded with its last attributes.
+  others recorded. It reads them in one query and writes them in one per
+  1,000, where `record_check/2` takes four queries for each. An ID given twice
+  is recorded with its last attributes.
 
   ## Called over `:erpc` by other applications in the cluster
 

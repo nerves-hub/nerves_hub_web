@@ -415,8 +415,8 @@ when adding or removing one.
   nothing, can't be dismissed, and is left out of the Health tab, which
   compares the device with its peers itself. A detector writes through
   `suspect/2`, `record_check/2` (or `record_checks/1`, which both detectors
-  use to record a run's checks in one read and one write), `confirm/2` and
-  `finish/3`, and reads through
+  use to record a run's checks in one read and one write per 1,000),
+  `confirm/2` and `finish/3`, and reads through
   `judged_product_ids/0`, `open_for_product/2` and `dismissed_since/2`, all of
   which take and return plain data, since a detector in another application
   in the cluster calls them over `:erpc` (`NervesHub.AnomaliesTest` pins the
