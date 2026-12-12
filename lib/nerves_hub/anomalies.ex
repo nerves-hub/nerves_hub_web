@@ -36,11 +36,12 @@ defmodule NervesHub.Anomalies do
   detector can be off while another detector in the cluster raises them
   (`BasicDetector.raises_in?/1`).
 
-  The writes (`suspect/2`, `record_check/2`, `confirm/2`, `finish/3`) and
-  reads (`judged_product_ids/0`, `open_for_product/2`, `dismissed_since/2`)
-  are a detector's, which the basic one (`NervesHub.Anomalies.BasicDetector`)
-  uses. Each write that moves an anomaly to another stage announces it on the
-  device's reports topic as `anomalies:updated`, so an open Health tab reloads.
+  The writes (`suspect/2`, `record_check/2`, `record_checks/1`, `confirm/2`,
+  `finish/3`) and reads (`judged_product_ids/0`, `open_for_product/2`,
+  `dismissed_since/2`) are a detector's, which the basic one
+  (`NervesHub.Anomalies.BasicDetector`) uses. Each write that moves an
+  anomaly to another stage announces it on the device's reports topic as
+  `anomalies:updated`, so an open Health tab reloads.
 
   Every read for a person takes their scope, goes through
   `NervesHub.Devices.Visibility.where_visible/2`, and returns nothing for a
@@ -116,6 +117,21 @@ defmodule NervesHub.Anomalies do
     :note,
     :metadata
   ]
+
+  # What `record_checks/1` writes of each anomaly, and the type of each in its
+  # list of values.
+  @check_types %{
+    id: :id,
+    latest: :float,
+    latest_at: :utc_datetime,
+    peak: :float,
+    last_outside_at: :utc_datetime,
+    metadata: :map
+  }
+
+  # Anomalies per UPDATE in `record_checks/1`, each taking one parameter per
+  # field, well under PostgreSQL's 65,535.
+  @checks_per_update 1_000
 
   # How each metric a detector judges is named on a page and in the Activity
   # tab.
@@ -1230,6 +1246,83 @@ defmodule NervesHub.Anomalies do
   @spec record_check(pos_integer(), map()) :: {:ok, map()} | {:error, :not_found | Ecto.Changeset.t()}
   def record_check(id, attrs) do
     update_open(id, &Anomaly.check_changeset(&1, attrs), nil)
+  end
+
+  @doc """
+  Records what a check saw of many open anomalies at once, each as
+  `record_check/2` does: `checks` is a list of `{id, attrs}`.
+
+  Returns a map of each ID to what `record_check/2` would have returned for
+  it: `{:ok, anomaly}`, `{:error, :not_found}` for one that has ended or never
+  was, or `{:error, changeset}` for attributes it refuses, which leaves the
+  others recorded. It reads and writes them all in two queries, where
+  `record_check/2` takes four for each, so a check judging every open anomaly
+  in a product doesn't run a transaction per anomaly. An ID given twice is
+  recorded with its last attributes.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
+  """
+  @spec record_checks([{pos_integer(), map()}]) :: %{
+          pos_integer() => {:ok, map()} | {:error, :not_found | Ecto.Changeset.t()}
+        }
+  def record_checks([]), do: %{}
+
+  def record_checks(checks) do
+    checks = Map.new(checks)
+
+    {valid, invalid} =
+      Anomaly
+      |> where([a], a.id in ^Map.keys(checks) and is_nil(a.ended_at))
+      |> Repo.all()
+      |> Enum.map(&Anomaly.check_changeset(&1, Map.fetch!(checks, &1.id)))
+      |> Enum.split_with(& &1.valid?)
+
+    checks
+    |> Map.new(fn {id, _attrs} -> {id, {:error, :not_found}} end)
+    |> Map.merge(Map.new(invalid, &{&1.data.id, {:error, &1}}))
+    |> Map.merge(Map.new(write_checks(valid), &{&1.id, {:ok, to_map(&1)}}))
+  end
+
+  # One UPDATE from a list of values, rather than one per anomaly. It writes
+  # each anomaly's fields as the check left them, those the check didn't
+  # change included, so it gives the same result `record_check/2` would. The
+  # `ended_at` guard takes the place of `lock_open/1`: an anomaly a person
+  # dismissed since it was read is left as the dismissal left it.
+  defp write_checks([]), do: []
+
+  defp write_checks(changesets) do
+    now = NaiveDateTime.utc_now(:second)
+
+    changesets
+    |> Enum.map(&(&1 |> Ecto.Changeset.apply_changes() |> Map.take(Map.keys(@check_types))))
+    |> Enum.chunk_every(@checks_per_update)
+    |> Enum.flat_map(fn rows ->
+      {_count, updated} =
+        Repo.update_all(
+          from(a in Anomaly,
+            join: v in values(rows, @check_types),
+            on: a.id == v.id,
+            where: is_nil(a.ended_at),
+            update: [
+              set: [
+                latest: v.latest,
+                latest_at: v.latest_at,
+                peak: v.peak,
+                last_outside_at: v.last_outside_at,
+                metadata: v.metadata,
+                updated_at: ^now
+              ]
+            ],
+            select: a
+          ),
+          []
+        )
+
+      updated
+    end)
   end
 
   @doc """
