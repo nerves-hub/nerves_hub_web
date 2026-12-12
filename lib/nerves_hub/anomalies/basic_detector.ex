@@ -49,7 +49,7 @@ defmodule NervesHub.Anomalies.BasicDetector do
   the run of means past the range, and keeps a copy of the range it left.
   Its metadata keeps the level it had to pass (`fire_at`), how many means
   the range was worked out from (`range_means`), and the mean it started at
-  (`start_mean`), which the Health tab draws a rate of rise from.
+  (`start_mean`), which the Health tab draws a rate of change from.
 
   An open anomaly is judged against the range it kept and its direction,
   even once its metric's minimum change has moved:

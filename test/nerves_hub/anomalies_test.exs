@@ -974,7 +974,7 @@ defmodule NervesHub.AnomaliesTest do
       assert {:error, :not_found} = Anomalies.save_metrics(product, [metric("cpu_usage_percent")], owner)
     end
 
-    test "starts new ranges at once for the new version", %{product: product, owner: owner} do
+    test "queues new ranges for the new version", %{product: product, owner: owner} do
       {:ok, product} = Anomalies.save_metrics(product, [metric("cpu_usage_percent")], owner)
       assert_enqueued(worker: ComputeAnomalyBands, args: %{product_id: product.id, metrics_version: 1})
 

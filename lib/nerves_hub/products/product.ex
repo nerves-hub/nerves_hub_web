@@ -89,7 +89,7 @@ defmodule NervesHub.Products.Product do
     # The metrics anomalies watch in the product, empty until its members
     # choose their own (`NervesHub.Anomalies.metrics/1` gives the defaults
     # then), and the version every save moves on. Like `anomalies`, not one of
-    # `@settings`: saving it ends anomalies and starts new ranges, so it
+    # `@settings`: saving it ends anomalies and queues new ranges, so it
     # changes through `NervesHub.Anomalies.save_metrics/3` alone.
     embeds_many(:anomaly_metrics, Metric, on_replace: :delete)
     field(:anomaly_metrics_version, :integer, default: 0)

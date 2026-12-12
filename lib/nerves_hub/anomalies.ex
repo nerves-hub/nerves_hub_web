@@ -570,10 +570,10 @@ defmodule NervesHub.Anomalies do
     ended
   end
 
-  # The new version has no ranges until they're worked out, so the product
-  # isn't judged until then. Queued in the transaction, so the job only exists
-  # if the save commits. A product that's off gets its ranges when it's
-  # switched on (`queue_ranges/2`).
+  # The new version has no ranges until they're worked out, so nothing new is
+  # raised in the product until then. Queued in the transaction, so the job
+  # only exists if the save commits. A product that's off gets its ranges when
+  # it's switched on (`queue_ranges/2`).
   defp queue_ranges_for(%Product{} = product) do
     if Application.get_env(:nerves_hub, :analytics_enabled) and BasicDetector.raises_in?(product.anomalies) do
       args = %{product_id: product.id, metrics_version: product.anomaly_metrics_version}
