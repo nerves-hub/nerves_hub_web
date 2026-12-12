@@ -352,7 +352,10 @@
             />
             <label for="anomalies-on" class="flex cursor-pointer items-center justify-between gap-6 border-t border-line-default px-4 py-3.5">
               <span class="flex min-w-0 flex-col gap-0.5">
-                <span class="text-sm/5 font-medium text-content-strong">Watch for anomalies</span>
+                <span class="flex items-center gap-2">
+                  <span class="text-sm/5 font-medium text-content-strong">Watch for anomalies</span>
+                  <EarlyRelease.badge id="anomalies-early-release" feature="Anomalies" placement="top" />
+                </span>
                 <span :if={analytics_enabled?()} class="text-ui/4.5 text-content-muted">
                   Memory, CPU, load or disk climbing above a device's usual range shows on its Health tab and in its Activity.
                 </span>

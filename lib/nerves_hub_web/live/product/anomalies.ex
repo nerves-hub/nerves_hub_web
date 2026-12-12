@@ -23,6 +23,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Dialog
+  alias NervesHubWeb.Components.EarlyRelease
   alias NervesHubWeb.Components.ProductList
   alias NervesHubWeb.Helpers.Timezone
 

@@ -94,6 +94,15 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       %{product: set_mode(product, :on)}
     end
 
+    test "is marked as an early release", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit(page_path(org, product))
+      |> assert_has("#anomalies-early-release a[href='https://github.com/nerves-hub/nerves_hub_web/issues']",
+        text: "Early release"
+      )
+      |> assert_has("#anomalies-early-release [role=tooltip]", text: "Please leave all feedback in a GitHub issue.")
+    end
+
     test "lists only the open ones, and counts the ones that ended in the last 7 days", context do
       %{conn: conn, org: org, product: product, device: device} = context
       open = anomaly(product, device)
