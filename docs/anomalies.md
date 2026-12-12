@@ -144,9 +144,9 @@ beside the tabs says when it last worked out the product's usual ranges and when
 it next will (`BasicDetector.ranges_worked_out_at/1`, `next_ranges_at/1`), and
 the footer gives its timings and names the devices updated in the last day,
 which aren't judged until their new firmware has a day of readings. Where it
-doesn't, its new anomalies come from a detector in another application, whose
-timings the page doesn't know, so the footer says how anomalies are judged
-without numbers. The page reloads every minute.
+doesn't, the product's new anomalies come from a detector in another
+application, whose timings the page doesn't know, so the footer says how
+anomalies are judged without numbers. The page reloads every minute.
 
 ## The basic detector
 
