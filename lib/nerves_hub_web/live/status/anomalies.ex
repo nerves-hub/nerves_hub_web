@@ -8,7 +8,9 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
   `server_role` (`NervesHubWeb.Plugs.ServerAuth` for the request,
   `NervesHubWeb.Mounts.RequireServerRole` for the socket). Any server role
   can read it; changing a mode needs `server_role: :admin`. It lists
-  anomalies only for a product in preview or on.
+  anomalies only for a product in preview or on. Where the instance has
+  anomalies off (`Anomalies.enabled?/0`), it says so and puts nothing in
+  preview, though a product can still be taken out.
   """
   use NervesHubWeb, :live_view
 
@@ -100,6 +102,11 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
         |> put_flash(:error, "Its members have turned anomalies on, so it's theirs to turn off.")
         |> noreply()
 
+      {:error, :disabled} ->
+        socket
+        |> put_flash(:error, "Anomalies are off for this platform, so nothing can be put in preview.")
+        |> noreply()
+
       {:error, _reason} ->
         socket
         |> put_flash(:error, "That mode couldn't be set.")
@@ -137,6 +144,9 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
             <h1 class="text-page-title text-content-strong">Anomalies</h1>
             <p class="text-ui/5 text-content-muted">
               Put a product in preview to run the detector on it before its members see what it raises. Turning it on is the product's own call, from its settings.
+            </p>
+            <p :if={!Anomalies.enabled?()} id="anomalies-disabled" class="text-ui/5 text-content-strong">
+              Anomalies are off for this platform (<code class="font-mono">ANOMALIES_ENABLED</code>), so no product is judged or shows any, and none can be put in preview.
             </p>
           </div>
 
@@ -179,7 +189,12 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
                 </p>
               </div>
               <div :if={@current_scope.user.server_role == :admin && @product.anomalies != :on} class="flex shrink-0 gap-2">
-                <.button :if={@product.anomalies == :off} id="anomalies-preview" phx-click="set-mode" phx-value-mode="preview">
+                <.button
+                  :if={@product.anomalies == :off and Anomalies.enabled?()}
+                  id="anomalies-preview"
+                  phx-click="set-mode"
+                  phx-value-mode="preview"
+                >
                   Put in preview
                 </.button>
                 <.button :if={@product.anomalies == :preview} id="anomalies-off" phx-click="set-mode" phx-value-mode="off">

@@ -5,11 +5,11 @@ defmodule NervesHub.Workers.ComputeAnomalyBands do
   UTC, and for one product as it's switched on or put into preview
   (`NervesHub.Anomalies.switch/2`, `NervesHub.Anomalies.set_preview/2`).
 
-  Run by cron with no arguments, it queues one job per product whose
-  anomalies aren't off, and each of those works out one product's ranges. A
-  product never has more than one job waiting or running, however long ago
-  it was queued. Only where analytics is on, since the ranges are read from
-  and written to ClickHouse.
+  Run by cron with no arguments, it queues one job per product whose anomalies
+  aren't off, to work out that product's ranges, and none where the instance
+  has anomalies off (`Anomalies.enabled?/0`). A product never has more than
+  one job waiting or running, however long ago it was queued. Only where
+  analytics is on, since the ranges are read from and written to ClickHouse.
 
   Each job reads its product's mode as it runs, and works out ranges only
   where the instance's setting lets the basic detector raise anomalies

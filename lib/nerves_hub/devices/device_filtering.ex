@@ -6,6 +6,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   import Ecto.Query
 
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies
   alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Devices.AdvancedQuery.Compiler
   alias NervesHub.Devices.AdvancedQuery.Schema
@@ -201,25 +202,28 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
   nil is for a caller that has already established its actor sees every
   device. Anomalies show in a product that's on, and to a server admin in one
-  in preview too, as `NervesHub.Anomalies.visible?/2` decides. A device unlike
+  in preview too, as `NervesHub.Anomalies.visible?/2` decides, and in none
+  where the instance has them off (`NervesHub.Anomalies.enabled?/0`), which
+  leaves `anomaly_modes` empty. A device unlike
   its peers shows only to one who sees every device
   (`Visibility.sees_every_device/2`), and only while outliers are on for its
   product and the platform (`Outliers.enabled?/1`). `NervesHub.Devices` puts
   it in the filters as `:viewer`, which no params can set.
   """
   @spec viewer(User.t() | ApiKey.t() | nil, pos_integer()) :: viewer()
-  def viewer(nil, _org_id), do: %{anomaly_modes: ["on"], sees_every_device: dynamic(true), peers?: peers_on_platform?()}
+  def viewer(nil, _org_id),
+    do: %{anomaly_modes: anomaly_modes(["on"]), sees_every_device: dynamic(true), peers?: peers_on_platform?()}
 
   def viewer(%User{server_role: :admin} = user, org_id),
     do: %{
-      anomaly_modes: ["on", "preview"],
+      anomaly_modes: anomaly_modes(["on", "preview"]),
       sees_every_device: Visibility.sees_every_device(user, org_id),
       peers?: peers_on_platform?()
     }
 
   def viewer(actor, org_id),
     do: %{
-      anomaly_modes: ["on"],
+      anomaly_modes: anomaly_modes(["on"]),
       sees_every_device: Visibility.sees_every_device(actor, org_id),
       peers?: peers_on_platform?()
     }
@@ -276,6 +280,10 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # `Outliers.enabled?/1` without the product's own switch, which the peers
   # condition reads from the product's row.
   defp peers_on_platform?(), do: Outliers.available?()
+
+  # Products keep their mode and their open anomalies while the instance has
+  # anomalies off, so no mode may count then.
+  defp anomaly_modes(modes), do: if(Anomalies.enabled?(), do: modes, else: [])
 
   @doc """
   The devices in one of the devices list's tabs, as a condition on the query
