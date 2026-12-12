@@ -2080,6 +2080,15 @@ defmodule NervesHubWeb.Live.Devices.Index do
       not is_nil(loading) or has_results?(device_async, currently_filtering?) or
         (device_async.ok? and is_integer(product_device_count) and product_device_count > 0)
 
+  # The export reads the list's filters and sort, and nothing else from its
+  # URL: the org and product are already in the export's path, and it exports
+  # every page.
+  defp export_path(org, product, params) do
+    query = Map.merge(DeviceFiltering.filter_changes(params), DeviceFiltering.sort_changes(params))
+
+    ~p"/org/#{org}/#{product}/devices/export?#{query}"
+  end
+
   # The columns the table shows, in its order.
   defp visible_columns(user), do: Enum.filter(DeviceColumns.columns(), &show_column?(user, &1))
 
