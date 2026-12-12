@@ -100,4 +100,18 @@ defmodule NervesHubWeb.Live.Devices.ImportDevicesTest do
     refute Repo.get_by(Device, identifier: "ui-import-1")
     assert Repo.aggregate(Notification, :count) == 0
   end
+
+  test "shows the first problems and counts the rest", %{conn: conn, org: org, product: product, tmp_dir: tmp_dir} do
+    path = write_csv(tmp_dir, "spaces.csv", [["identifier", "tags"] | Enum.map(1..20, &["ui-import-#{&1}", "a b"])])
+
+    conn
+    |> visit(import_path(org, product))
+    |> upload("Choose a CSV file", path)
+    |> click_button("Import")
+    |> assert_has("#import-devices-problems li", count: 8)
+    |> assert_has("#import-devices-problems li", text: "Row 9, tags: tags cannot contain spaces")
+    |> assert_has("#import-devices-problems p", text: "And 12 more.")
+
+    refute Repo.get_by(Device, identifier: "ui-import-1")
+  end
 end

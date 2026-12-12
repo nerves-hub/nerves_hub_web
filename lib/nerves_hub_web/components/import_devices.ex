@@ -41,7 +41,7 @@ defmodule NervesHubWeb.Components.ImportDevices do
 
   defp init(socket) do
     socket
-    |> assign(:problems, [])
+    |> assign_problems([])
     |> allow_upload(:devices_csv, accept: ~w(.csv), max_entries: 1, max_file_size: @max_file_size)
   end
 
@@ -49,14 +49,14 @@ defmodule NervesHubWeb.Components.ImportDevices do
   @decorate requires_permission(:"device:create")
   def handle_event("validate", _params, socket) do
     socket
-    |> assign(:problems, [])
+    |> assign_problems([])
     |> noreply()
   end
 
   @decorate requires_permission(:"device:create")
   def handle_event("cancel-file", %{"ref" => ref}, socket) do
     socket
-    |> assign(:problems, [])
+    |> assign_problems([])
     |> cancel_upload(:devices_csv, ref)
     |> noreply()
   end
@@ -76,10 +76,10 @@ defmodule NervesHubWeb.Components.ImportDevices do
         |> push_patch(to: socket.assigns.return_to)
 
       [{:error, {:invalid_manifest, problems}}] ->
-        assign(socket, :problems, problems)
+        assign_problems(socket, problems)
 
       [] ->
-        assign(socket, :problems, [{"file", "Choose a devices CSV to import."}])
+        assign_problems(socket, [{"file", "Choose a devices CSV to import."}])
 
       [{:error, _reason}] ->
         put_flash(socket, :error, "The import couldn't start. Please contact support if this happens again.")
@@ -87,13 +87,18 @@ defmodule NervesHubWeb.Components.ImportDevices do
     |> noreply()
   end
 
+  # A file can have a problem in every row, so only the ones shown are kept,
+  # and the rest counted.
+  defp assign_problems(socket, problems) do
+    {shown, rest} = Enum.split(problems, @shown_problems)
+
+    socket
+    |> assign(:problems, shown)
+    |> assign(:more_problems, length(rest))
+  end
+
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    assigns =
-      assigns
-      |> assign(:shown_problems, Enum.take(assigns.problems, @shown_problems))
-      |> assign(:more_problems, max(length(assigns.problems) - @shown_problems, 0))
-
     ~H"""
     <div id={@id}>
       <Dialog.form_dialog id={"#{@id}-dialog"} title="Import devices" on_cancel={JS.patch(@return_to)}>
@@ -135,7 +140,7 @@ defmodule NervesHubWeb.Components.ImportDevices do
             <div :if={@problems != []} id={"#{@id}-problems"} class="flex flex-col gap-1">
               <p class="text-ui/5 font-medium text-content-strong">Nothing was imported. Fix the file and try again:</p>
               <ul class="flex flex-col gap-0.5">
-                <li :for={{path, message} <- @shown_problems} class="text-ui/5 text-content-body">
+                <li :for={{path, message} <- @problems} class="text-ui/5 text-content-body">
                   <span class="font-medium">{problem_place(path)}</span> {problem_message(message)}
                 </li>
               </ul>

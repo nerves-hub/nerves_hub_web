@@ -92,7 +92,7 @@ defmodule NervesHub.Devices.DeviceCSVTest do
     end
   end
 
-  describe "parse/1" do
+  describe "parse/2" do
     test "reads an export's rows" do
       csv = """
       identifier,description,tags,product,org,certificates
@@ -136,6 +136,19 @@ defmodule NervesHub.Devices.DeviceCSVTest do
 
       assert DeviceCSV.parse("identifier,tags,Tags\na,b,c\n") == {:error, [{"header", "names tags more than once"}]}
       assert {:error, [{"entries", "is not valid CSV: " <> _}]} = DeviceCSV.parse("identifier\n\"a-1\n")
+    end
+
+    test "refuses a file with more rows than :max_entries, counting only rows that aren't empty" do
+      csv = "identifier\na-1\n\nb-2\n,\nc-3\n"
+
+      assert {:ok, [_, _, _]} = DeviceCSV.parse(csv, max_entries: 3)
+
+      assert DeviceCSV.parse(csv, max_entries: 2) ==
+               {:error, [{"entries", "must have at most 2 entries. Split it into smaller files and import each"}]}
+
+      # Rows past the limit aren't read, so one that isn't CSV doesn't matter.
+      assert {:error, [{"entries", "must have at most 2 entries" <> _}]} =
+               DeviceCSV.parse(csv <> "\"d-4\n", max_entries: 2)
     end
 
     test "names the column of a problem with a row" do
@@ -194,7 +207,7 @@ defmodule NervesHub.Devices.DeviceCSVTest do
                from_json: true
              }
 
-      assert {:ok, [{:error, {"certificates", "has a certificate record without a aki"}}]} =
+      assert {:ok, [{:error, {"certificates", "has a certificate record without aki"}}]} =
                parse_certificates(~s({"serial":"123"}))
 
       assert {:ok, [{:error, {"certificates", "has a certificate record whose aki isn't hex"}}]} =

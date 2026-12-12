@@ -163,29 +163,37 @@ defmodule NervesHub.Devices.DeviceCSV do
   Read a devices CSV into one result per data row, in order.
 
   A problem with the whole file (it isn't CSV, it has no header naming an
-  `identifier` column, it names a column this doesn't know, or it has no rows)
-  is `{:error, problems}`. A problem with one row, such as an identifier an
-  earlier row already has, is that row's `{:error, {column, message}}`, where
-  `column` is `nil` when the problem is the whole row. See `NervesHub.Devices.BulkImport` for how those become the
+  `identifier` column, it names a column this doesn't know, it has no rows,
+  or it has more than `:max_entries`) is `{:error, problems}`. A problem with
+  one row, such as an identifier an earlier row already has, is that row's
+  `{:error, {column, message}}`, where `column` is `nil` when the problem is
+  the whole row. See `NervesHub.Devices.BulkImport` for how those become the
   problems an import answers with.
 
   Empty rows are skipped, as are the `product` and `org` columns. A row with
   fewer cells than the header has columns reads the missing ones as empty,
   since spreadsheets often drop trailing empty cells. A row with more is
   refused, as it usually means a cell with a comma in it wasn't quoted.
+
+  ## Options
+
+    * `:max_entries` - the most data rows a file may have. A file with more is
+      refused once one more row has been read, before any row is read into an
+      entry, so a large file of short rows never builds a result for each.
+      `NervesHub.Devices.BulkImport` passes its limit. No limit by default.
   """
-  @spec parse(binary()) ::
+  @spec parse(binary(), max_entries: pos_integer() | :infinity) ::
           {:ok, [{:ok, entry()} | {:error, {String.t() | nil, String.t()}}]}
           | {:error, [{String.t(), String.t()}]}
-  def parse(csv) when is_binary(csv) do
+  def parse(csv, opts \\ []) when is_binary(csv) do
+    max_entries = Keyword.get(opts, :max_entries, :infinity)
+
     with :ok <- utf8(csv),
-         {:ok, rows} <- parse_rows(csv),
+         {:ok, rows} <- parse_rows(csv, max_entries),
          {:ok, header, rows} <- split_header(rows),
-         {:ok, columns} <- read_header(header) do
-      case rows do
-        [] -> {:error, [{"entries", "must have at least one entry"}]}
-        rows -> {:ok, rows |> Enum.map(&parse_row(&1, columns)) |> refuse_repeated_identifiers()}
-      end
+         {:ok, columns} <- read_header(header),
+         :ok <- has_entries(rows, max_entries) do
+      {:ok, rows |> Enum.map(&parse_row(&1, columns)) |> refuse_repeated_identifiers()}
     end
   end
 
@@ -193,18 +201,56 @@ defmodule NervesHub.Devices.DeviceCSV do
     if String.valid?(csv), do: :ok, else: {:error, [{"entries", "must be UTF-8 text"}]}
   end
 
-  defp parse_rows(csv) do
+  # The header and up to one more row than `max_entries` allows, which is
+  # enough to tell that a file has too many.
+  defp parse_rows(csv, max_entries) do
     rows =
       csv
       |> String.replace_prefix(@byte_order_mark, "")
-      |> CSV.parse_string(skip_headers: false)
-      |> Enum.reject(fn row -> Enum.all?(row, &(String.trim(&1) == "")) end)
+      |> lines()
+      |> CSV.parse_stream(skip_headers: false)
+      |> Stream.reject(fn row -> Enum.all?(row, &(String.trim(&1) == "")) end)
+      |> take_rows(max_entries)
 
     {:ok, rows}
   rescue
     error in NimbleCSV.ParseError ->
       {:error, [{"entries", "is not valid CSV: #{Exception.message(error)}"}]}
   end
+
+  defp take_rows(rows, :infinity), do: Enum.to_list(rows)
+  defp take_rows(rows, max_entries), do: Enum.take(rows, max_entries + 2)
+
+  # The file's lines, each with its line break, one at a time, as
+  # `CSV.parse_string/2` splits them before parsing them all.
+  defp lines(csv) do
+    newline = :binary.compile_pattern(["\r\n", "\n"])
+    size = byte_size(csv)
+
+    Stream.unfold(0, fn
+      ^size ->
+        nil
+
+      offset ->
+        case :binary.match(csv, newline, scope: {offset, size - offset}) do
+          {at, length} -> {binary_part(csv, offset, at + length - offset), at + length}
+          :nomatch -> {binary_part(csv, offset, size - offset), size}
+        end
+    end)
+  end
+
+  defp has_entries([], _max_entries), do: {:error, [{"entries", "must have at least one entry"}]}
+
+  defp has_entries(rows, max_entries) when max_entries != :infinity and length(rows) > max_entries do
+    {:error,
+     [
+       {"entries",
+        "must have at most #{Number.Delimit.number_to_delimited(max_entries, precision: 0)} entries. " <>
+          "Split it into smaller files and import each"}
+     ]}
+  end
+
+  defp has_entries(_rows, _max_entries), do: :ok
 
   defp split_header([]), do: {:error, [{"header", "is missing: the first row must name the columns"}]}
   defp split_header([header | rows]), do: {:ok, header, rows}
@@ -289,10 +335,22 @@ defmodule NervesHub.Devices.DeviceCSV do
   defp tags(nil), do: {:ok, []}
 
   defp tags(cell) do
-    case Tag.cast(cell) do
+    with {:error, message} <- cast_tags(cell) do
+      {:error, {"tags", message}}
+    end
+  end
+
+  @doc """
+  Read tags as an import does, from a `tags` cell or the import's `tags`
+  header: comma-separated, or a list. The message of an error says what's
+  wrong with them, for a problem under `"tags"`.
+  """
+  @spec cast_tags(String.t() | [String.t()]) :: {:ok, [String.t()]} | {:error, String.t()}
+  def cast_tags(tags) do
+    case Tag.cast(tags) do
       {:ok, tags} -> {:ok, tags}
-      {:error, message: message} -> {:error, {"tags", message}}
-      :error -> {:error, {"tags", "must be comma-separated tags"}}
+      {:error, message: message} -> {:error, message}
+      :error -> {:error, "must be comma-separated tags"}
     end
   end
 
@@ -367,7 +425,7 @@ defmodule NervesHub.Devices.DeviceCSV do
   defp record_string(attrs, key) do
     case attrs[key] do
       value when is_binary(value) and value != "" -> {:ok, value}
-      _ -> {:error, "has a certificate record without a #{key}"}
+      _ -> {:error, "has a certificate record without #{key}"}
     end
   end
 

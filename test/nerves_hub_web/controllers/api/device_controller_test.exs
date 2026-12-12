@@ -725,6 +725,20 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
       assert_nothing_imported()
     end
 
+    test "lists the first 100 problems and counts the rest", %{conn: conn, org: org, product: product} do
+      rows = [["identifier", "tags"] | Enum.map(1..150, &["csv-#{&1}", "a b"])]
+
+      assert %{"errors" => errors} = conn |> post_csv(org, product, csv(rows)) |> json_response(422)
+
+      assert map_size(errors) == 101
+      assert errors["entries[0].tags"] == ["tags cannot contain spaces"]
+      assert errors["entries[99].tags"] == ["tags cannot contain spaces"]
+      refute Map.has_key?(errors, "entries[100].tags")
+      assert errors["entries"] == ["has 50 more problems, not listed here"]
+
+      assert_nothing_imported()
+    end
+
     test "refuses a CSV over 32 MB", %{conn: conn, org: org, product: product} do
       csv = "identifier\n" <> String.duplicate("a", 32_000_000)
 

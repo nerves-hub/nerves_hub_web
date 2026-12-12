@@ -206,7 +206,10 @@ when adding or removing one.
   and an export always imports as it was: identifier, description, tags and,
   when asked for, certificates. Identifiers are unique across the instance,
   soft-deleted devices included (`devices_identifier_index`), so an import
-  only creates devices the instance doesn't already have.
+  only creates devices the instance doesn't already have. Every entry is held
+  in memory until its device is created, so a manifest has at most
+  `BulkImport.max_entries/0`, and a CSV with more is refused before its rows
+  are read into entries.
 - `managed_deployments.ex` / `managed_deployments/` — deployment groups and the
   `Distributed.Orchestrator` (one per deployment). A release with a workflow
   is walked a step at a time (`Workflows`, `WorkflowCoordinator`), unless it

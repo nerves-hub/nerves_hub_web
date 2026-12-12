@@ -1,6 +1,7 @@
 defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
   import OpenApiSpex.Operation, only: [request_body: 4, response: 3]
 
+  alias NervesHub.Devices.BulkImport
   alias NervesHub.Devices.DeviceFiltering
   alias NervesHubWeb.API.OpenAPI.SchemaHelpers
   alias NervesHubWeb.API.Schemas.DeviceCertificateSchemas
@@ -292,6 +293,8 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
     })
   end
 
+  defp max_entries(), do: Number.Delimit.number_to_delimited(BulkImport.max_entries(), precision: 0)
+
   def import_devices_action(openapi) do
     opts = @path_structures[:long]
 
@@ -307,7 +310,7 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
               @devices_csv_description <>
                 "\nThe columns are matched by name, in any order. `identifier` is required. `product` and " <>
                 "`org` are ignored: the devices are created in the product in the path. Any other column is " <>
-                "refused. At most 32 MB."
+                "refused. At most 32 MB and #{max_entries()} devices."
           },
           example: @devices_csv_example
         }
@@ -318,9 +321,10 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
       device_operation(
         "Bulk create Devices from a manifest: a Microchip Trust and Go manifest, or the devices CSV an export " <>
           "downloads (`format: csv`), which creates each device with its description, tags and certificates. " <>
-          "The manifest is read before the import starts: an unknown format, or an entry that can't be read, " <>
-          "gets a 422 keyed by where each problem is, such as `entries[3].payload` (counting entries from 0, " <>
-          "and a CSV's from the row after its header), and no device is created.",
+          "The manifest is read before the import starts: an unknown format, more than #{max_entries()} entries, or an " <>
+          "entry that can't be read, gets a 422 keyed by where each problem is, such as `entries[3].payload` " <>
+          "(counting entries from 0, and a CSV's from the row after its header), and no device is created. " <>
+          "The first 100 problems are listed, and `entries` counts any more.",
         :bulk_import,
         [@organization_parameter, @product_parameter | @bulk_import_headers],
         opts.tags,

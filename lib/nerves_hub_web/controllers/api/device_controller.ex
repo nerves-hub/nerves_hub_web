@@ -205,6 +205,27 @@ defmodule NervesHubWeb.API.DeviceController do
     with {:ok, format, manifest, conn} <- read_manifest(conn, format, params),
          {:ok, _task_pid} <- BulkActions.async_bulk_create(org.id, product.id, manifest, format, tags) do
       send_resp(conn, 201, "")
+    else
+      {:error, {:invalid_manifest, problems}} -> {:error, {:invalid_manifest, listed_problems(problems)}}
+      error -> error
+    end
+  end
+
+  # A manifest can have a problem in every one of its entries, so the answer
+  # lists the first of them and counts the rest.
+  @listed_problems 100
+
+  defp listed_problems(problems) do
+    case Enum.split(problems, @listed_problems) do
+      {listed, []} ->
+        listed
+
+      {listed, rest} ->
+        listed ++
+          [
+            {"entries",
+             "has #{Number.Delimit.number_to_delimited(length(rest), precision: 0)} more problems, not listed here"}
+          ]
     end
   end
 

@@ -9,14 +9,15 @@ defmodule NervesHub.Devices.BulkImport do
       `NervesHub.Devices.DeviceCSV`.
 
   A problem with the whole manifest (an unknown format, a body that isn't a
-  non-empty list, a CSV header naming a column the import doesn't read) fails
-  the manifest. A problem with one entry fails only that entry, so the caller
-  can refuse the manifest, or count the entry as failed and carry on. Each
-  problem is a `{path, message}` pair naming where it is, such as `"format"`,
-  `"entries"`, `"header"` or `"entries[3].payload"`, counting entries from 0
-  (a CSV's first entry is the row after its header). A Trust&Go certificate
-  that decodes but isn't valid X.509 is not a parse problem: its entry comes
-  back with an `{:error, _}` certificate and fails when the device is created.
+  non-empty list, more than `max_entries/0` entries, a CSV header naming a
+  column the import doesn't read) fails the manifest. A problem with one
+  entry fails only that entry, so the caller can refuse the manifest, or
+  count the entry as failed and carry on. Each problem is a `{path, message}`
+  pair naming where it is, such as `"format"`, `"entries"`, `"header"` or
+  `"entries[3].payload"`, counting entries from 0 (a CSV's first entry is the
+  row after its header). A Trust&Go certificate that decodes but isn't valid
+  X.509 is not a parse problem: its entry comes back with an `{:error, _}`
+  certificate and fails when the device is created.
   """
 
   alias NervesHub.Devices.DeviceCSV
@@ -24,6 +25,12 @@ defmodule NervesHub.Devices.BulkImport do
   @default_format "microchip_trust_and_go"
   @csv_format "csv"
   @formats [@default_format, @csv_format]
+
+  # A devices CSV of short rows fits millions in the 32 MB the API takes, and
+  # every entry is held in memory until its device is created, so a manifest
+  # with more is refused. A product with more devices imports its export in
+  # several files.
+  @max_entries 10_000
 
   @type problem :: {path :: String.t(), message :: String.t()}
 
@@ -51,6 +58,10 @@ defmodule NervesHub.Devices.BulkImport do
   @doc "The format of the devices CSV, which a product's devices export as."
   @spec csv_format() :: String.t()
   def csv_format(), do: @csv_format
+
+  @doc "The most entries a manifest may have."
+  @spec max_entries() :: 10_000
+  def max_entries(), do: @max_entries
 
   @doc """
   Parse a manifest given as the file's contents: CSV for the `csv` format,
@@ -81,7 +92,7 @@ defmodule NervesHub.Devices.BulkImport do
   end
 
   def parse(@csv_format, csv) when is_binary(csv) do
-    with {:ok, results} <- DeviceCSV.parse(csv) do
+    with {:ok, results} <- DeviceCSV.parse(csv, max_entries: @max_entries) do
       {:ok, number_entries(results)}
     end
   end
@@ -95,7 +106,11 @@ defmodule NervesHub.Devices.BulkImport do
   end
 
   def parse(format, entries) when is_list(entries) do
-    {:ok, entries |> Enum.map(&parse_entry(format, &1)) |> number_entries()}
+    if length(entries) > @max_entries do
+      {:error, [too_many_entries()]}
+    else
+      {:ok, entries |> Enum.map(&parse_entry(format, &1)) |> number_entries()}
+    end
   end
 
   def parse(_format, _entries) do
@@ -127,6 +142,12 @@ defmodule NervesHub.Devices.BulkImport do
         {_ok, errors} -> {:error, Enum.map(errors, fn {:error, problem} -> problem end)}
       end
     end
+  end
+
+  defp too_many_entries() do
+    {"entries",
+     "must have at most #{Number.Delimit.number_to_delimited(@max_entries, precision: 0)} entries. " <>
+       "Split the manifest into smaller ones and import each"}
   end
 
   defp entry_path(index, nil), do: "entries[#{index}]"

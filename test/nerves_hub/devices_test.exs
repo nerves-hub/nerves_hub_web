@@ -14,6 +14,7 @@ defmodule NervesHub.DevicesTest do
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices
   alias NervesHub.Devices.BulkActions
+  alias NervesHub.Devices.BulkImport
   alias NervesHub.Devices.CACertificate
   alias NervesHub.Devices.CACertificates
   alias NervesHub.Devices.Certificates
@@ -301,8 +302,33 @@ defmodule NervesHub.DevicesTest do
       assert {:error, {:invalid_manifest, [{"entries", _}]}} =
                BulkActions.async_bulk_create(org.id, product.id, nil, "microchip_trust_and_go")
 
+      assert {:error, {:invalid_manifest, [{"tags", "tags cannot contain spaces"}]}} =
+               BulkActions.async_bulk_create(org.id, product.id, json_import_data, "microchip_trust_and_go", "a b")
+
       assert Repo.aggregate(Device, :count) == 0
       assert Repo.aggregate(Notification, :count) == 0
+    end
+  end
+
+  describe "async_bulk_create/5 with too many entries" do
+    test "refuses a manifest with more than BulkImport.max_entries/0, in either format", %{
+      org: org,
+      product: product
+    } do
+      too_many = BulkImport.max_entries() + 1
+
+      assert {:error, {:invalid_manifest, [{"entries", "must have at most 10,000 entries." <> _}]}} =
+               BulkActions.async_bulk_create(
+                 org.id,
+                 product.id,
+                 List.duplicate(%{}, too_many),
+                 "microchip_trust_and_go"
+               )
+
+      csv = Enum.map_join(1..too_many, "\n", &"device-#{&1}")
+
+      assert {:error, {:invalid_manifest, [{"entries", "must have at most 10,000 entries." <> _}]}} =
+               BulkActions.async_bulk_create(org.id, product.id, "identifier\n" <> csv, "csv")
     end
   end
 

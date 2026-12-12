@@ -9,6 +9,7 @@ defmodule NervesHub.Devices.BulkActions do
   alias NervesHub.Devices.BulkImport
   alias NervesHub.Devices.Certificates
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceCSV
   alias NervesHub.Devices.Updates
   alias NervesHub.Extensions
   alias NervesHub.ManagedDeployments
@@ -17,7 +18,6 @@ defmodule NervesHub.Devices.BulkActions do
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.TaskSupervisor, as: Tasks
-  alias NervesHub.Types.Tag
 
   # How often `set_managed_updates_allowed_for_product/4` reports progress.
   @progress_every 25
@@ -68,11 +68,10 @@ defmodule NervesHub.Devices.BulkActions do
 
   defp cast_import_tags(tags) when tags in [nil, []], do: {:ok, []}
 
+  # Read as a CSV's `tags` column is, so the two give the same problems.
   defp cast_import_tags(tags) do
-    case Tag.cast(tags) do
-      {:ok, tags} -> {:ok, tags}
-      {:error, message: message} -> {:error, {:invalid_manifest, [{"tags", message}]}}
-      :error -> {:error, {:invalid_manifest, [{"tags", "must be comma-separated tags"}]}}
+    with {:error, message} <- DeviceCSV.cast_tags(tags) do
+      {:error, {:invalid_manifest, [{"tags", message}]}}
     end
   end
 
