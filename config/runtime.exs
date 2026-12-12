@@ -149,7 +149,8 @@ config :nerves_hub,
   # which each product then switches on for itself, and whether the basic
   # detector raises them (`NervesHub.Anomalies.BasicDetector.raises_in?/1`).
   # An instance with another detector in the cluster can turn the basic one
-  # off and keep anomalies on. It finishes the ones it has open either way.
+  # off and keep anomalies on. While anomalies are on, it finishes the ones it
+  # has open either way.
   anomalies_enabled: System.get_env("ANOMALIES_ENABLED", "true") == "true",
   basic_anomaly_detector: basic_anomaly_detector,
   from_email: System.get_env("FROM_EMAIL", "no-reply@nerves-hub.org"),

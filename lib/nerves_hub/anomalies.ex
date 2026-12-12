@@ -145,7 +145,7 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   Whether `scope` sees anomalies in `product` at all: always when it's `:on`,
-  and only for a server admin when it's in `:preview`. Never where the
+  only for a server admin when it's in `:preview`, and never where the
   instance has them off (`enabled?/0`).
   """
   @spec visible?(Scope.t() | nil, Product.t()) :: boolean()
