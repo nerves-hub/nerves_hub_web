@@ -3095,6 +3095,35 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
     end
   end
 
+  describe "export" do
+    test "links to the list's filters and sort, and nothing else from its URL", %{conn: conn, fixture: fixture} do
+      %{org: org, product: product} = fixture
+
+      {:ok, lv, _html} =
+        live(
+          conn,
+          ~p"/org/#{org}/#{product}/devices?identifier=device-&sort=connection_established_at&sort_direction=desc&page_size=50"
+        )
+
+      [href] =
+        lv
+        |> render_async()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("a[aria-label='Export devices']")
+        |> LazyHTML.attribute("href")
+
+      uri = URI.parse(href)
+
+      assert uri.path == ~p"/org/#{org}/#{product}/devices/export"
+
+      assert URI.decode_query(uri.query) == %{
+               "identifier" => "device-",
+               "sort" => "connection_established_at",
+               "sort_direction" => "desc"
+             }
+    end
+  end
+
   describe "advanced search" do
     test "renders the search field as a rich text editor", %{conn: conn, fixture: fixture} do
       conn

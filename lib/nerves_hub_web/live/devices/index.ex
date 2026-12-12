@@ -197,6 +197,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> assign(:currently_filtering, filters != @default_filters)
     |> assign(:params, unsigned_params)
     |> assign_add_device()
+    |> assign_export_path()
     |> assign_state_tabs()
     |> assign_display_devices()
     |> maybe_assign_available_deployment_groups_for_filtered_platform()
@@ -215,6 +216,15 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> assign(:list_path, ~p"/org/#{scope.org}/#{scope.product}/devices?#{query}")
     |> assign(:new_device_path, ~p"/org/#{scope.org}/#{scope.product}/devices/new?#{query}")
     |> forget_added_device()
+  end
+
+  # The export reads the list's filters and sort, and nothing else from its
+  # URL: the org and product are already in the export's path, and it exports
+  # every page.
+  defp assign_export_path(%{assigns: %{current_scope: scope, params: params}} = socket) do
+    query = Map.merge(DeviceFiltering.filter_changes(params), DeviceFiltering.sort_changes(params))
+
+    assign(socket, :export_path, ~p"/org/#{scope.org}/#{scope.product}/devices/export?#{query}")
   end
 
   defp forget_added_device(%{assigns: %{live_action: :new}} = socket), do: socket
