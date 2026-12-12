@@ -338,9 +338,14 @@
             </div>
           </section>
 
-          <%!-- Hidden while a server admin tries the product in preview: until
-                then, whether it's on is theirs to say, not the product's. --%>
-          <section :if={@product.anomalies != :preview} id="anomaly-settings" class={[card_class(), "order-6 @4xl:order-0"]}>
+          <%!-- Hidden where the instance has anomalies off. Also hidden while a
+                server admin tries the product in preview: until then, whether
+                it's on is theirs to say, not the product's. --%>
+          <section
+            :if={Anomalies.enabled?() and @product.anomalies != :preview}
+            id="anomaly-settings"
+            class={[card_class(), "order-6 @4xl:order-0"]}
+          >
             <.card_header
               title="Anomalies"
               description="Each device's metrics checked every 15 minutes against its own usual range, learned from its last 7 days."

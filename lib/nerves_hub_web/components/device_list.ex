@@ -27,8 +27,7 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   require DeviceSleep
 
-  # Not seen for this long, a device needs attention: the cut-off in
-  # `DeviceFiltering.reason_dynamic("not_seen")`.
+  # Not seen for this long, a device's Last seen is in red.
   @not_seen_days DeviceFiltering.not_seen_days()
 
   @tabs [
@@ -102,8 +101,7 @@ defmodule NervesHubWeb.Components.DeviceList do
   @reason_tabs [
     %{reason: "", label: "All"},
     %{reason: "unhealthy", label: "Unhealthy"},
-    %{reason: "failing", label: "Failing"},
-    %{reason: "not_seen", label: "Not seen #{@not_seen_days} d+"}
+    %{reason: "failing", label: "Failing"}
   ]
 
   @unusual_tabs [
@@ -354,23 +352,19 @@ defmodule NervesHubWeb.Components.DeviceList do
   @type attention_reason ::
           {:failing, String.t() | nil, pos_integer()}
           | {:unhealthy, String.t()}
-          | {:not_seen, DateTime.t() | nil}
           | nil
 
   @doc """
   Which problem a device has, by the Needs attention tab's own rules (`DeviceFiltering.reason_dynamic/2`).
 
-  Updates on hold after repeated failures, then unhealthy, then not seen in
-  #{@not_seen_days} days. A not seen reason has no time when the device's last
-  connection is older than any connection record
-  (`Connections.last_seen_unrecorded?/2`). A device can have more than one;
-  `prefer` is the reason the list is filtered to, which comes first when the
-  device has it. nil is a device with no problem, which may still be unusual
-  (`attention_why/4`).
+  Updates on hold after repeated failures, then unhealthy. A device can have
+  both; `prefer` is the reason the list is filtered to, which comes first when
+  the device has it. nil is a device with no problem, which may still be
+  unusual (`attention_why/4`).
   """
   @spec attention_reason(Device.t(), String.t()) :: attention_reason()
   def attention_reason(device, prefer \\ "") do
-    found = Enum.flat_map(["failing", "unhealthy", "not_seen"], &List.wrap(reason_for(&1, device)))
+    found = Enum.flat_map(["failing", "unhealthy"], &List.wrap(reason_for(&1, device)))
     Enum.find(found, List.first(found), &(reason_key(&1) == prefer))
   end
 
@@ -385,19 +379,10 @@ defmodule NervesHubWeb.Components.DeviceList do
   defp reason_for("unhealthy", %Device{latest_health: %{status: :unhealthy} = health}),
     do: {:unhealthy, health_summary(health)}
 
-  defp reason_for("not_seen", %Device{latest_connection: %{last_seen_at: %DateTime{} = seen}}) do
-    if DateTime.diff(DateTime.utc_now(), seen) >= not_seen_seconds(), do: {:not_seen, seen}
-  end
-
-  defp reason_for("not_seen", %Device{latest_connection: connection} = device) do
-    if Connections.last_seen_unrecorded?(device, connection), do: {:not_seen, nil}
-  end
-
   defp reason_for(_reason, _device), do: nil
 
   defp reason_key({:failing, _, _}), do: "failing"
   defp reason_key({:unhealthy, _}), do: "unhealthy"
-  defp reason_key({:not_seen, _}), do: "not_seen"
 
   defp release_version(%Device{deployment_group: %{current_release: %{firmware: %{version: version}}}}), do: version
   defp release_version(_device), do: nil
@@ -604,20 +589,6 @@ defmodule NervesHubWeb.Components.DeviceList do
     """
   end
 
-  defp why_line(%{why: {:not_seen, nil}} = assigns) do
-    ~H"""
-    <span class="truncate text-xs/4 text-content-muted max-sm:text-ui/4 max-sm:whitespace-normal">Last seen unknown</span>
-    """
-  end
-
-  defp why_line(%{why: {:not_seen, seen}} = assigns) do
-    assigns = assign(assigns, :seen, seen)
-
-    ~H"""
-    <span class="truncate text-xs/4 text-content-muted max-sm:text-ui/4 max-sm:whitespace-normal">Not seen in {Fleet.duration(DateTime.diff(@now, @seen))}</span>
-    """
-  end
-
   # An anomaly of the device's own: what the metric reads, how long it has
   # been out of its usual range, and that range.
   defp why_line(%{why: {:anomaly, anomaly}} = assigns) do
@@ -688,7 +659,7 @@ defmodule NervesHubWeb.Components.DeviceList do
       </span>
       <span class="ml-auto truncate text-xs text-content-faint max-sm:hidden">
         {if @kind == "problems",
-          do: "Unhealthy, failing updates, not seen",
+          do: "Unhealthy, failing updates",
           else: "Anomalies, outliers"}
       </span>
     </li>

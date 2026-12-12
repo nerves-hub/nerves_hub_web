@@ -845,7 +845,7 @@ defmodule NervesHub.DevicesTest do
         %{firmware_version: firmware.version},
         %{state: "attention"},
         %{state: "offline"},
-        %{state: "attention", reason: "not_seen"},
+        %{state: "attention", reason: "failing"},
         %{advanced_query: ~s|connection = "connected" or health_status = "unhealthy"|},
         %{advanced_query: ~s|update_status is "updating"|},
         %{advanced_query: ~s|deleted = "true"|},
@@ -1095,7 +1095,12 @@ defmodule NervesHub.DevicesTest do
             {online, [tags: ["prod"], deployment_id: group.id]},
             {unhealthy, [tags: ["lab"]]},
             {never_connected, [tags: nil]},
-            {gone, [tags: ["prod"]]},
+            {gone,
+             [
+               tags: ["prod"],
+               updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour),
+               consecutive_failed_updates: 3
+             ]},
             {deleted, [tags: ["prod"], deleted_at: DateTime.utc_now()]}
           ] do
         {1, _} = Repo.update_all(where(Device, id: ^device.id), set: set)
@@ -1110,7 +1115,7 @@ defmodule NervesHub.DevicesTest do
         %{state: "online"},
         %{state: "offline"},
         %{state: "attention"},
-        %{state: "attention", reason: "not_seen"},
+        %{state: "attention", reason: "failing"},
         %{reason: "unhealthy"},
         %{tags: "prod"},
         %{connection: "connected"},
@@ -1231,7 +1236,7 @@ defmodule NervesHub.DevicesTest do
       assert page.pagination == %{current_page: 1, page_size: 100, total_count: 1, total_pages: 1}
 
       assert page.state_counts |> Map.keys() |> Enum.sort() ==
-               ~w(all anomaly attention failing held not_seen offline online peers pending problems unhealthy updating)
+               ~w(all anomaly attention failing held offline online peers pending problems unhealthy updating)
 
       assert [summary] = page.devices
       device = Repo.reload!(online)
@@ -4881,18 +4886,18 @@ defmodule NervesHub.DevicesTest do
     test "counts each tab's devices in one query", %{product: product, user: user} do
       opts = %{filters: DeviceFiltering.default_filters()}
 
+      # device3 hasn't been seen in 15 days, which doesn't need attention.
       assert Devices.state_counts(product, user, opts) == %{
                "all" => 4,
-               "attention" => 3,
+               "attention" => 2,
                "online" => 2,
                "updating" => 1,
                "offline" => 2,
                "unhealthy" => 1,
                "failing" => 1,
-               "not_seen" => 1,
                "anomaly" => 0,
                "peers" => 0,
-               "problems" => 3,
+               "problems" => 2,
                "held" => 0,
                "pending" => 0
              }
@@ -4909,7 +4914,6 @@ defmodule NervesHub.DevicesTest do
                "offline" => 1,
                "unhealthy" => 0,
                "failing" => 1,
-               "not_seen" => 0,
                "anomaly" => 0,
                "peers" => 0,
                "problems" => 1,

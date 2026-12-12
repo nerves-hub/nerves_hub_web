@@ -400,12 +400,16 @@ when adding or removing one.
   (`BasicDetector`) works out each device's usual ranges into ClickHouse's
   `anomaly_bands` twice a day and checks 15-minute means against them every
   quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
-  `anomalies` queue), raising anomalies only where `ANOMALIES_BASIC_DETECTOR`
-  lets it (`BasicDetector.raises_in?/1`) but ending the ones it has open
-  everywhere. The peers detector (`PeersDetector`) keeps a device that's
-  unlike its peers (`Insights.Outliers`) as an episode with detector
-  `peers`, checked every hour (`Workers.CheckPeers`) and confirmed once it
-  has lasted a day. It follows the same mode, and also needs outliers on for
+  `anomalies` queue), raising anomalies unless `ANOMALIES_BASIC_DETECTOR` is
+  false (`BasicDetector.raises_in?/1`) but ending the ones it has open in
+  every judged product. `ANOMALIES_ENABLED` turns anomalies off for the
+  instance (`enabled?/0`): `visible?/2` is false, `judged_product_ids/0` is
+  empty so nothing is checked, `suspect/2` is refused everywhere, and no
+  product can be switched on or put in preview. The peers detector
+  (`PeersDetector`) keeps a device that's unlike its peers
+  (`Insights.Outliers`) as an episode with detector `peers`, checked every
+  hour (`Workers.CheckPeers`) and confirmed once it has lasted a day. It
+  follows the same mode, and also needs outliers on for
   the product and the platform (`Outliers.enabled?/1`), ending its open
   episodes as switched off when they're turned off. It writes no Activity entry, announces
   nothing, can't be dismissed, and is left out of the Health tab, which
@@ -547,9 +551,9 @@ when adding or removing one.
   done per count and per device, either costs enough that PostgreSQL
   JIT-compiles the query, adding a second to each list load.
   Needs attention is a list rather than the table,
-  split by why (`reason`): the problems (unhealthy, failing, not seen in 14
-  days), then, where the product's anomalies are visible, an anomaly of the
-  device's own and unlike its peers (the peers detector's episodes, which a
+  split by why (`reason`): the problems (unhealthy, failing), then, where
+  the product's anomalies are visible, an anomaly of the device's own and
+  unlike its peers (the peers detector's episodes, which a
   member who sees only some devices never gets, and which `family=` narrows
   to `Outliers.families/0`). Its definitions live in
   `DeviceFiltering.reason_dynamic/2`, and the row text in

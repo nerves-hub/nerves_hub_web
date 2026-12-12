@@ -6,6 +6,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   import Ecto.Query
 
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies
   alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Devices.AdvancedQuery.Compiler
   alias NervesHub.Devices.AdvancedQuery.Schema
@@ -73,12 +74,12 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # The devices list's tabs, each a slice of the product's devices. "" is All.
   @states ~w(attention online updating offline)
 
-  # Why a device is in the Needs attention tab, each one of its filters: three
+  # Why a device is in the Needs attention tab, each one of its filters: two
   # problems, then two kinds of unusual reading, each an open anomaly episode
   # (`NervesHub.Anomalies`). `anomaly` is one of the device's own detectors'
   # (its metric left its own usual range), `peers` the peers detector's (it's
   # unlike the devices like it).
-  @problems ~w(unhealthy failing not_seen)
+  @problems ~w(unhealthy failing)
   @reasons @problems ++ ~w(anomaly peers)
 
   # The Needs attention tab's sections, in the order it lists them: devices
@@ -90,7 +91,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # held before pending.
   @lists ~w(problems unusual)
 
-  # Not seen for this many days, a device needs attention.
+  # Not seen for this many days, the devices list marks a device in red.
   @not_seen_days 14
 
   # Filters that take several choices at once, comma-separated: a device
@@ -201,25 +202,28 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
   nil is for a caller that has already established its actor sees every
   device. Anomalies show in a product that's on, and to a server admin in one
-  in preview too, as `NervesHub.Anomalies.visible?/2` decides. A device unlike
+  in preview too, as `NervesHub.Anomalies.visible?/2` decides, and in none
+  where the instance has them off (`NervesHub.Anomalies.enabled?/0`), which
+  leaves `anomaly_modes` empty. A device unlike
   its peers shows only to one who sees every device
   (`Visibility.sees_every_device/2`), and only while outliers are on for its
   product and the platform (`Outliers.enabled?/1`). `NervesHub.Devices` puts
   it in the filters as `:viewer`, which no params can set.
   """
   @spec viewer(User.t() | ApiKey.t() | nil, pos_integer()) :: viewer()
-  def viewer(nil, _org_id), do: %{anomaly_modes: ["on"], sees_every_device: dynamic(true), peers?: peers_on_platform?()}
+  def viewer(nil, _org_id),
+    do: %{anomaly_modes: anomaly_modes(["on"]), sees_every_device: dynamic(true), peers?: peers_on_platform?()}
 
   def viewer(%User{server_role: :admin} = user, org_id),
     do: %{
-      anomaly_modes: ["on", "preview"],
+      anomaly_modes: anomaly_modes(["on", "preview"]),
       sees_every_device: Visibility.sees_every_device(user, org_id),
       peers?: peers_on_platform?()
     }
 
   def viewer(actor, org_id),
     do: %{
-      anomaly_modes: ["on"],
+      anomaly_modes: anomaly_modes(["on"]),
       sees_every_device: Visibility.sees_every_device(actor, org_id),
       peers?: peers_on_platform?()
     }
@@ -277,13 +281,17 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # condition reads from the product's row.
   defp peers_on_platform?(), do: Outliers.available?()
 
+  # Products keep their mode and their open anomalies while the instance has
+  # anomalies off, so no mode may count then.
+  defp anomaly_modes(modes), do: if(Anomalies.enabled?(), do: modes, else: [])
+
   @doc """
   The devices in one of the devices list's tabs, as a condition on the query
   `NervesHub.Devices.filter/3` builds:
 
     * `"attention"` - unhealthy, stopped taking updates after repeated
-      failures, not seen in #{@not_seen_days} days, or unusual: an open
-      anomaly episode `viewer` can see (`reason_dynamic/2`)
+      failures, or unusual: an open anomaly episode `viewer` can see
+      (`reason_dynamic/2`)
     * `"online"` - connected now
     * `"updating"` - installing an update now
     * `"offline"` - not connected now, including devices never seen
@@ -319,7 +327,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   The devices in one of the Needs attention tab's sections, as a condition
   on the query `NervesHub.Devices.filter/3` builds:
 
-    * `"problems"` - unhealthy, failing or not seen
+    * `"problems"` - unhealthy or failing
     * `"held"` - no problem, but unusual long enough to be confirmed: an
       episode `viewer` can see that has been confirmed
     * `"pending"` - no problem, and unusual but not confirmed yet: only
@@ -380,9 +388,11 @@ defmodule NervesHub.Devices.DeviceFiltering do
   end
 
   @doc """
-  How many days a device can go unseen before it needs attention (the
-  `"not_seen"` reason). The devices list's rows and peek say why a device is
-  on the Needs attention tab, so they use this rather than a number of their own.
+  How many days a device can go unseen before the devices list marks it in red.
+
+  The red shows in its Last seen cell and in the first section of its peek;
+  the connection filter's `"not_seen_in_fourteen_days"` choice lists the same
+  devices. Not being seen doesn't put a device on the Needs attention tab.
   """
   def not_seen_days(), do: @not_seen_days
 
@@ -395,7 +405,6 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
     * `"unhealthy"` - its health is unhealthy
     * `"failing"` - its updates are on hold after repeated failures
-    * `"not_seen"` - last seen #{@not_seen_days} days ago or more
     * `"anomaly"` - a metric has left its own usual range: an open episode
       from one of its own detectors, suspected or confirmed
     * `"peers"` - it's unlike the devices like it: an open episode from the
@@ -411,9 +420,6 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
   def reason_dynamic("unhealthy", _viewer), do: Compiler.to_dynamic({:comparison, "health_status", "=", "unhealthy"})
   def reason_dynamic("failing", _viewer), do: Compiler.to_dynamic({:comparison, "updates", "=", "failed-updates"})
-
-  def reason_dynamic("not_seen", _viewer),
-    do: Compiler.to_dynamic({:comparison, "last_seen", "<", "#{@not_seen_days} days ago"})
 
   def reason_dynamic("anomaly", viewer), do: episode_dynamic(:own, ~w(suspected confirmed), viewer, nil)
   def reason_dynamic("peers", viewer), do: episode_dynamic(:peers, ~w(suspected confirmed), viewer, nil)

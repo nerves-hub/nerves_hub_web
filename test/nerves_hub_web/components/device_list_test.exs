@@ -104,24 +104,16 @@ defmodule NervesHubWeb.Components.DeviceListTest do
       assert DeviceList.attention_reason(device(latest_health: unhealthy())) == {:unhealthy, "temperature at 82 °C"}
     end
 
-    test "says when the device was last seen, after 14 days" do
-      seen = seen_days_ago(20)
-
-      assert DeviceList.attention_reason(device(latest_connection: seen)) == {:not_seen, seen.last_seen_at}
-      assert DeviceList.attention_reason(device(latest_connection: seen_days_ago(3))) == nil
-    end
-
-    test "has no time for a device that connected before connection records were kept" do
-      assert DeviceList.attention_reason(device(status: :provisioned, latest_connection: nil)) == {:not_seen, nil}
-      assert DeviceList.attention_reason(device(status: :registered, latest_connection: nil)) == nil
+    test "finds no problem in a device that hasn't been seen for a while" do
+      assert DeviceList.attention_reason(device(latest_connection: seen_days_ago(20))) == nil
+      assert DeviceList.attention_reason(device(status: :provisioned, latest_connection: nil)) == nil
     end
 
     test "puts a failing update first, unless the list is filtered to another reason" do
-      device = failing(latest_health: unhealthy(), latest_connection: seen_days_ago(20))
+      device = failing(latest_health: unhealthy())
 
       assert {:failing, _, _} = DeviceList.attention_reason(device)
       assert {:unhealthy, _} = DeviceList.attention_reason(device, "unhealthy")
-      assert {:not_seen, _} = DeviceList.attention_reason(device, "not_seen")
     end
 
     test "doesn't count a penalty box that has run out, or one with no failures behind it" do
