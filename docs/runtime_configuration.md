@@ -535,7 +535,7 @@ the readings and ranges are in ClickHouse.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ANOMALIES_ENABLED` | `true` | Anomalies for the instance. Any value but `true` turns them off: no product is judged or shows any, whatever its own setting, and none can be switched on or put in preview. Each product keeps its setting and its anomalies for when they're turned on again. |
-| `ANOMALIES_BASIC_DETECTOR` | `true` | Whether the basic detector raises anomalies, in every product that isn't off. `false` leaves them to another detector in the cluster. Either way, it still checks the anomalies it already has open until they end, and members of a product that's on see those until then. Any value but `true` or `false` stops the node from booting. |
+| `ANOMALIES_BASIC_DETECTOR` | `true` | Whether the basic detector raises anomalies, in every product that isn't off. `false` leaves them to another detector in the cluster. Either way, while anomalies are on, it still checks the anomalies it already has open until they end, and members of a product that's on see those until then. Any value but `true` or `false` stops the node from booting. |
 
 ## Firmware formats
 

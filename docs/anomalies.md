@@ -209,12 +209,13 @@ The basic detector raises anomalies in every product that isn't off, unless
 the instance sets `ANOMALIES_BASIC_DETECTOR=false` (`BasicDetector.raises_in?/1`).
 An instance that runs another detector (below) turns the basic one off and
 leaves anomalies on (`ANOMALIES_ENABLED`), so products' members see only the
-other detector's. With anomalies off, it raises none either.
+other detector's. With anomalies off for the instance, no product is judged, so
+it neither raises anomalies nor checks the ones it has open.
 
-Whatever the setting, the basic detector keeps checking the anomalies it already
-has open until they end, or they'd stay open with nothing to end them. Where it
-can't raise, it works out no ranges, and a product with none of its anomalies
-open costs no ClickHouse query.
+With anomalies on, whatever `ANOMALIES_BASIC_DETECTOR` is set to, the basic
+detector keeps checking the anomalies it already has open until they end, or
+they'd stay open with nothing to end them. Where it can't raise, it works out no
+ranges, and a product with none of its anomalies open costs no ClickHouse query.
 
 So a product that's on when the basic detector is turned off keeps its open
 basic anomalies until they end. Its members saw them raised, so they keep
@@ -263,7 +264,7 @@ node without NervesHub's modules can use it. Their docs say so, and
 
 | Function | What it's for |
 | --- | --- |
-| `judged_product_ids/0` | The IDs of the products to judge: every one that isn't off, and none with anomalies off for the instance. |
+| `judged_product_ids/0` | The IDs of the products to judge: every one that isn't off, or none where the instance has anomalies off. |
 | `open_for_product/2` | A product's open anomalies from one detector, to judge. |
 | `dismissed_since/2` | What people dismissed in a product, to learn ranges again from after it. |
 | `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off or the instance has anomalies off. |

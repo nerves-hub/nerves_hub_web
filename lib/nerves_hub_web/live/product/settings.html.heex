@@ -338,9 +338,9 @@
             </div>
           </section>
 
-          <%!-- Hidden where the instance has anomalies off, and while a server
-                admin tries the product in preview: until then, whether it's
-                on is theirs to say, not the product's. --%>
+          <%!-- Hidden where the instance has anomalies off. Also hidden while a
+                server admin tries the product in preview: until then, whether
+                it's on is theirs to say, not the product's. --%>
           <section
             :if={Anomalies.enabled?() and @product.anomalies != :preview}
             id="anomaly-settings"

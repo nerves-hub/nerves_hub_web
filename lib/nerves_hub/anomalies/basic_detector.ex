@@ -67,13 +67,14 @@ defmodule NervesHub.Anomalies.BasicDetector do
   It raises anomalies in every product that's judged, on or in preview,
   unless the instance turns it off (`ANOMALIES_BASIC_DETECTOR`, read into
   `:basic_anomaly_detector`), as one that runs another detector in the
-  cluster does, or has anomalies off altogether
-  (`NervesHub.Anomalies.enabled?/0`). See `raises_in?/1`.
+  cluster does. See `raises_in?/1`. With anomalies off for the instance
+  (`NervesHub.Anomalies.enabled?/0`), no product is judged, so it neither
+  raises anomalies nor checks the ones it has open.
 
-  Wherever it can't raise, it works out no ranges, and a check only judges
-  the anomalies it already has open, until they end. Left alone, they'd stay
-  open with nothing to end them. Members of a product that's on keep seeing
-  those until then, as they saw them raised.
+  With anomalies on, wherever it can't raise, it works out no ranges, and a
+  check only judges the anomalies it already has open, until they end. Left
+  alone, they'd stay open with nothing to end them. Members of a product
+  that's on keep seeing those until then, as they saw them raised.
   """
 
   alias NervesHub.AnalyticsRepo
