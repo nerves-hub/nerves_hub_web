@@ -48,6 +48,7 @@ defmodule NervesHub.DevicesTest do
   alias NervesHub.Repo
   alias NervesHub.Support.EspIdf
   alias NervesHub.Support.Fwup
+  alias NervesHub.Support.Queries
   alias NervesHub.Workers.FirmwareDeltaBuilder
   alias Phoenix.Socket.Broadcast
 
@@ -1027,40 +1028,8 @@ defmodule NervesHub.DevicesTest do
 
   # The SQL of the one query `fun` sends with a LIMIT: the page.
   defp paged_query(fun) do
-    [query] = fun |> queries_sent() |> Enum.filter(&(&1 =~ "LIMIT"))
+    [query] = fun |> Queries.sent() |> Enum.filter(&(&1 =~ "LIMIT"))
     query
-  end
-
-  # The SQL of each query `fun` sends, in order. The handler runs in whichever
-  # process sends a query, so other tests' are left out.
-  defp queries_sent(fun) do
-    test_pid = self()
-    handler_id = "queries-sent-#{System.unique_integer([:positive])}"
-
-    :telemetry.attach(
-      handler_id,
-      [:nerves_hub, :repo, :query],
-      fn _event, _measurements, %{query: query}, _config ->
-        if self() == test_pid, do: send(test_pid, {handler_id, query})
-      end,
-      nil
-    )
-
-    try do
-      fun.()
-    after
-      :telemetry.detach(handler_id)
-    end
-
-    sent_queries(handler_id)
-  end
-
-  defp sent_queries(handler_id) do
-    receive do
-      {^handler_id, query} -> [query | sent_queries(handler_id)]
-    after
-      0 -> []
-    end
   end
 
   describe "list_summaries/3" do
@@ -1212,10 +1181,10 @@ defmodule NervesHub.DevicesTest do
     end
 
     test "answers in three queries", %{product: product, user: user} do
-      assert [_counts, _page, _summaries] = queries_sent(fn -> Devices.list_summaries(product, user, %{}) end)
+      assert [_counts, _page, _summaries] = Queries.sent(fn -> Devices.list_summaries(product, user, %{}) end)
 
       assert [_counts, _page] =
-               queries_sent(fn -> Devices.list_summaries(product, user, %{pagination: %{page: 9}}) end)
+               Queries.sent(fn -> Devices.list_summaries(product, user, %{pagination: %{page: 9}}) end)
     end
 
     # Another application in the cluster calls this over `:erpc` (see its

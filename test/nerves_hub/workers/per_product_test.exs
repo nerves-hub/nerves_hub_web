@@ -2,6 +2,7 @@ defmodule NervesHub.Workers.PerProductTest do
   use NervesHub.DataCase, async: true
 
   alias NervesHub.Fixtures
+  alias NervesHub.Support.Queries
   alias NervesHub.Workers.CheckAnomalies
   alias NervesHub.Workers.CheckPeers
   alias NervesHub.Workers.PerProduct
@@ -46,8 +47,8 @@ defmodule NervesHub.Workers.PerProductTest do
   end
 
   test "sends the same queries for five products as for one", %{ids: [one | _rest] = ids} do
-    queries_for_one = queries_sent(fn -> :ok = PerProduct.queue(CheckPeers, [one]) end)
-    queries_for_five = queries_sent(fn -> :ok = PerProduct.queue(CheckAnomalies, ids) end)
+    queries_for_one = Queries.sent(fn -> :ok = PerProduct.queue(CheckPeers, [one]) end)
+    queries_for_five = Queries.sent(fn -> :ok = PerProduct.queue(CheckAnomalies, ids) end)
 
     assert jobs(CheckPeers) == 1
     assert jobs(CheckAnomalies) == 5
@@ -64,37 +65,5 @@ defmodule NervesHub.Workers.PerProductTest do
     |> where([j], j.state in ~w(available scheduled executing retryable))
     |> where([j], fragment("? @> ?", j.args, ^%{product_id: product_id}))
     |> Repo.all()
-  end
-
-  # The SQL of each query `fun` sends, in order. The handler runs in whichever
-  # process sends a query, so other tests' are left out.
-  defp queries_sent(fun) do
-    test_pid = self()
-    handler_id = "per-product-queries-#{System.unique_integer([:positive])}"
-
-    :telemetry.attach(
-      handler_id,
-      [:nerves_hub, :repo, :query],
-      fn _event, _measurements, %{query: query}, _config ->
-        if self() == test_pid, do: send(test_pid, {handler_id, query})
-      end,
-      nil
-    )
-
-    try do
-      fun.()
-    after
-      :telemetry.detach(handler_id)
-    end
-
-    sent_queries(handler_id)
-  end
-
-  defp sent_queries(handler_id) do
-    receive do
-      {^handler_id, query} -> [query | sent_queries(handler_id)]
-    after
-      0 -> []
-    end
   end
 end

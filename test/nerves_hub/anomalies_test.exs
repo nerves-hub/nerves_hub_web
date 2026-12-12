@@ -13,6 +13,7 @@ defmodule NervesHub.AnomaliesTest do
   alias NervesHub.Firmwares.FirmwareMetadata
   alias NervesHub.Fixtures
   alias NervesHub.Products.Product
+  alias NervesHub.Support.Queries
   alias NervesHub.Workers.ComputeAnomalyBands
   alias Phoenix.Socket.Broadcast
 
@@ -85,38 +86,6 @@ defmodule NervesHub.AnomaliesTest do
   defp assert_plain(term) when is_list(term), do: Enum.each(term, &assert_plain/1)
   defp assert_plain(term) when is_tuple(term), do: term |> Tuple.to_list() |> assert_plain()
   defp assert_plain(term) when is_atom(term) or is_number(term) or is_binary(term), do: term
-
-  # What `fun` returns, and the SQL of each query it sends, in order. The
-  # handler runs in whichever process sends a query, so other tests' are left
-  # out.
-  defp with_queries(fun) do
-    test_pid = self()
-    handler_id = "anomalies-queries-#{System.unique_integer([:positive])}"
-
-    :telemetry.attach(
-      handler_id,
-      [:nerves_hub, :repo, :query],
-      fn _event, _measurements, %{query: query}, _config ->
-        if self() == test_pid, do: send(test_pid, {handler_id, query})
-      end,
-      nil
-    )
-
-    try do
-      result = fun.()
-      {result, sent_queries(handler_id)}
-    after
-      :telemetry.detach(handler_id)
-    end
-  end
-
-  defp sent_queries(handler_id) do
-    receive do
-      {^handler_id, query} -> [query | sent_queries(handler_id)]
-    after
-      0 -> []
-    end
-  end
 
   describe "suspect/2" do
     setup %{product: product}, do: %{product: set_mode(product, :preview)}
@@ -225,7 +194,7 @@ defmodule NervesHub.AnomaliesTest do
         {missing, %{latest: 1.0}}
       ]
 
-      {results, queries} = with_queries(fn -> Anomalies.record_checks(checks) end)
+      {results, queries} = Queries.capture(fn -> Anomalies.record_checks(checks) end)
 
       assert %{
                ^first => {:ok, %{latest: 1320.0, peak: 1400.0, latest_at: ^at, metadata: %{"score" => 5.0}}},
