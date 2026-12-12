@@ -138,6 +138,39 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
       assert Repo.exists?(where(AuditLog, resource_id: ^device.id, kind: :anomaly_dismissed))
     end
 
+    test "a metric watched for a fall is written as falling below its range", context do
+      %{conn: conn, org: org, product: product, device: device} = context
+      product = set_mode(product, :on)
+      now = DateTime.truncate(DateTime.utc_now(), :second)
+
+      {:ok, %{id: id}} =
+        Anomalies.suspect(product.id, %{
+          device_id: device.id,
+          key: "wifi_rssi",
+          direction: :down,
+          detector: "basic",
+          detector_version: "1",
+          started_at: DateTime.add(now, -2, :hour),
+          detected_at: now,
+          usual_low: -62.0,
+          typical: -58.0,
+          usual_high: -55.0,
+          latest: -74.0,
+          latest_at: now,
+          peak: -78.0,
+          last_outside_at: now,
+          firmware_uuid: nil
+        })
+
+      conn
+      |> visit(health_path(org, product, device))
+      |> assert_has("#anomaly-#{id} h2", text: "wifi_rssi has been falling for 2 h")
+      |> assert_has("#anomaly-#{id}", text: "-74 now, down from a usual -62–-55.")
+      |> assert_has("#anomaly-#{id} .lucide-trending-down")
+      |> assert_has("#health-anomaly-lane button", text: "wifi_rssi · falling since")
+      |> assert_has("#health-anomaly-lane [role=tooltip]", text: "Suspected, and still below its usual range")
+    end
+
     test "the dismiss popover keeps its answer and note when the anomaly changes", context do
       %{conn: conn, org: org, product: product, device: device} = context
       product = set_mode(product, :on)

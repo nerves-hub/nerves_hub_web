@@ -404,10 +404,19 @@ when adding or removing one.
   basic detector's new ranges, and every detector judges a product only
   against ranges worked out with its current version. `suspect/2` refuses a
   metric the product doesn't watch that way, from any detector but peers, so
-  a check that began before a save can't open what the save ended. The basic
-  detector (`BasicDetector`) works out each device's usual ranges into
-  ClickHouse's `anomaly_bands` (stamped with that version, which is in the
-  sort key) twice a day and checks 15-minute means against them every
+  a check that began before a save can't open what the save ended. The page's
+  Settings tab (`Components.AnomalySettings`) edits the list as a draft for a
+  member with `anomaly:configure`, or a server admin while the product is in
+  preview, and saves it with the version the draft began from, so a save made
+  meanwhile is refused (`:stale`) rather than undone. Beside each metric is
+  how wide its usual ranges were last week, and a metric is checked against
+  last week's readings before it can be added (`Anomalies.MetricStats`, from
+  ClickHouse in tasks, shown only to a member who sees every device). Beside
+  the tabs is how far the ranges have got with the current version
+  (`ranges_status/2`, from `anomaly_range_runs`). The basic detector
+  (`BasicDetector`) works out each device's usual ranges into ClickHouse's
+  `anomaly_bands` (stamped with that version, which is in the sort key) twice a
+  day and checks 15-minute means against them every
   quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
   `anomalies` queue), raising anomalies unless `ANOMALIES_BASIC_DETECTOR` is
   false (`BasicDetector.raises_in?/1`) but ending the ones it has open in

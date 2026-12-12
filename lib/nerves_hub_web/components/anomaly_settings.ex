@@ -1,0 +1,1179 @@
+defmodule NervesHubWeb.Components.AnomalySettings do
+  @moduledoc """
+  The Anomalies page's Settings tab: the metrics anomalies watch in a product,
+  each when it rises or when it falls, and how far it has to move.
+
+  The list is edited as a draft and saved whole (`Anomalies.save_metrics/4`)
+  after a dialog that says what the save ends. A member with
+  `anomaly:configure` edits it, and so does a server admin while the product
+  is in preview; anyone else who sees the page reads it. A draft keeps the
+  version of the list it started from, so a save made by someone else in the
+  meantime is refused rather than undone.
+
+  Beside each metric is how wide each device's usual range of it was last
+  week, and a new one is checked against last week's readings before it can
+  be added (`NervesHub.Anomalies.MetricStats`). Both are read from ClickHouse
+  in tasks, show a dash if it doesn't answer, and are drawn from every device,
+  so a member who sees only some devices doesn't get them.
+  """
+
+  use NervesHubWeb, :live_component
+
+  import NervesHubWeb.Components.Fleet, only: [count_noun: 3, delimited: 1]
+
+  alias NervesHub.Accounts.Scope
+  alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.BasicDetector
+  alias NervesHub.Anomalies.MetricStats
+  alias NervesHub.Products
+  alias NervesHub.Products.Product
+  alias NervesHubWeb.Components.Dialog
+  alias Phoenix.LiveView.JS
+
+  # A minimum change has to be a number below this, as `Metric` takes.
+  @largest_number 1.0e15
+
+  @impl Phoenix.LiveComponent
+  def update(assigns, socket) do
+    product = assigns.product
+    socket = assign(socket, Map.take(assigns, [:id, :current_scope, :product]))
+
+    cond do
+      !socket.assigns[:loaded?] ->
+        socket
+        |> assign(:loaded?, true)
+        |> assign(:labels, Products.custom_health_metrics_labels(product))
+        |> assign(:sees_every_device?, not Scope.devices_limited?(socket.assigns.current_scope))
+        |> assign(:adding, nil)
+        |> assign(:confirm, nil)
+        |> reset_draft(product)
+        |> start_stats()
+        |> ok()
+
+      # Someone saved while this was open: with nothing changed here, show
+      # what they saved. With changes, keep them, and saving says why it can't.
+      product.anomaly_metrics_version != socket.assigns.saved_version and changes(socket.assigns) == [] ->
+        socket
+        |> reset_draft(product)
+        |> start_widths()
+        |> ok()
+
+      true ->
+        ok(socket)
+    end
+  end
+
+  defp reset_draft(socket, %Product{} = product) do
+    saved = Anomalies.metrics(product)
+
+    socket
+    |> assign(:saved, saved)
+    |> assign(:saved_version, product.anomaly_metrics_version)
+    |> assign(:rows, Enum.map(saved, &row/1))
+  end
+
+  defp row(metric) do
+    %{
+      key: metric.key,
+      direction: metric.direction,
+      min_change: plain(metric.min_change),
+      step: metric.resolution,
+      new?: false
+    }
+  end
+
+  ## Events
+
+  @impl Phoenix.LiveComponent
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("change", %{"metrics" => metrics}, socket) do
+    authorize!(socket)
+    chosen = Map.new(Map.values(metrics), &{&1["key"], &1})
+
+    rows =
+      Enum.map(socket.assigns.rows, fn row ->
+        case chosen[row.key] do
+          nil ->
+            row
+
+          params ->
+            %{
+              row
+              | direction: direction(params["direction"], row.direction),
+                min_change: String.trim(to_string(params["min_change"] || row.min_change))
+            }
+        end
+      end)
+
+    socket
+    |> assign(:rows, rows)
+    |> noreply()
+  end
+
+  # Nothing in the form to change once every metric is removed.
+  @decorate requires_membership()
+  def handle_event("change", _params, socket), do: noreply(socket)
+
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("remove", %{"key" => key}, socket) do
+    authorize!(socket)
+
+    socket
+    |> assign(:rows, Enum.reject(socket.assigns.rows, &(&1.key == key)))
+    |> noreply()
+  end
+
+  @decorate requires_membership()
+  def handle_event("discard", _params, socket) do
+    socket
+    |> assign(:confirm, nil)
+    |> reset_draft(socket.assigns.product)
+    |> start_widths()
+    |> noreply()
+  end
+
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("open-add", _params, socket) do
+    authorize!(socket)
+
+    if length(socket.assigns.rows) < Product.max_anomaly_metrics() do
+      socket
+      |> assign(:adding, %{key: nil, search: "", picking?: true, check: nil, direction: :up, min_change: ""})
+      |> retry_reported()
+      |> noreply()
+    else
+      noreply(socket)
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("cancel-add", _params, socket) do
+    socket
+    |> assign(:adding, nil)
+    |> noreply()
+  end
+
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("toggle-picker", _params, socket) do
+    authorize!(socket)
+    update_adding(socket, &%{&1 | picking?: not &1.picking?})
+  end
+
+  @decorate requires_membership()
+  def handle_event("close-picker", _params, socket) do
+    update_adding(socket, &%{&1 | picking?: false})
+  end
+
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("search-metrics", %{"search" => search}, socket) do
+    authorize!(socket)
+    update_adding(socket, &%{&1 | search: String.trim(to_string(search))})
+  end
+
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("pick-metric", %{"key" => key}, socket) do
+    authorize!(socket)
+
+    if socket.assigns.adding && key in unlisted(socket.assigns) do
+      socket
+      |> assign(:adding, %{socket.assigns.adding | key: key, picking?: false, check: :loading, min_change: ""})
+      |> start_check(key)
+      |> noreply()
+    else
+      noreply(socket)
+    end
+  end
+
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("retry-check", _params, socket) do
+    authorize!(socket)
+
+    case socket.assigns.adding do
+      %{key: key, check: :failed} = adding when is_binary(key) ->
+        socket
+        |> assign(:adding, %{adding | check: :loading})
+        |> start_check(key)
+        |> noreply()
+
+      _adding ->
+        noreply(socket)
+    end
+  end
+
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("add-change", params, socket) do
+    authorize!(socket)
+
+    update_adding(socket, fn adding ->
+      %{
+        adding
+        | direction: direction(params["direction"], adding.direction),
+          min_change: String.trim(to_string(params["min_change"] || adding.min_change))
+      }
+    end)
+  end
+
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("add-metric", params, socket) do
+    authorize!(socket)
+    %{adding: adding, rows: rows} = socket.assigns
+    direction = direction(params["direction"], adding && adding.direction)
+    min_change = String.trim(to_string(params["min_change"] || ""))
+
+    with %{key: key, check: %{verdict: verdict} = check} when verdict in [:moves, :steady] <- adding,
+         true <- length(rows) < Product.max_anomaly_metrics() and not Enum.any?(rows, &(&1.key == key)),
+         {:ok, _value} <- parse_amount(min_change) do
+      row = %{key: key, direction: direction, min_change: min_change, step: check.resolution, new?: true}
+
+      socket
+      |> assign(:rows, rows ++ [row])
+      |> assign(:adding, nil)
+      |> assign(:widths, add_width(socket.assigns.widths, key, check))
+      |> noreply()
+    else
+      _not_addable -> noreply(socket)
+    end
+  end
+
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("review-save", _params, socket) do
+    authorize!(socket)
+    %{current_scope: scope, product: product} = socket.assigns
+
+    if savable?(socket.assigns) do
+      socket
+      |> assign(:confirm, %{changes: changes(socket.assigns), open: Anomalies.open_counts(scope, product)})
+      |> noreply()
+    else
+      noreply(socket)
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("cancel-save", _params, socket) do
+    socket
+    |> assign(:confirm, nil)
+    |> noreply()
+  end
+
+  @decorate authorizes_in_body(:anomaly_settings)
+  def handle_event("save", _params, socket) do
+    authorize!(socket)
+    %{current_scope: scope, product: product, rows: rows, saved_version: version} = socket.assigns
+
+    if savable?(socket.assigns) do
+      metrics = Enum.map(rows, &to_metric/1)
+
+      case Anomalies.save_metrics(product, metrics, scope.user, version: version) do
+        {:ok, product} ->
+          send(self(), {__MODULE__, :saved, product})
+
+          socket
+          |> assign(:confirm, nil)
+          |> assign(:product, product)
+          |> reset_draft(product)
+          |> noreply()
+
+        {:error, :stale} ->
+          flash(:error, "Someone else saved changes to this list. Discard yours to see theirs.")
+
+          socket
+          |> assign(:confirm, nil)
+          |> noreply()
+
+        {:error, _error} ->
+          flash(:error, "These metrics couldn't be saved. Check each minimum change is a number above zero.")
+
+          socket
+          |> assign(:confirm, nil)
+          |> noreply()
+      end
+    else
+      noreply(socket)
+    end
+  end
+
+  # A component's own flash only reaches the page when it navigates, so the
+  # page shows it.
+  defp flash(kind, message), do: send(self(), {__MODULE__, :flash, kind, message})
+
+  defp update_adding(%{assigns: %{adding: nil}} = socket, _fun), do: noreply(socket)
+  defp update_adding(socket, fun), do: socket |> assign(:adding, fun.(socket.assigns.adding)) |> noreply()
+
+  ## Who may change it
+
+  @doc """
+  Whether `scope` may change the metrics anomalies watch in `product`: a
+  member with `anomaly:configure`, or a server admin while the product is in
+  preview. Either way only one who sees every device, since the list's
+  numbers are drawn from all of them.
+  """
+  @spec editable?(Scope.t(), Product.t()) :: boolean()
+  def editable?(%Scope{} = scope, %Product{} = product) do
+    not Scope.devices_limited?(scope) and
+      (authorized?(:"anomaly:configure", scope) or
+         (product.anomalies == :preview and match?(%Scope{user: %User{server_role: :admin}}, scope)))
+  end
+
+  defp authorize!(%{assigns: %{current_scope: scope, product: product}}) do
+    editable?(scope, product) || raise NervesHubWeb.UnauthorizedError
+  end
+
+  ## ClickHouse
+
+  defp start_stats(%{assigns: %{sees_every_device?: false}} = socket) do
+    socket
+    |> assign(:reported, :hidden)
+    |> assign(:widths, :hidden)
+  end
+
+  defp start_stats(socket) do
+    product = socket.assigns.product
+
+    socket
+    |> assign(:reported, :loading)
+    |> start_async(:reported, fn -> MetricStats.reported(product, DateTime.utc_now()) end)
+    |> start_widths()
+  end
+
+  defp retry_reported(%{assigns: %{reported: :failed, product: product}} = socket) do
+    socket
+    |> assign(:reported, :loading)
+    |> start_async(:reported, fn -> MetricStats.reported(product, DateTime.utc_now()) end)
+  end
+
+  defp retry_reported(socket), do: socket
+
+  defp start_widths(%{assigns: %{sees_every_device?: false}} = socket), do: socket
+
+  defp start_widths(socket) do
+    product = socket.assigns.product
+    keys = Enum.map(socket.assigns.rows, & &1.key)
+
+    socket
+    |> assign(:widths, :loading)
+    |> assign(:widths_for, keys)
+    |> start_async(:widths, fn -> {keys, MetricStats.widths(product, keys, DateTime.utc_now())} end)
+  end
+
+  defp start_check(socket, key) do
+    product = socket.assigns.product
+    start_async(socket, {:check, key}, fn -> MetricStats.check(product, key, DateTime.utc_now()) end)
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_async(:reported, {:ok, {:ok, reported}}, socket) do
+    socket
+    |> assign(:reported, reported)
+    |> noreply()
+  end
+
+  def handle_async(:reported, _failed, socket) do
+    socket
+    |> assign(:reported, :failed)
+    |> noreply()
+  end
+
+  # A result for a list that has changed since is dropped.
+  def handle_async(:widths, {:ok, {keys, result}}, socket) do
+    if keys == socket.assigns.widths_for do
+      widths =
+        case result do
+          {:ok, widths} -> widths
+          _error -> :failed
+        end
+
+      socket
+      |> assign(:widths, merge_widths(socket.assigns.widths, widths))
+      |> noreply()
+    else
+      noreply(socket)
+    end
+  end
+
+  def handle_async(:widths, {:exit, _reason}, socket) do
+    socket
+    |> assign(:widths, :failed)
+    |> noreply()
+  end
+
+  def handle_async({:check, key}, result, socket) do
+    case socket.assigns.adding do
+      %{key: ^key} = adding ->
+        check =
+          case result do
+            {:ok, {:ok, check}} -> check
+            _failed -> :failed
+          end
+
+        # Only a metric that can be watched gets a suggestion.
+        min_change =
+          case check do
+            %{verdict: verdict, min_change: suggested} when verdict in [:moves, :steady] and adding.min_change == "" ->
+              plain(suggested)
+
+            _refused_or_typed ->
+              adding.min_change
+          end
+
+        socket
+        |> assign(:adding, %{adding | check: check, min_change: min_change})
+        |> noreply()
+
+      _closed_or_another ->
+        noreply(socket)
+    end
+  end
+
+  # Widths for metrics added since the read began came with their check.
+  defp merge_widths(current, widths) when is_map(current) and is_map(widths), do: Map.merge(current, widths)
+  defp merge_widths(_current, widths), do: widths
+
+  defp add_width(widths, key, %{median_width: median, widest: widest}) when is_map(widths) and is_number(median),
+    do: Map.put(widths, key, %{median: median, widest: widest})
+
+  defp add_width(widths, _key, _check), do: widths
+
+  ## The draft
+
+  @doc """
+  What saving the draft would change, in its order, then what it removes:
+  `{:added, row}`, `{:direction, row}`, `{:min_change, row, was}` or
+  `{:removed, metric}`.
+  """
+  @spec changes(map()) :: [tuple()]
+  def changes(%{saved: saved, rows: rows}) do
+    saved_by_key = Map.new(saved, &{&1.key, &1})
+    kept = MapSet.new(rows, & &1.key)
+
+    changed =
+      Enum.flat_map(rows, fn row ->
+        case saved_by_key[row.key] do
+          nil ->
+            [{:added, row}]
+
+          metric ->
+            direction = if row.direction == metric.direction, do: [], else: [{:direction, row}]
+
+            min_change =
+              case parse_amount(row.min_change) do
+                {:ok, value} when value == metric.min_change -> []
+                _changed_or_invalid -> [{:min_change, row, metric.min_change}]
+              end
+
+            direction ++ min_change
+        end
+      end)
+
+    removed = for metric <- saved, not MapSet.member?(kept, metric.key), do: {:removed, metric}
+
+    changed ++ removed
+  end
+
+  defp savable?(assigns) do
+    assigns.rows != [] and Enum.all?(assigns.rows, &match?({:ok, _}, parse_amount(&1.min_change))) and
+      changes(assigns) != []
+  end
+
+  defp to_metric(row) do
+    {:ok, min_change} = parse_amount(row.min_change)
+
+    %{
+      key: row.key,
+      direction: row.direction,
+      min_change: min_change,
+      resolution: Anomalies.resolution_for(row.key, min_change, row.step)
+    }
+  end
+
+  defp direction("down", _default), do: :down
+  defp direction("up", _default), do: :up
+  defp direction(_other, default), do: default || :up
+
+  # A minimum change as a person typed it: a number above zero, with or
+  # without thousands separators.
+  defp parse_amount(text) do
+    case Float.parse(String.replace(to_string(text), ",", "")) do
+      {value, ""} when value > 0 and value < @largest_number -> {:ok, value}
+      _not_a_number -> :error
+    end
+  end
+
+  # A stored number as a person would type it: 5 rather than 5.0.
+  defp plain(value) when is_float(value) do
+    if value == Float.round(value), do: Integer.to_string(round(value)), else: Float.to_string(value)
+  end
+
+  defp plain(value), do: to_string(value)
+
+  # The names the product's devices reported last week that aren't in the
+  # list yet, most reported first.
+  defp unlisted(%{reported: %{keys: keys}, rows: rows}) do
+    listed = MapSet.new(rows, & &1.key)
+
+    keys
+    |> Enum.reject(fn {key, _devices} -> MapSet.member?(listed, key) end)
+    |> Enum.sort_by(fn {key, devices} -> {-devices, key} end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp unlisted(_assigns), do: []
+
+  ## What the tab shows
+
+  @impl Phoenix.LiveComponent
+  def render(assigns) do
+    assigns =
+      assigns
+      |> assign(:editable?, editable?(assigns.current_scope, assigns.product))
+      |> assign(:changes, changes(assigns))
+      |> assign(:savable?, savable?(assigns))
+      |> assign(:max, Product.max_anomaly_metrics())
+
+    ~H"""
+    <div id={@id} class="flex min-h-full flex-col">
+      <div class="flex max-w-220 flex-col gap-1 px-6 pt-5 pb-4 max-sm:px-4 max-sm:pt-3">
+        <h2 class="text-sm/5 font-semibold text-content-strong">Metrics watched</h2>
+        <p class="text-xs/4.5 text-content-body">
+          Each device is judged against its own usual range of each metric below, learned from its last {BasicDetector.history_days()} days. Up to {@max} metrics.
+          <span :if={@editable?}>Saving works out new usual ranges straight away, and nothing is judged until they’re ready.</span>
+        </p>
+      </div>
+
+      <form id="anomaly-metrics" phx-change="change" phx-submit="review-save" phx-target={@myself} role="table" aria-label="Metrics watched" class="flex flex-col sm:border-t sm:border-line-default">
+        <div
+          role="row"
+          class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase max-sm:hidden"
+        >
+          <span role="columnheader" class="min-w-0 flex-1">Metric</span>
+          <span role="columnheader" class="w-33 shrink-0">Alert when it</span>
+          <span role="columnheader" class="w-40 shrink-0">Minimum change</span>
+          <span :if={@sees_every_device?} role="columnheader" class="w-70 shrink-0 @max-4xl:hidden">Usual range last week</span>
+          <span :if={@editable?} class="w-7 shrink-0"><span class="sr-only">Remove</span></span>
+        </div>
+
+        <.metric_row
+          :for={{row, index} <- Enum.with_index(@rows)}
+          row={row}
+          index={index}
+          label={Anomalies.metric_label(row.key, @labels)}
+          editable?={@editable?}
+          sees_every_device?={@sees_every_device?}
+          widths={@widths}
+          reported={@reported}
+          myself={@myself}
+        />
+
+        <p :if={@rows == []} id="anomaly-metrics-empty" class="border-b border-line-subtle px-6 py-4 text-xs text-content-muted max-sm:px-4">
+          No metrics watched. Add one to save the list.
+        </p>
+      </form>
+
+      <div :if={@editable? && length(@rows) < @max} class="flex items-center gap-3 px-6 py-3.5 max-sm:flex-col max-sm:items-stretch max-sm:gap-2 max-sm:px-4">
+        <.button id="anomaly-add-metric" size="sm" phx-click="open-add" phx-target={@myself} class="max-sm:h-10 max-sm:text-sm">
+          <span class="lucide-plus" aria-hidden="true"></span> Add metric
+        </.button>
+        <span class="text-xs text-content-muted max-sm:text-center">{length(@rows)} of {@max}</span>
+      </div>
+
+      <div id="anomalies-how" class="flex max-w-220 flex-col gap-1.5 px-6 pt-4.5 pb-8 text-xs/4.5 max-sm:px-4">
+        <p :if={BasicDetector.raises_in?(@product.anomalies)} class="text-content-body">
+          A device’s metric is suspected after {BasicDetector.suspect_after_minutes()} minutes past its usual range by at least the minimum change, and confirmed after {BasicDetector.confirm_after_hours()} hours. A metric a device doesn’t report isn’t judged on that device. Both suspected and confirmed ones show here and on the device’s Health tab.
+        </p>
+        <p class="text-content-muted">
+          Minimum change is in the metric’s own unit.<span :if={@sees_every_device?}> Usual range last week is the median width of each device’s own range, to size the minimum change against.</span>
+        </p>
+      </div>
+
+      <div
+        :if={@editable? && @changes != []}
+        id="anomaly-metrics-save"
+        class="sticky bottom-0 z-10 mt-auto flex items-center gap-3 border-t border-line-default bg-surface-raised px-6 py-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-2.5 max-sm:bg-surface max-sm:px-4 max-sm:pt-3 max-sm:pb-7.5"
+      >
+        <p class="flex min-w-0 flex-1 items-center gap-2 text-xs text-content-body">
+          <span class="size-1.75 shrink-0 rounded-full bg-primary" aria-hidden="true"></span>
+          <span class="truncate">
+            <span class="font-medium text-content-strong">{count_noun(length(@changes), "unsaved change", "unsaved changes")}:</span>
+            {summary(@changes, @labels)}
+          </span>
+        </p>
+        <div class="flex shrink-0 gap-2">
+          <.button size="sm" phx-click="discard" phx-target={@myself} class="max-sm:h-11 max-sm:px-4 max-sm:text-sm">Discard</.button>
+          <.button
+            id="anomaly-metrics-review"
+            style="primary"
+            size="sm"
+            type="submit"
+            form="anomaly-metrics"
+            disabled={!@savable?}
+            class="max-sm:h-11 max-sm:grow max-sm:text-sm"
+          >
+            Save
+          </.button>
+        </div>
+      </div>
+
+      <.add_dialog :if={@adding} adding={@adding} rows={@rows} labels={@labels} reported={@reported} myself={@myself} />
+      <.save_dialog :if={@confirm} confirm={@confirm} labels={@labels} myself={@myself} />
+    </div>
+    """
+  end
+
+  attr(:row, :map, required: true)
+  attr(:index, :integer, required: true)
+  attr(:label, :string, required: true)
+  attr(:editable?, :boolean, required: true)
+  attr(:sees_every_device?, :boolean, required: true)
+  attr(:widths, :any, required: true)
+  attr(:reported, :any, required: true)
+  attr(:myself, :any, required: true)
+
+  defp metric_row(assigns) do
+    assigns =
+      assign(assigns,
+        unit: Anomalies.metric_unit(assigns.row.key),
+        last_week: last_week_state(assigns.row, assigns.widths, assigns.reported),
+        invalid?: parse_amount(assigns.row.min_change) == :error
+      )
+
+    ~H"""
+    <div
+      id={"anomaly-metric-#{@index}"}
+      role="row"
+      class={[
+        "flex items-center gap-4 border-b border-line-subtle bg-surface-raised px-6",
+        if(@editable?, do: "h-14", else: "h-13"),
+        "max-sm:mx-4 max-sm:mb-2 max-sm:h-auto max-sm:flex-wrap max-sm:gap-2.5 max-sm:rounded-sm max-sm:border max-sm:border-line-default max-sm:p-3"
+      ]}
+    >
+      <input type="hidden" name={"metrics[#{@index}][key]"} value={@row.key} />
+
+      <div role="cell" class={["flex min-w-0 flex-1 flex-col gap-0.75", if(@editable?, do: "max-sm:basis-[calc(100%-2.875rem)]", else: "max-sm:basis-full")]}>
+        <span class="flex min-w-0 items-center gap-2">
+          <span class="truncate text-ui/4 font-medium text-content-strong max-sm:text-sm/4.5">{@label}</span>
+          <span
+            :if={@row.new?}
+            class="flex h-4.5 shrink-0 items-center rounded-full bg-surface-muted px-1.5 text-2xs font-medium text-content-body inset-ring inset-ring-line-default"
+          >
+            Not saved
+          </span>
+        </span>
+        <span :if={@label != @row.key} class="truncate font-mono text-xs text-content-muted">{@row.key}</span>
+      </div>
+
+      <button
+        :if={@editable?}
+        type="button"
+        phx-click="remove"
+        phx-value-key={@row.key}
+        phx-target={@myself}
+        aria-label={"Remove #{@label}"}
+        class="order-last flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-content-muted hover:bg-surface-muted hover:text-content-strong max-sm:order-0 max-sm:-mt-1.5 max-sm:-mr-1.5 max-sm:size-9 max-sm:self-start"
+      >
+        <span class="lucide-x size-4" aria-hidden="true"></span>
+      </button>
+
+      <div role="cell" class="w-33 shrink-0 max-sm:w-auto max-sm:grow max-sm:basis-0">
+        <%= if @editable? do %>
+          <label class="grid h-7.5 w-27 grid-cols-1 rounded-sm border border-line-control bg-surface-raised max-sm:h-10 max-sm:w-full">
+            <span class="sr-only">Alert when {@label}</span>
+            <select
+              name={"metrics[#{@index}][direction]"}
+              class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-strong focus:ring-0 max-sm:pl-3 max-sm:text-sm"
+            >
+              {Phoenix.HTML.Form.options_for_select([{"Rises", "up"}, {"Falls", "down"}], Atom.to_string(@row.direction))}
+            </select>
+            <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
+          </label>
+        <% else %>
+          <span class="text-ui text-content-body">{if @row.direction == :down, do: "Falls", else: "Rises"}</span>
+        <% end %>
+      </div>
+
+      <div role="cell" class="w-40 shrink-0 max-sm:w-auto max-sm:grow max-sm:basis-0">
+        <%= if @editable? do %>
+          <label class={[
+            "flex h-7.5 w-30 items-center gap-1.5 rounded-sm border bg-surface-raised px-2.5 focus-within:border-primary max-sm:h-10 max-sm:w-full max-sm:px-3",
+            cond do
+              @invalid? -> "border-danger"
+              match?({:warn, _median, _widest, _devices}, @last_week) -> "border-warning light:border-amber-600"
+              true -> "border-line-control"
+            end
+          ]}>
+            <span class="text-ui text-content-muted sm:hidden">At least</span>
+            <span class="sr-only">Minimum change for {@label}</span>
+            <input
+              type="text"
+              inputmode="decimal"
+              name={"metrics[#{@index}][min_change]"}
+              value={@row.min_change}
+              phx-debounce="300"
+              autocomplete="off"
+              aria-invalid={@invalid? && "true"}
+              class="h-full w-0 min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-xs text-content-strong focus:ring-0 max-sm:text-sm"
+            />
+            <span :if={@unit != ""} class="text-xs text-content-muted max-sm:text-sm">{@unit}</span>
+          </label>
+        <% else %>
+          <span class="font-mono text-xs text-content-body">{min_change_text(@row)}</span>
+        <% end %>
+      </div>
+
+      <div :if={@sees_every_device?} role="cell" class="w-70 shrink-0 text-xs/4 text-content-body max-sm:flex! max-sm:w-auto max-sm:basis-full @max-4xl:hidden">
+        <.last_week last_week={@last_week} row={@row} />
+      </div>
+    </div>
+    """
+  end
+
+  attr(:last_week, :any, required: true)
+  attr(:row, :map, required: true)
+
+  defp last_week(%{last_week: :loading} = assigns) do
+    ~H"""
+    <span class="block h-1.5 w-32 animate-pulse rounded-full bg-line-subtle" aria-label="Loading"></span>
+    """
+  end
+
+  defp last_week(%{last_week: :failed} = assigns) do
+    ~H"""
+    <span class="text-content-faint" title="Couldn’t load this right now">—</span>
+    """
+  end
+
+  defp last_week(%{last_week: :not_reported} = assigns) do
+    ~H"""
+    <span class="text-content-muted">Not reported last week</span>
+    """
+  end
+
+  defp last_week(%{last_week: :too_few} = assigns) do
+    ~H"""
+    <span class="text-content-muted">No device has a day of readings yet</span>
+    """
+  end
+
+  defp last_week(%{last_week: {:warn, median, widest, _devices}} = assigns) do
+    assigns = assign(assigns, median: median, widest: widest)
+
+    ~H"""
+    <span class="flex items-start gap-1.5 text-warning-content">
+      <span class="lucide-triangle-exclamation-point mt-px size-3.5 shrink-0" aria-hidden="true"></span>
+      <span>
+        About {Anomalies.format_amount(@row.key, @median)} wide, and {Anomalies.format_amount(@row.key, @widest)} at the widest. At {min_change_text(@row)}, only a move far past any device’s usual range alerts.
+      </span>
+    </span>
+    """
+  end
+
+  defp last_week(%{last_week: {:still, _devices}} = assigns) do
+    ~H"""
+    <span class="text-content-muted">Didn’t move on any device last week</span>
+    """
+  end
+
+  defp last_week(%{last_week: {:ok, median, devices}} = assigns) do
+    assigns = assign(assigns, median: median, devices: devices)
+
+    ~H"""
+    <span>
+      <span class="sm:hidden">Usual ranges last week about</span><span class="max-sm:hidden">About</span>
+      {Anomalies.format_amount(@row.key, @median)} wide<span :if={@devices}>, on {delimited(elem(@devices, 0))} of {delimited(elem(@devices, 1))} devices</span>
+    </span>
+    """
+  end
+
+  # What a row's last week cell says: still loading, failed, nothing to show,
+  # or the median width, with how many devices reported it when not all did,
+  # and whether its minimum change is wider than any device's range.
+  defp last_week_state(_row, widths, _reported) when widths in [:loading, :failed, :hidden], do: widths
+
+  defp last_week_state(%{key: key} = row, widths, reported) do
+    devices =
+      case reported do
+        %{total: total, keys: %{^key => count}} when count < total -> {count, total}
+        _all_or_unknown -> nil
+      end
+
+    case {widths, reported} do
+      # No device's range has any width to size the minimum change against.
+      {%{^key => %{widest: widest}}, _reported} when widest == 0 ->
+        {:still, devices}
+
+      {%{^key => %{median: median, widest: widest}}, _reported} ->
+        case parse_amount(row.min_change) do
+          {:ok, min_change} when min_change > widest -> {:warn, median, widest, devices}
+          _within -> {:ok, median, devices}
+        end
+
+      {_widths, %{keys: keys}} when not is_map_key(keys, key) ->
+        :not_reported
+
+      _too_few ->
+        :too_few
+    end
+  end
+
+  defp min_change_text(row) do
+    case parse_amount(row.min_change) do
+      {:ok, value} -> Anomalies.format_amount(row.key, value)
+      :error -> row.min_change
+    end
+  end
+
+  # "Wi-Fi signal added, CPU removed"
+  defp summary(changes, labels) do
+    Enum.map_join(changes, ", ", fn
+      {:added, row} -> "#{Anomalies.metric_label(row.key, labels)} added"
+      {:removed, metric} -> "#{Anomalies.metric_label(metric.key, labels)} removed"
+      {:direction, row} -> "#{Anomalies.metric_label(row.key, labels)} now alerts when it #{verb(row.direction)}"
+      {:min_change, row, _was} -> "#{Anomalies.metric_label(row.key, labels)} minimum change"
+    end)
+  end
+
+  defp verb(:down), do: "falls"
+  defp verb(:up), do: "rises"
+
+  # "Alerts when it falls at least 6 below a device's usual range."
+  defp alerts_text(key, direction, min_change) do
+    side = if direction == :down, do: "below", else: "above"
+
+    "Alerts when it #{verb(direction)} at least #{Anomalies.format_amount(key, min_change)} #{side} a device’s usual range."
+  end
+
+  ## Adding a metric
+
+  attr(:adding, :map, required: true)
+  attr(:rows, :list, required: true)
+  attr(:labels, :map, required: true)
+  attr(:reported, :any, required: true)
+  attr(:myself, :any, required: true)
+
+  defp add_dialog(assigns) do
+    %{adding: adding, reported: reported} = assigns
+    check = adding.check
+    addable? = is_map(check) and check.verdict in [:moves, :steady]
+
+    assigns =
+      assign(assigns,
+        check: check,
+        addable?: addable?,
+        valid?: addable? and match?({:ok, _}, parse_amount(adding.min_change)),
+        picks: picks(assigns),
+        unit: if(adding.key, do: Anomalies.metric_unit(adding.key), else: ""),
+        devices: reported_by(reported, adding.key)
+      )
+
+    ~H"""
+    <Dialog.form_dialog id="anomaly-add" title="Add a metric" on_cancel={JS.push("cancel-add", target: @myself)}>
+      <:icon><span class="lucide-activity size-4 text-content-body" aria-hidden="true"></span></:icon>
+      <:subtitle>Devices are judged on it once you save and their usual ranges are worked out again.</:subtitle>
+
+      <Dialog.form_body>
+        <div class="flex flex-col gap-1.5">
+          <span id="anomaly-add-metric-label" class="text-xs font-medium text-content-body">Metric</span>
+          <div class="relative" phx-click-away={@adding.picking? && JS.push("close-picker", target: @myself)}>
+            <button
+              id="anomaly-add-picker-toggle"
+              type="button"
+              phx-click="toggle-picker"
+              phx-target={@myself}
+              aria-haspopup="listbox"
+              aria-expanded={to_string(@adding.picking?)}
+              aria-labelledby="anomaly-add-metric-label anomaly-add-picker-toggle"
+              class="flex h-8.5 w-full cursor-pointer items-center gap-2 rounded border border-line-control bg-surface-raised px-2.5 text-left hover:border-line-strong max-sm:h-10"
+            >
+              <%= if @adding.key do %>
+                <span class="truncate text-ui text-content-strong">{Anomalies.metric_label(@adding.key, @labels)}</span>
+                <span :if={Anomalies.metric_label(@adding.key, @labels) != @adding.key} class="truncate font-mono text-xs text-content-muted">
+                  {@adding.key}
+                </span>
+              <% else %>
+                <span class="text-ui text-content-muted">Choose a metric</span>
+              <% end %>
+              <span
+                class={[
+                  "ml-auto size-3 shrink-0 text-content-muted",
+                  if(@adding.picking?, do: "lucide-chevron-up", else: "lucide-chevron-down")
+                ]}
+                aria-hidden="true"
+              ></span>
+            </button>
+
+            <div
+              :if={@adding.picking?}
+              id="anomaly-add-picker"
+              class="absolute inset-x-0 top-full z-30 mt-1 flex max-h-80 flex-col overflow-hidden rounded-md border border-line-default bg-surface-overlay shadow-overlay"
+            >
+              <form id="anomaly-add-search" phx-change="search-metrics" phx-submit="search-metrics" phx-target={@myself} class="flex h-9 shrink-0 items-center gap-2 border-b border-line-subtle px-3">
+                <span class="lucide-search size-3.5 text-content-muted" aria-hidden="true"></span>
+                <input
+                  type="search"
+                  name="search"
+                  value={@adding.search}
+                  placeholder="Search metrics"
+                  aria-label="Search metrics"
+                  autocomplete="off"
+                  phx-debounce="200"
+                  class="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-ui text-content-strong placeholder:text-content-muted focus:ring-0 max-sm:text-base"
+                />
+              </form>
+              <div role="listbox" aria-label="Metrics" class="flex flex-col overflow-y-auto pb-1">
+                <%= case @reported do %>
+                  <% :loading -> %>
+                    <p class="px-3 py-2.5 text-xs text-content-muted">Loading the metrics reported last week…</p>
+                  <% :failed -> %>
+                    <p class="px-3 py-2.5 text-xs text-content-muted">The metrics reported last week couldn’t be loaded. Try again in a minute.</p>
+                  <% _reported -> %>
+                    <p class="px-3 pt-2 pb-1 text-label text-content-muted uppercase">Reported last week</p>
+                    <button
+                      :for={{key, devices} <- @picks}
+                      type="button"
+                      role="option"
+                      phx-click="pick-metric"
+                      phx-value-key={key}
+                      phx-target={@myself}
+                      aria-selected={to_string(key == @adding.key)}
+                      class="flex cursor-pointer items-center gap-3 px-3 py-1.5 text-left hover:bg-surface-muted aria-selected:bg-surface-muted"
+                    >
+                      <span class="flex min-w-0 flex-1 flex-col">
+                        <%= if Anomalies.metric_label(key, @labels) != key do %>
+                          <span class="truncate text-ui/4.5 text-content-strong">{Anomalies.metric_label(key, @labels)}</span>
+                          <span class="truncate font-mono text-2xs/3.5 text-content-muted">{key}</span>
+                        <% else %>
+                          <span class="truncate font-mono text-xs/4.5 text-content-strong">{key}</span>
+                        <% end %>
+                      </span>
+                      <span class="shrink-0 text-xs text-content-muted">{count_noun(devices, "device", "devices")}</span>
+                    </button>
+                    <p :if={@picks == []} class="px-3 py-1.5 text-xs text-content-muted">
+                      {if @adding.search == "", do: "Every metric reported last week is in the list.", else: "No metric reported last week matches."}
+                    </p>
+                    <div :if={@rows != []} class="mt-1 flex flex-col gap-0.5 border-t border-line-subtle px-3 pt-2.5 pb-1">
+                      <p class="text-label text-content-muted uppercase">Already watched</p>
+                      <p class="text-ui/4.5 text-content-muted">{Enum.map_join(@rows, ", ", &Anomalies.metric_label(&1.key, @labels))}</p>
+                    </div>
+                <% end %>
+              </div>
+            </div>
+          </div>
+          <p class="text-xs/4 text-content-muted">
+            <%= if @devices do %>
+              Reported by {delimited(elem(@devices, 0))} of {delimited(elem(@devices, 1))} devices last week.
+            <% else %>
+              The names this product’s devices reported in the last {BasicDetector.history_days()} days, with how many devices sent each. A name without a label in the product’s health settings shows as sent.
+            <% end %>
+          </p>
+        </div>
+
+        <.check_callout :if={@adding.key} check={@check} key={@adding.key} myself={@myself} />
+
+        <form id="anomaly-add-form" phx-change="add-change" phx-submit="add-metric" phx-target={@myself} class={["flex flex-col gap-5", !@addable? && "opacity-45"]}>
+          <fieldset class="flex flex-col gap-1.5" disabled={!@addable?}>
+            <legend class="pb-1.5 text-xs font-medium text-content-body">Alert when it</legend>
+            <div class="flex w-fit rounded border border-line-control bg-surface-raised max-sm:w-full">
+              <label
+                :for={{value, label} <- [{"up", "Rises"}, {"down", "Falls"}]}
+                class="flex h-7.5 cursor-pointer items-center border-r border-line-control px-3.5 text-xs text-content-body last:border-r-0 has-checked:bg-surface-muted has-checked:font-medium has-checked:text-content-strong max-sm:h-10 max-sm:flex-1 max-sm:justify-center max-sm:text-sm"
+              >
+                <input type="radio" name="direction" value={value} checked={Atom.to_string(@adding.direction) == value} class="sr-only" />
+                {label}
+              </label>
+            </div>
+            <p class="text-xs/4 text-content-muted">Only this way is watched. A device that moves the other way is left alone.</p>
+          </fieldset>
+
+          <div class="flex flex-col gap-1.5">
+            <label for="anomaly-add-min-change" class="text-xs font-medium text-content-body">Minimum change</label>
+            <span class="flex h-8.5 w-35 items-center gap-1.5 rounded border border-line-control bg-surface-raised px-2.5 focus-within:border-primary max-sm:h-10 max-sm:w-full">
+              <input
+                id="anomaly-add-min-change"
+                type="text"
+                inputmode="decimal"
+                name="min_change"
+                value={@adding.min_change}
+                disabled={!@addable?}
+                autocomplete="off"
+                phx-debounce="300"
+                class="h-full w-0 min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-ui text-content-strong focus:ring-0 max-sm:text-base"
+              />
+              <span :if={@unit != ""} class="text-xs text-content-muted">{@unit}</span>
+            </span>
+            <p class="text-xs/4 text-content-muted">
+              <%= if @addable? do %>
+                Suggested from last week. A device has to {if @adding.direction == :down,
+                  do: "fall at least this far below",
+                  else: "rise at least this far above"} its usual range before it’s suspected.
+              <% else %>
+                Suggested once the metric passes the check.
+              <% end %>
+            </p>
+          </div>
+        </form>
+      </Dialog.form_body>
+
+      <Dialog.form_footer dialog="anomaly-add">
+        <.button style="primary" type="submit" form="anomaly-add-form" disabled={!@valid?}>Add metric</.button>
+      </Dialog.form_footer>
+    </Dialog.form_dialog>
+    """
+  end
+
+  defp reported_by(%{total: total, keys: keys}, key) when is_map_key(keys, key), do: {keys[key], total}
+  defp reported_by(_reported, _key), do: nil
+
+  # The reported names not in the list that match the search, as `{key, devices}`.
+  defp picks(%{reported: %{keys: keys}, rows: rows, adding: adding, labels: labels} = assigns) do
+    search = String.downcase(adding.search)
+
+    assigns
+    |> unlisted()
+    |> Enum.filter(fn key ->
+      search == "" or String.contains?(String.downcase(key), search) or
+        String.contains?(String.downcase(Anomalies.metric_label(key, labels)), search)
+    end)
+    |> Enum.reject(fn key -> Enum.any?(rows, &(&1.key == key)) end)
+    |> Enum.map(&{&1, keys[&1]})
+  end
+
+  defp picks(_assigns), do: []
+
+  attr(:check, :any, required: true)
+  attr(:key, :string, required: true)
+  attr(:myself, :any, required: true)
+
+  defp check_callout(%{check: :loading} = assigns) do
+    ~H"""
+    <div id="anomaly-add-check" class="flex items-center gap-2.5 rounded-sm bg-surface-muted px-3 py-2.5 text-ui/5 text-content-body">
+      <span class="size-3 shrink-0 animate-spin rounded-full border-2 border-line-default border-t-primary" aria-hidden="true"></span> Checking last week’s readings…
+    </div>
+    """
+  end
+
+  defp check_callout(%{check: :failed} = assigns) do
+    ~H"""
+    <div id="anomaly-add-check" class="flex items-start gap-2.5 rounded-sm bg-surface-muted px-3 py-2.5 text-ui/5 text-content-body">
+      <span class="lucide-circle-question-mark mt-0.75 size-3.5 shrink-0 text-content-muted" aria-hidden="true"></span>
+      <span class="flex flex-col gap-0.5">
+        <span class="font-medium text-content-strong">It couldn’t be checked</span>
+        <span>
+          Last week’s readings couldn’t be loaded right now.
+          <button type="button" phx-click="retry-check" phx-target={@myself} class="cursor-pointer font-medium text-notice-content hover:underline">Try again</button>
+        </span>
+      </span>
+    </div>
+    """
+  end
+
+  defp check_callout(%{check: %{verdict: verdict}} = assigns) when verdict in [:moves, :steady] do
+    ~H"""
+    <div id="anomaly-add-check" class="flex items-start gap-2.5 rounded-sm bg-success-soft px-3 py-2.5 text-ui/5 text-success-content">
+      <span class="mt-0.75 lucide-circle-check size-3.5" aria-hidden="true"></span>
+      <span class="flex flex-col gap-0.5">
+        <span class="font-medium">It has a usual range to watch</span>
+        <span>{check_text(@check, @key)}</span>
+      </span>
+    </div>
+    """
+  end
+
+  defp check_callout(assigns) do
+    ~H"""
+    <div id="anomaly-add-check" class="flex items-start gap-2.5 rounded-sm bg-warning-soft px-3 py-2.5 text-ui/5 text-warning-content">
+      <span class="lucide-circle-exclamation-point mt-0.75 size-3.5 shrink-0" aria-hidden="true"></span>
+      <span class="flex flex-col gap-0.5">
+        <span class="font-medium">It can’t be watched</span>
+        <span>{check_text(@check, @key)}</span>
+      </span>
+    </div>
+    """
+  end
+
+  defp check_text(%{verdict: :moves, median_width: median}, key) when is_number(median) do
+    "It moved both up and down on most devices last week, within ranges about #{Anomalies.format_amount(key, median)} wide."
+  end
+
+  defp check_text(%{verdict: :moves}, _key), do: "It moved both up and down on most devices last week."
+
+  defp check_text(%{verdict: :steady}, _key) do
+    "It held steady on most devices last week, so a device is judged on moving at least the minimum change from where it sits."
+  end
+
+  defp check_text(%{verdict: :running_total, every?: every?}, _key) do
+    "It only went up on #{if every?, do: "every device", else: "almost every device"} last week, so it’s a running total with no usual range to leave. " <>
+      "Report how much it grew since the last report instead, and add that."
+  end
+
+  defp check_text(%{verdict: :daily_count}, _key) do
+    "It dropped to about zero once a day on most devices last week, so it’s a daily count with no usual range to leave. " <>
+      "Report how much it grew since the last report instead, and add that."
+  end
+
+  defp check_text(%{verdict: :no_readings}, _key) do
+    "No device reported it in the last #{BasicDetector.history_days()} days, so there’s nothing to learn a usual range from."
+  end
+
+  ## Saving
+
+  attr(:confirm, :map, required: true)
+  attr(:labels, :map, required: true)
+  attr(:myself, :any, required: true)
+
+  defp save_dialog(assigns) do
+    ~H"""
+    <Dialog.confirm id="anomaly-metrics-confirm" title="Save these metrics?" on_cancel={JS.push("cancel-save", target: @myself)} wide>
+      <p>
+        Every device’s usual ranges are worked out again with the new list. Nothing new is suspected until they’re ready, usually within a few minutes.
+      </p>
+      <ul class="flex flex-col divide-y divide-line-subtle rounded-card border border-line-default">
+        <li :for={change <- @confirm.changes} class="flex items-start gap-2.5 px-3 py-2.5">
+          <% {icon, title, detail} = change_text(change, @confirm.open, @labels) %>
+          <span class={[icon, "mt-0.75 size-3.5 shrink-0 text-content-muted"]} aria-hidden="true"></span>
+          <span class="flex min-w-0 flex-col gap-0.5">
+            <span class="text-ui/5 font-medium text-content-strong">{title}</span>
+            <span class="text-xs/4 text-content-muted">{detail}</span>
+          </span>
+        </li>
+      </ul>
+      <:actions>
+        <.button id="anomaly-metrics-save-confirm" style="primary" phx-click="save" phx-target={@myself}>Save and update ranges</.button>
+      </:actions>
+    </Dialog.confirm>
+    """
+  end
+
+  defp change_text({:added, row}, _open, labels) do
+    {:ok, min_change} = parse_amount(row.min_change)
+    {"lucide-plus", "#{Anomalies.metric_label(row.key, labels)} added", alerts_text(row.key, row.direction, min_change)}
+  end
+
+  defp change_text({:removed, metric}, open, labels) do
+    {"lucide-minus", "#{Anomalies.metric_label(metric.key, labels)} removed",
+     ending_text(open[{metric.key, metric.direction}])}
+  end
+
+  defp change_text({:direction, row}, open, labels) do
+    {:ok, min_change} = parse_amount(row.min_change)
+    was = if row.direction == :down, do: :up, else: :down
+    ended = open[{row.key, was}]
+
+    detail =
+      alerts_text(row.key, row.direction, min_change) <> if(ended, do: " " <> ending_text(ended), else: "")
+
+    {"lucide-arrow-up-down", "#{Anomalies.metric_label(row.key, labels)} now alerts when it #{verb(row.direction)}",
+     detail}
+  end
+
+  defp change_text({:min_change, row, was}, _open, labels) do
+    {:ok, min_change} = parse_amount(row.min_change)
+
+    {"lucide-pencil",
+     "#{Anomalies.metric_label(row.key, labels)} minimum change #{Anomalies.format_amount(row.key, was)} → #{Anomalies.format_amount(row.key, min_change)}",
+     alerts_text(row.key, row.direction, min_change) <> " Anomalies open now stay open."}
+  end
+
+  defp ending_text(nil), do: "It has no open anomalies."
+  defp ending_text(1), do: "Its open anomaly ends, and shows under Ended as switched off."
+  defp ending_text(count), do: "Its #{delimited(count)} open anomalies end, and show under Ended as switched off."
+end
