@@ -530,13 +530,17 @@ defmodule NervesHubWeb.Components.AnomalySettings do
       |> assign(:changes, changes(assigns))
       |> assign(:savable?, savable?(assigns))
       |> assign(:max, Product.max_anomaly_metrics())
+      # The timings are the basic detector's, so they're given only where it
+      # raises anomalies. Elsewhere a detector in another application in the
+      # cluster does, with its own timings, which aren't known here.
+      |> assign(:basic?, BasicDetector.raises_in?(assigns.product.anomalies))
 
     ~H"""
     <div id={@id} class="flex min-h-full flex-col">
       <div class="flex max-w-220 flex-col gap-1 px-6 pt-5 pb-4 max-sm:px-4 max-sm:pt-3">
         <h2 class="text-sm/5 font-semibold text-content-strong">Metrics watched</h2>
         <p class="text-xs/4.5 text-content-body">
-          Each device is judged against its own usual range of each metric below, learned from its last {BasicDetector.history_days()} days. Up to {@max} metrics.
+          Each device is judged against its own usual range of each metric below<span :if={@basic?}>, learned from its last {BasicDetector.history_days()} days</span>. Up to {@max} metrics.
           <span :if={@editable?}>Saving works out new usual ranges straight away, and nothing is judged until they’re ready.</span>
         </p>
       </div>
@@ -578,8 +582,14 @@ defmodule NervesHubWeb.Components.AnomalySettings do
       </div>
 
       <div id="anomalies-how" class="flex max-w-220 flex-col gap-1.5 px-6 pt-4.5 pb-8 text-xs/4.5 max-sm:px-4">
-        <p :if={BasicDetector.raises_in?(@product.anomalies)} class="text-content-body">
-          A device’s metric is suspected after {BasicDetector.suspect_after_minutes()} minutes past its usual range by at least the minimum change, and confirmed after {BasicDetector.confirm_after_hours()} hours. A metric a device doesn’t report isn’t judged on that device. Both suspected and confirmed ones show here and on the device’s Health tab.
+        <p class="text-content-body">
+          <span :if={@basic?}>
+            A device’s metric is suspected after {BasicDetector.suspect_after_minutes()} minutes past its usual range by at least the minimum change, and confirmed after {BasicDetector.confirm_after_hours()} hours.
+          </span>
+          <span :if={!@basic?}>
+            A device’s metric is suspected after a short time past its usual range by at least the minimum change, and confirmed once it has stayed out long enough.
+          </span>
+          A metric a device doesn’t report isn’t judged on that device. Both suspected and confirmed ones show here and on the device’s Health tab.
         </p>
         <p class="text-content-muted">
           Minimum change is in the metric’s own unit.<span :if={@sees_every_device?}> Usual range last week is the median width of each device’s own range, to size the minimum change against.</span>
