@@ -400,12 +400,14 @@ when adding or removing one.
   seven metrics, each for a rise or a fall with a minimum change
   (`Anomalies.metrics/1`, the defaults until it saves its own with
   `save_metrics/3`). A save moves `products.anomaly_metrics_version` on, ends
-  the open anomalies of a metric no longer watched that way and starts new
-  ranges at once, and every detector judges a product only against ranges
-  worked out with its current version. The basic detector
-  (`BasicDetector`) works out each device's usual ranges into ClickHouse's
-  `anomaly_bands` (stamped with that version, which is in the sort key) twice a
-  day and checks 15-minute means against them every
+  the open anomalies of a metric no longer watched that way and queues the
+  basic detector's new ranges, and every detector judges a product only
+  against ranges worked out with its current version. `suspect/2` refuses a
+  metric the product doesn't watch that way, from any detector but peers, so
+  a check that began before a save can't open what the save ended. The basic
+  detector (`BasicDetector`) works out each device's usual ranges into
+  ClickHouse's `anomaly_bands` (stamped with that version, which is in the
+  sort key) twice a day and checks 15-minute means against them every
   quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
   `anomalies` queue), raising anomalies unless `ANOMALIES_BASIC_DETECTOR` is
   false (`BasicDetector.raises_in?/1`) but ending the ones it has open in

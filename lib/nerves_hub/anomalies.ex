@@ -41,9 +41,10 @@ defmodule NervesHub.Anomalies do
   is the problem, or a fall. A product that never chose its own watches
   `default_metrics/0`. Saving a list (`save_metrics/3`) moves the product's
   `anomaly_metrics_version` on, ends the anomalies of a metric it no longer
-  watches that way, and starts new ranges at once. A detector judges each
-  product only against ranges it worked out with the product's current
-  version.
+  watches that way, and queues the basic detector's new ranges. A detector
+  judges each product only against ranges it worked out with the product's
+  current version, and can't raise an anomaly of a metric the product
+  doesn't watch that way (`suspect/2`).
 
   The writes (`suspect/2`, `record_check/2`, `record_checks/1`, `confirm/2`,
   `finish/3`, `record_ranges/3`) and reads (`judged_product_ids/0`,
@@ -472,7 +473,7 @@ defmodule NervesHub.Anomalies do
   a list of maps of `NervesHub.Anomalies.Metric` fields, in order, at most
   `Product.max_anomaly_metrics/0`.
 
-  Saving starts a new run straight away. In one transaction it:
+  In one transaction it:
 
     * stores the list, or nothing if it's the defaults, so a later change to
       the defaults reaches the product, and moves the version on
@@ -1278,10 +1279,7 @@ defmodule NervesHub.Anomalies do
   @spec judged_product_ids() :: [pos_integer()]
   def judged_product_ids() do
     if enabled?() do
-      Product
-      |> where([p], p.anomalies != :off)
-      |> where([p], is_nil(p.deleted_at))
-      |> order_by(:id)
+      judged_products_query()
       |> select([p], p.id)
       |> Repo.all()
     else
@@ -1316,10 +1314,7 @@ defmodule NervesHub.Anomalies do
         ]
   def judged_products() do
     if enabled?() do
-      Product
-      |> where([p], p.anomalies != :off)
-      |> where([p], is_nil(p.deleted_at))
-      |> order_by(:id)
+      judged_products_query()
       |> select([p], struct(p, [:id, :anomaly_metrics, :anomaly_metrics_version]))
       |> Repo.all()
       |> Enum.map(fn product ->
@@ -1332,6 +1327,15 @@ defmodule NervesHub.Anomalies do
     else
       []
     end
+  end
+
+  # The products `judged_product_ids/0` and `judged_products/0` give, in ID
+  # order, so both always agree on which they are.
+  defp judged_products_query() do
+    Product
+    |> where([p], p.anomalies != :off)
+    |> where([p], is_nil(p.deleted_at))
+    |> order_by(:id)
   end
 
   @doc """

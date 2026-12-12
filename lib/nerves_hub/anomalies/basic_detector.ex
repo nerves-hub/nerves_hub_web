@@ -63,7 +63,7 @@ defmodule NervesHub.Anomalies.BasicDetector do
 
   ## Where the constants came from
 
-  K = 3 means in a row, U = 1 range-width and M = 1 minimum step were picked
+  K = 3 means in a row, U = 1 range-width and M = 1 minimum change were picked
   by replaying the rules over the stored metrics of three fleets, against a
   set of known changes (`docs/anomalies.md`). With 3 means in a row, an
   anomaly is raised 45 minutes after a metric leaves its range at the
@@ -71,8 +71,8 @@ defmodule NervesHub.Anomalies.BasicDetector do
   which goes up with any change to the rules, so how often each version's
   anomalies were dismissed can be compared.
 
-  Unless a product chooses otherwise, memory, CPU, load and disk are
-  judged, upwards only. Temperature is left out: it follows the weather.
+  The default metrics leave out temperature, which follows the weather, and
+  the 1 minute load average.
 
   ## Where it raises them
 
