@@ -1,8 +1,7 @@
 defmodule NervesHub.Workers.PerProduct do
   @moduledoc """
-  Queues a worker's job for each of a list of products, as a cron run does
-  when it hands each product its own job, in the same few queries however
-  many products there are.
+  Queues a worker's job for each of a list of products, in the same few
+  queries however many products there are.
 
   A product that already has a job from the worker waiting or running (any
   of Oban's `:incomplete` states), however long ago it was queued, gets no
