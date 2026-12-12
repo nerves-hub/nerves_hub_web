@@ -10,11 +10,12 @@ defmodule NervesHub.ComponentArtifacts do
   `create/6` checks it again.
 
   A container model's versions are images (docs/containers.md): an archive
-  uploaded as a file (`docker_archive`), or an image in its registry, looked
-  up once with `look_up_image/4` and added with `add_image/5`
-  (`image_reference`). Neither has its key or version picked by hand: an
-  archive updates `image_id` to its config digest, and a registry image
-  `image_digest` to the digest it was looked up as.
+  uploaded as a file (`docker_archive`), or an image added with
+  `add_image/5` (`image_reference`), either looked up once in its registry
+  with `look_up_image/4` or, for a private image, read from its index with
+  `image_from_index/4`. Neither has its key or version picked by hand: an
+  archive updates `image_id` to its config digest, and an image reference
+  `image_digest` to the image's digest.
 
   A deployment release carries artifacts along with its firmware
   (`NervesHub.ManagedDeployments.ReleaseComponentArtifact`), picked from
@@ -23,7 +24,8 @@ defmodule NervesHub.ComponentArtifacts do
 
   import Ecto.Query
 
-  alias NervesHub.Accounts.User
+  alias NervesHub.AuditLogs
+  alias NervesHub.AuditLogs.ProductTemplates
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentArtifacts.DockerArchive
   alias NervesHub.ComponentArtifacts.ImageRegistry
@@ -258,21 +260,24 @@ defmodule NervesHub.ComponentArtifacts do
 
   @doc """
   Stores the file at `path` as a version of `model` in `product`, uploaded by
-  `user`, with what `params` chose: the `key`, `version`, `label` and
+  `actor`, with what `params` chose: the `key`, `version`, `label` and
   `notes` (`change/3`).
 
   The file is checked against the model again (`check_model/2`), and the
   model must be one the product's components report. The file is stored
   before the row is written, and removed again if the row isn't, whether the
-  insert fails or raises.
+  insert fails or raises. The row and the product's audit entry saying who
+  uploaded it are written together. A person uploading it is recorded as its
+  uploader; a product API key leaves that empty, as
+  `AuditLogs.actor_user_id/1` says.
   """
-  @spec create(Product.t(), User.t(), model(), file_info(), Path.t(), map()) ::
+  @spec create(Product.t(), AuditLogs.actor(), model(), file_info(), Path.t(), map()) ::
           {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, mismatch() | :unknown_model | term()}
-  def create(%Product{} = product, %User{} = user, model, file_info, path, params) do
+  def create(%Product{} = product, actor, model, file_info, path, params) do
     changeset =
       change(file_info, params, %ComponentArtifact{
         product_id: product.id,
-        uploaded_by_id: user.id,
+        uploaded_by_id: AuditLogs.actor_user_id(actor),
         uuid: Ecto.UUID.generate(),
         namespace: model.namespace,
         vendor: model.vendor,
@@ -289,7 +294,7 @@ defmodule NervesHub.ComponentArtifacts do
          {:ok, artifact} <- Ecto.Changeset.apply_action(changeset, :insert),
          storage_key = storage_key(product, artifact),
          :ok <- Uploads.upload(path, storage_key) do
-      insert_or_delete_file(changeset, storage_key)
+      insert_or_delete_file(product, actor, changeset, storage_key)
     end
   end
 
@@ -316,10 +321,10 @@ defmodule NervesHub.ComponentArtifacts do
 
   defp format_fields(_file_info, params), do: {[], params}
 
-  defp insert_or_delete_file(changeset, storage_key) do
+  defp insert_or_delete_file(product, actor, changeset, storage_key) do
     changeset
     |> Ecto.Changeset.put_change(:storage_key, storage_key)
-    |> Repo.insert()
+    |> insert_audited(&ProductTemplates.audit_component_artifact_uploaded(actor, product, &1))
     |> case do
       {:ok, artifact} ->
         {:ok, artifact}
@@ -377,22 +382,46 @@ defmodule NervesHub.ComponentArtifacts do
   end
 
   @doc """
-  Adds `image`, which `look_up_image/4` found, as a version of the container
-  model `model`, with the label and notes in `params`.
+  Reads `body`, an image's index saved by somebody who can pull it, as an
+  image of the container model `model`, with the architectures the model's
+  devices run that it has no platform for.
 
-  It updates `image_digest` to the digest it was looked up as, and each
-  platform's manifest digest under it counts too. `{:error, :other_image}`
-  when `image` isn't `model`'s repository pinned at that digest, and
-  `{:error, :unknown_model}` when no device in `product` reports a component
-  of `model`.
+  It sends nothing, so it serves the private images `look_up_image/4` can't
+  read. `input` is what `parse_image_reference/2` reads, for its tag and to
+  check its digest against the one worked out from `body`, or `""` for
+  neither. See `ImageRegistry.read_index/2`.
   """
-  @spec add_image(Product.t(), User.t(), model(), image_info(), map()) ::
+  @spec image_from_index(Product.t(), model(), String.t(), binary()) ::
+          {:ok, image_info()} | {:error, ImageRegistry.error() | :not_an_index}
+  def image_from_index(%Product{} = product, %{namespace: "container"} = model, input, body) when is_binary(body) do
+    input = if String.trim(input) == "", do: "@" <> OCI.digest(body), else: input
+
+    with {:ok, reference} <- parse_image_reference(model, input),
+         {:ok, image} <- ImageRegistry.read_index(reference, body) do
+      architectures = device_architectures(product, model)
+      {:ok, Map.merge(image, %{architectures: architectures, unsupported: unsupported(image.platforms, architectures)})}
+    end
+  end
+
+  @doc """
+  Adds `image`, which `look_up_image/4` or `image_from_index/4` found, as
+  a version of the container model `model`, with the label and notes in
+  `params`.
+
+  It updates `image_digest` to the image's digest, and each platform's
+  manifest digest under it counts too. A person adding it is recorded as
+  its uploader; a product API key leaves that empty, as
+  `AuditLogs.actor_user_id/1` says. Either way the product's audit log
+  records who added it. `{:error, :other_image}` when `image` isn't
+  `model`'s repository pinned at that digest, and `{:error, :unknown_model}`
+  when no device in `product` reports a component of `model`.
+  """
+  @spec add_image(Product.t(), AuditLogs.actor(), model(), image_info(), map()) ::
           {:ok, ComponentArtifact.t()} | {:error, Ecto.Changeset.t()} | {:error, :unknown_model | :other_image}
-  def add_image(%Product{} = product, %User{} = user, %{namespace: "container"} = model, image, params) do
+  def add_image(%Product{} = product, actor, %{namespace: "container"} = model, image, params) do
     changeset =
       %ComponentArtifact{
         product_id: product.id,
-        uploaded_by_id: user.id,
         uuid: Ecto.UUID.generate(),
         namespace: model.namespace,
         vendor: model.vendor,
@@ -407,15 +436,25 @@ defmodule NervesHub.ComponentArtifacts do
           "platforms" => image.platforms,
           "manifest_digests" => image.manifest_digests
         },
-        size: image.size
+        size: image.size,
+        uploaded_by_id: AuditLogs.actor_user_id(actor)
       }
       |> ComponentArtifact.changeset(Map.drop(params, ["key", "version"]))
 
     cond do
       image.reference != "#{model.vendor}/#{model.model}@#{image.digest}" -> {:error, :other_image}
       not Components.model_reported?(product, model) -> {:error, :unknown_model}
-      true -> Repo.insert(changeset)
+      true -> insert_audited(changeset, &ProductTemplates.audit_component_image_added(actor, product, &1))
     end
+  end
+
+  defp insert_audited(changeset, audit) do
+    Repo.transact(fn ->
+      with {:ok, artifact} <- Repo.insert(changeset) do
+        :ok = audit.(artifact)
+        {:ok, artifact}
+      end
+    end)
   end
 
   @doc """
@@ -701,19 +740,22 @@ defmodule NervesHub.ComponentArtifacts do
   def slot(%{namespace: namespace, vendor: vendor, model: model, key: key}), do: {namespace, vendor, model, key}
 
   @doc """
-  Deletes `artifact`, and its file once the row is gone (a registry image
-  has none).
+  Deletes `artifact` from `product` for `actor`, and its file once the row is
+  gone (an image added by reference has none). The product's audit entry
+  saying who deleted it is written with the delete.
 
   Refused with `{:error, :in_release}` while a deployment release carries
   it: a release keeps naming what it carried. `{:error, :already_deleted}`
-  when somebody else deleted it first.
+  when somebody else deleted it first. Raises `FunctionClauseError` when
+  `artifact` belongs to another product.
   """
-  @spec delete(ComponentArtifact.t()) ::
+  @spec delete(Product.t(), AuditLogs.actor(), ComponentArtifact.t()) ::
           {:ok, ComponentArtifact.t()} | {:error, :in_release | :already_deleted | term()}
-  def delete(%ComponentArtifact{} = artifact) do
+  def delete(%Product{id: product_id} = product, actor, %ComponentArtifact{product_id: product_id} = artifact) do
     Repo.transact(fn ->
       with {:ok, artifact} <- delete_unless_released(ComponentArtifact.delete_changeset(artifact)),
            :ok <- delete_file(artifact) do
+        :ok = ProductTemplates.audit_component_artifact_deleted(actor, product, artifact)
         {:ok, artifact}
       end
     end)

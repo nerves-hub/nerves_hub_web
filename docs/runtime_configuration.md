@@ -475,12 +475,21 @@ permanently. A report carrying more names than this is trimmed to the first
 `DEVICE_METRICS_MAX_KEYS_PER_REPORT` in sorted order, and the product's
 operators get a notification saying what was dropped.
 
-Names longer than 64 bytes are dropped whatever this is set to. That limit is
+A device that stays under that limit on every report can still use new names
+every time, by putting a counter or a timestamp in them, and ClickHouse keeps
+30 days of each. So a product's devices may also hold at most
+`DEVICE_METRICS_MAX_KEYS_PER_PRODUCT` names between them, besides the default
+set that NervesHubLink sends. A name holds its place until no device in the
+product has reported it for 30 days. New names past the limit are dropped, the
+rest of the report is stored, and the product's operators get a notification.
+
+Names longer than 64 bytes are dropped whatever these are set to. That limit is
 not configurable: it exists to protect a column type, not to express a policy.
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `DEVICE_METRICS_MAX_KEYS_PER_REPORT` | `20` | Most metric names stored from one report. Raise it for genuinely wide devices. |
+| `DEVICE_METRICS_MAX_KEYS_PER_PRODUCT` | `50` | Most metric names, besides the default set, one product's devices may hold between them over 30 days. Keep it above the per-report limit, with room for a firmware release that renames its metrics. |
 
 ## Health evaluation
 
@@ -497,6 +506,36 @@ warning on boot if it isn't.
 | --- | --- | --- |
 | `HEALTH_EVALUATION_CONCURRENCY` | half the analytics pool, at most `10` | Evaluations run at once on each node. |
 | `HEALTH_EVALUATION_MAX_AGE_SECONDS` | `60` | How long an evaluation may wait to start before it is dropped. The readings are stored either way, and the device's next report judges them. |
+
+## Outliers
+
+Read in every environment. Outliers are devices whose metrics are unlike the
+others on the same firmware and memory size: devices unlike their peers under
+the devices list's Needs attention tab, a section on a product's Insights page,
+and the peers on a device's Health tab. Insights, the Health tab and the devices
+list's peek work them out from ClickHouse as they open, and the peers detector
+does once an hour, keeping what it finds as anomalies for Needs attention
+([anomalies.md](anomalies.md#the-peers-detector)), so they need analytics. With
+this off, no product shows them and none of them is read, the peers detector
+ends what it kept, and a product's General settings say they're off for the
+platform. Each product can also turn them off for itself there.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OUTLIERS_ENABLED` | `true` | Compare devices with their peers. Any value but `true` turns it off for every product. |
+
+## Anomalies
+
+Read in every environment. Anomalies are a device's metrics leaving the range
+they usually read (see [anomalies.md](anomalies.md)). With them on, each product
+sets whether its devices are judged. The basic detector, the one that ships with
+NervesHub, is one of the detectors that can raise them. They need analytics, as
+the readings and ranges are in ClickHouse.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ANOMALIES_ENABLED` | `true` | Anomalies for the instance. Any value but `true` turns them off: no product is judged or shows any, whatever its own setting, and none can be switched on or put in preview. Each product keeps its setting and its anomalies for when they're turned on again. |
+| `ANOMALIES_BASIC_DETECTOR` | `true` | Whether the basic detector raises anomalies, in every product that isn't off. `false` leaves them to another detector in the cluster. Either way, while anomalies are on, it still checks the anomalies it already has open until they end, and members of a product that's on see those until then. Any value but `true` or `false` stops the node from booting. |
 
 ## Firmware formats
 

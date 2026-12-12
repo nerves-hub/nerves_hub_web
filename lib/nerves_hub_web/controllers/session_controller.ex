@@ -170,22 +170,26 @@ defmodule NervesHubWeb.SessionController do
            {:token_fetched, Accounts.fetch_user_by_confirm_token(token)},
          {:token_valid, true, _user} <-
            {:token_valid, UserToken.token_still_valid?(:confirm, user_token), user},
+         signed_in? = signed_in_as?(conn, user),
          {:user_confirmed, {:ok, user}, _} <-
-           {:user_confirmed, Accounts.confirm_user(user), user},
+           {:user_confirmed, Accounts.confirm_user(user, proves_email: signed_in?), user},
          {:ok, _} <- UserNotifier.deliver_welcome_email(user) do
       # Following the link proves whoever followed it reads the address, not
       # that they chose the account's password. Someone else may have: an org
       # admin can register an invitee from the invite link the members page
       # shows. Signing in here would hand the address's owner an account the
       # other person can still use, so only a session that is already this
-      # account's carries on. Anyone else signs in, and someone who never set
-      # the password resets it, which ends every other session and API token.
-      if signed_in_as?(conn, user) do
+      # account's carries on, and only it proves the address at once. Anyone
+      # else signs in, and someone who never set the password resets it, which
+      # ends every other session and API token. Signing in from here proves
+      # the address then (`Accounts.prove_pending_email/2`).
+      if signed_in? do
         conn
         |> put_flash(:info, "Welcome to #{NervesHub.Branding.friendly_platform_name()}!")
         |> redirect(to: ~p"/orgs")
       else
         conn
+        |> put_session(:pending_email_proof, Accounts.pending_email_proof(user))
         |> put_flash(:info, "Your email address is confirmed. Sign in to continue.")
         |> redirect(to: ~p"/login")
       end

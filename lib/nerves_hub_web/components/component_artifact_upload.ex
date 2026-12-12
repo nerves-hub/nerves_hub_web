@@ -16,13 +16,16 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   go of is removed at once, and a page that shows the dialog calls
   `discard_closed_uploads/0` as it closes.
 
-  A container model's page offers two sources, as docs/containers.md lays
+  A container model's page offers three sources, as docs/containers.md lays
   them out: an image in its registry, looked up as the reference is typed
   (`ComponentArtifacts.look_up_image/4`, run off the LiveView's process, once
   `ComponentArtifacts.parse_image_reference/2` reads it as the model's image)
-  and added with `ComponentArtifacts.add_image/5`, or an uploaded image archive,
-  read as any file is. Either way the version is the digest the image is
-  checked against, never typed, and the label starts as its tag.
+  and added with `ComponentArtifacts.add_image/5`; an uploaded image archive,
+  read as any file is; or, for a private image a lookup can't read, its
+  index: the file `docker buildx imagetools inspect --raw` saves, read by
+  `ComponentArtifacts.image_from_index/4` without asking the registry
+  anything. Every way, the version is the digest the image is checked
+  against, never typed, and the label starts as its tag.
   """
   use NervesHubWeb, :live_component
 
@@ -32,6 +35,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.ComponentArtifacts.ImageRegistry
   alias NervesHub.ComponentArtifacts.UF2
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceComponent
@@ -39,6 +43,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.CoreComponents
   alias NervesHubWeb.Plugs.Attack
+  alias Phoenix.HTML.Form
   alias Phoenix.HTML.FormField
 
   @dialog "upload-component-artifact"
@@ -88,6 +93,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
       %{fixed_model: true, models: [%{namespace: "container"} = model]} ->
         socket
         |> assign(source: :registry, reference: "", looking_up: nil, image: nil, lookup_error: nil)
+        |> assign(index_body: nil, index_filename: nil, index_error: nil, filled_label: nil)
         |> assign(:running, Components.model_versions(socket.assigns.current_scope.product, model))
         |> assign(:image_form, image_form(nil, %{}, nil))
 
@@ -113,11 +119,26 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
           progress: &handle_progress/3,
           writer: fn _name, _entry, _socket -> {NervesHubWeb.BrieflyUploadWriter, parent: self()} end
         )
+        |> allow_index_upload()
 
       true ->
         socket
     end
   end
+
+  # A container model's image index: a few KiB of JSON, read whole.
+  defp allow_index_upload(%{assigns: %{source: source}} = socket) when source != :file do
+    allow_upload(socket, :index,
+      accept: :any,
+      max_entries: 1,
+      auto_upload: true,
+      max_file_size: ImageRegistry.max_manifest_size(),
+      progress: &handle_progress/3,
+      writer: fn _name, _entry, _socket -> {NervesHubWeb.BrieflyUploadWriter, parent: self()} end
+    )
+  end
+
+  defp allow_index_upload(socket), do: socket
 
   defp max_file_size() do
     Application.get_env(:nerves_hub, NervesHub.Uploads, [])[:max_size]
@@ -131,20 +152,31 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("source", %{"source" => source}, %{assigns: %{source: current}} = socket) when current != :file do
-    source = if source == "archive", do: :archive, else: :registry
+    source =
+      case source do
+        "archive" -> :archive
+        "index" -> :index
+        _registry -> :registry
+      end
 
-    socket
-    |> assign(:source, source)
-    |> noreply()
+    if source == socket.assigns.source do
+      noreply(socket)
+    else
+      socket
+      |> switch_source(source)
+      |> noreply()
+    end
   end
 
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("source", _params, socket), do: noreply(socket)
 
-  # The reference is looked up once it stops changing; the label and notes
-  # are only kept.
+  # The reference is looked up once it stops changing. The label and notes
+  # are hidden while there's no image, so what was typed in them is kept
+  # until there is one.
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("look-up", %{"image" => params}, %{assigns: %{source: :registry}} = socket) do
+    params = Map.merge(socket.assigns.image_form.params, params)
     reference = params |> Map.get("reference", "") |> String.trim()
 
     socket
@@ -156,8 +188,29 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   @decorate requires_permission(:"component_artifact:upload")
   def handle_event("look-up", _params, socket), do: noreply(socket)
 
+  # The index is read again only when the tag or digest beside it changes:
+  # reading it on a change to the label or notes alone would fill in a label
+  # just cleared. They're hidden while the index can't be read, so what was
+  # typed in them is kept.
   @decorate requires_permission(:"component_artifact:upload")
-  def handle_event("add-image", %{"image" => params}, %{assigns: %{source: :registry, image: %{} = image}} = socket) do
+  def handle_event("index-change", %{"image" => params}, %{assigns: %{source: :index}} = socket) do
+    params = Map.merge(socket.assigns.image_form.params, params)
+    reference = params |> Map.get("reference", "") |> String.trim()
+    changed? = reference != socket.assigns.reference
+
+    socket
+    |> assign(:image_form, image_form(socket.assigns.image, params, nil))
+    |> assign(:reference, reference)
+    |> then(&if(changed?, do: read_index(&1), else: &1))
+    |> noreply()
+  end
+
+  @decorate requires_permission(:"component_artifact:upload")
+  def handle_event("index-change", _params, socket), do: noreply(socket)
+
+  @decorate requires_permission(:"component_artifact:upload")
+  def handle_event("add-image", %{"image" => params}, %{assigns: %{source: source, image: %{} = image}} = socket)
+      when source in [:registry, :index] do
     %{current_scope: scope, models: [model]} = socket.assigns
 
     case ComponentArtifacts.add_image(scope.product, scope.user, model, image, params) do
@@ -232,6 +285,24 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   end
 
   @decorate requires_permission(:"component_artifact:upload")
+  def handle_progress(:index, %{done?: true} = entry, socket) do
+    [body] =
+      consume_uploaded_entries(socket, :index, fn %{path: path}, _entry ->
+        body = File.read!(path)
+        _ = File.rm(path)
+        {:ok, body}
+      end)
+
+    socket
+    |> assign(index_body: body, index_filename: entry.client_name)
+    |> read_index()
+    |> noreply()
+  end
+
+  @decorate requires_permission(:"component_artifact:upload")
+  def handle_progress(:index, _entry, socket), do: noreply(socket)
+
+  @decorate requires_permission(:"component_artifact:upload")
   def handle_progress(:artifact, entry, socket) do
     if entry.done? do
       [path] = consume_uploaded_entries(socket, :artifact, fn %{path: path}, _entry -> {:ok, path} end)
@@ -253,12 +324,9 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
     case result do
       {:ok, image} ->
-        params = socket.assigns.image_form.params
-        label = if blank?(params["label"]), do: ComponentArtifact.label_from_tag(image.tag), else: params["label"]
-
         socket
-        |> assign(image: image, lookup_error: nil, save_error: nil)
-        |> assign(:image_form, image_form(image, Map.put(params, "label", label), nil))
+        |> put_image(image)
+        |> assign(:lookup_error, nil)
         |> noreply()
 
       {:error, reason} ->
@@ -311,6 +379,65 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
       {:error, reason} -> assign(socket, :lookup_error, lookup_error(reason, model))
       {:block, _data} -> assign(socket, :lookup_error, lookup_error(:too_many_lookups, model))
     end
+  end
+
+  # An image found one way is never added from another: switching drops it,
+  # and the lookup in flight, keeping only the label and notes (a label
+  # filled in from its tag stays only with its image, see `put_image/2`). An
+  # index already picked is read again on the way back to it.
+  defp switch_source(socket, source) do
+    params = Map.take(socket.assigns.image_form.params, ["label", "notes"])
+
+    socket
+    |> Phoenix.LiveView.cancel_async(:look_up_image)
+    |> assign(source: source, reference: "", looking_up: nil, image: nil)
+    |> assign(lookup_error: nil, index_error: nil, save_error: nil)
+    |> assign(:image_form, image_form(nil, params, nil))
+    |> then(&if(source == :index, do: read_index(&1), else: &1))
+  end
+
+  # Reads the index held, with the tag or digest typed, as the model's image.
+  # Nothing is sent anywhere, so it isn't throttled as a lookup is.
+  defp read_index(%{assigns: %{index_body: nil}} = socket), do: socket
+
+  defp read_index(socket) do
+    %{current_scope: scope, models: [model], index_body: body, reference: reference} = socket.assigns
+
+    case ComponentArtifacts.image_from_index(scope.product, model, reference, body) do
+      {:ok, image} ->
+        socket
+        |> put_image(image)
+        |> assign(:index_error, nil)
+
+      {:error, reason} ->
+        assign(socket, image: nil, index_error: index_error(reason, model))
+    end
+  end
+
+  # The label starts as the image's tag. One filled in that way stays with
+  # its image: another image gets its own tag, or no label, so only a label
+  # somebody typed is kept for whichever image is added.
+  defp put_image(socket, image) do
+    %{image_form: %{params: params}, filled_label: filled} = socket.assigns
+    typed? = typed_label?(params, filled)
+
+    label =
+      cond do
+        typed? -> params["label"]
+        image.tag -> ComponentArtifact.label_from_tag(image.tag)
+        filled && filled.digest == image.digest -> filled.label
+        true -> nil
+      end
+
+    filled = if label && !typed?, do: %{label: label, digest: image.digest}
+
+    socket
+    |> assign(image: image, filled_label: filled, save_error: nil)
+    |> assign(:image_form, image_form(image, Map.put(params, "label", label), nil))
+  end
+
+  defp typed_label?(params, filled) do
+    not blank?(params["label"]) and params["label"] != (filled && filled.label)
   end
 
   defp image_form(image, params, action) do
@@ -458,7 +585,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
 
   defp lookup_error(:needs_credentials, model),
     do:
-      "#{model.vendor} wants credentials to read #{model.model}, and #{friendly_platform_name()} keeps none. Upload it as an archive instead."
+      "#{model.vendor} wants credentials to read #{model.model}, and #{friendly_platform_name()} keeps none. Add it from its index instead."
 
   defp lookup_error(:digest_mismatch, model), do: "What #{model.vendor} sent doesn't match that digest."
 
@@ -468,6 +595,18 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   defp lookup_error({:unreachable, message}, model), do: "Couldn't look it up in #{model.vendor}: #{message}."
 
   defp lookup_error(:too_many_lookups, _model), do: "Too many lookups. Wait a few minutes, then try again."
+
+  defp index_error(:not_an_index, _model),
+    do:
+      "That's one platform's manifest, which doesn't say its platform. Save the index the tag points to: docker buildx imagetools inspect --raw."
+
+  defp index_error(:not_an_image, _model),
+    do: "That isn't an image index #{friendly_platform_name()} can read, or it lists no platform."
+
+  defp index_error(:digest_mismatch, _model),
+    do: "That index doesn't match the digest you gave. It has to be the file exactly as saved, with nothing added."
+
+  defp index_error(reason, model), do: lookup_error(reason, model)
 
   # Why no model can take the file. With one model, it's why that one can't.
   defp no_match_error(file, [model]) do
@@ -527,7 +666,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
               here, and removing it would drop the upload's entry. --%>
         <form
           id="component-artifact-file-form"
-          class={[(@file != nil or @source == :registry) && "hidden"]}
+          class={[(@file != nil or @source in [:registry, :index]) && "hidden"]}
           phx-change="validate-file"
           phx-submit="validate-file"
           phx-target={@myself}
@@ -718,44 +857,132 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
               once it runs this image, compared as written. <.running_now running={Map.get(@running, "image", [])} />
             </.read_only_version>
 
-            <.field :if={@image} field={f[:label]} label="Label" optional>
-              <:help>
-                <span :if={@image.tag}>From the tag.</span> Shown in place of the digest wherever this version is listed. An update is still checked against the digest.
-              </:help>
+            <.image_fields form={f} image={@image} save_error={@save_error} />
+          </Dialog.form_body>
+          <.add_image_footer dialog={@dialog} image={@image} />
+        </.form>
+
+        <.form
+          :let={f}
+          :if={@source == :index}
+          for={@image_form}
+          id="component-artifact-index-form"
+          phx-change="index-change"
+          phx-submit="add-image"
+          phx-target={@myself}
+        >
+          <Dialog.form_body>
+            <.source_toggle source={@source} myself={@myself} />
+
+            <div class="flex flex-col gap-2">
+              <span class="text-ui/4 font-medium text-content-body">Index</span>
+              <label
+                for={@uploads.index.ref}
+                phx-drop-target={@uploads.index.ref}
+                class="flex cursor-pointer flex-col items-center gap-2 rounded-card border border-dashed border-line-strong p-6 text-center hover:bg-surface-muted"
+              >
+                <span class="lucide-file-braces size-5 text-content-muted" aria-hidden="true"></span>
+                <span :if={@index_filename == nil} class="text-ui/4 font-medium text-content-strong">Choose the index, or drop it here</span>
+                <span :if={@index_filename} id="component-artifact-index-filename" class="font-mono text-ui/4 text-content-strong">{@index_filename}</span>
+                <span class="text-xs/4 text-content-muted">Saved by somebody who can pull the image, with</span>
+                <code class="font-mono text-xs/4 text-content-body">docker buildx imagetools inspect &lt;image&gt;:&lt;tag&gt; --raw</code>
+              </label>
+              <.live_file_input upload={@uploads.index} class="sr-only" />
+              <%= for entry <- @uploads.index.entries, error <- upload_errors(@uploads.index, entry) do %>
+                <DeploymentGroups.field_error>{index_upload_error(error)}</DeploymentGroups.field_error>
+              <% end %>
+              <DeploymentGroups.field_error :if={@index_error}>
+                <span id="component-artifact-index-error">{@index_error}</span>
+              </DeploymentGroups.field_error>
+            </div>
+
+            <div class="flex flex-col gap-2">
+              <label for="index_reference" class="text-ui/4 font-medium text-content-body">
+                Tag or digest <span class="font-normal text-content-muted">(optional)</span>
+              </label>
               <input
                 type="text"
-                id={f[:label].id}
-                name={f[:label].name}
-                value={f[:label].value}
-                maxlength={ComponentArtifact.max_label_length()}
+                id="index_reference"
+                name="image[reference]"
+                value={@reference}
+                placeholder="latest"
                 autocomplete="off"
-                aria-describedby={"#{f[:label].id}-hint"}
-                class={DeploymentGroups.field_class(error?(f[:label]), "font-mono")}
+                spellcheck="false"
+                phx-debounce="300"
+                aria-describedby="index_reference-hint"
+                class={DeploymentGroups.field_class(false, "font-mono")}
               />
-            </.field>
+              <p id="index_reference-hint" class="text-xs/4 text-content-muted">
+                The tag it was saved from, for the label. A digest is checked against the index, so a file changed since it was saved is refused.
+              </p>
+            </div>
 
-            <.field :if={@image} field={f[:notes]} label="Notes" optional>
-              <textarea
-                id={f[:notes].id}
-                name={f[:notes].name}
-                rows="2"
-                maxlength={ComponentArtifact.max_notes_length()}
-                class={DeploymentGroups.textarea_class(error?(f[:notes]))}
-              >{Phoenix.HTML.Form.normalize_value("textarea", f[:notes].value)}</textarea>
-            </.field>
+            <.image_details :if={@image} image={@image} title="Read from the index" />
 
-            <DeploymentGroups.field_error :if={@save_error}>
-              <span id="component-artifact-save-error">{@save_error}</span>
-            </DeploymentGroups.field_error>
+            <.read_only_version :if={@image} id="index_version" version={@image.digest}>
+              The digest of the index, which is what a device reports as <span class="font-mono">image_digest</span>
+              once it runs this image, compared as written. <.running_now running={Map.get(@running, "image", [])} />
+            </.read_only_version>
+
+            <.image_fields form={f} image={@image} save_error={@save_error} />
           </Dialog.form_body>
-          <Dialog.form_footer dialog={@dialog}>
-            <.button style="primary" type="submit" disabled={@image == nil} phx-disable-with="Adding…">
-              <span class="lucide-plus" aria-hidden="true"></span> Add version
-            </.button>
-          </Dialog.form_footer>
+          <.add_image_footer dialog={@dialog} image={@image} />
         </.form>
       </Dialog.form_dialog>
     </div>
+    """
+  end
+
+  attr(:form, Form, required: true)
+  attr(:image, :map, default: nil)
+  attr(:save_error, :string, default: nil)
+
+  # The label and notes an image is added with, from its registry or its
+  # index, shown once there's an image.
+  defp image_fields(assigns) do
+    ~H"""
+    <.field :if={@image} field={@form[:label]} label="Label" optional>
+      <:help>
+        <span :if={@image.tag}>From the tag.</span> Shown in place of the digest wherever this version is listed. An update is still checked against the digest.
+      </:help>
+      <input
+        type="text"
+        id={@form[:label].id}
+        name={@form[:label].name}
+        value={@form[:label].value}
+        maxlength={ComponentArtifact.max_label_length()}
+        autocomplete="off"
+        aria-describedby={"#{@form[:label].id}-hint"}
+        class={DeploymentGroups.field_class(error?(@form[:label]), "font-mono")}
+      />
+    </.field>
+
+    <.field :if={@image} field={@form[:notes]} label="Notes" optional>
+      <textarea
+        id={@form[:notes].id}
+        name={@form[:notes].name}
+        rows="2"
+        maxlength={ComponentArtifact.max_notes_length()}
+        class={DeploymentGroups.textarea_class(error?(@form[:notes]))}
+      >{Phoenix.HTML.Form.normalize_value("textarea", @form[:notes].value)}</textarea>
+    </.field>
+
+    <DeploymentGroups.field_error :if={@save_error}>
+      <span id="component-artifact-save-error">{@save_error}</span>
+    </DeploymentGroups.field_error>
+    """
+  end
+
+  attr(:dialog, :string, required: true)
+  attr(:image, :map, default: nil)
+
+  defp add_image_footer(assigns) do
+    ~H"""
+    <Dialog.form_footer dialog={@dialog}>
+      <.button style="primary" type="submit" disabled={@image == nil} phx-disable-with="Adding…">
+        <span class="lucide-plus" aria-hidden="true"></span> Add version
+      </.button>
+    </Dialog.form_footer>
     """
   end
 
@@ -772,6 +999,7 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
           :for={
             {source, title, text} <- [
               {:registry, "From its registry", "Store a reference. Devices pull it."},
+              {:index, "From its index", "For a private image. Devices pull it."},
               {:archive, "From an uploaded archive", "A docker save file, hosted here."}
             ]
           }
@@ -818,10 +1046,11 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   end
 
   attr(:image, :map, required: true)
+  attr(:title, :string, default: "Read from the registry")
 
   defp image_details(assigns) do
     ~H"""
-    <.details_table title="Read from the registry" id="component-artifact-image">
+    <.details_table title={@title} id="component-artifact-image">
       <:row label="Digest"><span class="font-mono" title={@image.digest}>{short_digest(@image.digest)}</span></:row>
       <:row label="Platforms"><span class="font-mono">{Enum.join(@image.platforms, ", ")}</span></:row>
       <:row label="Matches"><.matches platforms={@image.platforms} architectures={@image.architectures} unsupported={@image.unsupported} /></:row>
@@ -1097,4 +1326,9 @@ defmodule NervesHubWeb.Components.ComponentArtifactUpload do
   defp upload_error(:too_large), do: "That file is larger than #{format_megabytes(max_file_size())}."
   defp upload_error(:too_many_files), do: "Choose one file at a time."
   defp upload_error(_error), do: "That file couldn't be uploaded. Try again."
+
+  defp index_upload_error(:too_large),
+    do: "That file is larger than #{format_megabytes(ImageRegistry.max_manifest_size())}, so it isn't an index."
+
+  defp index_upload_error(error), do: upload_error(error)
 end

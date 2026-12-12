@@ -3,6 +3,7 @@ defmodule NervesHubWeb.Components.DeviceListTest do
 
   import Phoenix.LiveViewTest
 
+  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceHealth
@@ -103,24 +104,16 @@ defmodule NervesHubWeb.Components.DeviceListTest do
       assert DeviceList.attention_reason(device(latest_health: unhealthy())) == {:unhealthy, "temperature at 82 °C"}
     end
 
-    test "says when the device was last seen, after 14 days" do
-      seen = seen_days_ago(20)
-
-      assert DeviceList.attention_reason(device(latest_connection: seen)) == {:not_seen, seen.last_seen_at}
-      assert DeviceList.attention_reason(device(latest_connection: seen_days_ago(3))) == nil
-    end
-
-    test "has no time for a device that connected before connection records were kept" do
-      assert DeviceList.attention_reason(device(status: :provisioned, latest_connection: nil)) == {:not_seen, nil}
-      assert DeviceList.attention_reason(device(status: :registered, latest_connection: nil)) == nil
+    test "finds no problem in a device that hasn't been seen for a while" do
+      assert DeviceList.attention_reason(device(latest_connection: seen_days_ago(20))) == nil
+      assert DeviceList.attention_reason(device(status: :provisioned, latest_connection: nil)) == nil
     end
 
     test "puts a failing update first, unless the list is filtered to another reason" do
-      device = failing(latest_health: unhealthy(), latest_connection: seen_days_ago(20))
+      device = failing(latest_health: unhealthy())
 
       assert {:failing, _, _} = DeviceList.attention_reason(device)
       assert {:unhealthy, _} = DeviceList.attention_reason(device, "unhealthy")
-      assert {:not_seen, _} = DeviceList.attention_reason(device, "not_seen")
     end
 
     test "doesn't count a penalty box that has run out, or one with no failures behind it" do
@@ -128,6 +121,21 @@ defmodule NervesHubWeb.Components.DeviceListTest do
                nil
 
       assert DeviceList.attention_reason(failing(consecutive_failed_updates: 0)) == nil
+    end
+  end
+
+  describe "attention_why/4" do
+    defp peers_episode(key, family), do: %Anomaly{detector: "peers", key: key, metadata: %{"family" => family}}
+
+    test "shows an outlier's furthest-out metric, or the one in the family the list is narrowed to" do
+      # Furthest out first, as `Anomalies.open_for_devices/3` gives them.
+      cpu = peers_episode("cpu_usage_percent", "cpu")
+      memory = peers_episode("mem_used_percent", "memory")
+      device = device([])
+
+      assert DeviceList.attention_why(device, [cpu, memory], "peers") == {:peers, cpu}
+      assert DeviceList.attention_why(device, [cpu, memory], "peers", "memory") == {:peers, memory}
+      assert DeviceList.attention_why(device, [cpu, memory], "peers", "disk") == {:peers, cpu}
     end
   end
 
@@ -166,6 +174,33 @@ defmodule NervesHubWeb.Components.DeviceListTest do
       html = render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: counts, loading: true)
       assert length(Regex.scan(~r/data-count-pending/, html)) == 5
     end
+
+    test "Needs attention counts every device it lists, problems and unusual alike" do
+      tabs = Enum.map(DeviceList.tabs(), &Map.put(&1, :path, "/"))
+
+      counts = %{
+        "all" => 40,
+        "online" => 30,
+        "attention" => 33,
+        "problems" => 23,
+        "held" => 4,
+        "pending" => 6,
+        "updating" => 0,
+        "offline" => 10
+      }
+
+      tab = render_component(&DeviceList.state_tabs/1, tabs: tabs, selected: "", counts: counts) |> attention_tab()
+      assert tab =~ ~r/text-alert-content[^>]*>\s*33\s*</
+      refute tab =~ ~r/>\s*23\s*</
+      refute tab =~ ~r/>\s*\+4\s*</
+    end
+  end
+
+  defp attention_tab(html) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#state-tab-attention")
+    |> LazyHTML.to_html()
   end
 
   describe "no_matches/1" do

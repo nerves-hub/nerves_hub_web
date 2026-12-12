@@ -1,0 +1,336 @@
+# Anomalies
+
+An anomaly is one of a device's metrics leaving the range it usually reads. The
+basic detector judges it against the device's own history; the peers detector
+keeps a device whose metric sits far from those of the devices like it
+(Outliers, `NervesHub.Insights.Outliers`) as an anomaly of its own kind. Neither
+is a health status: a device can be healthy and still have memory climbing well
+above where it usually sits.
+
+The code is `NervesHub.Anomalies` (the records and who sees them),
+`NervesHub.Anomalies.BasicDetector` and `NervesHub.Anomalies.PeersDetector`
+(the two detectors that ship here).
+
+## Records and their lifecycle
+
+Each anomaly is one row of `device_anomalies`: one device, one metric, one
+episode. A device has at most one open anomaly per metric and detector, which a
+partial unique index keeps.
+
+An anomaly is **suspected** when the detector first sees it, and **confirmed**
+once it has held long enough: 12 hours for the basic detector, a day for the
+peers detector. It keeps a copy of the range it left (`usual_low`,
+`typical`, `usual_high`), so how far it is from usual reads the same however the
+device's range moves afterwards.
+
+It ends in one of six ways (`end_reason`):
+
+| Reason | When |
+| --- | --- |
+| `recovered` | The metric came back inside its usual range for an hour. |
+| `reset` | The device moved to other firmware. It's judged again once the new firmware has a day of readings. |
+| `offline` | The device stopped reporting for two hours. |
+| `dismissed` | A person said what it was (below). |
+| `switched_off` | Its product was switched off, from on or from preview. Nothing judges a product that's off, so it would otherwise stay open. |
+| `moved` | The device moved to another product, which judges it afresh from its own readings. The Activity entry stays with the organization it was raised in. |
+
+A member with `anomaly:dismiss` dismisses an open anomaly of any detector but
+the peers detector from the device's Health tab, its peek in the devices list
+or the product's Anomalies page, as either:
+
+- **Expected change:** it changed on purpose.
+- **Not a problem:** nothing was wrong. It counts as a false alarm.
+
+Either way the metric's usual range is learned again from readings after the
+dismissal, so it isn't raised again for the level it reached, and they can leave
+a note of up to 280 characters.
+
+Once an anomaly has ended some other way, a member with `anomaly:feedback` can
+say once from the Anomalies page whether it was **useful** or **not useful**
+(`rating`, with `rated_by_id` and `rated_at`). The peers detector's can't be
+rated, nor can a dismissed one, whose dismissal already says what it was. The
+rating has columns of its own rather than more values of `feedback`, because a
+node still on the previous release loads `feedback` as an `Ecto.Enum` and fails
+on a value it doesn't know. `/status/anomalies` counts both kinds of answer for
+each detector.
+
+While the product is on, every stage, ending, dismissal and rating of any
+detector but the peers detector is written to the device's Activity. In any
+mode, each but a rating is announced on the device's topic as
+`anomalies:updated` so an open Health tab reloads. The peers detector's
+anomalies do neither, and can't be dismissed: the device's peers decide when
+one ends.
+
+## Who sees them
+
+A product's anomaly setting (`products.anomalies`) is one of three modes:
+
+| Mode | Devices judged | Who sees what's raised |
+| --- | --- | --- |
+| `off` (the default) | No | Nobody. |
+| `preview` | Yes | Server admins on the device's Health tab and the product's Anomalies page, and any `server_role` at `/status/anomalies`. No Activity entries are written. |
+| `on` | Yes | The product's members. |
+
+A server admin puts a product into preview, or takes it out, at
+`/status/anomalies`, which any `server_role` can read. Turning anomalies on, or off
+again, is the product's own call, from the Anomalies card on its General settings
+(`product:update`). The card is hidden while the product is in preview, and a
+server admin can't change a product that's on.
+
+What preview raised isn't hidden afterwards. Taking a product out of preview
+ends its open anomalies, and once its members turn it on, the Health tab's
+Anomalies lane shows those within the span its charts cover, with any note a
+server admin left when dismissing one. They have no Activity entries.
+
+An instance can have anomalies off altogether, with `ANOMALIES_ENABLED=false`
+(`Anomalies.enabled?/0`). Then no product's devices are judged and nobody sees
+an anomaly, whatever the product's mode. The Anomalies card is gone from
+products' settings and `/status/anomalies` can't put a product in preview. Each
+product keeps its mode and its anomalies, so turning anomalies on again carries
+on from there. Which detectors raise them is a separate setting: see "Where it
+raises them" below.
+
+Switching a product off ends its open anomalies as `switched_off`, with an
+Activity entry for each if it was on. Once it's off, a detector can't raise
+another there (`suspect/2` returns `{:error, :off}`), even from a check that
+began before the switch.
+
+Every read for a person goes through `Devices.Visibility.where_visible/2`, so a
+member limited to tagged devices sees only those devices' anomalies, and none of
+the peers detector's: a device's peers are drawn from every device, including
+those the member can't see.
+
+## In the devices list
+
+Where a product's anomalies are visible, open anomalies are reasons a device
+needs attention, beside the problems (unhealthy, failing updates):
+**Anomaly** for those of the device's own detectors and **Outliers** for the
+peers detector's, which can be narrowed to a family of metrics. They
+share one row of reasons with the problems. The Needs attention
+tab, its **All** reason and the product sidebar's Devices line all count every
+device the tab lists, suspected anomalies included. With no reason picked it
+shows two sections, Problems then Unusual, and the Unusual section lists the
+devices whose anomalies are only suspected last, under "Not confirmed yet".
+
+A device's peek shows its anomaly, with the Health tab's two dismissals but no
+note, or how it's an outlier, and lists any problem the device also has and its
+other open anomalies under "Also needs attention for".
+
+## The Anomalies page
+
+Where a product's anomalies are visible, its sidebar links to its Anomalies page
+(`/org/:org_name/:product_name/anomalies`, `NervesHubWeb.Live.Product.Anomalies`)
+with the number open. The page lists every anomaly but the peers detector's,
+whose devices the devices list already shows, and none of a deleted device. It
+reads through the person's scope like every other read, so a member limited to
+tagged devices sees only theirs, and the sidebar counts only those.
+
+It has two tabs:
+
+- **Open:** the confirmed first, then the suspected, each the longest running
+  first, with what the metric reads now against its usual range, when it
+  started, the firmware it was raised on and its last day. The last day is read
+  from ClickHouse in a task and shows a dash when there is nothing to draw, or
+  when analytics is off or doesn't answer. A row's menu opens the device's
+  health or dismisses it.
+- **Ended:** newest first, with how each ended, how long it lasted and the
+  dismissal or rating it got, or the Useful and Not useful buttons.
+
+Both filter by family of metric (`Anomalies.metric_families/0`; a metric from a
+detector in another application is "other"), stage or ending, firmware version
+and device. A note beside the tabs says when the basic detector last worked out
+the product's usual ranges and when it next will
+(`BasicDetector.ranges_worked_out_at/1`, `next_ranges_at/1`), and the footer
+names the devices updated in the last day, which aren't judged until their new
+firmware has a day of readings. The page reloads every minute.
+
+## The basic detector
+
+The basic detector judges memory used (`mem_used_mb`), CPU, the three load
+averages and disk used, upwards only. Temperature is left out: it follows the
+weather.
+
+### Usual ranges, twice a day
+
+`Workers.ComputeAnomalyBands` runs at 03:00 and 15:00 UTC, one job per product
+that isn't off, and once for a product as it's switched on or put into preview,
+so its devices are checked from the next quarter-hour. Each job skips a product
+the basic detector can't raise anomalies in (see "Where it raises them"). Each job works out its
+product's ranges in one `INSERT … SELECT` into ClickHouse's `anomaly_bands`, so
+no readings pass through Elixir.
+
+A range is the 10th to 90th percentile of a device's 15-minute means of a metric
+over the last 7 days (with the median as `typical`), counting only:
+
+- readings on the firmware the device runs now;
+- readings after its last gap of more than two hours, so a device that was off,
+  or came back changed, learns its range again;
+- readings after the latest dismissal of that metric on that device;
+- readings under 10^15, which no metric reaches.
+
+A device needs a day of means (96) for a range.
+
+### Checks, every 15 minutes
+
+`Workers.CheckAnomalies` runs at 5, 20, 35 and 50 minutes past the hour, after the
+analytics buffer has written the quarter that just ended. It reads the last two
+hours of 15-minute means for the devices above their range and those with an
+open anomaly.
+
+A metric is suspected when:
+
+- 3 reported means in a row (K) are each above the top of the range by at least
+  one range-width (U), and by at least the metric's minimum step (M times the
+  step);
+- they're on the firmware the range was learned on;
+- the newest mean is still above the range.
+
+The width is never less than the metric's resolution, so a flat range still has
+some. The anomaly starts at the first of the means above the range.
+
+| Metric | Resolution | Minimum step |
+| --- | --- | --- |
+| CPU | 1 point | 5 points |
+| Load average | 0.1 | 0.5 |
+| Memory used | 25 MB | 50 MB |
+| Disk used | 1 point | 2 points |
+
+An open anomaly is checked against the range it kept. It recovers after 4
+reported means in a row back inside, resets on other firmware, goes offline
+after two hours with no reading, and is confirmed 12 hours after it started.
+
+Both jobs run on the `anomalies` Oban queue, one at a time, unique per product.
+A ClickHouse error cancels the run rather than retrying: the next one covers it.
+With analytics off, nothing is judged.
+
+### Where it raises them
+
+The basic detector raises anomalies in every product that isn't off, unless
+the instance sets `ANOMALIES_BASIC_DETECTOR=false` (`BasicDetector.raises_in?/1`).
+An instance that runs another detector (below) turns the basic one off and
+leaves anomalies on (`ANOMALIES_ENABLED`), so products' members see only the
+other detector's. With anomalies off for the instance, no product is judged, so
+it neither raises anomalies nor checks the ones it has open.
+
+With anomalies on, whatever `ANOMALIES_BASIC_DETECTOR` is set to, the basic
+detector keeps checking the anomalies it already has open until they end, or
+they'd stay open with nothing to end them. Where it can't raise, it works out no
+ranges, and a product with none of its anomalies open costs no ClickHouse query.
+
+So a product that's on when the basic detector is turned off keeps its open
+basic anomalies until they end. Its members saw them raised, so they keep
+seeing them, and the Activity entries for how they end, rather than have them
+vanish partway.
+
+With the basic detector on beside another, a device can have two anomalies open
+for the same metric, one from each detector.
+
+### Where the constants came from
+
+Before the detector was written, its rules were replayed over the stored
+15-minute means of three fleets (A, B and C here), refreshing the ranges as the
+jobs do, and scored against 15 known changes in their devices' behaviour.
+
+Alerts per device per week, the known changes caught, and how long after a
+change began it was caught:
+
+| K | U | M | A | B | C | Caught | Median | 90th percentile |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | 1 | 1 | 0.128 | 0.133 | 0.046 | 14 of 15 | 0.50 h | 2.0 h |
+| 2 | 1.5 | 1 | 0.107 | 0.112 | 0.046 | 14 of 15 | 0.50 h | 6.0 h |
+| **3** | **1** | **1** | **0.066** | **0.046** | **0.016** | **14 of 15** | **0.75 h** | **2.5 h** |
+| 4 | 1 | 1 | 0.049 | 0.032 | 0.007 | 14 of 15 | 1.00 h | 2.8 h |
+
+K = 3 catches as many changes as K = 2 with about half the alerts, a quarter of
+an hour later. A range from the 5th to 95th percentile caught 13 of 15.
+
+The change it always misses is a second rise of a load average on a device whose
+7-day range already took in the first. None of the detectors here forecasts a
+device's readings, which is what catching it would take. One could run in another
+application in the cluster, writing through the same functions as the basic
+detector.
+
+Each anomaly names its detector and version (`detector`, `detector_version`).
+The version goes up with any change to the rules, so how often each version's
+anomalies were dismissed can be compared at `/status/anomalies`.
+
+## Detectors in other applications
+
+Another application in the cluster can run a detector of its own and write
+through the same functions as the basic one, over `:erpc`. Each takes and
+returns plain data (maps, lists, atoms, numbers, strings and `DateTime`s), so a
+node without NervesHub's modules can use it. Their docs say so, and
+`NervesHub.AnomaliesTest` ("called over :erpc") pins what they take and return.
+
+| Function | What it's for |
+| --- | --- |
+| `judged_product_ids/0` | The IDs of the products to judge: every one that isn't off, or none where the instance has anomalies off. |
+| `open_for_product/2` | A product's open anomalies from one detector, to judge. |
+| `dismissed_since/2` | What people dismissed in a product, to learn ranges again from after it. |
+| `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off or the instance has anomalies off. |
+| `record_check/2` | Record what a check saw of an open anomaly. |
+| `confirm/2` | Confirm an open anomaly. `{:error, :not_suspected}` if it's already confirmed. |
+| `finish/3` | End an open anomaly as `recovered`, `reset` or `offline`. |
+
+An anomaly that has ended, or a device not in the product, is
+`{:error, :not_found}`. Only a changeset, for attributes a write refuses, comes
+back as a struct.
+
+A detector elsewhere in the cluster:
+
+- names itself in `detector` and `detector_version`, so its anomalies are told
+  apart from the basic detector's and counted on their own at
+  `/status/anomalies`;
+- has at most one anomaly open per device and metric, beside any the basic
+  detector has open, and ending one leaves the other;
+- calls `confirm/2` 12 hours after an anomaly started, as the basic detector
+  does;
+- judges only the products `judged_product_ids/0` returns. `suspect/2` refuses a
+  product that's off, and switching a product off, or moving a device out of
+  it, ends every detector's anomalies there.
+
+Changing one of these functions' names, arguments or what they return breaks
+that application.
+
+## The peers detector
+
+The peers detector (detector `peers`) keeps what Outliers finds as anomalies, so
+the devices list can count and filter them as it does every other reason a device
+needs attention. A device's peers are the devices on the same firmware build with
+the same amount of memory, compared hour by hour over the last day; how far is
+too far is `NervesHub.Insights.Outliers`' rule, a score of 4 spreads from the
+group's median in at least half the device's hours, in a group of at least 10.
+
+`Workers.CheckPeers` runs `Outliers.find/3` once an hour for each product that
+isn't off, at minute 10 so the hour that just ended has been written out, and
+turns what it finds into anomalies:
+
+- A device and metric found with nothing open is suspected, unless the device
+  has sent no reading in two hours.
+- Found again a day later, it's confirmed.
+- Found on other firmware than the anomaly's, it ends `reset`, and a new one is
+  raised in its new group.
+- No longer found, it ends `reset` when its readings are on other firmware, and
+  `recovered` otherwise.
+- Found or not, it ends `offline` once the device has sent no reading in two
+  hours: `find/3` looks back a day, so it goes on finding a device for hours
+  after it stops.
+
+Its range is its group's: `typical` is the group's median, and `usual_low` to
+`usual_high` is how far from it a device can sit before it counts as far out.
+`latest` is the device's median over the day, and `direction` says whether it's
+above (`up`) or below (`down`) its peers. Unlike the basic detector, it judges
+both directions and every metric a device reports, temperature included, but
+never its size (memory size, disk size, free disk).
+
+It follows the product's anomaly mode like the basic detector, rather than the
+Outliers section of Insights, which shows outliers whatever the mode. It also
+needs outliers on for the product and the platform (`Outliers.enabled?/1`).
+Turning them off for the product ends its open peers anomalies `switched_off`
+at once (`Anomalies.switch_outliers/2`); with them off for the platform, the
+next hourly run does, while the instance has anomalies on. None is raised while
+they're off, and the devices list stops showing them at once.
+
+It writes no Activity entry, at any stage or when its anomalies end because
+the product's anomalies were switched off, outliers were switched off for the
+product or the platform, or the device moved.

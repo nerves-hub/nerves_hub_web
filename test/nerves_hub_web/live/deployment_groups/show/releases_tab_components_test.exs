@@ -109,7 +109,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.ReleasesTabComponentsTest do
       |> select("Firmware", option: new_firmware.version, exact_option: false)
       |> select("Yale Door lock keypad_config", option: "8 · newest")
 
-    {:ok, _} = ComponentArtifacts.delete(context.keypad_artifact)
+    {:ok, _} = ComponentArtifacts.delete(product, context.user, context.keypad_artifact)
 
     session
     |> submit()

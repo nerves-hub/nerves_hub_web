@@ -1257,6 +1257,76 @@ defmodule NervesHub.Accounts do
   end
 
   @doc """
+  The invitations waiting on a user, most recently sent first, with the org,
+  who sent each one and any custom role it offers.
+
+  An invitation is waiting on a user when it is pending and addressed to their
+  email, from an org that still exists and that they aren't already a member
+  of. Joining from this list takes no invite link, so it trusts the account's
+  address, and an account that hasn't proved it reads mail sent there
+  (`User.prove_email/1`) has none. That includes accounts confirmed before the
+  proof was recorded, since an address could once be moved onto an account
+  without confirming it. Their invitations still reach them by email.
+  """
+  @spec list_pending_invites_for_user(User.t()) :: [Invite.t()]
+  def list_pending_invites_for_user(%User{} = user) do
+    user
+    |> pending_invites_for_user()
+    |> order_by([i], desc: i.updated_at, desc: i.id)
+    |> preload([:org, :invited_by, :org_role])
+    |> Repo.all()
+  end
+
+  @doc """
+  How many invitations are waiting on a user, counted as
+  `list_pending_invites_for_user/1` lists them.
+  """
+  @spec count_pending_invites_for_user(User.t()) :: non_neg_integer()
+  def count_pending_invites_for_user(%User{} = user) do
+    user
+    |> pending_invites_for_user()
+    |> Repo.aggregate(:count)
+  end
+
+  @doc """
+  One of the invitations waiting on a user, by its id, preloaded as
+  `list_pending_invites_for_user/1` preloads them.
+
+  An invite addressed to someone else is as missing as one that never existed,
+  so a user can't learn of other people's invites by guessing ids.
+  """
+  @spec get_pending_invite_for_user(User.t(), integer()) ::
+          {:ok, Invite.t()} | {:error, :invite_not_found}
+  def get_pending_invite_for_user(%User{} = user, id) when is_integer(id) do
+    user
+    |> pending_invites_for_user()
+    |> where([i], i.id == ^id)
+    |> preload([:org, :invited_by, :org_role])
+    |> Repo.one()
+    |> case do
+      nil -> {:error, :invite_not_found}
+      invite -> {:ok, invite}
+    end
+  end
+
+  defp pending_invites_for_user(%User{email_verified_at: nil}), do: where(Invite, false)
+
+  defp pending_invites_for_user(%User{} = user) do
+    member =
+      OrgUser
+      |> where([ou], ou.org_id == parent_as(:invite).org_id)
+      |> where([ou], ou.user_id == ^user.id)
+      |> where([ou], is_nil(ou.deleted_at))
+
+    from(i in Invite, as: :invite)
+    |> where([i], i.email == ^user.email)
+    |> pending()
+    |> join(:inner, [i], o in assoc(i, :org))
+    |> where([_i, o], is_nil(o.deleted_at))
+    |> where(not exists(member))
+  end
+
+  @doc """
   Rotates an outstanding invite's token so it can be sent again.
 
   The previous link stops working, and the 48 hour window starts over - which
@@ -1444,6 +1514,7 @@ defmodule NervesHub.Accounts do
   and not linked to a Google account already, and the Google sign-in was in the
   last ten minutes. The time limit stops a Google sign-in left behind on a
   shared computer from being claimed by the next person to sign in there.
+  Linking records the address as proven (`User.prove_email/1`).
   """
   @spec link_google_account(User.t(), map()) ::
           {:ok, User.t()}
@@ -1472,6 +1543,7 @@ defmodule NervesHub.Accounts do
         user
         |> Changeset.change(google_id: google_id, google_hd: google_hd)
         |> Changeset.unique_constraint(:google_id)
+        |> User.prove_email()
         |> Repo.update()
     end
   end
@@ -1495,7 +1567,7 @@ defmodule NervesHub.Accounts do
 
     changeset =
       if Keyword.get(opts, :email_confirmed, false) do
-        %User{} |> User.registration_changeset(user_params) |> User.maybe_add_confirmed_at()
+        %User{} |> User.registration_changeset(user_params) |> User.prove_email()
       else
         User.registration_changeset(%User{}, user_params)
       end
@@ -1588,6 +1660,55 @@ defmodule NervesHub.Accounts do
   # Tying the token to the email it was issued against means changing the email
   # by any route leaves older links unusable.
   defp change_email_context(%User{email: email}), do: "change:#{email}"
+
+  @doc """
+  Emails the user a link (made by `url_fun` from a token) that verifies their
+  address when they follow it signed in, see `verify_user_email/2`.
+
+  For an account that hasn't proved its address yet (`User.prove_email/1`),
+  such as one that was confirmed before proving it was recorded. Sends nothing
+  and returns `{:error, :already_verified}` for an account that has.
+  """
+  @spec deliver_email_verification(User.t(), (String.t() -> String.t())) ::
+          {:ok, Oban.Job.t()} | {:error, :already_verified}
+  def deliver_email_verification(%User{email_verified_at: nil} = user, url_fun) when is_function(url_fun, 1) do
+    {encoded_token, user_token} = UserToken.build_hashed_token(user, verify_email_context(user), nil)
+    Repo.insert!(%{user_token | sent_to: user.email})
+
+    UserNotifier.deliver_email_verification(user, url_fun.(encoded_token))
+  end
+
+  def deliver_email_verification(%User{}, _url_fun), do: {:error, :already_verified}
+
+  @doc """
+  Records the address as proven, from a link `deliver_email_verification/2`
+  emailed to it.
+
+  `user` is whoever is signed in. The link only works for the account it was
+  sent for, and only while that account still has the address, so reading the
+  address's mail and holding the account go together.
+  """
+  @spec verify_user_email(User.t(), String.t()) :: {:ok, User.t()} | {:error, :invalid_token | Changeset.t()}
+  def verify_user_email(%User{id: user_id} = user, token) do
+    context = verify_email_context(user)
+
+    with {:ok, query} <- UserToken.verify_email_verification_token_query(token, context),
+         {%User{id: ^user_id}, user_token} <- Repo.one(query),
+         true <- UserToken.token_still_valid?(:verify_email, user_token) do
+      Multi.new()
+      |> Multi.update(:user, user |> Changeset.change() |> User.prove_email())
+      |> Multi.delete_all(:tokens, UserToken.by_user_and_contexts_query(user, [context]))
+      |> Repo.transact()
+      |> case do
+        {:ok, %{user: user}} -> {:ok, user}
+        {:error, :user, changeset, _} -> {:error, changeset}
+      end
+    else
+      _ -> {:error, :invalid_token}
+    end
+  end
+
+  defp verify_email_context(%User{email: email}), do: "verify_email:#{email}"
 
   @doc """
   Accepts an invite on behalf of a user who already has an account.
@@ -1834,13 +1955,19 @@ defmodule NervesHub.Accounts do
   end
 
   @doc """
-  Confirms a user by the given token.
+  Confirms a user who followed the link emailed to their address, and deletes
+  their confirmation tokens.
 
-  If the token matches, the user account is marked as confirmed
-  and the token is deleted.
+  The link proves whoever followed it reads the address, not that they chose
+  the account's password: anyone can sign up with someone else's address. So
+  the address is only recorded as proven (`User.prove_email/1`) with
+  `proves_email: true`, for a link followed in a session already signed in to
+  the account. Otherwise the caller keeps `pending_email_proof/1` in the
+  session for a sign-in to the account there.
   """
-  def confirm_user(user) do
-    confirm_user_multi(user)
+  @spec confirm_user(User.t(), keyword()) :: {:ok, User.t()} | :error
+  def confirm_user(user, opts \\ []) do
+    confirm_user_multi(user, Keyword.get(opts, :proves_email, false))
     |> Repo.transact()
     |> case do
       {:ok, %{user: user}} ->
@@ -1851,11 +1978,60 @@ defmodule NervesHub.Accounts do
     end
   end
 
-  defp confirm_user_multi(user) do
+  defp confirm_user_multi(user, proves_email?) do
+    changeset = User.confirm_changeset(user)
+    changeset = if proves_email?, do: User.prove_email(changeset), else: changeset
+
     Ecto.Multi.new()
-    |> Ecto.Multi.update(:user, User.confirm_changeset(user))
+    |> Ecto.Multi.update(:user, changeset)
     |> Ecto.Multi.delete_all(:tokens, UserToken.by_user_and_contexts_query(user, ["confirm"]))
   end
+
+  @pending_email_proof_seconds 10 * 60
+
+  @doc """
+  What to keep in the session when someone not signed in to the account
+  follows its confirmation link, for `prove_pending_email/2`.
+  """
+  @spec pending_email_proof(User.t()) :: map()
+  def pending_email_proof(%User{} = user) do
+    %{"user_id" => user.id, "email" => user.email, "confirmed_at" => System.system_time(:second)}
+  end
+
+  @doc """
+  Records `user`'s address as proven once they sign in where its confirmation
+  link was followed, from the `pending_email_proof/1` left there.
+
+  Signing in shows the account is theirs, and following the link in the same
+  browser shows they read its mail, so the two together prove the address.
+  As with a pending Google link, only within ten minutes of following the
+  link, so a link followed on a shared computer can't be claimed by the next
+  person to sign in there, and only while the account still has the address.
+  """
+  @spec prove_pending_email(User.t(), map()) ::
+          {:ok, User.t()} | {:error, :expired | :email_mismatch | :invalid | Changeset.t()}
+  def prove_pending_email(%User{id: user_id, email: email} = user, %{
+        "user_id" => user_id,
+        "email" => pending_email,
+        "confirmed_at" => confirmed_at
+      })
+      when is_binary(pending_email) and is_integer(confirmed_at) do
+    cond do
+      System.system_time(:second) - confirmed_at > @pending_email_proof_seconds ->
+        {:error, :expired}
+
+      String.downcase(pending_email) != String.downcase(email) ->
+        {:error, :email_mismatch}
+
+      true ->
+        user
+        |> Changeset.change()
+        |> User.prove_email()
+        |> Repo.update()
+    end
+  end
+
+  def prove_pending_email(%User{}, _pending), do: {:error, :invalid}
 
   ## Reset password
 
@@ -1924,7 +2100,7 @@ defmodule NervesHub.Accounts do
     tokens = select(UserToken.by_user_and_contexts_query(user, :all), [t], %{context: t.context, token: t.token})
 
     Ecto.Multi.new()
-    |> Ecto.Multi.update(:user, user |> User.password_changeset(attrs) |> User.maybe_add_confirmed_at())
+    |> Ecto.Multi.update(:user, user |> User.password_changeset(attrs) |> User.prove_email())
     |> Ecto.Multi.delete_all(:tokens, tokens)
     |> Repo.transact()
     |> case do

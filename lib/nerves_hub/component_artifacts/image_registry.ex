@@ -6,8 +6,9 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
 
   Only what a registry gives anybody is read: a token is asked for without
   credentials, as `docker pull` does for a public image. A registry that
-  wants credentials is refused, and the image can be uploaded as an archive
-  instead.
+  wants credentials is refused. A private image is read instead from the
+  index somebody who can pull it saved (`read_index/2`), or uploaded as an
+  archive.
 
   A lookup sends requests to an address somebody typed, from inside
   NervesHub's network, so every one of them goes where a webhook may
@@ -18,6 +19,7 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
   """
 
   alias NervesHub.ComponentArtifacts.OCI
+  alias NervesHub.Helpers.JSONB
   alias NervesHub.Webhooks.Delivery.Adapter
   alias NervesHub.Webhooks.Destination
 
@@ -232,21 +234,10 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
 
   defp read_image(session, media_type, %{"manifests" => manifests}, opts)
        when media_type in @index_media_types and is_list(manifests) do
-    entries =
-      manifests
-      |> Enum.filter(&(is_map(&1) and &1["mediaType"] in @manifest_media_types and is_map(&1["platform"])))
-      |> Enum.reject(&OCI.attestation?/1)
-      |> Enum.filter(&OCI.digest?(&1["digest"]))
-      |> Enum.map(&{OCI.platform(&1["platform"]), &1["digest"]})
-      |> Enum.reject(&is_nil(elem(&1, 0)))
-
-    if entries == [] or length(entries) > @max_platforms do
-      {:error, :not_an_image}
-    else
-      with {:ok, size} <- sizes(session, entries, Keyword.get(opts, :size_for, [])) do
-        {:ok,
-         %{manifest_digests: Enum.map(entries, &elem(&1, 1)), platforms: Enum.map(entries, &elem(&1, 0)), size: size}}
-      end
+    with {:ok, entries} <- index_entries(manifests),
+         {:ok, size} <- sizes(session, entries, Keyword.get(opts, :size_for, [])) do
+      {:ok,
+       %{manifest_digests: Enum.map(entries, &elem(&1, 1)), platforms: Enum.map(entries, &elem(&1, 0)), size: size}}
     end
   end
 
@@ -256,7 +247,8 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
          {:ok, _session, body, _media_type} <- get_blob(session, config_digest),
          :ok <- check_digest(config_digest, OCI.digest(body)),
          {:ok, config} <- decode(body),
-         platform when is_binary(platform) <- OCI.platform(config) do
+         platform when is_binary(platform) <- OCI.platform(config),
+         true <- JSONB.storable?(platform) do
       {:ok, %{manifest_digests: [], platforms: [platform], size: manifest_size(manifest)}}
     else
       {:error, _reason} = error -> error
@@ -265,6 +257,74 @@ defmodule NervesHub.ComponentArtifacts.ImageRegistry do
   end
 
   defp read_image(_session, _media_type, _decoded, _opts), do: {:error, :not_an_image}
+
+  # Each platform's image an index lists, as `{platform, manifest digest}`,
+  # leaving out attestations. A platform is kept in `jsonb` and sent to
+  # devices, so an entry whose platform PostgreSQL can't store is dropped.
+  defp index_entries(manifests) do
+    entries =
+      manifests
+      |> Enum.filter(&(is_map(&1) and &1["mediaType"] in @manifest_media_types and is_map(&1["platform"])))
+      |> Enum.reject(&OCI.attestation?/1)
+      |> Enum.filter(&OCI.digest?(&1["digest"]))
+      |> Enum.map(&{OCI.platform(&1["platform"]), &1["digest"]})
+      |> Enum.filter(&(is_binary(elem(&1, 0)) and JSONB.storable?(elem(&1, 0))))
+
+    if entries == [] or length(entries) > @max_platforms,
+      do: {:error, :not_an_image},
+      else: {:ok, entries}
+  end
+
+  @doc "The largest index `read_index/2` reads, as a registry response is read."
+  @spec max_manifest_size() :: 4_194_304
+  def max_manifest_size(), do: @max_body
+
+  @doc """
+  Reads an image from `body`, the exact bytes its registry serves for its
+  index (`docker buildx imagetools inspect <ref> --raw`), without asking the
+  registry anything.
+
+  It serves private images, which `lookup/2` can't read. The digest is worked
+  out from `body`, so a manifest rewritten or saved with a newline added has a
+  digest no registry serves; a digest in `reference` must match it. Only an
+  index is taken: a single manifest names its platform in its config, which
+  is in the registry, so it is `:not_an_index`. The size needs each
+  platform's manifest, so it is `nil`.
+  """
+  @spec read_index(image_reference(), binary()) :: {:ok, image()} | {:error, error() | :not_an_index}
+  def read_index(%{host: host, repository: repository} = reference, body) when is_binary(body) do
+    digest = OCI.digest(body)
+
+    with :ok <- check_size(body),
+         :ok <- check_digest(reference.digest, digest),
+         {:ok, decoded} <- decode(body),
+         {:ok, manifests} <- index_manifests(decoded),
+         {:ok, entries} <- index_entries(manifests) do
+      {:ok,
+       %{
+         digest: digest,
+         reference: "#{host}/#{repository}@#{digest}",
+         tag: reference.tag,
+         manifest_digests: Enum.map(entries, &elem(&1, 1)),
+         platforms: Enum.map(entries, &elem(&1, 0)),
+         size: nil
+       }}
+    end
+  end
+
+  defp check_size(body) when byte_size(body) in 1..@max_body, do: :ok
+  defp check_size(_body), do: {:error, :not_an_image}
+
+  # Docker leaves an index's `mediaType` out at times. One platform's
+  # manifest is told apart by its config.
+  defp index_manifests(%{"manifests" => manifests} = decoded) when is_list(manifests) do
+    if decoded["mediaType"] in [nil | @index_media_types],
+      do: {:ok, manifests},
+      else: {:error, :not_an_image}
+  end
+
+  defp index_manifests(%{"config" => _config}), do: {:error, :not_an_index}
+  defp index_manifests(_decoded), do: {:error, :not_an_image}
 
   # The most a device downloads, over the platforms asked for (or the
   # first), each read from its own manifest.

@@ -26,6 +26,7 @@ defmodule NervesHubWeb.Router do
   alias Live.Product.HealthProfiles
   alias Live.Product.Insights
   alias Live.Product.Notifications
+  alias Live.Status.Anomalies
   alias Live.SupportScripts.Edit
   alias NervesHub.Telemetry.LiveViewTrace
   alias NervesHubWeb.API.Plugs.Device
@@ -38,6 +39,8 @@ defmodule NervesHubWeb.Router do
   alias NervesHubWeb.Integrations.Slack.VerifyRequest
   alias NervesHubWeb.Mounts.CurrentPath
   alias NervesHubWeb.Mounts.EnrichSentryContext
+  alias NervesHubWeb.Mounts.PendingInvites
+  alias NervesHubWeb.Mounts.RequireServerRole
   alias NervesHubWeb.Mounts.SetUsersTimezone
   alias NervesHubWeb.Plugs.OpenApiSpec
   alias NervesHubWeb.Plugs.PruneDuplicateSessionCookie
@@ -197,6 +200,12 @@ defmodule NervesHubWeb.Router do
         get("/:uuid/download", FirmwareController, :download)
       end
 
+      scope "/errors" do
+        get("/", ErrorGroupController, :index)
+        get("/:id", ErrorGroupController, :show)
+        get("/:id/occurrences", ErrorGroupController, :occurrences)
+      end
+
       scope "/archives" do
         get("/", ArchiveController, :index)
         get("/:uuid", ArchiveController, :show)
@@ -206,6 +215,7 @@ defmodule NervesHubWeb.Router do
 
       scope "/component_artifacts" do
         get("/", ComponentArtifactController, :index)
+        post("/images", ComponentArtifactController, :create_image)
       end
 
       scope "/deployments" do
@@ -325,6 +335,10 @@ defmodule NervesHubWeb.Router do
     # Behind sign in so only the account that asked for the change can use it
     get("/account/confirm-email/:token", AccountController, :confirm_email)
 
+    # Behind sign in too, so following it ties reading the address's mail to
+    # holding the account
+    get("/account/verify-email/:token", AccountController, :verify_email)
+
     # Confirming it's you before a change that needs a recent sign-in
     get("/account/confirm", ConfirmIdentityController, :new)
     post("/account/confirm", ConfirmIdentityController, :create)
@@ -437,12 +451,14 @@ defmodule NervesHubWeb.Router do
         {NervesHubWeb.Auth, :require_authenticated},
         {NervesHubWeb.Auth, :assign_org_to_scope},
         {NervesHubWeb.Auth, :assign_product_to_scope},
+        PendingInvites,
         SetUsersTimezone,
         EnrichSentryContext,
         CurrentPath
       ] do
       live("/account", Live.Account, :profile)
       live("/account/tokens", Live.Account, :tokens)
+      live("/account/invitations", Live.Account, :invitations)
       live("/account/delete", Live.Account, :delete)
       live("/account/two-factor", TwoFactor)
       # Where a Slack user confirms which NervesHub account they are. Under
@@ -483,6 +499,7 @@ defmodule NervesHubWeb.Router do
       live("/org/:org_name/:product_name/insights", Insights)
       live("/org/:org_name/:product_name/components", Components)
       live("/org/:org_name/:product_name/components/:namespace/:vendor/:model", ComponentModel)
+      live("/org/:org_name/:product_name/anomalies", Live.Product.Anomalies)
       live("/org/:org_name/:product_name/errors", Errors)
       live("/org/:org_name/:product_name/errors/:id", ErrorGroup)
       live("/org/:org_name/:product_name/devices", Live.Devices.Index)
@@ -597,6 +614,26 @@ defmodule NervesHubWeb.Router do
       live("/org/:org_name/:product_name/settings", Live.Product.Settings)
       live("/org/:org_name/:product_name/settings/health", HealthProfiles)
       live("/org/:org_name/:product_name/settings/api_keys", ApiKeys)
+    end
+  end
+
+  # Pages for anyone with a `server_role`, which reach every organization.
+  # `ServerAuth` guards the request, and `RequireServerRole` the LiveView's socket.
+  scope "/", NervesHubWeb do
+    pipe_through([:browser, :require_authenticated_user, ServerAuth])
+
+    live_session :server,
+      session: {LiveViewTrace, :session, []},
+      on_mount: [
+        {NervesHubWeb.Auth, :mount_current_scope},
+        {NervesHubWeb.Auth, :require_authenticated},
+        RequireServerRole,
+        PendingInvites,
+        SetUsersTimezone,
+        EnrichSentryContext,
+        CurrentPath
+      ] do
+      live("/status/anomalies", Anomalies)
     end
   end
 

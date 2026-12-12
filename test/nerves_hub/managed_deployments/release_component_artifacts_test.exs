@@ -162,7 +162,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
 
     test "can't carry an artifact deleted since it was picked", context do
       artifact = Fixtures.component_artifact_fixture(context.product, context.user, @lock, %{"version" => "2.2.2"})
-      {:ok, _} = ComponentArtifacts.delete(artifact)
+      {:ok, _} = ComponentArtifacts.delete(context.product, context.user, artifact)
 
       assert {:error, changeset} = release(context, [artifact])
       assert {"includes a version that was deleted", _} = changeset.errors[:component_artifacts]
@@ -194,7 +194,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseComponentArtifactsTest do
       artifact = Fixtures.component_artifact_fixture(context.product, context.user, @lock, %{"version" => "2.2.2"})
       {:ok, _} = release(context, [artifact])
 
-      assert {:error, :in_release} = ComponentArtifacts.delete(artifact)
+      assert {:error, :in_release} = ComponentArtifacts.delete(context.product, context.user, artifact)
       assert ComponentArtifacts.get(context.product, artifact.uuid)
     end
   end

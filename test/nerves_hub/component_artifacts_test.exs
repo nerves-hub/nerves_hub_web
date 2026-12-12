@@ -1,6 +1,8 @@
 defmodule NervesHub.ComponentArtifactsTest do
   use NervesHub.DataCase, async: false
 
+  alias NervesHub.Accounts.User
+  alias NervesHub.AuditLogs
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentArtifacts.ImageRegistry
@@ -8,6 +10,7 @@ defmodule NervesHub.ComponentArtifactsTest do
   alias NervesHub.Devices.Components
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
+  alias NervesHub.Products.ApiKey
   alias NervesHub.Support.ComponentArtifactFiles, as: Files
   alias NervesHub.Workers.DeleteComponentArtifact
 
@@ -183,6 +186,40 @@ defmodule NervesHub.ComponentArtifactsTest do
       assert id == artifact.id
     end
 
+    test "records who uploaded it in the product's audit log", %{product: product, user: user} do
+      {info, path} = inspect!("power-1.5.1.uf2", Files.uf2())
+      params = %{"key" => "firmware", "version" => "1.5.1", "label" => "Brown-out fix"}
+
+      assert {:ok, artifact} = ComponentArtifacts.create(product, user, @rp2350, info, path, params)
+      assert artifact.uploaded_by_id == user.id
+
+      assert [entry] = AuditLogs.logs_for(product)
+      assert {entry.actor_type, entry.actor_id} == {User, user.id}
+
+      assert entry.description ==
+               "User #{user.name} uploaded raspberrypi rp2350 firmware 1.5.1 (#{artifact.uuid}) to product #{product.name}"
+
+      # A version refused writes nothing.
+      assert {:error, %Ecto.Changeset{}} = ComponentArtifacts.create(product, user, @rp2350, info, path, params)
+      assert [^entry] = AuditLogs.logs_for(product)
+    end
+
+    test "names a product API key that uploads it, and leaves the uploader empty", %{product: product, user: user} do
+      api_key = Fixtures.api_key_fixture(product, user)
+      {info, path} = inspect!("probe.ota", Files.zigbee_ota())
+
+      assert {:ok, artifact} =
+               ComponentArtifacts.create(product, api_key, @probe, info, path, %{"version" => "0x00001006"})
+
+      assert artifact.uploaded_by_id == nil
+
+      assert [entry] = uploads(product)
+      assert {entry.actor_type, entry.actor_id} == {ApiKey, api_key.id}
+
+      assert entry.description ==
+               "API key #{api_key.name} uploaded 1286 SNZB-02D firmware 0x00001006 (#{artifact.uuid}) to product #{product.name}"
+    end
+
     test "always fills firmware from a Zigbee OTA file", %{product: product, user: user} do
       {info, path} = inspect!("probe.ota", Files.zigbee_ota())
 
@@ -290,13 +327,13 @@ defmodule NervesHub.ComponentArtifactsTest do
     end
   end
 
-  test "delete/1 removes the row, then the file", %{product: product, user: user} do
+  test "delete/3 removes the row, then the file", %{product: product, user: user} do
     {info, path} = inspect!("power.uf2", Files.uf2())
 
     {:ok, artifact} =
       ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.0.0"})
 
-    assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+    assert {:ok, _artifact} = ComponentArtifacts.delete(product, user, artifact)
     assert ComponentArtifacts.list_for_model(product, @rp2350) == []
     assert_enqueued(worker: DeleteComponentArtifact, args: %{storage_key: artifact.storage_key})
 
@@ -304,15 +341,50 @@ defmodule NervesHub.ComponentArtifactsTest do
     refute File.exists?(Path.join(System.tmp_dir(), artifact.storage_key))
   end
 
-  test "delete/1 says when somebody else deleted it first", %{product: product, user: user} do
+  test "delete/3 records who deleted it in the product's audit log", %{product: product, user: user} do
+    {info, path} = inspect!("power.uf2", Files.uf2())
+
+    {:ok, artifact} =
+      ComponentArtifacts.create(product, user, @rp2350, info, path, %{
+        "key" => "firmware",
+        "version" => "1.0.0",
+        "label" => "First build"
+      })
+
+    assert {:ok, _artifact} = ComponentArtifacts.delete(product, user, artifact)
+
+    assert [entry] = deletes(product)
+    assert {entry.actor_type, entry.actor_id} == {User, user.id}
+
+    assert entry.description ==
+             "User #{user.name} deleted raspberrypi rp2350 firmware 1.0.0 (#{artifact.uuid}) from product #{product.name}"
+  end
+
+  test "delete/3 says when somebody else deleted it first", %{product: product, user: user} do
     {info, path} = inspect!("power.uf2", Files.uf2())
 
     {:ok, artifact} =
       ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.0.0"})
 
-    assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
-    assert ComponentArtifacts.delete(artifact) == {:error, :already_deleted}
+    assert {:ok, _artifact} = ComponentArtifacts.delete(product, user, artifact)
+    assert ComponentArtifacts.delete(product, user, artifact) == {:error, :already_deleted}
+    assert [_entry] = deletes(product)
   end
+
+  test "delete/3 only deletes an artifact from its own product", %{product: product, user: user} do
+    {info, path} = inspect!("power.uf2", Files.uf2())
+
+    {:ok, artifact} =
+      ComponentArtifacts.create(product, user, @rp2350, info, path, %{"key" => "firmware", "version" => "1.0.0"})
+
+    other = Fixtures.product_fixture(user, NervesHub.Repo.preload(product, :org).org, %{name: "other"})
+
+    assert_raise FunctionClauseError, fn -> ComponentArtifacts.delete(other, user, artifact) end
+    assert ComponentArtifacts.get(product, artifact.uuid)
+  end
+
+  defp uploads(product), do: Enum.filter(AuditLogs.logs_for(product), &(&1.description =~ " uploaded "))
+  defp deletes(product), do: Enum.filter(AuditLogs.logs_for(product), &(&1.description =~ " deleted "))
 
   describe "container images" do
     setup %{tmp_dir: tmp_dir, user: user, product: product, device: device} do
@@ -486,9 +558,146 @@ defmodule NervesHub.ComponentArtifactsTest do
       assert ComponentArtifacts.add_image(product, user, %{@web | model: "nerves-hub/other"}, image, %{}) ==
                {:error, :other_image}
 
-      assert {:ok, _artifact} = ComponentArtifacts.delete(artifact)
+      assert {:ok, _artifact} = ComponentArtifacts.delete(product, user, artifact)
       refute_enqueued(worker: DeleteComponentArtifact)
+
+      assert [entry] = deletes(product)
+      assert entry.actor_id == user.id
+
+      assert entry.description ==
+               "User #{user.name} deleted image #{image.reference} (#{artifact.uuid}) from product #{product.name}"
     end
+  end
+
+  describe "image_from_index/4" do
+    setup %{device: device} do
+      sync(device, [
+        %{"namespace" => "container", "vendor" => "ghcr.io", "model" => "nerves-hub/nerves-hub", "serial" => "web"}
+      ])
+
+      arm64 = sha256("arm64")
+      amd64 = sha256("amd64")
+
+      # Pretty-printed with a trailing newline, as a file can be: the digest is
+      # of these bytes, whatever they are.
+      index =
+        Jason.encode!(
+          %{
+            "schemaVersion" => 2,
+            "mediaType" => "application/vnd.oci.image.index.v1+json",
+            "manifests" => [
+              manifest_entry(arm64, %{"architecture" => "arm64", "os" => "linux"}),
+              manifest_entry(amd64, %{"architecture" => "amd64", "os" => "linux"}),
+              # An attestation, which buildx adds and no device runs.
+              manifest_entry(sha256("attestation"), %{"architecture" => "unknown", "os" => "unknown"})
+              |> Map.put("annotations", %{"vnd.docker.reference.type" => "attestation-manifest"})
+            ]
+          },
+          pretty: true
+        ) <> "\n"
+
+      %{index: index, arm64: arm64, amd64: amd64}
+    end
+
+    test "reads an index as the model's image, and adds it", context do
+      %{product: product, user: user, index: index, arm64: arm64, amd64: amd64} = context
+      digest = sha256(index)
+
+      assert {:ok, image} = ComponentArtifacts.image_from_index(product, @web, "2.6.1", index)
+      assert image.digest == digest
+      assert image.reference == "ghcr.io/nerves-hub/nerves-hub@" <> digest
+      assert image.tag == "2.6.1"
+      assert image.platforms == ["linux/arm64", "linux/amd64"]
+      assert image.manifest_digests == [arm64, amd64]
+      assert image.size == nil
+
+      assert {:ok, artifact} = ComponentArtifacts.add_image(product, user, @web, image, %{"label" => "2.6.1"})
+      assert {artifact.version, artifact.alternate_versions} == {digest, [arm64, amd64]}
+      assert artifact.uploaded_by_id == user.id
+
+      assert [%{actor_id: actor_id, description: description}] = AuditLogs.logs_for(product)
+      assert actor_id == user.id
+      assert description =~ "added image ghcr.io/nerves-hub/nerves-hub@#{digest} (#{artifact.uuid})"
+    end
+
+    test "takes no reference, or the index's own digest, but not another", %{product: product, index: index} do
+      digest = sha256(index)
+
+      assert {:ok, %{digest: ^digest, tag: nil}} = ComponentArtifacts.image_from_index(product, @web, "", index)
+      assert {:ok, %{digest: ^digest}} = ComponentArtifacts.image_from_index(product, @web, "@" <> digest, index)
+
+      assert ComponentArtifacts.image_from_index(product, @web, "@" <> sha256("other"), index) ==
+               {:error, :digest_mismatch}
+
+      # The same index with its trailing newline dropped is another digest.
+      assert ComponentArtifacts.image_from_index(product, @web, "@" <> digest, String.trim_trailing(index)) ==
+               {:error, :digest_mismatch}
+    end
+
+    test "reads only the model's image", %{product: product, index: index} do
+      assert ComponentArtifacts.image_from_index(product, @web, "ghcr.io/nerves-hub/other:1", index) ==
+               {:error, {:other_image, "ghcr.io/nerves-hub/other"}}
+
+      assert ComponentArtifacts.image_from_index(product, %{@web | vendor: "local"}, "", index) ==
+               {:error, :local_image}
+    end
+
+    test "refuses one platform's manifest, and anything that isn't an index", %{product: product} do
+      manifest =
+        Jason.encode!(%{
+          "schemaVersion" => 2,
+          "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+          "config" => %{"digest" => sha256("config"), "size" => 10},
+          "layers" => []
+        })
+
+      assert ComponentArtifacts.image_from_index(product, @web, "", manifest) == {:error, :not_an_index}
+
+      for body <- ["", "not json", "[]", Jason.encode!(%{"manifests" => []})] do
+        assert ComponentArtifacts.image_from_index(product, @web, "", body) == {:error, :not_an_image}
+      end
+
+      # An index read but for its size, so only the limit can refuse it.
+      too_large =
+        Jason.encode!(%{
+          "manifests" => [manifest_entry(sha256("arm64"), %{"architecture" => "arm64", "os" => "linux"})],
+          "pad" => String.duplicate("a", ImageRegistry.max_manifest_size())
+        })
+
+      assert ComponentArtifacts.image_from_index(product, @web, "", too_large) == {:error, :not_an_image}
+    end
+
+    test "takes an index with no mediaType, as Docker can write it", %{product: product, arm64: arm64} do
+      index =
+        Jason.encode!(%{
+          "schemaVersion" => 2,
+          "manifests" => [manifest_entry(arm64, %{"architecture" => "arm64", "os" => "linux"})]
+        })
+
+      assert {:ok, %{platforms: ["linux/arm64"]}} = ComponentArtifacts.image_from_index(product, @web, "", index)
+    end
+
+    test "drops a platform PostgreSQL can't store", %{product: product, arm64: arm64, amd64: amd64} do
+      index =
+        Jason.encode!(%{
+          "manifests" => [
+            manifest_entry(arm64, %{"architecture" => "arm64", "os" => "linux"}),
+            manifest_entry(amd64, %{"architecture" => "amd64", "os" => "lin\u0000ux"})
+          ]
+        })
+
+      assert {:ok, %{platforms: ["linux/arm64"], manifest_digests: [^arm64]}} =
+               ComponentArtifacts.image_from_index(product, @web, "", index)
+    end
+  end
+
+  defp manifest_entry(digest, platform) do
+    %{
+      "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+      "digest" => digest,
+      "size" => 1000,
+      "platform" => platform
+    }
   end
 
   describe "sent_by/1" do

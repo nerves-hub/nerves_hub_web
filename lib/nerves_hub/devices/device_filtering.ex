@@ -5,8 +5,14 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
   import Ecto.Query
 
+  alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Devices.AdvancedQuery.Compiler
   alias NervesHub.Devices.AdvancedQuery.Schema
+  alias NervesHub.Devices.Visibility
+  alias NervesHub.Insights.Outliers
+  alias NervesHub.Products.ApiKey
   alias NervesHub.Types.Tag
 
   @default_filters %{
@@ -68,10 +74,24 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # The devices list's tabs, each a slice of the product's devices. "" is All.
   @states ~w(attention online updating offline)
 
-  # Why a device is in the Needs attention tab, each one of its filters.
-  @reasons ~w(unhealthy failing not_seen)
+  # Why a device is in the Needs attention tab, each one of its filters: two
+  # problems, then two kinds of unusual reading, each an open anomaly episode
+  # (`NervesHub.Anomalies`). `anomaly` is one of the device's own detectors'
+  # (its metric left its own usual range), `peers` the peers detector's (it's
+  # unlike the devices like it).
+  @problems ~w(unhealthy failing)
+  @reasons @problems ++ ~w(anomaly peers)
 
-  # Not seen for this many days, a device needs attention.
+  # The Needs attention tab's sections, in the order it lists them: devices
+  # with a problem, then devices with a confirmed episode, then devices that
+  # are unusual but not confirmed yet.
+  @sections ~w(problems held pending)
+
+  # The lists the tab shows them in: problems, then the unusual devices,
+  # held before pending.
+  @lists ~w(problems unusual)
+
+  # Not seen for this many days, the devices list marks a device in red.
   @not_seen_days 14
 
   # Filters that take several choices at once, comma-separated: a device
@@ -158,33 +178,221 @@ defmodule NervesHub.Devices.DeviceFiltering do
   @spec states() :: [String.t()]
   def states(), do: @states
 
+  @typedoc """
+  What whoever lists devices can see of their anomalies, from `viewer/2`.
+
+  `anomaly_modes` are the product modes that show anomalies to them, and
+  `sees_every_device` is a condition that holds when they see every device
+  in the organization. A device unlike its peers needs that,
+  since its peers are drawn from all of them. `peers?` is whether the
+  platform compares devices with their peers at all. `episodes` is set once
+  `join_open_episodes/3` has joined each device's open episodes to the query,
+  and its conditions then read from that join.
+  """
+  @type viewer() :: %{
+          required(:anomaly_modes) => [String.t()],
+          required(:sees_every_device) => Ecto.Query.dynamic_expr(),
+          required(:peers?) => boolean(),
+          optional(:episodes) => :joined
+        }
+
+  @doc """
+  What a user or product API key can see of the anomalies of devices in
+  organization `org_id`, as the `anomaly` and `peers` reasons need it.
+
+  nil is for a caller that has already established its actor sees every
+  device. Anomalies show in a product that's on, and to a server admin in one
+  in preview too, as `NervesHub.Anomalies.visible?/2` decides, and in none
+  where the instance has them off (`NervesHub.Anomalies.enabled?/0`), which
+  leaves `anomaly_modes` empty. A device unlike
+  its peers shows only to one who sees every device
+  (`Visibility.sees_every_device/2`), and only while outliers are on for its
+  product and the platform (`Outliers.enabled?/1`). `NervesHub.Devices` puts
+  it in the filters as `:viewer`, which no params can set.
+  """
+  @spec viewer(User.t() | ApiKey.t() | nil, pos_integer()) :: viewer()
+  def viewer(nil, _org_id),
+    do: %{anomaly_modes: anomaly_modes(["on"]), sees_every_device: dynamic(true), peers?: peers_on_platform?()}
+
+  def viewer(%User{server_role: :admin} = user, org_id),
+    do: %{
+      anomaly_modes: anomaly_modes(["on", "preview"]),
+      sees_every_device: Visibility.sees_every_device(user, org_id),
+      peers?: peers_on_platform?()
+    }
+
+  def viewer(actor, org_id),
+    do: %{
+      anomaly_modes: anomaly_modes(["on"]),
+      sees_every_device: Visibility.sees_every_device(actor, org_id),
+      peers?: peers_on_platform?()
+    }
+
+  @doc """
+  Joins each device's open anomaly episodes in `product_id` to `query` once, grouped by device.
+
+  `query` binds its devices as `:device`. Gives back `viewer` with
+  `episodes: :joined`, so the reasons and sections (`reason_dynamic/2`,
+  `section_dynamic/2`, ...) read them from that join rather than each looking
+  them up again for every device. For a query that tests many of them at
+  once, as `NervesHub.Devices.state_counts/3` does: each would otherwise be a
+  subquery per device, which grows the query's cost past where PostgreSQL
+  compiles it before running it. A device's open episodes are in its own
+  product, since a device that moves ends them.
+  """
+  @spec join_open_episodes(Ecto.Query.t(), viewer(), pos_integer()) :: {Ecto.Query.t(), viewer()}
+  def join_open_episodes(query, %{anomaly_modes: modes} = viewer, product_id) do
+    peers = PeersDetector.detector()
+
+    episodes =
+      from(a in "device_anomalies",
+        join: p in "products",
+        on: p.id == a.product_id,
+        where: a.product_id == ^product_id and is_nil(a.ended_at),
+        where: fragment("? = ANY(?)", p.anomalies, type(^modes, {:array, :string})),
+        group_by: a.device_id,
+        select: %{
+          device_id: a.device_id,
+          own_stages: fragment("array_agg(?) FILTER (WHERE ? <> ?)", a.stage, a.detector, type(^peers, :string)),
+          peers_stages:
+            fragment(
+              "array_agg(?) FILTER (WHERE ? = ? AND ?)",
+              a.stage,
+              a.detector,
+              type(^peers, :string),
+              p.outliers_enabled
+            ),
+          peers_families:
+            fragment(
+              "array_agg(?->>'family') FILTER (WHERE ? = ? AND ?)",
+              a.metadata,
+              a.detector,
+              type(^peers, :string),
+              p.outliers_enabled
+            )
+        }
+      )
+
+    query = join(query, :left, [device: d], e in subquery(episodes), on: e.device_id == d.id, as: :episodes)
+    {query, Map.put(viewer, :episodes, :joined)}
+  end
+
+  # `Outliers.enabled?/1` without the product's own switch, which the peers
+  # condition reads from the product's row.
+  defp peers_on_platform?(), do: Outliers.available?()
+
+  # Products keep their mode and their open anomalies while the instance has
+  # anomalies off, so no mode may count then.
+  defp anomaly_modes(modes), do: if(Anomalies.enabled?(), do: modes, else: [])
+
   @doc """
   The devices in one of the devices list's tabs, as a condition on the query
   `NervesHub.Devices.filter/3` builds:
 
     * `"attention"` - unhealthy, stopped taking updates after repeated
-      failures, or not seen in #{@not_seen_days} days
+      failures, or unusual: an open anomaly episode `viewer` can see
+      (`reason_dynamic/2`)
     * `"online"` - connected now
     * `"updating"` - installing an update now
     * `"offline"` - not connected now, including devices never seen
   """
-  @spec state_dynamic(String.t()) :: Ecto.Query.dynamic_expr()
-  def state_dynamic("attention") do
-    Enum.reduce(@reasons, dynamic(false), fn reason, acc -> dynamic(^acc or ^reason_dynamic(reason)) end)
+  @spec state_dynamic(String.t(), viewer() | nil) :: Ecto.Query.dynamic_expr()
+  def state_dynamic(state, viewer \\ nil)
+
+  def state_dynamic("attention", viewer) do
+    Enum.reduce(@reasons, dynamic(false), fn reason, acc -> dynamic(^acc or ^reason_dynamic(reason, viewer)) end)
   end
 
-  def state_dynamic("online"), do: Compiler.to_dynamic({:comparison, "connection", "=", "connected"})
-  def state_dynamic("updating"), do: Compiler.to_dynamic({:comparison, "update_status", "is", "updating"})
-  def state_dynamic("offline"), do: Compiler.to_dynamic({:comparison, "connection", "!=", "connected"})
+  def state_dynamic("online", _viewer), do: Compiler.to_dynamic({:comparison, "connection", "=", "connected"})
+  def state_dynamic("updating", _viewer), do: Compiler.to_dynamic({:comparison, "update_status", "is", "updating"})
+  def state_dynamic("offline", _viewer), do: Compiler.to_dynamic({:comparison, "connection", "!=", "connected"})
 
   @doc "The reasons a device can need attention, each a filter of the Needs attention tab."
   @spec reasons() :: [String.t()]
   def reasons(), do: @reasons
 
+  @doc "The Needs attention tab's sections, in the order it lists them (`section_dynamic/2`)."
+  @spec sections() :: [String.t()]
+  def sections(), do: @sections
+
   @doc """
-  How many days a device can go unseen before it needs attention (the
-  `"not_seen"` reason). The devices list's rows and peek say why a device is
-  on the Needs attention tab, so they use this rather than a number of their own.
+  The lists the Needs attention tab shows its sections in: `"problems"`,
+  then `"unusual"`, which is `"held"` and then `"pending"`
+  (`section_order/2`).
+  """
+  @spec lists() :: [String.t()]
+  def lists(), do: @lists
+
+  @doc """
+  The devices in one of the Needs attention tab's sections, as a condition
+  on the query `NervesHub.Devices.filter/3` builds:
+
+    * `"problems"` - unhealthy or failing
+    * `"held"` - no problem, but unusual long enough to be confirmed: an
+      episode `viewer` can see that has been confirmed
+    * `"pending"` - no problem, and unusual but not confirmed yet: only
+      suspected episodes
+    * `"unusual"` - held or pending, one list of both (`lists/0`)
+
+  The tab and the sidebar count all of them (`state_dynamic/2`'s
+  `"attention"`). A device is in one of the first three at most.
+  """
+  @spec section_dynamic(String.t(), viewer() | nil) :: Ecto.Query.dynamic_expr()
+  def section_dynamic("problems", _viewer), do: problems_dynamic()
+
+  def section_dynamic("unusual", viewer) do
+    dynamic(not (^problems_dynamic()) and ^unusual_dynamic(viewer))
+  end
+
+  def section_dynamic("held", viewer) do
+    dynamic(not (^problems_dynamic()) and ^held_dynamic(viewer))
+  end
+
+  def section_dynamic("pending", viewer) do
+    dynamic(not (^problems_dynamic()) and not (^held_dynamic(viewer)) and ^unusual_dynamic(viewer))
+  end
+
+  # Any reason a device is unusual, confirmed yet or not.
+  defp unusual_dynamic(viewer) do
+    dynamic(^reason_dynamic("anomaly", viewer) or ^reason_dynamic("peers", viewer))
+  end
+
+  # Any of the problems. A device's health or connection may be missing,
+  # which makes its comparison NULL, so this is false rather than NULL then:
+  # `not` would keep it NULL, and drop the device from the sections after.
+  defp problems_dynamic() do
+    any = Enum.reduce(@problems, dynamic(false), fn reason, acc -> dynamic(^acc or ^reason_dynamic(reason)) end)
+    dynamic(coalesce(^any, false))
+  end
+
+  @doc """
+  How a section's list is ordered before its sort: the unusual list puts the held devices first, and any other section adds nothing.
+  """
+  @spec section_order(String.t() | nil, viewer() | nil) :: Keyword.t()
+  def section_order("unusual", viewer), do: [desc: held_dynamic(viewer)]
+  def section_order(_section, _viewer), do: []
+
+  defp held_dynamic(viewer) do
+    dynamic(^episode_dynamic(:own, ["confirmed"], viewer, nil) or ^episode_dynamic(:peers, ["confirmed"], viewer, nil))
+  end
+
+  @doc """
+  The devices unlike their peers on one of `Outliers.families/0`'s metrics
+  (`"memory"`, `"temperature"`, ...), as the `peers` reason narrows to them.
+  """
+  @spec peers_family_dynamic(String.t(), viewer() | nil) :: Ecto.Query.dynamic_expr()
+  def peers_family_dynamic(family, viewer) when is_binary(family) do
+    if family in Outliers.families(),
+      do: episode_dynamic(:peers, ~w(suspected confirmed), viewer, family),
+      else: dynamic(false)
+  end
+
+  @doc """
+  How many days a device can go unseen before the devices list marks it in red.
+
+  The red shows in its Last seen cell and in the first section of its peek;
+  the connection filter's `"not_seen_in_fourteen_days"` choice lists the same
+  devices. Not being seen doesn't put a device on the Needs attention tab.
   """
   def not_seen_days(), do: @not_seen_days
 
@@ -197,12 +405,113 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
     * `"unhealthy"` - its health is unhealthy
     * `"failing"` - its updates are on hold after repeated failures
-    * `"not_seen"` - last seen #{@not_seen_days} days ago or more
+    * `"anomaly"` - a metric has left its own usual range: an open episode
+      from one of its own detectors, suspected or confirmed
+    * `"peers"` - it's unlike the devices like it: an open episode from the
+      peers detector (`NervesHub.Anomalies.PeersDetector`)
+
+  The last two need a `viewer/2`, and match nothing without one: an episode
+  counts only in a product whose mode shows it to the viewer, and a peers one
+  only for a viewer who sees every device, while outliers are on for the
+  product and the platform.
   """
-  @spec reason_dynamic(String.t()) :: Ecto.Query.dynamic_expr()
-  def reason_dynamic("unhealthy"), do: Compiler.to_dynamic({:comparison, "health_status", "=", "unhealthy"})
-  def reason_dynamic("failing"), do: Compiler.to_dynamic({:comparison, "updates", "=", "failed-updates"})
-  def reason_dynamic("not_seen"), do: Compiler.to_dynamic({:comparison, "last_seen", "<", "#{@not_seen_days} days ago"})
+  @spec reason_dynamic(String.t(), viewer() | nil) :: Ecto.Query.dynamic_expr()
+  def reason_dynamic(reason, viewer \\ nil)
+
+  def reason_dynamic("unhealthy", _viewer), do: Compiler.to_dynamic({:comparison, "health_status", "=", "unhealthy"})
+  def reason_dynamic("failing", _viewer), do: Compiler.to_dynamic({:comparison, "updates", "=", "failed-updates"})
+
+  def reason_dynamic("anomaly", viewer), do: episode_dynamic(:own, ~w(suspected confirmed), viewer, nil)
+  def reason_dynamic("peers", viewer), do: episode_dynamic(:peers, ~w(suspected confirmed), viewer, nil)
+
+  # An open anomaly episode of the device's at one of `stages`, raised in its
+  # organization in a product whose mode shows anomalies to the viewer, as
+  # `NervesHub.Anomalies` reads them for a person: one of the device's own
+  # detectors' (`:own`), or the peers detector's (`:peers`), which also needs
+  # a viewer who sees every device, optionally on one family of metrics.
+  # Each is one lookup of the device's open episodes, by
+  # `device_anomalies_open_index`.
+  defp episode_dynamic(_kind, _stages, nil, _family), do: dynamic(false)
+
+  # Read from `join_open_episodes/3`'s join instead. A device with none has
+  # NULLs there, and one with only the other detector's an empty side, so
+  # each is false rather than NULL then, which `not` would keep NULL.
+  defp episode_dynamic(:own, stages, %{episodes: :joined}, nil),
+    do: dynamic([episodes: e], coalesce(fragment("? && ?::text[]", e.own_stages, ^stages), false))
+
+  defp episode_dynamic(:own, stages, %{anomaly_modes: modes}, nil) do
+    dynamic(
+      [d],
+      fragment(
+        """
+        EXISTS (
+          SELECT 1
+          FROM device_anomalies AS a
+          JOIN products AS p ON p.id = a.product_id
+          WHERE a.device_id = ?
+            AND a.org_id = ?
+            AND a.ended_at IS NULL
+            AND a.detector <> ?
+            AND a.stage = ANY(?)
+            AND p.anomalies = ANY(?)
+        )
+        """,
+        d.id,
+        d.org_id,
+        type(^PeersDetector.detector(), :string),
+        type(^stages, {:array, :string}),
+        type(^modes, {:array, :string})
+      )
+    )
+  end
+
+  defp episode_dynamic(:peers, _stages, %{peers?: false}, _family), do: dynamic(false)
+
+  # A family is only asked for with every open stage (`peers_family_dynamic/2`),
+  # so a device's families and stages can be tested apart.
+  defp episode_dynamic(:peers, stages, %{episodes: :joined, sees_every_device: sees_every_device}, family) do
+    open = dynamic([episodes: e], coalesce(fragment("? && ?::text[]", e.peers_stages, ^stages), false))
+
+    open =
+      if family,
+        do: dynamic([episodes: e], ^open and coalesce(fragment("? = ANY(?)", ^family, e.peers_families), false)),
+        else: open
+
+    dynamic(^sees_every_device and ^open)
+  end
+
+  defp episode_dynamic(:peers, stages, %{anomaly_modes: modes, sees_every_device: sees_every_device}, family) do
+    open =
+      dynamic(
+        [d],
+        fragment(
+          """
+          EXISTS (
+            SELECT 1
+            FROM device_anomalies AS a
+            JOIN products AS p ON p.id = a.product_id
+            WHERE a.device_id = ?
+              AND a.org_id = ?
+              AND a.ended_at IS NULL
+              AND a.detector = ?
+              AND a.stage = ANY(?)
+              AND p.anomalies = ANY(?)
+              AND p.outliers_enabled
+              AND (?::text IS NULL OR a.metadata->>'family' = ?)
+          )
+          """,
+          d.id,
+          d.org_id,
+          type(^PeersDetector.detector(), :string),
+          type(^stages, {:array, :string}),
+          type(^modes, {:array, :string}),
+          ^family,
+          ^family
+        )
+      )
+
+    dynamic(^sees_every_device and ^open)
+  end
 
   @doc """
   The filters that take several choices at once, as a comma-separated value.
@@ -460,7 +769,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
     Ecto.Changeset.cast({@default_sort, @sort_types}, params, Map.keys(@default_sort)).changes
   end
 
-  @spec build_filters(Ecto.Query.t(), %{optional(atom) => String.t()}) :: Ecto.Query.t()
+  @spec build_filters(Ecto.Query.t(), %{optional(atom()) => term()}) :: Ecto.Query.t()
   def build_filters(query, filters) do
     Enum.reduce(filters, query, fn {key, value}, query ->
       filter(query, filters, key, value)
@@ -551,8 +860,11 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
   def filter(query, _filters, :only_updating, true), do: advanced(query, "update_status", "is", "updating")
 
-  def filter(query, _filters, :state, value) when value in @states, do: where(query, ^state_dynamic(value))
-  def filter(query, _filters, :reason, value) when value in @reasons, do: where(query, ^reason_dynamic(value))
+  def filter(query, filters, :state, value) when value in @states,
+    do: where(query, ^state_dynamic(value, filters[:viewer]))
+
+  def filter(query, filters, :reason, value) when value in @reasons,
+    do: where(query, ^reason_dynamic(value, filters[:viewer]))
 
   def filter(query, _filters, :search, value) when is_binary(value) and value != "" do
     advanced(query, "search", "like", "%#{value}%")

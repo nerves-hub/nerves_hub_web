@@ -92,6 +92,31 @@ defmodule NervesHub.ManagedDeployments.RequiredReleaseTest do
     deployment_group.current_release.delta_status
   end
 
+  # What `fun` returns, and how many SELECTs it ran. Only this process's queries
+  # count, since other tests run alongside.
+  defp count_selects(fun) do
+    test = self()
+    handler_id = {__MODULE__, make_ref()}
+    counter = :counters.new(1, [])
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:nerves_hub, :repo, :query],
+        fn _event, _measurements, %{query: query}, _config ->
+          if self() == test and String.starts_with?(query, "SELECT"), do: :counters.add(counter, 1, 1)
+        end,
+        nil
+      )
+
+    try do
+      result = fun.()
+      {result, :counters.get(counter, 1)}
+    after
+      :telemetry.detach(handler_id)
+    end
+  end
+
   defp run_unknown_firmware(device, version) do
     metadata = Map.from_struct(%{device.firmware_metadata | uuid: Ecto.UUID.generate(), version: version})
     {:ok, device} = Devices.update_firmware_metadata(device, metadata, :unknown, false)
@@ -327,6 +352,39 @@ defmodule NervesHub.ManagedDeployments.RequiredReleaseTest do
       {:ok, _} = building |> Ecto.Changeset.change(status: :completed) |> Repo.update()
       assert {:ok, _} = ManagedDeployments.recalculate_release_delta_statuses(deployment_group)
       assert delta_status(deployment_group) == :ready
+    end
+
+    test "recalculates every group's release on a firmware in the same few queries", context do
+      # fw2 is a required release here, so each device's release is worked out in turn
+      %{deployment_group: required_group, release2: release2} = add_releases(context)
+      required_group = send_deltas(required_group)
+      _ = connected_device(context, required_group, context.fw1)
+
+      # and the current release of these, with nothing required before it
+      current_releases =
+        for _ <- 1..2 do
+          group = Fixtures.deployment_group_fixture(context.fw2, %{is_active: true, user: context.user})
+          group = send_deltas(group)
+          _ = connected_device(context, group, context.fw1)
+          group.current_deployment_release_id
+        end
+
+      release_ids = Enum.sort([release2.id | current_releases])
+      delta = Fixtures.firmware_delta_fixture(context.fw1, context.fw2, %{status: :processing})
+
+      {{:ok, releases}, selects} =
+        count_selects(fn -> ManagedDeployments.recalculate_release_delta_statuses_by_firmware_id(context.fw2.id) end)
+
+      assert releases |> Enum.map(& &1.id) |> Enum.sort() == release_ids
+      assert Enum.all?(releases, &(&1.delta_status == :preparing))
+
+      # The releases, which of their groups have an earlier required release,
+      # and the deltas for each kind of group: four however many groups there are
+      assert selects == 4
+
+      {:ok, _} = delta |> Ecto.Changeset.change(status: :completed) |> Repo.update()
+      assert {:ok, releases} = ManagedDeployments.recalculate_release_delta_statuses_by_firmware_id(context.fw2.id)
+      assert Enum.all?(releases, &(&1.delta_status == :ready))
     end
 
     test "holds back only the devices headed for a release whose deltas aren't ready", context do

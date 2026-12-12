@@ -1333,7 +1333,8 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
   end
 
   describe "state tabs" do
-    # fixture's device: online and unhealthy; device2: last seen 20 days ago.
+    # fixture's device: online and unhealthy; device2: last seen 20 days ago,
+    # which doesn't need attention.
     setup %{fixture: %{org: org, product: product, firmware: firmware, device: device}} do
       device2 = Fixtures.device_fixture(org, product, firmware)
 
@@ -1354,7 +1355,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       |> visit(device_index_path(fixture))
       |> assert_has("#state-tab-all[aria-current=page]", text: "2", timeout: 1000)
       |> assert_has("#state-tab-online", text: "1")
-      |> assert_has("#state-tab-attention", text: "2")
+      |> assert_has("#state-tab-attention", text: "1")
       |> assert_has("#state-tab-updating", text: "0")
       |> assert_has("#state-tab-offline", text: "1")
     end
@@ -1380,11 +1381,15 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       |> visit(device_index_path(fixture) <> "?tags=field")
       |> assert_has("#state-tab-all", text: "1", timeout: 1000)
       |> assert_has("#state-tab-online", text: "0")
-      |> assert_has("#state-tab-attention", text: "1")
+      |> assert_has("#state-tab-attention", text: "0")
       |> assert_has("#sidebar-filter-button", text: "1")
     end
 
-    test "the Needs attention tab lists why each device needs it", %{conn: conn, fixture: fixture, device2: device2} do
+    test "the Needs attention tab lists why each device needs it, and not a device that hasn't been seen", %{
+      conn: conn,
+      fixture: fixture,
+      device2: device2
+    } do
       %{device: device} = fixture
 
       conn
@@ -1393,23 +1398,28 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
         text: "Unhealthy · the device didn't say why",
         timeout: 1000
       )
-      |> assert_has("#attention-list #device-row-#{device2.id}", text: "Not seen in 20 days")
+      |> refute_has("#attention-list #device-row-#{device2.id}")
+      |> refute_has("#reason-tab-not_seen")
       |> refute_has("#device-list")
       |> refute_has("button", text: "Columns")
     end
 
-    test "a device that connected before connection records were kept needs attention as not seen", %{
-      conn: conn,
-      fixture: %{org: org, product: product, firmware: firmware} = fixture
-    } do
+    test "a device that connected before connection records were kept shows as last seen unknown, without needing attention",
+         %{
+           conn: conn,
+           fixture: %{org: org, product: product, firmware: firmware, device: device} = fixture
+         } do
       # provisioned by its first connection, but with no connection row
       unrecorded = Fixtures.device_fixture(org, product, firmware, %{status: :provisioned})
 
       conn
       |> visit(device_index_path(fixture))
       |> assert_has("#device-row-#{unrecorded.id}", text: "Last seen unknown", timeout: 1000)
+      # an old link to the not seen reason opens the whole tab
       |> visit(device_index_path(fixture) <> "?state=attention&reason=not_seen")
-      |> assert_has("#attention-list #device-row-#{unrecorded.id}", text: "Last seen unknown", timeout: 1000)
+      |> assert_has("#reason-tab-all[aria-current=page]", text: "1", timeout: 1000)
+      |> assert_has("#attention-list #device-row-#{device.id}")
+      |> refute_has("#attention-list #device-row-#{unrecorded.id}")
     end
 
     test "a reason narrows the Needs attention list, and the tabs leave it behind", %{
@@ -1419,12 +1429,16 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
     } do
       %{device: device} = fixture
 
+      {1, _} =
+        Repo.update_all(where(Device, id: ^device2.id),
+          set: [updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour), consecutive_failed_updates: 3]
+        )
+
       conn
       |> visit(device_index_path(fixture) <> "?state=attention")
       |> assert_has("#reason-tab-all[aria-current=page]", text: "2", timeout: 1000)
       |> assert_has("#reason-tab-unhealthy", text: "1")
-      |> assert_has("#reason-tab-failing", text: "0")
-      |> assert_has("#reason-tab-not_seen", text: "1")
+      |> assert_has("#reason-tab-failing", text: "1")
       |> click_link("#reason-tab-unhealthy", "Unhealthy")
       |> assert_path(device_index_path(fixture), query_params: %{state: "attention", reason: "unhealthy"})
       |> assert_has("#attention-list #device-row-#{device.id}", timeout: 1000)
@@ -1455,11 +1469,10 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       |> assert_has("#reason-tab-failing[aria-current=page]", text: "0")
     end
 
-    test "say so when nothing needs attention", %{conn: conn, fixture: fixture, device2: device2} do
+    test "say so when nothing needs attention", %{conn: conn, fixture: fixture} do
       %{device: device} = fixture
 
       {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => "healthy"})
-      Repo.update_all(where(DeviceConnection, device_id: ^device2.id), set: [status: :connected])
 
       conn
       |> visit(device_index_path(fixture) <> "?state=attention")

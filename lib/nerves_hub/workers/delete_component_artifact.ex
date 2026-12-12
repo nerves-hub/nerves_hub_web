@@ -1,7 +1,7 @@
 defmodule NervesHub.Workers.DeleteComponentArtifact do
   @moduledoc """
   Deletes a component artifact's file once its row is gone
-  (`NervesHub.ComponentArtifacts.delete/1`).
+  (`NervesHub.ComponentArtifacts.delete/3`).
   """
   use Oban.Worker,
     queue: :delete_file,
