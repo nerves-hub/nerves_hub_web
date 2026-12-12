@@ -663,13 +663,12 @@ defmodule NervesHubWeb.Live.Product.Settings do
   # usual range", from the metrics the product watches.
   defp anomaly_watch_text(product, labels) do
     {up, down} = product |> Anomalies.metrics() |> Enum.split_with(&(&1.direction == :up))
-    names = &(&1 |> Enum.map(fn metric -> in_sentence(metric.key, labels) end) |> to_sentence())
 
     phrase =
       case {up, down} do
-        {up, []} -> "#{names.(up)} climbing above"
-        {[], down} -> "#{names.(down)} falling below"
-        {up, down} -> "#{names.(up)} climbing above, or #{names.(down)} falling below,"
+        {up, []} -> "#{metric_names(up, labels)} climbing above"
+        {[], down} -> "#{metric_names(down, labels)} falling below"
+        {up, down} -> "#{metric_names(up, labels)} climbing above, or #{metric_names(down, labels)} falling below,"
       end
 
     capitalize(phrase) <> " a device’s usual range shows on its Health tab and in its Activity."
@@ -691,9 +690,12 @@ defmodule NervesHubWeb.Live.Product.Settings do
         _both -> "moves past it the way it’s watched"
       end
 
-    "Each device’s #{metrics |> Enum.map(&in_sentence(&1.key, labels)) |> to_sentence()} #{verb} checked every 15 minutes " <>
+    "Each device’s #{metric_names(metrics, labels)} #{verb} checked every 15 minutes " <>
       "against the range it usually reads. One that #{leaves} shows on the device’s Health tab and in its Activity."
   end
+
+  # "CPU, memory and Wi-Fi signal"
+  defp metric_names(metrics, labels), do: metrics |> Enum.map(&in_sentence(&1.key, labels)) |> to_sentence()
 
   # A metric's name mid-sentence: "memory", but "CPU", and a product's own
   # label as it wrote it.

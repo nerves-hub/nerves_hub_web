@@ -229,7 +229,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
       socket
       |> assign(:rows, rows ++ [row])
       |> assign(:adding, nil)
-      |> assign(:widths, add_width(socket.assigns.widths, key, check))
+      |> add_width(key, check)
       |> noreply()
     else
       _not_addable -> noreply(socket)
@@ -331,21 +331,19 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   end
 
   defp start_stats(socket) do
-    product = socket.assigns.product
-
     socket
-    |> assign(:reported, :loading)
-    |> start_async(:reported, fn -> MetricStats.reported(product, DateTime.utc_now()) end)
+    |> start_reported()
     |> start_widths()
   end
 
-  defp retry_reported(%{assigns: %{reported: :failed, product: product}} = socket) do
+  defp retry_reported(%{assigns: %{reported: :failed}} = socket), do: start_reported(socket)
+  defp retry_reported(socket), do: socket
+
+  defp start_reported(%{assigns: %{product: product}} = socket) do
     socket
     |> assign(:reported, :loading)
     |> start_async(:reported, fn -> MetricStats.reported(product, DateTime.utc_now()) end)
   end
-
-  defp retry_reported(socket), do: socket
 
   defp start_widths(%{assigns: %{sees_every_device?: false}} = socket), do: socket
 
@@ -432,10 +430,15 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   defp merge_widths(current, widths) when is_map(current) and is_map(widths), do: Map.merge(current, widths)
   defp merge_widths(_current, widths), do: widths
 
-  defp add_width(widths, key, %{median_width: median, widest: widest}) when is_map(widths) and is_number(median),
-    do: Map.put(widths, key, %{median: median, widest: widest})
+  # An added metric's check found its width, so it shows at once. While the
+  # tab's own read is still out, or failed, that read starts again with the
+  # metric in it, since its result would leave the metric out.
+  defp add_width(%{assigns: %{widths: widths}} = socket, key, %{median_width: median, widest: widest})
+       when is_map(widths) and is_number(median),
+       do: assign(socket, :widths, Map.put(widths, key, %{median: median, widest: widest}))
 
-  defp add_width(widths, _key, _check), do: widths
+  defp add_width(%{assigns: %{widths: widths}} = socket, _key, _check) when is_map(widths), do: socket
+  defp add_width(socket, _key, _check), do: start_widths(socket)
 
   ## The draft
 
