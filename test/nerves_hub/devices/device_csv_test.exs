@@ -149,6 +149,54 @@ defmodule NervesHub.Devices.DeviceCSVTest do
       assert DeviceCSV.parse(csv <> "\"d-4\n", max_entries: 2) == {:error, :too_many_entries}
     end
 
+    test "refuses a row over 512 KB before parsing it, quoted or not" do
+      long = String.duplicate("x", 512 * 1024)
+      too_long = {:error, [{"entries", "has a row longer than 512 KB"}]}
+
+      assert DeviceCSV.parse("identifier,description\na-1," <> long <> "\n") == too_long
+      assert DeviceCSV.parse("identifier,description\na-1,\"" <> long <> "\"\n") == too_long
+      assert DeviceCSV.parse("identifier\na-1" <> String.duplicate(",", 1_000_000)) == too_long
+
+      # A line of nothing but commas is a row of empty cells, which is skipped.
+      assert DeviceCSV.parse("identifier\n" <> String.duplicate(",", 1_000_000)) ==
+               {:error, [{"entries", "must have at least one entry"}]}
+
+      assert {:ok, [{:ok, %{description: description}}]} =
+               DeviceCSV.parse("identifier,description\na-1,\"" <> String.slice(long, 0..-20//1) <> "\"\n")
+
+      assert byte_size(description) == 512 * 1024 - 19
+    end
+
+    test "refuses a header with more columns than a devices CSV has, and a row with more cells than the header" do
+      assert DeviceCSV.parse(String.duplicate("identifier,", 7) <> "\na\n") ==
+               {:error,
+                [
+                  {"header",
+                   "has 8 columns, but a devices CSV has at most 6: identifier, description, tags, product, org, certificates"}
+                ]}
+
+      assert DeviceCSV.parse("identifier\na" <> String.duplicate(",", 10) <> "\n") ==
+               {:ok, [{:error, {nil, "has 11 cells, but the header names 1 columns"}}]}
+    end
+
+    test "skips lines of commas and spaces between rows, but not inside a quoted cell" do
+      csv = "identifier,description\n,\n , \t\r\na-1,\"one\n,,\n\ntwo\"\n\n,,\nb-2\n"
+
+      assert {:ok,
+              [{:ok, %{device_identifier: "a-1", description: "one\n,,\n\ntwo"}}, {:ok, %{device_identifier: "b-2"}}]} =
+               DeviceCSV.parse(csv)
+    end
+
+    test "refuses more than 1,000 rows of empty quoted cells" do
+      empty_rows = &String.duplicate("\"\"\n", &1)
+
+      assert {:ok, [{:ok, %{device_identifier: "a-1"}}]} =
+               DeviceCSV.parse("identifier\n" <> empty_rows.(1_000) <> "a-1\n")
+
+      assert DeviceCSV.parse("identifier\n" <> empty_rows.(1_001) <> "a-1\n") ==
+               {:error, [{"entries", "has more than 1,000 empty rows"}]}
+    end
+
     test "names the column of a problem with a row" do
       csv = "identifier,tags,certificates\n ,prod,\na-1,has space,\nb-2,,not a certificate\n"
 
