@@ -415,8 +415,7 @@ defmodule NervesHub.Anomalies.BasicDetectorTest do
       %{org: org, user: user, product: product, firmware: firmware, until: until} = context
       device = Fixtures.device_fixture(org, product, firmware)
 
-      signal = %{key: "wifi_rssi", direction: :down, resolution: 1.0, min_change: 6.0}
-      {:ok, product} = Anomalies.save_metrics(product, [signal], user)
+      {:ok, product} = Anomalies.save_metrics(product, [@signal], user)
 
       Fixtures.quarter_metrics_fixture(device, firmware.uuid, DateTime.add(until, -2, :hour), 120, fn quarter ->
         %{"wifi_rssi" => -58 - rem(quarter, 3)}
@@ -439,24 +438,27 @@ defmodule NervesHub.Anomalies.BasicDetectorTest do
       %{org: org, product: product, firmware: firmware, until: until} = context
       device = Fixtures.device_fixture(org, product, firmware)
 
-      # Raised by an earlier version, which judged the 1 minute load.
-      {:ok, _} =
-        Anomalies.suspect(product.id, %{
-          device_id: device.id,
-          key: "load_1min",
-          detector: "basic",
-          detector_version: "1",
-          started_at: DateTime.add(until, -3, :hour),
-          detected_at: DateTime.add(until, -3, :hour),
-          usual_low: 0.2,
-          typical: 0.3,
-          usual_high: 0.4,
-          latest: 2.0,
-          latest_at: DateTime.add(until, -2, :hour),
-          peak: 2.0,
-          last_outside_at: DateTime.add(until, -2, :hour),
-          firmware_uuid: firmware.uuid
-        })
+      # Raised by an earlier release, which judged the 1 minute load.
+      # `Anomalies.suspect/2` refuses a metric the product doesn't watch now,
+      # so it's written as that release left it.
+      product
+      |> Anomaly.create_changeset(%{
+        device_id: device.id,
+        key: "load_1min",
+        detector: "basic",
+        detector_version: "1",
+        started_at: DateTime.add(until, -3, :hour),
+        detected_at: DateTime.add(until, -3, :hour),
+        usual_low: 0.2,
+        typical: 0.3,
+        usual_high: 0.4,
+        latest: 2.0,
+        latest_at: DateTime.add(until, -2, :hour),
+        peak: 2.0,
+        last_outside_at: DateTime.add(until, -2, :hour),
+        firmware_uuid: firmware.uuid
+      })
+      |> Repo.insert!()
 
       # Back inside: it recovers, rather than ending as offline for want of
       # readings the check didn't ask for.
@@ -468,6 +470,6 @@ defmodule NervesHub.Anomalies.BasicDetectorTest do
   end
 
   defp memory_attrs(overrides) do
-    Map.merge(%{key: "mem_used_mb", direction: :up, resolution: 25.0, min_change: 50.0}, overrides)
+    Map.merge(@memory, overrides)
   end
 end

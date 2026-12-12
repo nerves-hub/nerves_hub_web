@@ -1423,7 +1423,11 @@ defmodule NervesHub.Anomalies do
   The device has to be in the product, and the product has to be judged: one
   that's `:off` is `{:error, :off}`, even for a check that began before it
   was switched off, and so is every product where the instance has anomalies
-  off (`enabled?/0`). One already open for the same device, metric and
+  off (`enabled?/0`). A metric the product doesn't watch, or doesn't watch
+  that way (`metrics/1`), is `{:error, :not_watched}`, even for a check that
+  began before the list was saved over, since nothing would end an anomaly
+  raised then. The peers detector judges its own families, so it's never
+  refused this way. One already open for the same device, metric and
   detector stays as it is, and this returns `{:error, :already_open}`, so a
   check that runs twice raises nothing new. Another detector's open anomaly
   of the same device and metric doesn't count: each detector has its own.
@@ -1434,7 +1438,7 @@ defmodule NervesHub.Anomalies do
   other applications" in the moduledoc.
   """
   @spec suspect(pos_integer(), map()) ::
-          {:ok, map()} | {:error, :not_found | :off | :already_open | Ecto.Changeset.t()}
+          {:ok, map()} | {:error, :not_found | :off | :not_watched | :already_open | Ecto.Changeset.t()}
   def suspect(product_id, attrs) do
     device_id = attrs[:device_id] || attrs["device_id"]
 
@@ -1455,24 +1459,47 @@ defmodule NervesHub.Anomalies do
   end
 
   defp insert_suspected(product, device, attrs) do
-    product
-    |> Anomaly.create_changeset(attrs)
-    |> Repo.insert(
-      on_conflict: :nothing,
-      conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
-    )
-    |> case do
-      {:ok, %Anomaly{id: nil}} ->
-        {:error, :already_open}
+    changeset = Anomaly.create_changeset(product, attrs)
 
-      {:ok, anomaly} ->
-        if product.anomalies == :on and not peers?(anomaly),
-          do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
+    if changeset.valid? and not watched?(product, changeset) do
+      {:error, :not_watched}
+    else
+      changeset
+      |> Repo.insert(
+        on_conflict: :nothing,
+        conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
+      )
+      |> case do
+        {:ok, %Anomaly{id: nil}} ->
+          {:error, :already_open}
 
-        {:ok, anomaly}
+        {:ok, anomaly} ->
+          if product.anomalies == :on and not peers?(anomaly),
+            do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
 
-      {:error, changeset} ->
-        {:error, changeset}
+          {:ok, anomaly}
+
+        {:error, changeset} ->
+          {:error, changeset}
+      end
+    end
+  end
+
+  # A check reads the metrics a product watches before its ClickHouse query,
+  # so one that began before a save can come back with a metric the save
+  # stopped watching, after the save ended its anomalies (`end_unwatched/2`).
+  # `product` is the row share-locked by `lock_judged_product/1`, so a save
+  # has either committed or waits for this. The peers detector judges its own
+  # families, not the product's metrics.
+  defp watched?(product, changeset) do
+    case Ecto.Changeset.get_field(changeset, :detector) do
+      @peers ->
+        true
+
+      _detector ->
+        key = Ecto.Changeset.get_field(changeset, :key)
+        direction = Ecto.Changeset.get_field(changeset, :direction)
+        Enum.any?(metrics(product), &(&1.key == key and &1.direction == direction))
     end
   end
 

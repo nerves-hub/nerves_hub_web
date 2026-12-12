@@ -129,6 +129,24 @@ defmodule NervesHub.AnomaliesTest do
       assert Repo.aggregate(Anomaly, :count) == 0
     end
 
+    test "refuses a metric the product doesn't watch, or doesn't watch that way", context do
+      %{product: product, device: device, owner: owner} = context
+
+      assert {:error, :not_watched} = Anomalies.suspect(product.id, attrs(device, %{key: "temperature"}))
+      assert {:error, :not_watched} = Anomalies.suspect(product.id, attrs(device, %{direction: :down}))
+
+      # A check that read the list before a save, and raises after it.
+      cpu = %{key: "cpu_usage_percent", direction: :up, resolution: 1.0, min_change: 5.0}
+      {:ok, _product} = Anomalies.save_metrics(product, [cpu], owner)
+
+      assert {:error, :not_watched} = Anomalies.suspect(product.id, attrs(device))
+      assert {:ok, _} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_usage_percent"}))
+
+      # The peers detector judges its own families.
+      assert {:ok, _} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_temp", detector: "peers"}))
+      assert Repo.aggregate(Anomaly, :count) == 2
+    end
+
     test "refuses a product that's off, which nothing judges", %{product: product, device: device} do
       set_mode(product, :off)
 
@@ -978,12 +996,12 @@ defmodule NervesHub.AnomaliesTest do
       {:ok, %{id: disk}} = Anomalies.suspect(product.id, attrs(device, %{key: "disk_used_percentage"}))
 
       {:ok, %{id: external}} =
-        Anomalies.suspect(product.id, attrs(device, %{key: "temperature", detector: "external"}))
+        Anomalies.suspect(product.id, attrs(device, %{key: "disk_used_percentage", detector: "external"}))
 
       PubSub.subscribe_reports(device.id)
 
-      # Memory is watched for falls now, CPU only moves its minimum change, disk
-      # is gone, and temperature was never watched.
+      # Memory is watched for falls now, CPU only moves its minimum change, and
+      # disk is gone, for every detector.
       chosen = [
         metric("mem_used_mb", %{direction: :down, resolution: 25.0, min_change: 50.0}),
         metric("cpu_usage_percent", %{min_change: 10.0})
@@ -1069,6 +1087,17 @@ defmodule NervesHub.AnomaliesTest do
       assert anomaly.firmware_uuid == firmware.uuid
       assert anomaly.metadata == metadata
       assert {anomaly.org_id, anomaly.product_id, anomaly.device_id} == {product.org_id, product.id, device.id}
+    end
+
+    test "suspect/2 answers a refusal with an atom", %{product: product, device: device} do
+      {:ok, _} = Anomalies.suspect(product.id, external(device))
+
+      assert {:error, :already_open} = Anomalies.suspect(product.id, external(device))
+      assert {:error, :not_watched} = Anomalies.suspect(product.id, external(device, %{key: "temperature"}))
+      assert {:error, :not_found} = Anomalies.suspect(product.id, external(device, %{device_id: -1}))
+
+      set_mode(product, :off)
+      assert {:error, :off} = Anomalies.suspect(product.id, external(device))
     end
 
     test "record_check/2, confirm/2 and finish/3 return the same plain map, and atoms for errors", context do

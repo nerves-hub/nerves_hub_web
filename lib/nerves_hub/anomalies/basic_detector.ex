@@ -35,7 +35,7 @@ defmodule NervesHub.Anomalies.BasicDetector do
   with the pure functions `judge_new/3` and `judge_open/3`. It judges new
   ones only against ranges worked out with the product's current version of
   its metrics, so after a save nothing is raised until the new ranges are
-  ready, a few seconds later.
+  ready.
 
   Each metric the product watches goes one way: a rise is the problem, or a
   fall. Below, "past" a range means above its top for a rise and below its

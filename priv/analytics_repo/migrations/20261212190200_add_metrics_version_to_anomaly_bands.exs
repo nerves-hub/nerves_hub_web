@@ -3,8 +3,8 @@ defmodule NervesHub.AnalyticsRepo.Migrations.AddMetricsVersionToAnomalyBands do
 
   # The version of the product's metrics a range was worked out with
   # (`products.anomaly_metrics_version`). A check judges only against ranges
-  # of the product's current version, so nothing is raised under settings
-  # nobody chose.
+  # of the product's current version, so nothing is raised under a list
+  # that has been saved over.
   #
   # Added to the end of the sort key, so ranges of two versions of the same
   # device and metric never replace each other on merge: a refresh that

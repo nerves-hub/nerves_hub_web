@@ -177,8 +177,8 @@ defmodule NervesHub.Products.Product do
   end
 
   @doc """
-  Stores the metrics anomalies watch, already checked, and moves the version
-  on. An empty list stores the defaults.
+  Puts the metrics anomalies watch, already checked, and moves the version
+  on. An empty list means the defaults.
   """
   @spec put_anomaly_metrics_changeset(t(), [Metric.t()]) :: Ecto.Changeset.t()
   def put_anomaly_metrics_changeset(%__MODULE__{} = product, metrics) when is_list(metrics) do

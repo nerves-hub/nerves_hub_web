@@ -209,8 +209,8 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
 
       # The member sees the device, and its own anomalies, but not its peers.
-      {:ok, %{id: own_id}} =
-        Anomalies.suspect(product.id, %{open_attrs(busy, context.firmware, context.now) | detector: "basic"})
+      own = %{open_attrs(busy, context.firmware, context.now) | detector: "basic", key: "cpu_usage_percent"}
+      {:ok, %{id: own_id}} = Anomalies.suspect(product.id, own)
 
       assert [%Anomaly{id: ^own_id}] = Anomalies.open_for_devices(scope(member, org, role), product, [busy.id])[busy.id]
       assert [_basic, _peers] = Anomalies.open_for_devices(scope(context.owner, org), product, [busy.id])[busy.id]

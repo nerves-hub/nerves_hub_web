@@ -191,10 +191,12 @@ A list the same as the one watched now, in the same order, changes nothing.
 
 Every detector judges a product only against ranges it worked out with the
 product's current version, so nothing is raised under a list that has been
-saved over, and nothing under the new one until its ranges are ready. Each
-detector records the version it last worked ranges out with in
-`anomaly_range_runs` (`Anomalies.record_ranges/3`), so a page can say when a
-save has taken effect.
+saved over, and nothing under the new one until its ranges are ready. A check
+that began before a save can still come back after it, so `suspect/2` refuses a
+metric the product no longer watches that way (`{:error, :not_watched}`), and
+nothing the save ended opens again. Each detector records the version it last
+worked ranges out with in `anomaly_range_runs` (`Anomalies.record_ranges/3`),
+so a page can say when a save has taken effect.
 
 ## The basic detector
 
@@ -240,8 +242,7 @@ Below, "past" a range is above its top for a metric that rises, and below its
 bottom for one that falls. A metric is suspected when:
 
 - 3 reported means in a row (K) are each past the range by at least one
-  range-width (U), and by at least the metric's minimum change (M times the
-  minimum change);
+  range-width (U), and by at least M times the metric's minimum change;
 - they're on the firmware the range was learned on;
 - the newest mean is still past the range.
 
@@ -326,7 +327,7 @@ node without NervesHub's modules can use it. Their docs say so, and
 | `record_ranges/3` | Record that the detector worked out a product's ranges with a version of its metrics. Never moves back to an older version. |
 | `open_for_product/2` | A product's open anomalies from one detector, to judge. |
 | `dismissed_since/2` | What people dismissed in a product, to learn ranges again from after it. |
-| `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off or the instance has anomalies off. |
+| `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off or the instance has anomalies off, `{:error, :not_watched}` if the product doesn't watch the metric that way. |
 | `record_check/2` | Record what a check saw of an open anomaly. |
 | `record_checks/1` | Record what a check saw of many open anomalies, in one read and one write per 1,000. A map of each ID to what `record_check/2` would return. |
 | `confirm/2` | Confirm an open anomaly. `{:error, :not_suspected}` if it's already confirmed. |
@@ -352,7 +353,8 @@ A detector elsewhere in the cluster:
   way, and only against ranges it worked out with the product's current
   `metrics_version`. When the version moves on, it works its ranges out again
   and says so with `record_ranges/3`. Saving a list ends every detector's open
-  anomalies of a metric no longer watched that way.
+  anomalies of a metric no longer watched that way, and `suspect/2` refuses
+  one afterwards, even from a check that began before the save.
 
 Changing one of these functions' names, arguments or what they return breaks
 that application.
