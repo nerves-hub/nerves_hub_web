@@ -504,12 +504,25 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     at |> DateTime.shift_zone!(Timezone.resolve(time_zone)) |> DateTime.to_date()
   end
 
-  @doc false
-  def footer_text() do
+  @doc """
+  How anomalies are judged, for the footer, given whether the basic detector raises them in the product.
+
+  The numbers are the basic detector's, so they're given only where it raises
+  anomalies. Where it doesn't, the product's anomalies come from a detector in
+  another application in the cluster, whose timings aren't known here, so the
+  footer says only what holds for any detector.
+  """
+  @spec footer_text(boolean()) :: String.t()
+  def footer_text(true) do
     "Each device is judged against its own usual range, worked out twice a day from its last " <>
       "#{BasicDetector.history_days()} days. An anomaly is suspected after " <>
       "#{BasicDetector.suspect_after_minutes()} minutes out of its range and confirmed after " <>
       "#{BasicDetector.confirm_after_hours()} hours."
+  end
+
+  def footer_text(false) do
+    "Each device is judged against its own usual range. An anomaly is suspected after a short " <>
+      "time out of its range and confirmed once it has stayed out long enough."
   end
 
   @doc false

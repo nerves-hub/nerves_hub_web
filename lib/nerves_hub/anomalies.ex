@@ -6,9 +6,10 @@ defmodule NervesHub.Anomalies do
   from Outliers (`NervesHub.Insights.Outliers`), a device against its peers,
   and from health status, a reading against the product's thresholds. Each
   episode is one `NervesHub.Anomalies.Anomaly`, raised by a detector as
-  suspected, confirmed once it has held for 12 hours, and ended by recovering,
-  a firmware change, the device going quiet, a person dismissing it, its
-  product being switched off, or the device moving to another product.
+  suspected, confirmed once it has held as long as that detector's rules ask
+  (12 hours for the basic one), and ended by recovering, a firmware change,
+  the device going quiet, a person dismissing it, its product being switched
+  off, or the device moving to another product.
 
   The peers detector (`NervesHub.Anomalies.PeersDetector`) keeps Outliers'
   findings as episodes the same way, so the devices list can count and filter
