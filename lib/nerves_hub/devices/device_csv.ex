@@ -185,11 +185,10 @@ defmodule NervesHub.Devices.DeviceCSV do
   twice or leaves one unnamed, it has no rows, a row is over 512 KB, or it has
   more than 1,000 rows of empty quoted cells) is `{:error, problems}`, and a
   file with more rows than `:max_entries` is `{:error, :too_many_entries}`.
-  A problem with one row,
-  such as an identifier an earlier row already has, is that row's
-  `{:error, {column, message}}`, where `column` is `nil` when the problem is
-  the whole row. See `NervesHub.Devices.BulkImport` for how those become the
-  problems an import answers with.
+  A problem with one row, such as an identifier an earlier row already has,
+  is that row's `{:error, {column, message}}`, where `column` is `nil` when
+  the problem is the whole row. See `NervesHub.Devices.BulkImport` for how
+  those become the problems an import answers with.
 
   Empty rows are skipped, as are the `product` and `org` columns. Spreadsheets
   often leave off a row's trailing empty cells, or write more of them than the
