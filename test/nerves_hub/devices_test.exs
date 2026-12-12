@@ -14,6 +14,7 @@ defmodule NervesHub.DevicesTest do
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices
   alias NervesHub.Devices.BulkActions
+  alias NervesHub.Devices.BulkImport
   alias NervesHub.Devices.CACertificate
   alias NervesHub.Devices.CACertificates
   alias NervesHub.Devices.Certificates
@@ -292,13 +293,42 @@ defmodule NervesHub.DevicesTest do
              ]
 
       assert {:error, {:invalid_manifest, [{"format", _}]}} =
+               BulkActions.async_bulk_create(org.id, product.id, json_import_data, "spreadsheet")
+
+      # The csv format reads the CSV's text, not decoded JSON.
+      assert {:error, {:invalid_manifest, [{"entries", _}]}} =
                BulkActions.async_bulk_create(org.id, product.id, json_import_data, "csv")
 
       assert {:error, {:invalid_manifest, [{"entries", _}]}} =
                BulkActions.async_bulk_create(org.id, product.id, nil, "microchip_trust_and_go")
 
+      assert {:error, {:invalid_manifest, [{"tags", "tags cannot contain spaces"}]}} =
+               BulkActions.async_bulk_create(org.id, product.id, json_import_data, "microchip_trust_and_go", "a b")
+
       assert Repo.aggregate(Device, :count) == 0
       assert Repo.aggregate(Notification, :count) == 0
+    end
+  end
+
+  describe "async_bulk_create/5 with too many entries" do
+    test "refuses a manifest with more than BulkImport.max_entries/0, in either format", %{
+      org: org,
+      product: product
+    } do
+      too_many = BulkImport.max_entries() + 1
+
+      assert {:error, {:invalid_manifest, [{"entries", "must have at most 10,000 entries." <> _}]}} =
+               BulkActions.async_bulk_create(
+                 org.id,
+                 product.id,
+                 List.duplicate(%{}, too_many),
+                 "microchip_trust_and_go"
+               )
+
+      csv = Enum.map_join(1..too_many, "\n", &"device-#{&1}")
+
+      assert {:error, {:invalid_manifest, [{"entries", "must have at most 10,000 entries." <> _}]}} =
+               BulkActions.async_bulk_create(org.id, product.id, "identifier\n" <> csv, "csv")
     end
   end
 
@@ -5032,6 +5062,19 @@ defmodule NervesHub.DevicesTest do
 
     test "count every device the tab lists for the sidebar", %{product: product, user: user} do
       assert Devices.attention_count(product, user) == 3
+    end
+
+    test "export the devices the tab lists", context do
+      %{product: product, user: user, device: device, device2: device2, device3: device3} = context
+
+      exported = fn filters ->
+        filters = Map.merge(DeviceFiltering.default_filters(), filters)
+        product |> Devices.export_query(user, %{filters: filters}) |> Repo.all() |> Enum.map(& &1.id) |> Enum.sort()
+      end
+
+      assert exported.(%{state: "attention"}) == Enum.sort([device.id, device2.id, device3.id])
+      assert exported.(%{state: "attention", reason: "anomaly"}) == Enum.sort([device.id, device2.id])
+      assert exported.(%{state: "attention", reason: "peers"}) == [device3.id]
     end
 
     test "narrow the peers reason to a family of metrics", %{product: product, user: user, device3: device3} do

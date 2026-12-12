@@ -78,6 +78,23 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       refute html =~ "device-pager-skeleton"
     end
 
+    test "the export menu downloads what the list shows, with or without certificates", %{
+      conn: conn,
+      fixture: %{org: org, product: product}
+    } do
+      {:ok, lv, _html} = live(conn, ~p"/org/#{org}/#{product}/devices?tags=beta")
+      doc = lv |> render_async() |> LazyHTML.from_fragment()
+
+      [plain] = doc |> LazyHTML.query("#export-devices-menu a#export-devices") |> LazyHTML.attribute("href")
+      [certificates] = doc |> LazyHTML.query("a#export-devices-with-certificates") |> LazyHTML.attribute("href")
+
+      assert URI.parse(plain).path == "/org/#{org.name}/#{product.name}/devices/export"
+      assert %{"tags" => "beta"} = query = URI.decode_query(URI.parse(plain).query)
+      refute Map.has_key?(query, "include_certificates")
+
+      assert URI.decode_query(URI.parse(certificates).query) == Map.put(query, "include_certificates", "true")
+    end
+
     test "the Needs attention tab loads as its list", %{conn: conn, fixture: %{org: org, product: product}} do
       {:ok, _lv, html} = live(conn, ~p"/org/#{org}/#{product}/devices?state=attention")
       doc = LazyHTML.from_document(html)

@@ -70,6 +70,20 @@ defmodule NervesHubWeb.Router do
 
   pipeline :api do
     plug(:accepts, ["json", "text"])
+    plug(:api_scope)
+  end
+
+  # `GET .../devices/export` sends the devices CSV, so it also answers a
+  # client that asks for `text/csv`. Its refusals are JSON, as everywhere in
+  # the API. Every other API route refuses such a client with a 406 rather
+  # than look for a CSV view it doesn't have.
+  pipeline :api_csv do
+    plug(:accepts, ["csv", "json", "text"])
+    plug(:put_format, "json")
+    plug(:api_scope)
+  end
+
+  pipeline :api_scope do
     plug(PutApiSpec, module: NervesHubWeb.ApiSpec)
     plug(FetchCurrentScope)
     plug(:assign_org_to_scope)
@@ -103,6 +117,13 @@ defmodule NervesHubWeb.Router do
   scope "/api" do
     pipe_through(:api)
     get("/openapi", OpenApiSpec, [])
+  end
+
+  # Ahead of the routes below, where `/devices/:identifier` would take it.
+  scope("/api/orgs/:org_name/products/:product_name", NervesHubWeb.API, as: :api) do
+    pipe_through([:api_csv, :api_require_authenticated_user_or_api_key, :api_product])
+
+    get("/devices/export", DeviceController, :export)
   end
 
   scope("/api", NervesHubWeb.API, as: :api) do
@@ -504,6 +525,7 @@ defmodule NervesHubWeb.Router do
       live("/org/:org_name/:product_name/errors/:id", ErrorGroup)
       live("/org/:org_name/:product_name/devices", Live.Devices.Index)
       live("/org/:org_name/:product_name/devices/new", Live.Devices.Index, :new)
+      live("/org/:org_name/:product_name/devices/import", Live.Devices.Index, :import)
       live("/org/:org_name/:product_name/devices/:device_identifier", Live.Devices.Show, :details)
 
       live(

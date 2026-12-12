@@ -236,6 +236,13 @@ defmodule NervesHubWeb.API.FallbackController do
     |> render(:error, errors: errors)
   end
 
+  def call(conn, {:error, {:payload_too_large, reason}}) do
+    conn
+    |> put_status(:request_entity_too_large)
+    |> put_view(ErrorJSON)
+    |> render(:"413", %{reason: reason})
+  end
+
   def call(conn, {:error, {_key, message}}) do
     conn
     |> put_status(:unprocessable_entity)

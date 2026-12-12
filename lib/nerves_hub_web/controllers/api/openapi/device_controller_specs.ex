@@ -1,6 +1,7 @@
 defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
   import OpenApiSpex.Operation, only: [request_body: 4, response: 3]
 
+  alias NervesHub.Devices.BulkImport
   alias NervesHub.Devices.DeviceFiltering
   alias NervesHubWeb.API.OpenAPI.SchemaHelpers
   alias NervesHubWeb.API.Schemas.DeviceCertificateSchemas
@@ -68,16 +69,19 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
   # the manifest was accepted, not that every device in it was created. The
   # body is empty.
   @bulk_import_response %{
-    201 => %OpenApiSpex.Response{description: "Manifest accepted; the devices are created in the background"}
+    201 => %OpenApiSpex.Response{description: "Manifest accepted; the devices are created in the background"},
+    413 => response("The devices CSV is too large", "application/json", ErrorSchemas.ErrorResponse)
   }
 
   @bulk_import_headers [
     %OpenApiSpex.Parameter{
       name: :format,
       in: :header,
-      description: "The manifest's format",
+      description:
+        "The manifest's format. Defaults to `csv` for a `text/csv` body, and to `microchip_trust_and_go` " <>
+          "for any other.",
       required: false,
-      schema: %OpenApiSpex.Schema{type: :string, enum: ["microchip_trust_and_go"], default: "microchip_trust_and_go"}
+      schema: %OpenApiSpex.Schema{type: :string, enum: ["microchip_trust_and_go", "csv"]}
     },
     %OpenApiSpex.Parameter{
       name: :tags,
@@ -88,6 +92,48 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
       example: "prod,batch-12"
     }
   ]
+
+  @devices_csv_description """
+  The devices CSV: a header row, then a row per device. The columns are `identifier`, `description`,
+  `tags` (comma-separated, in one cell), `product` and `org` (where the device was exported from),
+  and `certificates` when certificates are exported. Each certificate is a PEM block, with a blank
+  line between blocks. A certificate saved before whole certificates were kept is a JSON object of
+  its details (`serial`, `aki`, `ski`, `not_before`, `not_after`) instead.
+  """
+
+  @devices_csv_example """
+  identifier,description,tags,product,org
+  abc123,Kitchen sensor,"prod,customerABC",example_product,example_org
+  def456,,beta,example_product,example_org
+  """
+
+  @include_certificates_parameter %OpenApiSpex.Parameter{
+    name: :include_certificates,
+    description:
+      "Add a `certificates` column with each device's certificates. Any value other than true or false is refused with a 422.",
+    in: :query,
+    required: false,
+    schema: %OpenApiSpex.Schema{type: :boolean, default: false},
+    example: true
+  }
+
+  @devices_csv_response %{
+    200 => %OpenApiSpex.Response{
+      description: "The devices CSV, sent in chunks as the devices are read",
+      headers: %{
+        "content-disposition" => %OpenApiSpex.Header{
+          description: "`attachment`, with the file named after the product",
+          schema: %OpenApiSpex.Schema{type: :string, example: ~s[attachment; filename="example_product-devices.csv"]}
+        }
+      },
+      content: %{
+        "text/csv" => %OpenApiSpex.MediaType{
+          schema: %OpenApiSpex.Schema{type: :string, description: @devices_csv_description},
+          example: @devices_csv_example
+        }
+      }
+    }
+  }
 
   @common_errors SchemaHelpers.common_errors()
   @not_found_error SchemaHelpers.not_found_error()
@@ -137,6 +183,7 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
     |> list_action()
     |> certificate_auth_action()
     |> general_actions(:long)
+    |> export_devices_action()
     |> import_devices_action()
     |> code_action(:long)
     |> move_action(:long)
@@ -222,22 +269,62 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
     )
   end
 
+  def export_devices_action(openapi) do
+    export_operation =
+      device_operation(
+        "Export Devices as CSV. Every device the filters match is exported, in the sort's order, without " <>
+          "paging: the same file the web UI's devices list exports, which the import reads back with the " <>
+          "`csv` format.",
+        :export,
+        [
+          @organization_parameter,
+          @product_parameter,
+          @sort_by_parameter,
+          @sort_direction_parameter,
+          filters_parameter(),
+          @include_certificates_parameter
+        ],
+        ["Devices"],
+        response: Map.merge(@devices_csv_response, @query_param_error)
+      )
+
+    add_to_paths(openapi, "/api/orgs/{org_name}/products/{product_name}/devices/export", %OpenApiSpex.PathItem{
+      get: export_operation
+    })
+  end
+
+  defp max_entries(), do: Number.Delimit.number_to_delimited(BulkImport.max_entries(), precision: 0)
+
   def import_devices_action(openapi) do
     opts = @path_structures[:long]
 
-    request_body =
-      request_body(
-        "Certificate manifest",
-        "application/json",
-        DeviceSchemas.DeviceBulkImport,
-        required: true
-      )
+    request_body = %OpenApiSpex.RequestBody{
+      description: "A Microchip Trust and Go manifest, as JSON, or the devices CSV an export downloads, as `text/csv`",
+      required: true,
+      content: %{
+        "application/json" => %OpenApiSpex.MediaType{schema: DeviceSchemas.DeviceBulkImport},
+        "text/csv" => %OpenApiSpex.MediaType{
+          schema: %OpenApiSpex.Schema{
+            type: :string,
+            description:
+              @devices_csv_description <>
+                "\nThe columns are matched by name, in any order. `identifier` is required. `product` and " <>
+                "`org` are ignored: the devices are created in the product in the path. Any other column is " <>
+                "refused. At most #{div(BulkImport.max_csv_bytes(), 1_000_000)} MB and #{max_entries()} devices."
+          },
+          example: @devices_csv_example
+        }
+      }
+    }
 
     import_operation =
       device_operation(
-        "Bulk create Devices from a manifest. Only a Microchip Trust and Go manifest is currently supported. " <>
-          "The manifest is read before the import starts: an unknown format, or an entry that can't be read, " <>
-          "gets a 422 keyed by where each problem is, such as `entries[3].payload`, and no device is created.",
+        "Bulk create Devices from a manifest: a Microchip Trust and Go manifest, or the devices CSV an export " <>
+          "downloads (`format: csv`), which creates each device with its description, tags and certificates. " <>
+          "The manifest is read before the import starts: an unknown format, more than #{max_entries()} entries, or an " <>
+          "entry that can't be read, gets a 422 keyed by where each problem is, such as `entries[3].payload` " <>
+          "(counting entries from 0, and a CSV's from the row after its header), and no device is created. " <>
+          "The first 100 problems are listed, and `entries` counts any more.",
         :bulk_import,
         [@organization_parameter, @product_parameter | @bulk_import_headers],
         opts.tags,

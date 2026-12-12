@@ -35,6 +35,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   alias NervesHubWeb.Components.DeviceOnboarding
   alias NervesHubWeb.Components.DevicePeek
   alias NervesHubWeb.Components.DeviceSleep
+  alias NervesHubWeb.Components.ImportDevices
   alias NervesHubWeb.Components.ListSettingsSidebar
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.Sorting
@@ -204,16 +205,17 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> noreply()
   end
 
-  # Add device is a dialog over the list at `/devices/new`, which keeps the
-  # list's query so that closing it patches back to the same list. A device
-  # given its own secret there is watched until the dialog closes, to say when
-  # it connects.
+  # Add device is a dialog over the list at `/devices/new`, and Import devices
+  # one at `/devices/import`. Both keep the list's query so that closing them
+  # patches back to the same list. A device given its own secret in Add device
+  # is watched until the dialog closes, to say when it connects.
   defp assign_add_device(%{assigns: %{current_scope: scope}} = socket) do
     query = self_query(socket, %{})
 
     socket
     |> assign(:list_path, ~p"/org/#{scope.org}/#{scope.product}/devices?#{query}")
     |> assign(:new_device_path, ~p"/org/#{scope.org}/#{scope.product}/devices/new?#{query}")
+    |> assign(:import_devices_path, ~p"/org/#{scope.org}/#{scope.product}/devices/import?#{query}")
     |> forget_added_device()
   end
 

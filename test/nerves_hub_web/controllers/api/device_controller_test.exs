@@ -512,9 +512,29 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
     end
 
     test "an unknown format is refused", %{conn: conn, org: org, product: product} do
+      conn = post_manifest(conn, org, product, manifest(), format: "spreadsheet")
+
+      assert json_response(conn, 422) == %{"errors" => %{"format" => ["must be one of: microchip_trust_and_go, csv"]}}
+      assert_nothing_imported()
+    end
+
+    test "the csv format needs the CSV sent as text/csv", %{conn: conn, org: org, product: product} do
       conn = post_manifest(conn, org, product, manifest(), format: "csv")
 
-      assert json_response(conn, 422) == %{"errors" => %{"format" => ["must be one of: microchip_trust_and_go"]}}
+      assert json_response(conn, 422) == %{
+               "errors" => %{"entries" => ["must be the devices CSV, sent as Content-Type: text/csv"]}
+             }
+
+      assert_nothing_imported()
+    end
+
+    test "tags that can't be tags are refused", %{conn: conn, org: org, product: product} do
+      conn =
+        conn
+        |> put_req_header("tags", "has space")
+        |> post_manifest(org, product, manifest())
+
+      assert json_response(conn, 422) == %{"errors" => %{"tags" => ["tags cannot contain spaces"]}}
       assert_nothing_imported()
     end
 
@@ -534,6 +554,242 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
       assert json_response(conn, 422) == %{"errors" => %{"entries" => ["must have at least one entry"]}}
       assert_nothing_imported()
     end
+  end
+
+  describe "export" do
+    setup %{user: user, org: org, product: product, tmp_dir: tmp_dir} do
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+
+      prod =
+        Fixtures.device_fixture(org, product, firmware, %{
+          identifier: "export-b",
+          description: "In, prod",
+          tags: ["prod"]
+        })
+
+      beta = Fixtures.device_fixture(org, product, firmware, %{identifier: "export-a", tags: ["beta"]})
+      %{db_cert: db_cert} = Fixtures.device_certificate_fixture(prod, X509.PrivateKey.new_ec(:secp256r1))
+
+      %{prod: prod, beta: beta, db_cert: db_cert}
+    end
+
+    test "sends every device as the devices CSV, sorted by identifier", %{conn: conn, org: org, product: product} do
+      conn = get(conn, Routes.api_device_path(conn, :export, org.name, product.name))
+
+      assert response_content_type(conn, :csv) =~ "text/csv"
+      assert [~s(attachment; filename="#{product.name}-devices.csv")] == get_resp_header(conn, "content-disposition")
+
+      assert parse_csv(response(conn, 200)) == [
+               ["identifier", "description", "tags", "product", "org"],
+               ["export-a", "", "beta", product.name, org.name],
+               ["export-b", "In, prod", "prod", product.name, org.name]
+             ]
+    end
+
+    test "answers a client that asks for CSV, with refusals as JSON", %{conn: conn, org: org, product: product} do
+      conn = put_req_header(conn, "accept", "text/csv")
+      path = Routes.api_device_path(conn, :export, org.name, product.name)
+
+      assert [_header, ["export-a" | _], ["export-b" | _]] = conn |> get(path) |> response(200) |> parse_csv()
+
+      refused = get(conn, path, %{include_certificates: "maybe"})
+      assert response_content_type(refused, :json)
+
+      assert %{"errors" => %{"detail" => "include_certificates must be true or false" <> _}} =
+               json_response(refused, 422)
+
+      # Every other route answers JSON only.
+      assert_error_sent(406, fn -> get(conn, Routes.api_device_path(conn, :index, org.name, product.name)) end)
+    end
+
+    test "filters and sorts as the devices list does", %{conn: conn, org: org, product: product} do
+      path = Routes.api_device_path(conn, :export, org.name, product.name)
+
+      assert [_header, ["export-b" | _]] =
+               conn |> get(path, %{filters: %{tags: "prod"}}) |> response(200) |> parse_csv()
+
+      assert [_header, ["export-b" | _], ["export-a" | _]] =
+               conn |> get(path, %{sort: "identifier", sort_direction: "desc"}) |> response(200) |> parse_csv()
+
+      assert [_header, ["export-a" | _]] =
+               conn
+               |> get(path, %{filters: %{advanced_query: ~s(tags contains "beta")}})
+               |> response(200)
+               |> parse_csv()
+    end
+
+    test "adds each device's certificates when asked", %{conn: conn, org: org, product: product, db_cert: db_cert} do
+      csv =
+        conn
+        |> get(Routes.api_device_path(conn, :export, org.name, product.name), %{include_certificates: "true"})
+        |> response(200)
+
+      assert [header, ["export-a" | a], ["export-b" | b]] = parse_csv(csv)
+      assert List.last(header) == "certificates"
+      assert List.last(a) == ""
+      assert b |> List.last() |> X509.Certificate.from_pem!() |> X509.Certificate.to_der() == db_cert.der
+    end
+
+    test "refuses what it can't use with a 422", %{conn: conn, org: org, product: product} do
+      path = Routes.api_device_path(conn, :export, org.name, product.name)
+
+      assert %{"errors" => %{"detail" => "include_certificates must be true or false, got \"maybe\"."}} =
+               conn |> get(path, %{include_certificates: "maybe"}) |> json_response(422)
+
+      assert %{"errors" => %{"detail" => "filters[tag] is not a device filter." <> _}} =
+               conn |> get(path, %{filters: %{tag: "prod"}}) |> json_response(422)
+
+      assert %{"errors" => %{"detail" => "sort must be one of " <> _}} =
+               conn |> get(path, %{sort: "inserted_at"}) |> json_response(422)
+
+      assert %{"errors" => %{"detail" => "invalid advanced query: " <> _}} =
+               conn |> get(path, %{filters: %{advanced_query: ~s(tags contains)}}) |> json_response(422)
+    end
+  end
+
+  describe "bulk create devices from a devices CSV" do
+    setup %{user: user, org: org, product: product, tmp_dir: tmp_dir} do
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      %{firmware: Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})}
+    end
+
+    test "creates each device with its description, tags and certificates", %{conn: conn, org: org, product: product} do
+      certificate = X509.Certificate.self_signed(X509.PrivateKey.new_ec(:secp256r1), "/CN=csv-1")
+
+      csv =
+        csv([
+          ["identifier", "description", "tags", "product", "org", "certificates"],
+          ["csv-1", "Kitchen, left", "prod,eu", "elsewhere", "ignored", X509.Certificate.to_pem(certificate)],
+          ["csv-2", "", "", "elsewhere", "ignored", ""]
+        ])
+
+      conn = post_csv(conn, org, product, csv)
+      assert response(conn, 201) == ""
+
+      eventually assert Repo.aggregate(Notification, :count) == 1
+      assert %{"created" => 2, "failed" => 0, "format" => "csv"} = Repo.one!(Notification).metadata
+
+      one = Device |> Repo.get_by!(identifier: "csv-1") |> Repo.preload(:device_certificates)
+      assert %{description: "Kitchen, left", tags: ["prod", "eu"], product_id: product_id} = one
+      assert product_id == product.id
+      assert [%{der: der}] = one.device_certificates
+      assert der == X509.Certificate.to_der(certificate)
+
+      assert %{description: nil, tags: []} = Repo.get_by!(Device, identifier: "csv-2")
+    end
+
+    test "adds the tags header to each device's own tags", %{conn: conn, org: org, product: product} do
+      conn =
+        conn
+        |> put_req_header("tags", "batch-7,prod")
+        |> post_csv(org, product, csv([["identifier", "tags"], ["csv-tagged", "prod,eu"]]))
+
+      assert response(conn, 201)
+
+      eventually assert Repo.aggregate(Notification, :count) == 1
+      assert Repo.get_by!(Device, identifier: "csv-tagged").tags == ["prod", "eu", "batch-7"]
+    end
+
+    test "counts a device that can't be created as failed", %{
+      conn: conn,
+      org: org,
+      product: product,
+      firmware: firmware
+    } do
+      Fixtures.device_fixture(org, product, firmware, %{identifier: "csv-taken"})
+
+      conn = post_csv(conn, org, product, csv([["identifier"], ["csv-taken"], ["csv-new"]]))
+      assert response(conn, 201)
+
+      eventually assert Repo.aggregate(Notification, :count) == 1
+      assert %{"created" => 1, "failed" => 1} = Repo.one!(Notification).metadata
+    end
+
+    test "refuses a CSV it can't read, naming each problem", %{conn: conn, org: org, product: product} do
+      assert %{"errors" => %{"header" => ["has columns an import doesn't read: colour. The columns are " <> _]}} =
+               conn |> post_csv(org, product, csv([["identifier", "colour"], ["csv-1", "red"]])) |> json_response(422)
+
+      rows = [["identifier", "tags", "certificates"], [" ", "prod", ""], ["csv-2", "a b", ""], ["csv-3", "", "nope"]]
+
+      assert conn |> post_csv(org, product, csv(rows)) |> json_response(422) == %{
+               "errors" => %{
+                 "entries[0].identifier" => ["must not be empty"],
+                 "entries[1].tags" => ["tags cannot contain spaces"],
+                 "entries[2].certificates" => [
+                   "has text that is neither a PEM certificate nor a JSON certificate record"
+                 ]
+               }
+             }
+
+      assert_nothing_imported()
+    end
+
+    test "lists the first 100 problems and counts the rest", %{conn: conn, org: org, product: product} do
+      rows = [["identifier", "tags"] | Enum.map(1..150, &["csv-#{&1}", "a b"])]
+
+      assert %{"errors" => errors} = conn |> post_csv(org, product, csv(rows)) |> json_response(422)
+
+      assert map_size(errors) == 101
+      assert errors["entries[0].tags"] == ["tags cannot contain spaces"]
+      assert errors["entries[99].tags"] == ["tags cannot contain spaces"]
+      refute Map.has_key?(errors, "entries[100].tags")
+      assert errors["entries"] == ["has 50 more problems, not listed here"]
+
+      assert_nothing_imported()
+    end
+
+    test "refuses a CSV over 32 MB", %{conn: conn, org: org, product: product} do
+      csv = "identifier\n" <> String.duplicate("a", 32_000_000)
+
+      assert %{"errors" => %{"detail" => "A devices CSV can be at most 32 MB." <> _}} =
+               conn |> post_csv(org, product, csv) |> json_response(413)
+
+      assert_nothing_imported()
+    end
+
+    test "imports an export into another product as it was", %{
+      conn: conn,
+      user: user,
+      org: org,
+      product: product,
+      firmware: firmware
+    } do
+      device = Fixtures.device_fixture(org, product, firmware, %{identifier: "rt-api", description: "Round, trip"})
+      _ = Fixtures.device_certificate_fixture(device, X509.PrivateKey.new_ec(:secp256r1))
+
+      exported =
+        conn
+        |> get(Routes.api_device_path(conn, :export, org.name, product.name), %{include_certificates: true})
+        |> response(200)
+
+      # Identifiers and certificates are unique across an instance, so the
+      # device has to be gone, as it would be when moving to another instance.
+      Repo.delete_all(Devices.DeviceCertificate)
+      Repo.delete_all(Device)
+
+      other_product = Fixtures.product_fixture(user, org, %{name: "Imported"})
+      assert conn |> post_csv(org, other_product, exported) |> response(201)
+      eventually assert Repo.aggregate(Notification, :count) == 1
+
+      reexported =
+        conn
+        |> get(Routes.api_device_path(conn, :export, org.name, other_product.name), %{include_certificates: true})
+        |> response(200)
+
+      without_product = fn csv -> csv |> parse_csv() |> Enum.map(&List.delete_at(&1, 3)) end
+      assert without_product.(reexported) == without_product.(exported)
+    end
+  end
+
+  defp parse_csv(csv), do: NimbleCSV.RFC4180.parse_string(csv, skip_headers: false)
+
+  defp csv(rows), do: rows |> NimbleCSV.RFC4180.dump_to_iodata() |> IO.iodata_to_binary()
+
+  defp post_csv(conn, org, product, csv) do
+    conn
+    |> put_req_header("content-type", "text/csv")
+    |> post(Routes.api_device_path(conn, :bulk_import, org.name, product.name), csv)
   end
 
   defp manifest() do
@@ -2107,6 +2363,13 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
       conn = get(conn, Routes.api_device_path(conn, :index, org.name, product.name))
 
       assert [%{"identifier" => identifier}] = json_response(conn, 200)["data"]
+      assert identifier == visible.identifier
+    end
+
+    test "exports only the devices the role's tags match", %{conn2: conn, org: org, product: product, visible: visible} do
+      csv = conn |> get(Routes.api_device_path(conn, :export, org.name, product.name)) |> response(200)
+
+      assert [_header, [identifier | _]] = NimbleCSV.RFC4180.parse_string(csv, skip_headers: false)
       assert identifier == visible.identifier
     end
 

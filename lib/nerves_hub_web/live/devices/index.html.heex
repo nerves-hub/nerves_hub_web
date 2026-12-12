@@ -26,20 +26,65 @@
       <.button id="phone-selection-done" type="button" phx-click="deselect-all" class="mr-1 ml-auto">Done</.button>
     </div>
     <div class={["mr-6 flex items-center gap-2 max-sm:mr-2", (@selecting? or @selected_devices != []) && "max-sm:hidden"]}>
-      <%!-- An export takes the list's filters, which can't name a section
-            of Needs attention or a family of metrics, so it's hidden while
-            either is picked. --%>
       <.button
-        :if={list_chrome?(@devices, @currently_filtering, @product_device_count) and @section == "" and @family == ""}
+        :if={authorized?(:"device:create", @current_scope)}
+        id="import-devices-button"
         type="link"
         square
-        aria-label="Export devices"
-        title="Export devices"
-        href={~p"/org/#{@org}/#{@product}/devices/export?#{@params}"}
-        download
+        patch={@import_devices_path}
+        aria-label="Import devices"
+        title="Import devices"
       >
-        <span class="lucide-download size-4" aria-hidden="true"></span>
+        <span class="lucide-upload size-4" aria-hidden="true"></span>
       </.button>
+      <%!-- The export takes the list's filters, which can't name a section of
+            Needs attention or a family of metrics, so it's hidden while
+            either is picked. --%>
+      <div :if={list_chrome?(@devices, @currently_filtering, @product_device_count) and @section == "" and @family == ""} class="relative">
+        <.button
+          id="export-devices-toggle"
+          type="button"
+          square
+          aria-label="Export devices"
+          aria-haspopup="menu"
+          title="Export devices"
+          phx-click={JS.toggle(to: "#export-devices-menu", in: {"ease-out duration-150", "opacity-0", "opacity-100"}, out: {"ease-out duration-150", "opacity-100", "opacity-0"})}
+        >
+          <span class="lucide-download size-4" aria-hidden="true"></span>
+        </.button>
+        <div
+          id="export-devices-menu"
+          class="hidden"
+          phx-click-away={JS.hide(to: "#export-devices-menu")}
+          phx-window-keydown={JS.hide(to: "#export-devices-menu")}
+          phx-key="escape"
+        >
+          <div role="menu" class="absolute top-full right-0 z-30 mt-1 flex w-72 flex-col rounded-md border border-line-default bg-surface-overlay p-1 shadow-overlay">
+            <a
+              id="export-devices"
+              role="menuitem"
+              href={~p"/org/#{@org}/#{@product}/devices/export?#{@params}"}
+              download
+              phx-click={JS.hide(to: "#export-devices-menu")}
+              class="flex flex-col gap-0.5 rounded px-2.5 py-2 hover:bg-surface-muted"
+            >
+              <span class="text-ui/4 font-medium text-content-strong">Export as CSV</span>
+              <span class="text-xs/snug text-content-muted">Identifier, description and tags</span>
+            </a>
+            <a
+              id="export-devices-with-certificates"
+              role="menuitem"
+              href={~p"/org/#{@org}/#{@product}/devices/export?#{Map.put(@params, "include_certificates", "true")}"}
+              download
+              phx-click={JS.hide(to: "#export-devices-menu")}
+              class="flex flex-col gap-0.5 rounded px-2.5 py-2 hover:bg-surface-muted"
+            >
+              <span class="text-ui/4 font-medium text-content-strong">Export with certificates</span>
+              <span class="text-xs/snug text-content-muted">Adds each device's certificates, for importing the devices elsewhere</span>
+            </a>
+          </div>
+        </div>
+      </div>
       <.button :if={authorized?(:"device:create", @current_scope)} id="add-device-button" type="link" style="primary" patch={@new_device_path} aria-label="Add device">
         <span class="lucide-plus--bold" aria-hidden="true"></span> Add<span class="max-sm:hidden"> device</span>
       </.button>
@@ -470,6 +515,15 @@
     current_scope={@current_scope}
     product={@product}
     available_tags={@available_tags}
+    return_to={@list_path}
+  />
+
+  <.live_component
+    :if={@live_action == :import and authorized?(:"device:create", @current_scope)}
+    module={ImportDevices}
+    id="import-devices"
+    current_scope={@current_scope}
+    product={@product}
     return_to={@list_path}
   />
 
