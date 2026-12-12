@@ -279,7 +279,9 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
         |> assert_has("#anomaly-metric-3", text: "Memory")
         |> assert_has("#anomaly-metric-3", text: "50 MB")
         |> assert_has("#anomaly-metric-3", text: "Not reported last week")
+        |> assert_has("#anomaly-settings", text: "learned from its last 7 days")
         |> assert_has("#anomalies-how", text: "suspected after 45 minutes")
+        |> assert_has("#anomalies-how", text: "confirmed after 12 hours")
         |> refute_has("#anomaly-add-metric")
         |> refute_has("#anomaly-metrics input[type=text]")
 
