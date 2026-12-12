@@ -272,7 +272,8 @@ defmodule NervesHub.Anomalies do
 
   # A metric whose scale isn't known here, such as one a product chose to
   # watch: whole from 100 up, and two significant figures below, so 0.05 and
-  # 6.3 don't read as 0 and 6.
+  # 6.3 don't read as 0 and 6. `Float.round/2` takes no more than 15
+  # decimals, so anything smaller than that reads as 0.
   defp readable(value) do
     magnitude = abs(value)
 
@@ -284,7 +285,7 @@ defmodule NervesHub.Anomalies do
         Number.Delimit.number_to_delimited(round(value), precision: 0)
 
       true ->
-        decimals = max(1 - floor(:math.log10(magnitude)), 0)
+        decimals = min(max(1 - floor(:math.log10(magnitude)), 0), 15)
 
         (value / 1)
         |> Float.round(decimals)

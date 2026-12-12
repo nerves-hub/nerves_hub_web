@@ -1151,6 +1151,7 @@ defmodule NervesHub.AnomaliesTest do
       assert Anomalies.format_amount("load_5min", 0.052) == "0.052"
       assert Anomalies.format_amount("wifi_rssi", -67.3) == "-67"
       assert Anomalies.format_amount("wifi_rssi", 0) == "0"
+      assert Anomalies.format_amount("wifi_rssi", 1.0e-16) == "0"
     end
   end
 

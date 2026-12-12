@@ -275,8 +275,10 @@ defmodule NervesHubWeb.Components.AnomalySettings do
           |> reset_draft(product)
           |> noreply()
 
+        # The page reloads the product, so Discard starts from what they
+        # saved rather than refusing the next save too.
         {:error, :stale} ->
-          flash(:error, "Someone else saved changes to this list. Discard yours to see theirs.")
+          send(self(), {__MODULE__, :stale})
 
           socket
           |> assign(:confirm, nil)
@@ -1034,7 +1036,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   defp reported_by(_reported, _key), do: nil
 
   # The reported names not in the list that match the search, as `{key, devices}`.
-  defp picks(%{reported: %{keys: keys}, rows: rows, adding: adding, labels: labels} = assigns) do
+  defp picks(%{reported: %{keys: keys}, adding: adding, labels: labels} = assigns) do
     search = String.downcase(adding.search)
 
     assigns
@@ -1043,7 +1045,6 @@ defmodule NervesHubWeb.Components.AnomalySettings do
       search == "" or String.contains?(String.downcase(key), search) or
         String.contains?(String.downcase(Anomalies.metric_label(key, labels)), search)
     end)
-    |> Enum.reject(fn key -> Enum.any?(rows, &(&1.key == key)) end)
     |> Enum.map(&{&1, keys[&1]})
   end
 

@@ -59,6 +59,12 @@ defmodule NervesHub.Anomalies.MetricStatsTest do
 
       assert %{median_width: 123.4, widest: 123.4, resolution: 0.012, min_change: 120.0} = MetricStats.judge(devices)
     end
+
+    test "rounds a width that is only float noise to 0" do
+      noise = device(%{width: 1.0e-17, step: 1.0e-17})
+
+      assert %{median_width: 1.0e-17, resolution: +0.0, min_change: +0.0} = MetricStats.judge([noise])
+    end
   end
 
   describe "against ClickHouse" do

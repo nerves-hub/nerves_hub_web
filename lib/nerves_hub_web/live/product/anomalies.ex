@@ -214,6 +214,16 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     |> noreply()
   end
 
+  # Someone saved the list since the Settings tab's draft began. The tab keeps
+  # the draft, and its Discard starts again from the product reloaded here.
+  def handle_info({AnomalySettings, :stale}, socket) do
+    socket
+    |> reload_product()
+    |> put_flash(:error, "Someone else saved changes to this list. Discard yours to see theirs.")
+    |> load()
+    |> noreply()
+  end
+
   def handle_info({AnomalySettings, :flash, kind, message}, socket) do
     socket
     |> put_flash(kind, message)

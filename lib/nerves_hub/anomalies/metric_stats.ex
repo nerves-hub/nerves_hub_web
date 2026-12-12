@@ -271,10 +271,12 @@ defmodule NervesHub.Anomalies.MetricStats do
   end
 
   # Two significant figures, so a suggestion reads as a person would type it.
+  # `Float.round/2` takes no more than 15 decimals, so a width that is only
+  # float noise rounds to 0.
   defp figures(value) when value <= 0, do: 0.0
 
   defp figures(value) do
-    decimals = 1 - floor(:math.log10(value))
+    decimals = min(1 - floor(:math.log10(value)), 15)
 
     if decimals >= 0,
       do: Float.round(value / 1, decimals),

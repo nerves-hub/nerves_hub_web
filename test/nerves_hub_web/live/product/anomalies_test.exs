@@ -415,6 +415,10 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       |> unwrap(&(&1 |> element("#anomaly-metrics-save-confirm") |> render_click()))
       |> assert_has("[role=alert]", text: "Someone else saved changes to this list.")
       |> assert_has("#anomaly-metrics-save", text: "Disk removed")
+      |> unwrap(&(&1 |> element("#anomaly-metrics-save button", "Discard") |> render_click()))
+      |> refute_has("#anomaly-metrics-save")
+      |> assert_has("#anomaly-metric-0", text: "CPU")
+      |> refute_has("#anomaly-metric-1")
 
       assert keys(product) == [{"cpu_usage_percent", :up}]
     end
