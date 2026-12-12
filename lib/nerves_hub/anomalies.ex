@@ -541,8 +541,9 @@ defmodule NervesHub.Anomalies do
 
   defp same_metrics?(metrics, others), do: Enum.map(metrics, &Metric.to_map/1) == Enum.map(others, &Metric.to_map/1)
 
-  # An anomaly of a metric that's no longer watched, or no longer that way,
-  # would never be raised again, and nothing new would be raised beside it.
+  # The product no longer raises these (`suspect/2` refuses them), and while
+  # one is open the index on (device_id, key, detector) blocks a new one of
+  # the same metric the other way.
   defp end_unwatched(product, watched) do
     watched = Enum.map(watched, &{&1.key, &1.direction})
     now = DateTime.utc_now(:second)

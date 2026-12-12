@@ -118,11 +118,11 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
     AuditLogs.audit!(actor, product, description)
   end
 
-  # "mem_used_mb rises by 50, wifi_rssi falls by 6"
+  # "mem_used_mb rises by at least 50, wifi_rssi falls by at least 6"
   defp describe_metrics(metrics) do
     Enum.map_join(metrics, ", ", fn %Metric{} = metric ->
       direction = if metric.direction == :down, do: "falls", else: "rises"
-      "#{metric.key} #{direction} by #{number(metric.min_change)}"
+      "#{metric.key} #{direction} by at least #{number(metric.min_change)}"
     end)
   end
 

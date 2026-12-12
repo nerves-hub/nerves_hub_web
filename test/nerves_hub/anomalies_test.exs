@@ -1048,9 +1048,10 @@ defmodule NervesHub.AnomaliesTest do
 
       assert description ==
                "#{AuditLogs.actor_name(owner)} changed the metrics anomalies watch in product #{product.name} from " <>
-                 "cpu_usage_percent rises by 5, load_5min rises by 0.5, load_15min rises by 0.5, " <>
-                 "mem_used_mb rises by 50, disk_used_percentage rises by 2 " <>
-                 "to mem_used_mb rises by 80, wifi_rssi falls by 6.5"
+                 "cpu_usage_percent rises by at least 5, load_5min rises by at least 0.5, " <>
+                 "load_15min rises by at least 0.5, mem_used_mb rises by at least 50, " <>
+                 "disk_used_percentage rises by at least 2 " <>
+                 "to mem_used_mb rises by at least 80, wifi_rssi falls by at least 6.5"
     end
   end
 

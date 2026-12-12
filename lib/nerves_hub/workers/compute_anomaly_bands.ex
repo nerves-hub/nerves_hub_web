@@ -19,10 +19,10 @@ defmodule NervesHub.Workers.ComputeAnomalyBands do
   Each job reads its product's mode and metrics as it runs, and works out
   ranges with the product's current version, and only where the instance's
   setting lets the basic detector raise anomalies
-  (`BasicDetector.raises_in?/1`). A save's job that finds the product saved
-  again since does nothing: the newer save queued its own. Nothing else reads
-  the ranges: the anomalies it has open elsewhere are judged against the
-  ranges they kept.
+  (`BasicDetector.raises_in?/1`): elsewhere nothing reads them, since the
+  anomalies it has open are judged against the ranges they kept. A save's job
+  that finds the product saved again since does nothing: the newer save
+  queued its own.
 
   A ClickHouse error cancels the run rather than retrying it: the ranges from
   the last refresh stay, and the next refresh replaces them.
