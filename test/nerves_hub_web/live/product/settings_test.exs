@@ -36,6 +36,17 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
   end
 
   describe "anomalies" do
+    test "are marked as an early release", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> assert_has("#anomaly-settings a[href='https://github.com/nerves-hub/nerves_hub_web/issues']",
+        text: "Early release"
+      )
+      |> assert_has("#anomalies-early-release [role=tooltip]",
+        text: "Anomalies is an early release, so it may still change. Please leave all feedback in a GitHub issue."
+      )
+    end
+
     test "turning them on asks first, then watches the product", %{conn: conn, org: org, product: product} do
       conn
       |> visit("/org/#{org.name}/#{product.name}/settings")
