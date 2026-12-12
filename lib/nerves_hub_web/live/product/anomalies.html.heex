@@ -171,8 +171,8 @@
       <ProductList.list_footer id="anomalies" pager={pager(assigns)} label="Anomalies" />
     </div>
 
-    <footer :if={@judging?} id="anomalies-how" class="flex max-w-220 flex-col gap-1.5 px-6 pt-4.5 pb-8 text-xs max-sm:px-4">
-      <p class="text-content-body">{footer_text()}</p>
+    <footer id="anomalies-how" class="flex max-w-220 flex-col gap-1.5 px-6 pt-4.5 pb-8 text-xs max-sm:px-4">
+      <p class="text-content-body">{footer_text(@judging?)}</p>
       <p :if={@tab == :open && @recently_updated != []} id="anomalies-not-judged" class="text-content-muted">
         Not judged yet: {not_judged_text(@recently_updated)}
       </p>

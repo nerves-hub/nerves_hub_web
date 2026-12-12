@@ -19,7 +19,8 @@ partial unique index keeps.
 
 An anomaly is **suspected** when the detector first sees it, and **confirmed**
 once it has held long enough: 12 hours for the basic detector, a day for the
-peers detector. It keeps a copy of the range it left (`usual_low`,
+peers detector, and whenever its own rules say for a detector in another
+application. It keeps a copy of the range it left (`usual_low`,
 `typical`, `usual_high`), so how far it is from usual reads the same however the
 device's range moves afterwards.
 
@@ -138,11 +139,14 @@ It has two tabs:
 
 Both filter by family of metric (`Anomalies.metric_families/0`; a metric from a
 detector in another application is "other"), stage or ending, firmware version
-and device. A note beside the tabs says when the basic detector last worked out
-the product's usual ranges and when it next will
-(`BasicDetector.ranges_worked_out_at/1`, `next_ranges_at/1`), and the footer
-names the devices updated in the last day, which aren't judged until their new
-firmware has a day of readings. The page reloads every minute.
+and device. Where the basic detector raises anomalies in the product, a note
+beside the tabs says when it last worked out the product's usual ranges and when
+it next will (`BasicDetector.ranges_worked_out_at/1`, `next_ranges_at/1`), and
+the footer gives its timings and names the devices updated in the last day,
+which aren't judged until their new firmware has a day of readings. Where it
+doesn't, its new anomalies come from a detector in another application, whose
+timings the page doesn't know, so the footer says how anomalies are judged
+without numbers. The page reloads every minute.
 
 ## The basic detector
 
@@ -283,8 +287,8 @@ A detector elsewhere in the cluster:
   `/status/anomalies`;
 - has at most one anomaly open per device and metric, beside any the basic
   detector has open, and ending one leaves the other;
-- calls `confirm/2` 12 hours after an anomaly started, as the basic detector
-  does;
+- calls `confirm/2` when its own rules confirm an anomaly, which needn't be
+  when the basic detector would;
 - judges only the products `judged_product_ids/0` returns. `suspect/2` refuses a
   product that's off, and switching a product off, or moving a device out of
   it, ends every detector's anomalies there.
