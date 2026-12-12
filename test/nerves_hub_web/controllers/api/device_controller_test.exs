@@ -1101,7 +1101,7 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
           {"state", "outliers", "must be one of attention, online, updating, offline"},
           {"reason", "memory", "must be one of unhealthy, failing, anomaly, peers"},
           {"reason", "broken", "must be one of unhealthy, failing, anomaly, peers"},
-          # Not being seen for 14 days was a reason, and isn't any more.
+          # Not being seen is a connection filter, not a reason.
           {"reason", "not_seen", "must be one of unhealthy, failing, anomaly, peers"},
           {"display_deleted", "everything", "must be one of exclude, include, only"},
           {"metrics_operator", "eq", "must be one of gt, lt"},

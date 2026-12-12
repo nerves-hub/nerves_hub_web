@@ -388,10 +388,11 @@ defmodule NervesHub.Devices.DeviceFiltering do
   end
 
   @doc """
-  How many days a device can go unseen before the devices list marks it in
-  red: its Last seen cell, and the first section of its peek. The connection
-  filter's `"not_seen_in_fourteen_days"` choice lists the same devices. Not
-  being seen doesn't put a device on the Needs attention tab.
+  How many days a device can go unseen before the devices list marks it in red.
+
+  The red shows in its Last seen cell and in the first section of its peek;
+  the connection filter's `"not_seen_in_fourteen_days"` choice lists the same
+  devices. Not being seen doesn't put a device on the Needs attention tab.
   """
   def not_seen_days(), do: @not_seen_days
 

@@ -95,8 +95,8 @@ defmodule NervesHubWeb.Components.DevicePeek do
   An anomaly of its own or being an outlier when the list is narrowed to it
   (`prefer` `"anomaly"` or `"peers"`) and the device has it, then a problem
   (an update it keeps failing, unhealthy), then an anomaly of its own, then
-  being an outlier, and then the rest of `reason/3`: not being seen, an
-  update in progress, or a warning. `anomalies` are the device's open
+  being an outlier, and then the rest of `reason/3`: a warning, not being
+  seen, or an update in progress. `anomalies` are the device's open
   episodes, as `NervesHub.Anomalies.open_for_devices/3` gives them.
   """
   @spec focus(Device.t(), [Anomaly.t()], String.t(), String.t() | nil, map() | nil) :: focus()
