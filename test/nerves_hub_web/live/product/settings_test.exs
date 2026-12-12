@@ -6,6 +6,8 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
   import ExUnit.CaptureLog
 
   alias NervesHub.Accounts
+  alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Devices
   alias NervesHub.Devices.BulkActions
   alias NervesHub.Fixtures
@@ -509,7 +511,7 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> assert_has("#outlier-settings h2", text: "Outliers")
       |> assert_has("#outliers-on[checked]")
       |> refute_has("#outliers-on[disabled]")
-      |> assert_has("#outliers-detail", text: "The devices list's Outliers tab, a section on Insights")
+      |> assert_has("#outliers-detail", text: "Devices unlike their peers under Needs attention, a section on Insights")
     end
 
     test "turning them off asks first", %{conn: conn, org: org, product: product} do
@@ -518,7 +520,7 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
         |> visit("/org/#{org.name}/#{product.name}/settings")
         |> unwrap(&render_click(&1, "update-outliers", %{}))
         |> assert_has("#confirm-dialog h2", text: "Turn off outliers for #{product.name}?")
-        |> assert_has("#confirm-dialog li", text: "The devices list has no Outliers tab")
+        |> assert_has("#confirm-dialog li", text: "Needs attention lists no outliers")
         # Drawn off while it asks, as the switch was flipped in the browser.
         |> refute_has("#outliers-on[checked]")
 
@@ -531,6 +533,28 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> refute_has("#outliers-on[checked]")
 
       refute Repo.reload(product).outliers_enabled
+    end
+
+    test "turning them off ends the open outliers, so turning them back on starts every device over", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device,
+      firmware: firmware
+    } do
+      {:ok, product} = Anomalies.switch(product, :on)
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, peers_episode(device, firmware))
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> unwrap(&render_click(&1, "update-outliers", %{}))
+      |> within("#confirm-dialog", &click_button(&1, "Turn off outliers"))
+      |> assert_has("div", text: "Turned outliers off for #{product.name}.")
+      |> unwrap(&render_click(&1, "update-outliers", %{"value" => "on"}))
+      |> assert_has("div", text: "Turned outliers on for #{product.name}.")
+
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, id)
+      assert Anomalies.open_for_product(product.id, "peers") == []
     end
 
     test "Cancel leaves them on", %{conn: conn, org: org, product: product} do
@@ -908,6 +932,29 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
         render(view)
       end)
     end
+  end
+
+  defp peers_episode(device, firmware) do
+    now = DateTime.utc_now(:second)
+
+    %{
+      device_id: device.id,
+      key: "cpu_temp",
+      direction: :up,
+      detector: "peers",
+      detector_version: "1",
+      started_at: DateTime.add(now, -3, :day),
+      detected_at: DateTime.add(now, -3, :day),
+      usual_low: 40.0,
+      typical: 46.0,
+      usual_high: 52.0,
+      latest: 70.0,
+      latest_at: DateTime.add(now, -1, :hour),
+      peak: 70.0,
+      last_outside_at: DateTime.add(now, -1, :hour),
+      firmware_uuid: firmware.uuid,
+      metadata: %{"family" => "temperature", "group_devices" => 13}
+    }
   end
 end
 

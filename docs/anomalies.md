@@ -1,12 +1,15 @@
 # Anomalies
 
-An anomaly is one of a device's metrics leaving the range it usually reads. It
-is judged against the device's own history, not its peers (that's Outliers,
-`NervesHub.Insights.Outliers`), and it isn't a health status: a device can be
-healthy and still have memory climbing well above where it usually sits.
+An anomaly is one of a device's metrics leaving the range it usually reads. The
+basic detector judges it against the device's own history; the peers detector
+keeps a device whose metric sits far from those of the devices like it
+(Outliers, `NervesHub.Insights.Outliers`) as an anomaly of its own kind. Neither
+is a health status: a device can be healthy and still have memory climbing well
+above where it usually sits.
 
-The code is `NervesHub.Anomalies` (the records and who sees them) and
-`NervesHub.Anomalies.BasicDetector` (the detector that ships here).
+The code is `NervesHub.Anomalies` (the records and who sees them),
+`NervesHub.Anomalies.BasicDetector` and `NervesHub.Anomalies.PeersDetector`
+(the two detectors that ship here).
 
 ## Records and their lifecycle
 
@@ -15,7 +18,8 @@ episode. A device has at most one open anomaly per metric and detector, which a
 partial unique index keeps.
 
 An anomaly is **suspected** when the detector first sees it, and **confirmed**
-once it has held for 12 hours. It keeps a copy of the range it left (`usual_low`,
+once it has held long enough: 12 hours for the basic detector, a day for the
+peers detector. It keeps a copy of the range it left (`usual_low`,
 `typical`, `usual_high`), so how far it is from usual reads the same however the
 device's range moves afterwards.
 
@@ -30,8 +34,9 @@ It ends in one of six ways (`end_reason`):
 | `switched_off` | Its product was switched off, from on or from preview. Nothing judges a product that's off, so it would otherwise stay open. |
 | `moved` | The device moved to another product, which judges it afresh from its own readings. The Activity entry stays with the organization it was raised in. |
 
-A member with `anomaly:dismiss` dismisses an open anomaly from the device's
-Health tab, as either:
+A member with `anomaly:dismiss` dismisses an open anomaly of any detector but
+the peers detector from the device's Health tab or its peek in the devices
+list, as either:
 
 - **Expected change:** it changed on purpose.
 - **Not a problem:** nothing was wrong. It counts as a false alarm.
@@ -40,9 +45,11 @@ Either way the metric's usual range is learned again from readings after the
 dismissal, so it isn't raised again for the level it reached, and they can leave
 a note of up to 280 characters.
 
-While the product is on, every stage, ending and dismissal is written to the
-device's Activity. In any mode, each is announced on the device's topic as
-`anomalies:updated` so an open Health tab reloads.
+While the product is on, every stage, ending and dismissal of any detector but
+the peers detector is written to the device's Activity. In any mode, each is
+announced on the device's topic as `anomalies:updated` so an open Health tab
+reloads. The peers detector's anomalies do neither, and can't be dismissed: the
+device's peers decide when one ends.
 
 ## Who sees them
 
@@ -71,7 +78,25 @@ another there (`suspect/2` returns `{:error, :off}`), even from a check that
 began before the switch.
 
 Every read for a person goes through `Devices.Visibility.where_visible/2`, so a
-member limited to tagged devices sees only those devices' anomalies.
+member limited to tagged devices sees only those devices' anomalies, and none of
+the peers detector's: a device's peers are drawn from every device, including
+those the member can't see.
+
+## In the devices list
+
+Where a product's anomalies are visible, open anomalies are reasons a device
+needs attention, beside the problems (unhealthy, failing updates, not seen in
+14 days): **Anomaly** for those of the device's own detectors and **Outliers**
+for the peers detector's, which can be narrowed to a family of metrics. They
+share one row of reasons with the problems. The Needs attention
+tab, its **All** reason and the product sidebar's Devices line all count every
+device the tab lists, suspected anomalies included. With no reason picked it
+shows two sections, Problems then Unusual, and the Unusual section lists the
+devices whose anomalies are only suspected last, under "Not confirmed yet".
+
+A device's peek shows its anomaly, with the Health tab's two dismissals but no
+note, or how it's an outlier, and lists any problem the device also has and its
+other open anomalies under "Also needs attention for".
 
 ## The basic detector
 
@@ -226,3 +251,46 @@ A detector elsewhere in the cluster:
 
 Changing one of these functions' names, arguments or what they return breaks
 that application.
+
+## The peers detector
+
+The peers detector (detector `peers`) keeps what Outliers finds as anomalies, so
+the devices list can count and filter them as it does every other reason a device
+needs attention. A device's peers are the devices on the same firmware build with
+the same amount of memory, compared hour by hour over the last day; how far is
+too far is `NervesHub.Insights.Outliers`' rule, a score of 4 spreads from the
+group's median in at least half the device's hours, in a group of at least 10.
+
+`Workers.CheckPeers` runs `Outliers.find/3` once an hour for each product that
+isn't off, at minute 10 so the hour that just ended has been written out, and
+turns what it finds into anomalies:
+
+- A device and metric found with nothing open is suspected, unless the device
+  has sent no reading in two hours.
+- Found again a day later, it's confirmed.
+- Found on other firmware than the anomaly's, it ends `reset`, and a new one is
+  raised in its new group.
+- No longer found, it ends `reset` when its readings are on other firmware, and
+  `recovered` otherwise.
+- Found or not, it ends `offline` once the device has sent no reading in two
+  hours: `find/3` looks back a day, so it goes on finding a device for hours
+  after it stops.
+
+Its range is its group's: `typical` is the group's median, and `usual_low` to
+`usual_high` is how far from it a device can sit before it counts as far out.
+`latest` is the device's median over the day, and `direction` says whether it's
+above (`up`) or below (`down`) its peers. Unlike the basic detector, it judges
+both directions and every metric a device reports, temperature included, but
+never its size (memory size, disk size, free disk).
+
+It follows the product's anomaly mode like the basic detector, rather than the
+Outliers section of Insights, which shows outliers whatever the mode. It also
+needs outliers on for the product and the platform (`Outliers.enabled?/1`).
+Turning them off for the product ends its open peers anomalies `switched_off`
+at once (`Anomalies.switch_outliers/2`); with them off for the platform, the
+next hourly run does. None is raised while they're off, and the devices list
+stops showing them at once.
+
+It writes no Activity entry, at any stage or when its anomalies end because
+the product's anomalies were switched off, outliers were switched off for the
+product or the platform, or the device moved.

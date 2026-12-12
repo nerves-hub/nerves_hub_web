@@ -1,6 +1,10 @@
 defmodule NervesHub.Anomalies.Anomaly do
   @moduledoc """
-  One episode of a device's metric leaving its own usual range.
+  One episode of a device's metric leaving its usual range.
+
+  The range is the device's own for its own detectors, and its peers' for
+  the peers detector (`NervesHub.Anomalies.PeersDetector`), whose episodes
+  go `:up` or `:down`.
 
   A detector raises it as `:suspected`, and it becomes `:confirmed` once it has
   held for a while. It ends one of six ways (`end_reasons/0`):
@@ -10,7 +14,8 @@ defmodule NervesHub.Anomalies.Anomaly do
       applies;
     * `:offline`: the device stopped reporting;
     * `:dismissed`: a person said what it was (`feedback`);
-    * `:switched_off`: its product's anomalies were switched off, so nothing
+    * `:switched_off`: its product's anomalies were switched off, or for the
+      peers detector outliers for its product or the platform, so nothing
       would judge it again;
     * `:moved`: the device moved to another product, which judges it from its
       own readings.
@@ -49,7 +54,7 @@ defmodule NervesHub.Anomalies.Anomaly do
     belongs_to(:device, Device)
 
     field(:key, :string)
-    field(:direction, Ecto.Enum, values: [:up], default: :up)
+    field(:direction, Ecto.Enum, values: [:up, :down], default: :up)
     field(:detector, :string)
     field(:detector_version, :string)
 
@@ -109,6 +114,7 @@ defmodule NervesHub.Anomalies.Anomaly do
     |> cast(attrs, [
       :device_id,
       :key,
+      :direction,
       :detector,
       :detector_version,
       :started_at,

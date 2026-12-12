@@ -10,6 +10,14 @@ defmodule NervesHub.Anomalies do
   a firmware change, the device going quiet, a person dismissing it, its
   product being switched off, or the device moving to another product.
 
+  The peers detector (`NervesHub.Anomalies.PeersDetector`) keeps Outliers'
+  findings as episodes the same way, so the devices list can count and filter
+  a device that's unlike its peers beside one with an anomaly. Its episodes
+  are kept apart from a device's own: they write no Activity entries, the
+  Health tab's reads (`open_for_device/2`, `for_device/4`) leave them out,
+  and `open_for_devices/3` leaves them out for a member who sees only some
+  devices, since a device's peers are drawn from all of them.
+
   A product turns this on with its `anomalies` mode:
 
     * `:off` (the default): nothing is judged and nothing is shown, and
@@ -50,11 +58,13 @@ defmodule NervesHub.Anomalies do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User
   alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.AuditLogs.DeviceTemplates
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.Visibility
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
+  alias NervesHub.Insights.Outliers
   alias NervesHub.ListQuery
   alias NervesHub.Products.Product
   alias NervesHub.Repo
@@ -65,6 +75,9 @@ defmodule NervesHub.Anomalies do
   # The largest product ID: IDs are bigints, and Postgrex refuses to send a
   # larger integer, so a longer number typed on the admin page isn't one.
   @max_id 9_223_372_036_854_775_807
+
+  # The peers detector's name, to match its episodes on in a function head.
+  @peers PeersDetector.detector()
 
   # The fields of an anomaly a detector is given back, as a plain map.
   @fields [
@@ -189,10 +202,10 @@ defmodule NervesHub.Anomalies do
   Switching on works out the product's usual ranges at once
   (`Workers.ComputeAnomalyBands`, where analytics is on and the instance lets
   the basic detector raise anomalies in it, `BasicDetector.raises_in?/1`),
-  rather than at the next twice-daily refresh. Switching off ends the product's open anomalies
-  (`:switched_off`), with an Activity entry for each, since the product was
-  on. Refused while the product is in preview, which only a server admin
-  ends.
+  rather than at the next twice-daily refresh. Switching off ends the
+  product's open anomalies (`:switched_off`), with an Activity entry for each
+  but the peers detector's, since the product was on. Refused while the
+  product is in preview, which only a server admin ends.
   """
   @spec switch(Product.t(), :on | :off) ::
           {:ok, Product.t()} | {:error, :in_preview | :not_found | Ecto.Changeset.t()}
@@ -254,7 +267,7 @@ defmodule NervesHub.Anomalies do
   # Nothing judges a product that's off, so an anomaly left open would never
   # end, and would come back still open, from before, once the product was
   # judged again. Switching off ends them, with Activity entries if the
-  # product was on.
+  # product was on, other than for the peers detector's, which write none.
   defp end_open(%Product{anomalies: :off} = product, was) do
     now = DateTime.utc_now(:second)
 
@@ -266,6 +279,7 @@ defmodule NervesHub.Anomalies do
 
     if was == :on do
       ended
+      |> Enum.reject(&peers?/1)
       |> Repo.preload(:device)
       |> Enum.each(&(:ok = DeviceTemplates.audit_anomaly_ended(&1.device, &1)))
     end
@@ -291,14 +305,53 @@ defmodule NervesHub.Anomalies do
   defp queue_ranges(_product, _was), do: :ok
 
   @doc """
+  A product's members turning outliers on or off for it (`outliers_enabled`).
+
+  Turning them off ends the product's open peers episodes (`end_peers/1`) in
+  the same transaction, so turning them back on before the next hourly check
+  starts every device over rather than bringing its episode back as it was.
+  """
+  @spec switch_outliers(Product.t(), boolean()) :: {:ok, Product.t()} | {:error, Ecto.Changeset.t()}
+  def switch_outliers(%Product{} = product, enabled) when is_boolean(enabled) do
+    Repo.transact(fn ->
+      with {:ok, product} <- product |> Product.changeset(%{outliers_enabled: enabled}) |> Repo.update() do
+        _ended = if not enabled, do: end_peers(product)
+        {:ok, product}
+      end
+    end)
+  end
+
+  @doc """
+  Ends a product's open peers episodes (`:switched_off`) and returns how many.
+
+  `switch_outliers/2` calls it as a product's outliers are turned off, and
+  the hourly check (`Workers.CheckPeers`, `PeersDetector.check/2`) once
+  outliers are off for the product or the platform (`Outliers.enabled?/1`):
+  nothing compares its devices then, so an episode left open would never
+  end, and would come back from before once they were on again. Writes no Activity entries and announces nothing, as no
+  peers episode does.
+  """
+  @spec end_peers(Product.t()) :: non_neg_integer()
+  def end_peers(%Product{} = product) do
+    now = DateTime.utc_now(:second)
+
+    {count, _ended} =
+      Anomaly
+      |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
+      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+
+    count
+  end
+
+  @doc """
   Ends a device's open anomalies as `:moved`, from `NervesHub.Devices.move/3` inside its transaction.
 
   The new product judges the device afresh, and its old product's check would
   otherwise find no readings and end them as `:offline` while it still
   reports. A move within the same product ends nothing. `device` is as it was
   before the move, so an Activity entry, written when the anomaly's product is
-  on, stays with the organization it was raised in. Announces nothing: the
-  move tells the device's open pages itself.
+  on (never for a peers episode), stays with the organization it was raised
+  in. Announces nothing: the move tells the device's open pages itself.
   """
   @spec end_for_move(Device.t(), Product.t()) :: {:ok, [Anomaly.t()]}
   def end_for_move(%Device{product_id: product_id}, %Product{id: product_id}), do: {:ok, []}
@@ -313,6 +366,7 @@ defmodule NervesHub.Anomalies do
       |> Repo.update_all(set: [ended_at: now, end_reason: :moved, updated_at: now])
 
     ended
+    |> Enum.reject(&peers?/1)
     |> Repo.preload(:product)
     |> Enum.filter(&(&1.product.anomalies == :on))
     |> Enum.each(&(:ok = DeviceTemplates.audit_anomaly_ended(device, &1)))
@@ -341,30 +395,78 @@ defmodule NervesHub.Anomalies do
   ## A person's reads
 
   @doc """
-  A device's open anomalies, newest first, if `scope` can see them.
+  A device's open anomalies against its own history, newest first, if `scope` can see them.
+
+  The peers detector's are left out: the Health tab shows the device beside
+  its peers itself.
   """
   @spec open_for_device(Scope.t(), Device.t()) :: [Anomaly.t()]
   def open_for_device(%Scope{} = scope, %Device{} = device) do
     scope
     |> device_query(device)
-    |> where([_d, a], is_nil(a.ended_at))
+    |> where([_d, a], is_nil(a.ended_at) and a.detector != ^PeersDetector.detector())
     |> order_by([_d, a], desc: a.started_at, desc: a.id)
     |> Repo.all()
   end
 
   @doc """
-  A device's anomalies that were open at any time from `from` to `until`,
-  oldest first, if `scope` can see them.
+  A device's anomalies against its own history that were open at any time from `from` to `until`, oldest first.
+
+  Only those `scope` can see. The peers detector's are left out, as in
+  `open_for_device/2`.
   """
   @spec for_device(Scope.t(), Device.t(), DateTime.t(), DateTime.t()) :: [Anomaly.t()]
   def for_device(%Scope{} = scope, %Device{} = device, %DateTime{} = from, %DateTime{} = until) do
     scope
     |> device_query(device)
+    |> where([_d, a], a.detector != ^PeersDetector.detector())
     |> where([_d, a], a.started_at <= ^until)
     |> where([_d, a], is_nil(a.ended_at) or a.ended_at >= ^from)
     |> order_by([_d, a], asc: a.started_at, asc: a.id)
     |> Repo.all()
   end
+
+  @doc """
+  The open anomalies of each of `device_ids` that `scope` can see, keyed by device ID.
+
+  For the devices list's rows and peek: what each device's own detectors
+  found, newest first, then the peers detector's, furthest from its peers
+  first. A device with none isn't a key. The peers detector's are left out
+  for a scope that sees only some devices (`Scope.devices_limited?/1`), since
+  a device's peers are drawn from all of them, and where outliers are off for
+  the product or the platform (`Outliers.enabled?/1`).
+  """
+  @spec open_for_devices(Scope.t(), Product.t(), [pos_integer()]) :: %{pos_integer() => [Anomaly.t()]}
+  def open_for_devices(_scope, _product, []), do: %{}
+
+  def open_for_devices(%Scope{} = scope, %Product{} = product, device_ids) do
+    if visible?(scope, product) do
+      Device
+      |> where([d], d.id in ^device_ids and d.product_id == ^product.id)
+      |> visible_anomalies(scope)
+      |> where([_d, a], is_nil(a.ended_at))
+      |> maybe_without_peers(Scope.devices_limited?(scope) or not Outliers.enabled?(product))
+      |> Repo.all()
+      |> Enum.group_by(& &1.device_id)
+      |> Map.new(fn {device_id, anomalies} -> {device_id, Enum.sort_by(anomalies, &open_order/1)} end)
+    else
+      %{}
+    end
+  end
+
+  defp maybe_without_peers(query, false), do: query
+  defp maybe_without_peers(query, true), do: where(query, [_d, a], a.detector != ^PeersDetector.detector())
+
+  # A device's own anomalies first, newest first, then how it's unlike its
+  # peers, furthest out first.
+  defp open_order(%Anomaly{detector: @peers} = anomaly),
+    do: {1, -abs((anomaly.metadata || %{})["score"] || 0), anomaly.id}
+
+  defp open_order(%Anomaly{} = anomaly), do: {0, -DateTime.to_unix(anomaly.started_at), anomaly.id}
+
+  @doc "Whether an anomaly is the peers detector's: a device unlike its peers."
+  @spec peers?(%{required(:detector) => String.t(), optional(any()) => any()}) :: boolean()
+  def peers?(%{detector: detector}), do: detector == PeersDetector.detector()
 
   @doc """
   The firmware version a device was updated to in the 7 days before an anomaly began, or nil if it wasn't.
@@ -443,11 +545,26 @@ defmodule NervesHub.Anomalies do
     end)
   end
 
+  @doc """
+  The feedback a dismissal form sends (`"expected"` or `"not_a_problem"`) as
+  the atom `dismiss/4` takes, or `:error` for anything else.
+  """
+  @spec parse_feedback(term()) :: {:ok, :expected | :not_a_problem} | :error
+  def parse_feedback(feedback) when is_binary(feedback) do
+    case Enum.find(Anomaly.feedback(), &(Atom.to_string(&1) == feedback)) do
+      nil -> :error
+      feedback -> {:ok, feedback}
+    end
+  end
+
+  def parse_feedback(_feedback), do: :error
+
   defp fetch_open_visible(%Scope{org: %Org{id: org_id}} = scope, id) do
     Device
     |> where([d], d.org_id == ^org_id)
     |> visible_anomalies(scope)
     |> where([_d, a], a.id == ^id and is_nil(a.ended_at))
+    |> where([_d, a], a.detector != ^PeersDetector.detector())
     |> Repo.fetch()
   end
 
@@ -649,7 +766,9 @@ defmodule NervesHub.Anomalies do
         {:error, :already_open}
 
       {:ok, anomaly} ->
-        if product.anomalies == :on, do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
+        if product.anomalies == :on and not peers?(anomaly),
+          do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
+
         {:ok, anomaly}
 
       {:error, changeset} ->
@@ -768,8 +887,10 @@ defmodule NervesHub.Anomalies do
   end
 
   # Activity entries only when the product is on: in preview they'd show its
-  # members what preview hides from them.
+  # members what preview hides from them. The peers detector's write none: a
+  # device's peers change every hour, and its Activity would fill with them.
   defp audit(nil, _anomaly, _user), do: :ok
+  defp audit(_event, %Anomaly{detector: @peers}, _user), do: :ok
 
   defp audit(event, anomaly, user) do
     %Anomaly{device: device, product: product} = Repo.preload(anomaly, [:device, :product])
@@ -784,6 +905,9 @@ defmodule NervesHub.Anomalies do
       :ok
     end
   end
+
+  # Only the Health tab listens, and it leaves the peers detector's out.
+  defp broadcast(%Anomaly{detector: @peers}), do: :ok
 
   defp broadcast(%Anomaly{device_id: device_id}) do
     ExtensionsPubSub.broadcast_report(device_id, "anomalies:updated", %{})

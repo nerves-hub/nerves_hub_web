@@ -297,6 +297,15 @@ defmodule NervesHub.AnomaliesTest do
     end
   end
 
+  describe "parse_feedback/1" do
+    test "takes the two answers a dismissal form sends, and nothing else" do
+      assert Anomalies.parse_feedback("expected") == {:ok, :expected}
+      assert Anomalies.parse_feedback("not_a_problem") == {:ok, :not_a_problem}
+      assert Anomalies.parse_feedback("recovered") == :error
+      assert Anomalies.parse_feedback(nil) == :error
+    end
+  end
+
   describe "dismiss/4" do
     test "ends it with the feedback, who gave it and when", %{owner: owner, org: org, product: product, device: device} do
       set_mode(product, :on)

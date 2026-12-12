@@ -510,12 +510,15 @@ warning on boot if it isn't.
 ## Outliers
 
 Read in every environment. Outliers are devices whose metrics are unlike the
-others on the same firmware and memory size: the devices list's Outliers tab
-and its peek, a section on a product's Insights page, and the peers on a
-device's Health tab. They are worked out from ClickHouse as those pages open,
-so they need analytics, and nothing is stored. With this off, no product shows
-them and none of them is read, and a product's General settings say they're
-off for the platform. Each product can also turn them off for itself there.
+others on the same firmware and memory size: devices unlike their peers under
+the devices list's Needs attention tab, a section on a product's Insights page,
+and the peers on a device's Health tab. Insights, the Health tab and the devices
+list's peek work them out from ClickHouse as they open, and the peers detector
+does once an hour, keeping what it finds as anomalies for Needs attention
+([anomalies.md](anomalies.md#the-peers-detector)), so they need analytics. With
+this off, no product shows them and none of them is read, the peers detector
+ends what it kept, and a product's General settings say they're off for the
+platform. Each product can also turn them off for itself there.
 
 | Variable | Default | Description |
 | --- | --- | --- |

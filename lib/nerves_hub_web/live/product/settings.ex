@@ -498,7 +498,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   defp set_outliers(socket, enabled) do
     name = socket.assigns.product.name
 
-    update_setting(socket, %{outliers_enabled: enabled}, fn ->
+    update_setting(socket, &Anomalies.switch_outliers(&1, enabled), fn ->
       "Turned outliers #{(enabled && "on") || "off"} for #{name}."
     end)
   end
@@ -575,8 +575,13 @@ defmodule NervesHubWeb.Live.Product.Settings do
     |> Enum.map(fn {name, details} -> Map.put(details, :name, name) end)
   end
 
-  defp update_setting(socket, attrs, message) do
-    case Products.update_product(socket.assigns.product, attrs) do
+  # Saves `attrs` to the product, or runs `save` on it, which returns
+  # `{:ok, product}` or `{:error, changeset}`.
+  defp update_setting(socket, attrs, message) when is_map(attrs),
+    do: update_setting(socket, &Products.update_product(&1, attrs), message)
+
+  defp update_setting(socket, save, message) do
+    case save.(socket.assigns.product) do
       {:ok, product} ->
         socket
         |> assign(:product, product)
@@ -781,10 +786,10 @@ defmodule NervesHubWeb.Live.Product.Settings do
     ~H"""
     <Dialog.confirm id="confirm-dialog" title={"Turn off outliers for #{@product.name}?"} on_cancel={JS.push("cancel-confirm")} wide>
       <p>
-        Its devices stop being compared with their peers, for everyone. Nothing is lost: outliers are worked out from metric history as each page opens, so turning them back on brings them back.
+        Its devices stop being compared with their peers, for everyone. Nothing is lost: outliers are worked out from metric history, so turning them back on brings them back within the hour, though a device waits a day again before its outlier is confirmed.
       </p>
       <ul class="flex flex-col gap-1.5 rounded-card bg-surface-muted px-3 py-2.5 text-content-body">
-        <li class="flex gap-2"><span class="text-content-faint">•</span><span>The devices list has no Outliers tab</span></li>
+        <li class="flex gap-2"><span class="text-content-faint">•</span><span>Needs attention lists no outliers</span></li>
         <li class="flex gap-2"><span class="text-content-faint">•</span><span>Insights has no outliers section</span></li>
         <li class="flex gap-2"><span class="text-content-faint">•</span><span>A device's Health tab doesn't show its peers</span></li>
       </ul>

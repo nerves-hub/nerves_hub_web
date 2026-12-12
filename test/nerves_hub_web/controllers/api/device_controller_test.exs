@@ -1096,11 +1096,11 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
           {"connection", "online", "must be one or more of connected, offline, asleep"},
           {"health_status", "healthy,sickly", "must be one or more of healthy, warning"},
           {"state", "asleep", "must be one of attention, online, updating, offline"},
-          # The web UI's Outliers tab and its metrics aren't filters: the
-          # devices it lists are found in ClickHouse when the page opens.
+          # There's no Outliers state: devices unlike their peers are the
+          # peers reason, and its metric families aren't reasons.
           {"state", "outliers", "must be one of attention, online, updating, offline"},
-          {"reason", "memory", "must be one of unhealthy, failing, not_seen"},
-          {"reason", "broken", "must be one of unhealthy, failing, not_seen"},
+          {"reason", "memory", "must be one of unhealthy, failing, not_seen, anomaly, peers"},
+          {"reason", "broken", "must be one of unhealthy, failing, not_seen, anomaly, peers"},
           {"display_deleted", "everything", "must be one of exclude, include, only"},
           {"metrics_operator", "eq", "must be one of gt, lt"},
           {"metrics_value", "hot", "must be a number"},

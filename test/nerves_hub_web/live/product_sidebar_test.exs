@@ -117,17 +117,33 @@ defmodule NervesHubWeb.ProductSidebarTest do
     test "say nothing when there's nothing to look at", %{conn: conn, org: org, product: product} do
       conn
       |> visit_product(org, product)
-      |> refute_has("#nav-devices", text: "unhealthy")
+      |> refute_has("#nav-devices", text: "need attention")
       |> refute_has("#nav-deployment-groups", text: "awaiting approval")
       |> refute_has("#product-sidebar[data-attention]")
     end
 
-    test "count unhealthy devices under Devices", %{conn: conn, org: org, product: product, device: device} do
+    test "count the devices that need attention under Devices, as the devices list does", %{
+      conn: conn,
+      org: org,
+      product: product,
+      firmware: firmware,
+      device: device
+    } do
       {:ok, _} = Health.save_device_health(%{device_id: device.id, status: :unhealthy})
+
+      # Updates on hold after failing, the second of the list's problems.
+      failing = Fixtures.device_fixture(org, product, firmware)
+
+      failing
+      |> Ecto.Changeset.change(%{
+        consecutive_failed_updates: 3,
+        updates_blocked_until: DateTime.utc_now() |> DateTime.add(1, :hour) |> DateTime.truncate(:second)
+      })
+      |> Repo.update!()
 
       conn
       |> visit_product(org, product)
-      |> assert_has("#nav-devices", text: "1 unhealthy")
+      |> assert_has("#nav-devices", text: "2 need attention")
       |> assert_has("#product-sidebar[data-attention='alert']")
     end
 

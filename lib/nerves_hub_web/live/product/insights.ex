@@ -4,6 +4,7 @@ defmodule NervesHubWeb.Live.Product.Insights do
   import NervesHubWeb.Components.Fleet, only: [delimited: 1]
   import NervesHubWeb.CoreComponents, only: [switch: 1]
 
+  alias NervesHub.Anomalies
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Health
   alias NervesHub.Devices.Updates
