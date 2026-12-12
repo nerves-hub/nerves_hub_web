@@ -94,10 +94,10 @@ defmodule NervesHubWeb.Components.DevicePeek do
 
   An anomaly of its own or being an outlier when the list is narrowed to it
   (`prefer` `"anomaly"` or `"peers"`) and the device has it, then a problem
-  (an update it keeps failing, unhealthy, not seen), then an anomaly of its
-  own, then being an outlier, and then `reason/3`'s update in progress or
-  warning. `anomalies` are the device's open episodes, as
-  `NervesHub.Anomalies.open_for_devices/3` gives them.
+  (an update it keeps failing, unhealthy), then an anomaly of its own, then
+  being an outlier, and then the rest of `reason/3`: not being seen, an
+  update in progress, or a warning. `anomalies` are the device's open
+  episodes, as `NervesHub.Anomalies.open_for_devices/3` gives them.
   """
   @spec focus(Device.t(), [Anomaly.t()], String.t(), String.t() | nil, map() | nil) :: focus()
   def focus(device, anomalies, prefer, status, progress) do
@@ -124,7 +124,6 @@ defmodule NervesHubWeb.Components.DevicePeek do
 
   defp problem?({:failing, _version, _failures}), do: true
   defp problem?({:health, %{status: :unhealthy}}), do: true
-  defp problem?({:not_seen, _seconds}), do: true
   defp problem?(_reason), do: false
 
   defp focus_reason({:reason, reason}), do: reason
@@ -489,20 +488,6 @@ defmodule NervesHubWeb.Components.DevicePeek do
 
     ~H"""
     <span class="font-medium text-alert-content">Unhealthy</span> · {@summary}
-    """
-  end
-
-  defp problem_line(%{problem: {:not_seen, nil}} = assigns) do
-    ~H"""
-    <span class="font-medium text-alert-content">Last seen unknown</span> · last connected before connection records were kept
-    """
-  end
-
-  defp problem_line(%{problem: {:not_seen, seconds}} = assigns) do
-    assigns = assign(assigns, :seconds, seconds)
-
-    ~H"""
-    <span class="font-medium text-alert-content">Not seen in {Fleet.duration(@seconds)}</span> · last seen {Calendar.strftime(@device.latest_connection.last_seen_at, "%-d %b %Y")}
     """
   end
 
