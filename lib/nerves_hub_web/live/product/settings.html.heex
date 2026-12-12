@@ -338,6 +338,33 @@
             </div>
           </section>
 
+          <%!-- Hidden while a server admin tries the product in preview: until
+                then, whether it's on is theirs to say, not the product's. --%>
+          <section :if={@product.anomalies != :preview} id="anomaly-settings" class={[card_class(), "order-6 @4xl:order-0"]}>
+            <.card_header
+              title="Anomalies"
+              description="Each device's metrics checked every 15 minutes against its own usual range, learned from its last 7 days."
+            />
+            <label for="anomalies-on" class="flex cursor-pointer items-center justify-between gap-6 border-t border-line-default px-4 py-3.5">
+              <span class="flex min-w-0 flex-col gap-0.5">
+                <span class="text-sm/5 font-medium text-content-strong">Watch for anomalies</span>
+                <span :if={analytics_enabled?()} class="text-ui/4.5 text-content-muted">
+                  Memory, CPU, load or disk climbing above a device's usual range shows on its Health tab and in its Activity.
+                </span>
+                <span :if={!analytics_enabled?()} class="text-ui/4.5 text-content-muted">
+                  Needs analytics, which isn't enabled for your platform.
+                </span>
+              </span>
+              <.switch
+                id="anomalies-on"
+                name="anomalies-on"
+                checked={anomalies_on?(@product, @confirm)}
+                disabled={!authorized?(:"product:update", @current_scope) || !analytics_enabled?()}
+                phx-click="prepare-anomalies"
+              />
+            </label>
+          </section>
+
           <section id="outlier-settings" class={[card_class(), "order-7 @4xl:order-0"]}>
             <.card_header
               title="Outliers"

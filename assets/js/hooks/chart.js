@@ -105,6 +105,9 @@ function palette() {
     alertContent: token("--color-alert-content"),
     offline: token("--color-content-muted"),
     peers: token("--color-content-faint"),
+    anomaly: token("--color-anomaly"),
+    anomalyMark: token("--color-anomaly-mark"),
+    anomalyContent: token("--color-anomaly-content"),
   }
 }
 
@@ -140,6 +143,13 @@ const peerBands = new WeakMap()
 const bandFor = (chart) => peerBands.get(chart.canvas) || []
 
 const HOUR = 3_600_000
+
+// Each chart's anomalies, by canvas, kept out of chart.js's options as the
+// offline spans are: each one's usual range, from the week it was learned
+// over to when the anomaly ended, and when the metric left it.
+const anomalyBands = new WeakMap()
+
+const anomaliesFor = (chart) => anomalyBands.get(chart.canvas) || []
 
 // The peers' hour a reading falls in, if there is one.
 function peerHour(chart, x) {
@@ -269,6 +279,113 @@ const peersPlugin = {
       ctx.lineWidth = 1.25
       ctx.strokeStyle = options.color
       ctx.stroke()
+    }
+
+    ctx.restore()
+  },
+}
+
+// An anomaly's usual range behind the line, the time since the metric left
+// it shaded, and a dashed line where it left, named above. The scale stretches
+// to take the range in, so a metric far above it still shows where it was.
+const anomaliesPlugin = {
+  id: "healthAnomalies",
+
+  afterDataLimits(chart, { scale }) {
+    if (scale.axis !== "y") return
+
+    const anomalies = anomaliesFor(chart)
+    if (anomalies.length === 0) return
+
+    scale.min = Math.min(scale.min, ...anomalies.map((anomaly) => anomaly.low))
+    scale.max = Math.max(scale.max, ...anomalies.map((anomaly) => anomaly.high))
+  },
+
+  beforeDatasetsDraw(chart, _args, options) {
+    const anomalies = anomaliesFor(chart)
+    if (anomalies.length === 0) return
+
+    const { colors } = options
+    const { ctx, chartArea: area, scales } = chart
+    const x = scales.x
+    const y = scales.y
+    const at = (time) => Math.min(Math.max(x.getPixelForValue(time), area.left), area.right)
+
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(area.left, area.top, area.right - area.left, area.bottom - area.top)
+    ctx.clip()
+
+    for (const anomaly of anomalies) {
+      if (anomaly.until < x.min || anomaly.learned > x.max) continue
+
+      const left = at(anomaly.learned)
+      const start = at(anomaly.from)
+      const right = at(anomaly.until)
+
+      ctx.fillStyle = colors.anomaly
+
+      if (right > start) {
+        ctx.globalAlpha = 0.07
+        ctx.fillRect(start, area.top, right - start, area.bottom - area.top)
+      }
+
+      const top = y.getPixelForValue(anomaly.high)
+      const bottom = y.getPixelForValue(anomaly.low)
+      ctx.globalAlpha = 0.18
+      ctx.fillRect(left, top, right - left, Math.max(bottom - top, 1))
+      ctx.globalAlpha = 1
+
+      if (anomaly.from < x.min || anomaly.from > x.max) continue
+
+      const line = Math.round(start) + 0.5
+      ctx.beginPath()
+      ctx.setLineDash([3, 3])
+      ctx.lineWidth = 1.25
+      ctx.strokeStyle = colors.anomalyMark
+      ctx.moveTo(line, area.top + 22)
+      ctx.lineTo(line, area.bottom)
+      ctx.stroke()
+      ctx.setLineDash([])
+    }
+
+    ctx.restore()
+  },
+
+  // The label goes over the readings and the thresholds' names, on a backing
+  // of the chart's own background, so it reads wherever the line runs.
+  afterDatasetsDraw(chart, _args, options) {
+    const anomalies = anomaliesFor(chart)
+    if (anomalies.length === 0) return
+
+    const { colors } = options
+    const { ctx, chartArea: area, scales } = chart
+    const x = scales.x
+
+    ctx.save()
+    ctx.font = `500 10px ${FONT_FAMILY}`
+    ctx.textBaseline = "alphabetic"
+
+    for (const anomaly of anomalies) {
+      if (anomaly.from < x.min || anomaly.from > x.max) continue
+
+      const line = Math.round(x.getPixelForValue(anomaly.from)) + 0.5
+      const label = `Left its usual range ${format(new Date(anomaly.from), "MMM d, h:mm a")}`
+      const width = ctx.measureText(label).width
+
+      // Left of the line, unless there's no room there.
+      const fitsLeft = width + 12 <= line - area.left
+      const textX = fitsLeft ? line - 6 : line + 6
+      const left = fitsLeft ? textX - width : textX
+
+      ctx.fillStyle = colors.surface
+      ctx.globalAlpha = 0.9
+      ctx.fillRect(left - 3, area.top + 22, width + 6, 13)
+      ctx.globalAlpha = 1
+
+      ctx.fillStyle = colors.anomalyContent
+      ctx.textAlign = fitsLeft ? "right" : "left"
+      ctx.fillText(label, textX, area.top + 31)
     }
 
     ctx.restore()
@@ -406,6 +523,7 @@ function config({ metrics, thresholds, max, unit, timeUnit, minTime, maxTime, st
         healthThresholds: { thresholds, colors, unit },
         healthCrosshair: { color: colors.crosshair },
         healthPeers: { color: colors.peers },
+        healthAnomalies: { colors },
         tooltip: {
           displayColors: false,
           backgroundColor: colors.surface,
@@ -527,11 +645,12 @@ export default {
 
     offlinePeriods.set(this.el, JSON.parse(this.el.dataset.offline || "[]"))
     peerBands.set(this.el, JSON.parse(this.el.dataset.peers || "[]"))
+    anomalyBands.set(this.el, JSON.parse(this.el.dataset.anomalies || "[]"))
 
     const build = (chartOptions) =>
       new Chart(this.el, {
         ...config({ ...chartOptions, colors: palette() }),
-        plugins: [offlinePlugin, peersPlugin, thresholdsPlugin, crosshairPlugin],
+        plugins: [offlinePlugin, anomaliesPlugin, peersPlugin, thresholdsPlugin, crosshairPlugin],
       })
 
     whenFontsLoaded([FONT], () => {
@@ -570,6 +689,11 @@ export default {
 
     this.handleEvent("peer-bands", ({ bands }) => {
       peerBands.set(this.el, bands[key] || [])
+      this.chart?.update()
+    })
+
+    this.handleEvent("anomaly-bands", ({ bands }) => {
+      anomalyBands.set(this.el, bands[key] || [])
       this.chart?.update()
     })
 

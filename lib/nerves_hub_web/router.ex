@@ -26,6 +26,7 @@ defmodule NervesHubWeb.Router do
   alias Live.Product.HealthProfiles
   alias Live.Product.Insights
   alias Live.Product.Notifications
+  alias Live.Status.Anomalies
   alias Live.SupportScripts.Edit
   alias NervesHub.Telemetry.LiveViewTrace
   alias NervesHubWeb.API.Plugs.Device
@@ -39,6 +40,7 @@ defmodule NervesHubWeb.Router do
   alias NervesHubWeb.Mounts.CurrentPath
   alias NervesHubWeb.Mounts.EnrichSentryContext
   alias NervesHubWeb.Mounts.PendingInvites
+  alias NervesHubWeb.Mounts.RequireServerRole
   alias NervesHubWeb.Mounts.SetUsersTimezone
   alias NervesHubWeb.Plugs.OpenApiSpec
   alias NervesHubWeb.Plugs.PruneDuplicateSessionCookie
@@ -611,6 +613,26 @@ defmodule NervesHubWeb.Router do
       live("/org/:org_name/:product_name/settings", Live.Product.Settings)
       live("/org/:org_name/:product_name/settings/health", HealthProfiles)
       live("/org/:org_name/:product_name/settings/api_keys", ApiKeys)
+    end
+  end
+
+  # Pages for anyone with a `server_role`, which reach every organization.
+  # `ServerAuth` guards the request, and `RequireServerRole` the LiveView's socket.
+  scope "/", NervesHubWeb do
+    pipe_through([:browser, :require_authenticated_user, ServerAuth])
+
+    live_session :server,
+      session: {LiveViewTrace, :session, []},
+      on_mount: [
+        {NervesHubWeb.Auth, :mount_current_scope},
+        {NervesHubWeb.Auth, :require_authenticated},
+        RequireServerRole,
+        PendingInvites,
+        SetUsersTimezone,
+        EnrichSentryContext,
+        CurrentPath
+      ] do
+      live("/status/anomalies", Anomalies)
     end
   end
 

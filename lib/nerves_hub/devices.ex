@@ -9,6 +9,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.Accounts.PubSub, as: AccessPubSub
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies
   alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.AuditLogs.DeviceTemplates
@@ -1383,6 +1384,9 @@ defmodule NervesHub.Devices do
       from(c in DeviceComponent, where: c.device_id == ^device.id),
       set: [product_id: product.id, updated_at: DateTime.utc_now()]
     )
+    # Its open anomalies end, from the device as it was before the move, so
+    # their Activity entries stay with the organization they were raised in.
+    |> Multi.run(:anomalies, fn _, _ -> Anomalies.end_for_move(device, product) end)
     # From the device as it was before the move, whose org the keys come from.
     # Committed before `DeviceEvents.moved_product/1` below disconnects the
     # device, which is sent its new org's keys when it reconnects.

@@ -1,0 +1,54 @@
+defmodule NervesHub.Workers.AnomalyWorkersTest do
+  use NervesHub.DataCase, async: true
+  use Mimic
+
+  alias NervesHub.AnalyticsRepo
+  alias NervesHub.Fixtures
+  alias NervesHub.Products.Product
+  alias NervesHub.Workers.CheckAnomalies
+  alias NervesHub.Workers.ComputeAnomalyBands
+
+  setup do
+    user = Fixtures.user_fixture()
+    org = Fixtures.org_fixture(user)
+
+    products =
+      for mode <- [:off, :preview, :on], into: %{} do
+        product = Fixtures.product_fixture(user, org, %{name: "#{mode}"})
+        {mode, product |> Product.anomalies_changeset(mode) |> Repo.update!()}
+      end
+
+    %{products: products}
+  end
+
+  for worker <- [CheckAnomalies, ComputeAnomalyBands] do
+    describe "#{inspect(worker)}" do
+      test "queues a job for each product that isn't off", %{products: products} do
+        assert :ok = perform_job(unquote(worker), %{})
+
+        assert_enqueued(worker: unquote(worker), args: %{product_id: products.preview.id})
+        assert_enqueued(worker: unquote(worker), args: %{product_id: products.on.id})
+        refute_enqueued(worker: unquote(worker), args: %{product_id: products.off.id})
+      end
+
+      test "queues no second job for a product while its first is waiting, however long", %{products: products} do
+        assert :ok = perform_job(unquote(worker), %{})
+
+        # A run that's still working through every product's job when the
+        # next one is due. (Both runs would otherwise share the transaction's
+        # `now()` as `scheduled_at`, and a unique index would hide a second.)
+        an_hour_ago = DateTime.add(DateTime.utc_now(), -1, :hour)
+        Repo.update_all(Oban.Job, set: [inserted_at: an_hour_ago, scheduled_at: an_hour_ago])
+        assert :ok = perform_job(unquote(worker), %{})
+
+        assert [_one] = all_enqueued(worker: unquote(worker), args: %{product_id: products.on.id})
+      end
+
+      test "cancels a run ClickHouse fails", %{products: products} do
+        stub(AnalyticsRepo, :query, fn _sql, _params, _opts -> {:error, %Ch.Error{message: "down"}} end)
+
+        assert {:cancel, %Ch.Error{}} = perform_job(unquote(worker), %{product_id: products.on.id})
+      end
+    end
+  end
+end

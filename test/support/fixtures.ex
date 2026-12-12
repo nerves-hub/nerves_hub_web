@@ -858,6 +858,38 @@ defmodule NervesHub.Fixtures do
     :ok
   end
 
+  @doc """
+  The device's metric history in ClickHouse, a quarter-hour at a time: one
+  reading of each metric five minutes into each of the `quarters`
+  quarter-hours before `until` (which should start a quarter-hour), on
+  `firmware_uuid`.
+
+  `values` maps each metric's key to its value, or is a function of the
+  quarter-hour (1 is the latest) that returns such a map.
+  """
+  def quarter_metrics_fixture(%Devices.Device{} = device, firmware_uuid, until, quarters, values) do
+    values = if is_function(values, 1), do: values, else: fn _quarter -> values end
+
+    rows =
+      for quarter <- 1..quarters, {key, value} <- values.(quarter) do
+        %{
+          timestamp: until |> DateTime.add(-quarter * 15 + 5, :minute) |> Map.put(:microsecond, {0, 6}),
+          org_id: device.org_id,
+          product_id: device.product_id,
+          device_id: device.id,
+          key: key,
+          value: value / 1,
+          firmware_uuid: firmware_uuid
+        }
+      end
+
+    rows
+    |> Enum.chunk_every(10_000)
+    |> Enum.each(fn chunk -> {_count, _} = AnalyticsRepo.insert_all(DeviceMetric, chunk) end)
+
+    :ok
+  end
+
   def network_identity_fixture(%Devices.Device{} = device, params \\ %{}) do
     %NetworkIdentity{}
     |> NetworkIdentity.changeset(

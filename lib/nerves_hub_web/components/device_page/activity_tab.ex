@@ -64,8 +64,11 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
               </h3>
               <ul>
                 <li :for={entry <- entries} data-activity-entry class="flex min-h-11 items-center gap-3 py-1.5">
-                  <span class="flex size-7 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface-muted">
-                    <span class={[kind_icon(entry.kind), "size-3.5 text-content-muted"]} aria-hidden="true"></span>
+                  <span class={[
+                    "flex size-7 shrink-0 items-center justify-center rounded-full border",
+                    elem(kind_tone(entry.kind), 0)
+                  ]}>
+                    <span class={[kind_icon(entry.kind), "size-3.5", elem(kind_tone(entry.kind), 1)]} aria-hidden="true"></span>
                   </span>
                   <%!-- A description can hold an unbroken token (a shared secret's
                         key, a firmware UUID), which breaks rather than running
@@ -104,6 +107,10 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
   # takes. Whole class names, so Tailwind finds them. Entries written before
   # kinds existed have none and get the neutral glyph.
   @icons %{
+    anomaly_confirmed: "lucide-trending-up--bold",
+    anomaly_dismissed: "lucide-circle-x--bold",
+    anomaly_ended: "lucide-circle-check--bold",
+    anomaly_suspected: "lucide-trending-up--bold",
     archive_sent: "lucide-archive--bold",
     deployment_group_mismatch: "lucide-unlink--bold",
     deployment_group_set: "lucide-rocket--bold",
@@ -139,6 +146,18 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
   # kind has one.
   @spec kind_icon(atom() | nil) :: String.t()
   def kind_icon(kind), do: Map.get(@icons, kind, "lucide-activity--bold")
+
+  # The few kinds drawn in a colour of their own: an anomaly in violet, a
+  # suspected one outlined and a confirmed one filled, and an anomaly ending
+  # in green. Every other kind is neutral.
+  @tones %{
+    anomaly_suspected: {"border-anomaly-line bg-surface-raised", "text-anomaly-mark"},
+    anomaly_confirmed: {"border-anomaly-soft bg-anomaly-soft", "text-anomaly-mark"},
+    anomaly_ended: {"border-line-subtle bg-surface-muted", "text-success"}
+  }
+
+  # The classes for an entry's icon circle and its glyph.
+  defp kind_tone(kind), do: Map.get(@tones, kind, {"border-line-subtle bg-surface-muted", "text-content-muted"})
 
   @decorate requires_membership()
   def hooked_event("set-paginate-opts", %{"page-size" => page_size}, socket) do
