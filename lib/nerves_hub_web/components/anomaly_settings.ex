@@ -543,7 +543,8 @@ defmodule NervesHubWeb.Components.AnomalySettings do
         <h2 class="text-sm/5 font-semibold text-content-strong">Metrics watched</h2>
         <p class="text-xs/4.5 text-content-body">
           Each device is judged against its own usual range of each metric below<span :if={@basic?}>, learned from its last {BasicDetector.history_days()} days</span>. Up to {@max} metrics.
-          <span :if={@editable?}>Saving works out new usual ranges straight away, and nothing is judged until they’re ready.</span>
+          <span :if={@editable? && @basic?}>Saving works out new usual ranges straight away, and nothing is judged until they’re ready.</span>
+          <span :if={@editable? && !@basic?}>Saving has new usual ranges worked out, and nothing is judged until they’re ready.</span>
         </p>
       </div>
 
@@ -627,7 +628,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
       </div>
 
       <.add_dialog :if={@adding} adding={@adding} rows={@rows} labels={@labels} reported={@reported} myself={@myself} />
-      <.save_dialog :if={@confirm} confirm={@confirm} labels={@labels} myself={@myself} />
+      <.save_dialog :if={@confirm} confirm={@confirm} labels={@labels} basic?={@basic?} myself={@myself} />
     </div>
     """
   end
@@ -808,24 +809,28 @@ defmodule NervesHubWeb.Components.AnomalySettings do
         _all_or_unknown -> nil
       end
 
-    case {widths, reported} do
+    case widths do
       # No device's range has any width to size the minimum change against.
-      {%{^key => %{widest: widest}}, _reported} when widest == 0 ->
+      %{^key => %{widest: widest}} when widest == 0 ->
         {:still, devices}
 
-      {%{^key => %{median: median, widest: widest}}, _reported} ->
+      %{^key => %{median: median, widest: widest}} ->
         case parse_amount(row.min_change) do
           {:ok, min_change} when min_change > widest -> {:warn, median, widest, devices}
           _within -> {:ok, median, devices}
         end
 
-      {_widths, %{keys: keys}} when not is_map_key(keys, key) ->
-        :not_reported
-
-      _too_few ->
-        :too_few
+      _no_width ->
+        no_width(key, reported)
     end
   end
+
+  # A metric with no width: no device reported it, or none has a day of
+  # readings yet. Which it is waits on the names reported, read in a task of
+  # their own.
+  defp no_width(_key, reported) when reported in [:loading, :failed], do: reported
+  defp no_width(key, %{keys: keys}) when not is_map_key(keys, key), do: :not_reported
+  defp no_width(_key, _reported), do: :too_few
 
   defp min_change_text(row) do
     case parse_amount(row.min_change) do
@@ -1129,13 +1134,14 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
   attr(:confirm, :map, required: true)
   attr(:labels, :map, required: true)
+  attr(:basic?, :boolean, required: true)
   attr(:myself, :any, required: true)
 
   defp save_dialog(assigns) do
     ~H"""
     <Dialog.confirm id="anomaly-metrics-confirm" title="Save these metrics?" on_cancel={JS.push("cancel-save", target: @myself)} wide>
       <p>
-        Every device’s usual ranges are worked out again with the new list. Nothing new is suspected until they’re ready, usually within a few minutes.
+        Every device’s usual ranges are worked out again with the new list. Nothing new is suspected until they’re ready{if @basic?, do: ", usually within a few minutes"}.
       </p>
       <ul class="flex flex-col divide-y divide-line-subtle rounded-card border border-line-default">
         <li :for={change <- @confirm.changes} class="flex items-start gap-2.5 px-3 py-2.5">

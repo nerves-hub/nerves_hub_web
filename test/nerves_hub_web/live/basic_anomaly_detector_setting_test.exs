@@ -25,6 +25,12 @@ defmodule NervesHubWeb.Live.BasicAnomalyDetectorSettingTest do
       |> visit("/org/#{org.name}/#{product.name}/anomalies")
       |> assert_has("#anomalies-how", text: "An anomaly is suspected after 45 minutes")
       |> assert_has("#anomalies-how", text: "confirmed after 12 hours")
+      |> assert_has("#anomaly-settings", text: "Saving works out new usual ranges straight away")
+      |> unwrap(&(&1 |> element("#anomaly-metric-4 button[aria-label='Remove Disk']") |> render_click()))
+      |> unwrap(&(&1 |> form("#anomaly-metrics") |> render_submit()))
+      |> assert_has("#anomaly-metrics-confirm",
+        text: "Nothing new is suspected until they’re ready, usually within a few minutes."
+      )
     end
 
     # Another detector in the cluster raises them there, with timings of its own.
@@ -39,6 +45,14 @@ defmodule NervesHubWeb.Live.BasicAnomalyDetectorSettingTest do
       |> refute_has("#anomalies-how", text: "minutes")
       |> refute_has("#anomalies-how", text: "hours")
       |> refute_has("#anomalies-how", text: "days")
+      |> assert_has("#anomaly-settings",
+        text: "Saving has new usual ranges worked out, and nothing is judged until they’re ready."
+      )
+      |> refute_has("#anomaly-settings", text: "straight away")
+      |> unwrap(&(&1 |> element("#anomaly-metric-4 button[aria-label='Remove Disk']") |> render_click()))
+      |> unwrap(&(&1 |> form("#anomaly-metrics") |> render_submit()))
+      |> assert_has("#anomaly-metrics-confirm", text: "Nothing new is suspected until they’re ready.")
+      |> refute_has("#anomaly-metrics-confirm", text: "minutes")
     end
   end
 end

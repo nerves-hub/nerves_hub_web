@@ -216,8 +216,9 @@ tagged devices can't hold `anomaly:configure`, since a save acts on every
 device.
 
 The tab gives the basic detector's timings (how much history a range is
-learned from, and how long before an anomaly is suspected and confirmed) only
-where it raises anomalies in the product (`BasicDetector.raises_in?/1`).
+learned from, how soon new ranges are ready after a save, and how long before
+an anomaly is suspected and confirmed) only where it raises anomalies in the
+product (`BasicDetector.raises_in?/1`).
 Elsewhere a detector in another application raises them, with timings of its
 own that the page doesn't know, so the tab says how anomalies are judged
 without numbers.
