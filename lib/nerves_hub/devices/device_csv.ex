@@ -180,20 +180,23 @@ defmodule NervesHub.Devices.DeviceCSV do
   @doc """
   Read a devices CSV into one result per data row, in order.
 
-  A problem with the whole file (it isn't CSV, it has no header naming an
-  `identifier` column, it names a column this doesn't know, it has no rows,
-  a row over 512 KB or more than 1,000 empty rows a spreadsheet wouldn't
-  write) is `{:error, problems}`, and a file with more rows than
-  `:max_entries` is `{:error, :too_many_entries}`. A problem with one row,
+  A problem with the whole file (it isn't UTF-8 or CSV, it has no header
+  naming an `identifier` column, it names a column this doesn't know or one
+  twice or leaves one unnamed, it has no rows, a row is over 512 KB, or it has
+  more than 1,000 rows of empty quoted cells) is `{:error, problems}`, and a
+  file with more rows than `:max_entries` is `{:error, :too_many_entries}`.
+  A problem with one row,
   such as an identifier an earlier row already has, is that row's
   `{:error, {column, message}}`, where `column` is `nil` when the problem is
   the whole row. See `NervesHub.Devices.BulkImport` for how those become the
   problems an import answers with.
 
-  Empty rows are skipped, as are the `product` and `org` columns. A row with
-  fewer cells than the header has columns reads the missing ones as empty,
-  since spreadsheets often drop trailing empty cells. A row with more is
-  refused, as it usually means a cell with a comma in it wasn't quoted.
+  Empty rows are skipped, as are the `product` and `org` columns. Spreadsheets
+  often leave off a row's trailing empty cells, or write more of them than the
+  header has columns, so empty cells at the end of a row, the header's
+  included, are dropped, and a row with fewer cells than the header has
+  columns reads the missing ones as empty. A row with more is refused, as it
+  usually means a cell with a comma in it wasn't quoted.
 
   Every limit is checked as the file is read, so a file that breaks one is
   refused without reading the rest of it into rows.
@@ -246,7 +249,7 @@ defmodule NervesHub.Devices.DeviceCSV do
   defp take_rows(rows, :infinity), do: Enum.to_list(rows)
   defp take_rows(rows, max_entries), do: Enum.take(rows, max_entries + 2)
 
-  # The file's rows, the text of each, one at a time, each parsed on its own.
+  # The file's rows, the text of each, one at a time.
   #
   # A row runs to the first line break outside quotes: a quoted cell can hold
   # line breaks, and an escaped quote is two quotes. A row longer than
@@ -320,32 +323,28 @@ defmodule NervesHub.Devices.DeviceCSV do
   defp blank_lines_size(<<>>, total, line), do: total + line
   defp blank_lines_size(_rest, total, _line), do: total
 
-  # A row with more cells than a devices CSV has columns is refused, so it's
-  # kept as its count rather than its cells.
+  # A row without its trailing empty cells, which leaves an empty row as `[]`.
+  # One with more cells than a devices CSV has columns is then refused, so
+  # it's kept as its count rather than its cells.
   defp narrow_row(row) do
+    row = row |> Enum.reverse() |> Enum.drop_while(&(String.trim(&1) == "")) |> Enum.reverse()
+
     if length(row) > length(@all_columns), do: {:cells, length(row)}, else: row
   end
 
   # A row of empty cells that `rows/1` couldn't skip, such as one of empty
   # quoted cells, has to be parsed to be skipped, so a file has at most
   # `@max_empty_rows` of them.
-  defp skip_empty_row({:cells, _count} = row, empty_rows), do: {[row], empty_rows}
+  defp skip_empty_row([], empty_rows) when empty_rows < @max_empty_rows, do: {[], empty_rows + 1}
 
-  defp skip_empty_row(row, empty_rows) do
-    cond do
-      not Enum.all?(row, &(String.trim(&1) == "")) ->
-        {[row], empty_rows}
-
-      empty_rows < @max_empty_rows ->
-        {[], empty_rows + 1}
-
-      true ->
-        throw(
-          {:refuse,
-           {"entries", "has more than #{Number.Delimit.number_to_delimited(@max_empty_rows, precision: 0)} empty rows"}}
-        )
-    end
+  defp skip_empty_row([], _empty_rows) do
+    throw(
+      {:refuse,
+       {"entries", "has more than #{Number.Delimit.number_to_delimited(@max_empty_rows, precision: 0)} empty rows"}}
+    )
   end
+
+  defp skip_empty_row(row, empty_rows), do: {[row], empty_rows}
 
   defp has_entries([], _max_entries), do: {:error, [{"entries", "must have at least one entry"}]}
 
@@ -371,6 +370,9 @@ defmodule NervesHub.Devices.DeviceCSV do
     repeated = Enum.uniq(columns -- Enum.uniq(columns))
 
     cond do
+      "" in columns ->
+        {:error, [{"header", "has a column with no name"}]}
+
       unknown != [] ->
         {:error,
          [

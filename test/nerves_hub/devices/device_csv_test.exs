@@ -168,15 +168,30 @@ defmodule NervesHub.Devices.DeviceCSVTest do
     end
 
     test "refuses a header with more columns than a devices CSV has, and a row with more cells than the header" do
-      assert DeviceCSV.parse(String.duplicate("identifier,", 7) <> "\na\n") ==
+      assert DeviceCSV.parse(String.duplicate("identifier,", 7) <> "identifier\na\n") ==
                {:error,
                 [
                   {"header",
                    "has 8 columns, but a devices CSV has at most 6: identifier, description, tags, product, org, certificates"}
                 ]}
 
-      assert DeviceCSV.parse("identifier\na" <> String.duplicate(",", 10) <> "\n") ==
+      assert DeviceCSV.parse("identifier\na" <> String.duplicate(",", 10) <> "b\n") ==
                {:ok, [{:error, {nil, "has 11 cells, but the header has 1"}}]}
+    end
+
+    test "drops empty cells at the end of the header and of each row, as spreadsheets write them" do
+      csv = "identifier,description,,, \na-1,one,,,\nb-2" <> String.duplicate(",", 10) <> "\n"
+
+      assert {:ok, [{:ok, %{device_identifier: "a-1", description: "one"}}, {:ok, %{device_identifier: "b-2"}}]} =
+               DeviceCSV.parse(csv)
+
+      assert DeviceCSV.parse("identifier,description,,\na-1,one,,two\n") ==
+               {:ok, [{:error, {nil, "has 4 cells, but the header has 2"}}]}
+    end
+
+    test "refuses a header that leaves a column unnamed" do
+      assert DeviceCSV.parse("identifier,,tags\na-1,one,two\n") ==
+               {:error, [{"header", "has a column with no name"}]}
     end
 
     test "skips lines of commas and spaces between rows, but not inside a quoted cell" do
