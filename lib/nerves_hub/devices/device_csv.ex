@@ -200,10 +200,8 @@ defmodule NervesHub.Devices.DeviceCSV do
 
   ## Options
 
-    * `:max_entries` - the most data rows a file may have. A file with more is
-      refused once one more row has been read, before any row is read into an
-      entry, so a large file of short rows never builds a result for each.
-      `NervesHub.Devices.BulkImport` passes its limit. No limit by default.
+    * `:max_entries` - the most data rows a file may have, no limit by
+      default. `NervesHub.Devices.BulkImport` passes its limit.
   """
   @spec parse(binary(), max_entries: pos_integer() | :infinity) ::
           {:ok, [{:ok, entry()} | {:error, {String.t() | nil, String.t()}}]}
