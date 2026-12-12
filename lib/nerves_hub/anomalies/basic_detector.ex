@@ -26,7 +26,7 @@ defmodule NervesHub.Anomalies.BasicDetector do
 
   ## Checks, every 15 minutes
 
-  `check/2` reads the last 8 whole quarter-hours (2 hours) of the devices
+  `check/3` reads the last 8 whole quarter-hours (2 hours) of the devices
   above their range and of those with an open anomaly, and judges them with
   the pure functions `judge_new/3` and `judge_open/3`.
 
@@ -61,6 +61,22 @@ defmodule NervesHub.Anomalies.BasicDetector do
 
   Only memory, CPU, load and disk are judged, upwards only. Temperature is
   left out: it follows the weather.
+
+  ## Where it raises them
+
+  An instance sets which judged products the basic detector raises anomalies
+  in (`ANOMALIES_BASIC_DETECTOR`, read into `:basic_anomaly_detector`), so one
+  that runs another detector in the cluster can keep this one as a baseline
+  only server admins see, or turn it off (`raises_in?/1`):
+
+    * `:on` (the default): every product that isn't off;
+    * `:preview`: only products in preview;
+    * `:off`: none.
+
+  Wherever it can't raise, it works out no ranges, and a check only judges
+  the anomalies it already has open, until they end. Left alone, they'd stay
+  open with nothing to end them. Members of a product that's on keep seeing
+  those until then, as they saw them raised.
   """
 
   alias NervesHub.AnalyticsRepo
@@ -121,6 +137,22 @@ defmodule NervesHub.Anomalies.BasicDetector do
   @doc "The metrics it judges."
   @spec keys() :: [String.t()]
   def keys(), do: @keys
+
+  @doc """
+  Whether the instance's setting (`:basic_anomaly_detector`: `:on`, `:preview`
+  or `:off`) lets it raise anomalies in a product with this anomalies mode.
+  Never in a product that's off.
+  """
+  @spec raises_in?(Anomalies.mode()) :: boolean()
+  def raises_in?(:off), do: false
+
+  def raises_in?(mode) do
+    case Application.get_env(:nerves_hub, :basic_anomaly_detector, :on) do
+      :on -> true
+      :preview -> mode == :preview
+      :off -> false
+    end
+  end
 
   ## Ranges
 
@@ -231,22 +263,28 @@ defmodule NervesHub.Anomalies.BasicDetector do
   Checks a product's devices against their ranges, as of `now`: raises the
   new anomalies, and moves on or ends the open ones.
 
+  With `raise: false` (the default is `true`), it raises none and only judges
+  the anomalies it already has open. It doesn't read the instance's setting
+  itself: `NervesHub.Workers.CheckAnomalies` passes `raise: false` where
+  `raises_in?/1` is false. With none open, it reads nothing from ClickHouse.
+
   Returns how many it raised, confirmed, ended and checked.
   """
-  @spec check(pos_integer(), DateTime.t()) :: {:ok, map()} | {:error, term()}
-  def check(product_id, now \\ DateTime.utc_now()) do
-    now = DateTime.truncate(now, :second)
-    until = quarter_floor(now)
-    since = DateTime.add(until, -@window_quarters * 15, :minute)
-
+  @spec check(pos_integer(), DateTime.t(), raise: boolean()) :: {:ok, map()} | {:error, term()}
+  def check(product_id, now \\ DateTime.utc_now(), opts \\ []) do
+    raise? = Keyword.get(opts, :raise, true)
     open = Anomalies.open_for_product(product_id, @detector)
 
-    dismissals =
-      product_id
-      |> Anomalies.dismissed_since(DateTime.add(now, -@history_days, :day))
-      |> Enum.filter(&(&1.detector == @detector))
-      |> Enum.group_by(&{&1.device_id, &1.key}, & &1.feedback_at)
-      |> Map.new(fn {series, times} -> {series, Enum.max(times, DateTime)} end)
+    if raise? or open != [] do
+      check(product_id, DateTime.truncate(now, :second), open, raise?)
+    else
+      {:ok, %{raised: 0, confirmed: 0, ended: 0, checked: 0}}
+    end
+  end
+
+  defp check(product_id, now, open, raise?) do
+    until = quarter_floor(now)
+    since = DateTime.add(until, -@window_quarters * 15, :minute)
 
     params = [
       product_id,
@@ -261,7 +299,9 @@ defmodule NervesHub.Anomalies.BasicDetector do
     case AnalyticsRepo.query(check_sql(), params, timeout: @query_timeout) do
       {:ok, %{rows: rows}} ->
         series = series(rows)
-        {:ok, judge_all(product_id, series, open, dismissals, now)}
+        counts = judge_open_all(series, open, now)
+        raised = if raise?, do: raise_new(product_id, series, open, now), else: 0
+        {:ok, Map.put(counts, :raised, raised)}
 
       {:error, error} ->
         {:error, error}
@@ -350,37 +390,48 @@ defmodule NervesHub.Anomalies.BasicDetector do
     end)
   end
 
-  defp judge_all(product_id, series, open, dismissals, now) do
+  defp judge_open_all(series, open, now) do
+    Enum.reduce(open, %{confirmed: 0, ended: 0, checked: 0}, fn anomaly, counts ->
+      quarters = get_in(series, [{anomaly.device_id, anomaly.key}, :quarters]) || []
+
+      case apply_open(anomaly, judge_open(anomaly, quarters, now)) do
+        :skipped -> counts
+        outcome -> Map.update!(counts, outcome, &(&1 + 1))
+      end
+    end)
+  end
+
+  # Raises the series above their range with nothing open, unless a person
+  # dismissed the metric since its range was worked out.
+  defp raise_new(product_id, series, open, now) do
     open_series = MapSet.new(open, &{&1.device_id, &1.key})
+    dismissals = dismissals(product_id, now)
 
-    counts =
-      Enum.reduce(open, %{confirmed: 0, ended: 0, checked: 0}, fn anomaly, counts ->
-        quarters = get_in(series, [{anomaly.device_id, anomaly.key}, :quarters]) || []
+    Enum.count(series, fn {{device_id, key} = id, %{band: band, quarters: quarters}} ->
+      dismissed_at = Map.get(dismissals, id)
 
-        case apply_open(anomaly, judge_open(anomaly, quarters, now)) do
-          :skipped -> counts
-          outcome -> Map.update!(counts, outcome, &(&1 + 1))
-        end
-      end)
+      with false <- MapSet.member?(open_series, id),
+           %{} <- band,
+           false <- dismissed_after?(dismissed_at, band.computed_at),
+           quarters = after_dismissal(quarters, dismissed_at),
+           %{} = attrs <- judge_new(key, quarters, band),
+           {:ok, _anomaly} <-
+             Anomalies.suspect(product_id, Map.merge(attrs, %{device_id: device_id, key: key, detected_at: now})) do
+        true
+      else
+        _no -> false
+      end
+    end)
+  end
 
-    raised =
-      Enum.count(series, fn {{device_id, key} = id, %{band: band, quarters: quarters}} ->
-        dismissed_at = Map.get(dismissals, id)
-
-        with false <- MapSet.member?(open_series, id),
-             %{} <- band,
-             false <- dismissed_after?(dismissed_at, band.computed_at),
-             quarters = after_dismissal(quarters, dismissed_at),
-             %{} = attrs <- judge_new(key, quarters, band),
-             {:ok, _anomaly} <-
-               Anomalies.suspect(product_id, Map.merge(attrs, %{device_id: device_id, key: key, detected_at: now})) do
-          true
-        else
-          _no -> false
-        end
-      end)
-
-    Map.put(counts, :raised, raised)
+  # When a person last dismissed each device and metric's anomaly from this
+  # detector, over the days a range is worked out from.
+  defp dismissals(product_id, now) do
+    product_id
+    |> Anomalies.dismissed_since(DateTime.add(now, -@history_days, :day))
+    |> Enum.filter(&(&1.detector == @detector))
+    |> Enum.group_by(&{&1.device_id, &1.key}, & &1.feedback_at)
+    |> Map.new(fn {series, times} -> {series, Enum.max(times, DateTime)} end)
   end
 
   defp apply_open(anomaly, {:finish, reason, attrs}) do

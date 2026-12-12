@@ -11,6 +11,11 @@ defmodule NervesHub.Workers.ComputeAnomalyBands do
   it was queued. Only where analytics is on, since the ranges are read from
   and written to ClickHouse.
 
+  Each job reads its product's mode as it runs, and works out ranges only
+  where the instance's setting lets the basic detector raise anomalies
+  (`BasicDetector.raises_in?/1`). Nothing else reads them: the anomalies it
+  has open elsewhere are judged against the ranges they kept.
+
   A ClickHouse error cancels the run rather than retrying it: the ranges from
   the last refresh stay, and the next refresh replaces them.
   """
@@ -25,9 +30,15 @@ defmodule NervesHub.Workers.ComputeAnomalyBands do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"product_id" => product_id}}) do
-    case BasicDetector.compute_bands(product_id) do
-      :ok -> :ok
-      {:error, error} -> {:cancel, error}
+    with {:ok, product} <- Anomalies.get_product(product_id),
+         true <- BasicDetector.raises_in?(product.anomalies) do
+      case BasicDetector.compute_bands(product.id) do
+        :ok -> :ok
+        {:error, error} -> {:cancel, error}
+      end
+    else
+      # Deleted since the job was queued, or the detector can't raise there.
+      _skipped -> :ok
     end
   end
 
@@ -36,8 +47,8 @@ defmodule NervesHub.Workers.ComputeAnomalyBands do
       # One at a time: `Oban.insert_all/1` ignores `unique` on the basic
       # engine, and a product's job still waiting from the last run would
       # get another behind it.
-      Enum.each(Anomalies.judged_products(), fn product ->
-        {:ok, _job} = Oban.insert(new(%{product_id: product.id}))
+      Enum.each(Anomalies.judged_product_ids(), fn product_id ->
+        {:ok, _job} = Oban.insert(new(%{product_id: product_id}))
       end)
     end
 
