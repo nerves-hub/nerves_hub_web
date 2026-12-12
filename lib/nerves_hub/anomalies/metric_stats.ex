@@ -3,16 +3,9 @@ defmodule NervesHub.Anomalies.MetricStats do
   How a product's metrics moved over the last week, read from ClickHouse, for
   choosing the metrics anomalies watch on the Anomalies page's Settings tab.
 
-    * `reported/2`: the names the product's devices reported, and how many
-      devices sent each;
-    * `widths/3`: how wide each device's usual range of a metric was, so a
-      minimum change can be sized against it;
-    * `check/3`: whether a metric has a usual range to watch at all, with a
-      minimum change to start from.
-
-  Each is drawn from all of the product's devices, so a page shows them only
-  to a member who sees every device. Each is `{:error, reason}` where
-  analytics is off or ClickHouse doesn't answer.
+  Every figure is drawn from all of the product's devices, so a page shows
+  them only to a member who sees every device. Each function returns
+  `{:error, reason}` where analytics is off or ClickHouse doesn't answer.
   """
 
   alias NervesHub.AnalyticsRepo

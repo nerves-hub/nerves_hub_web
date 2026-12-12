@@ -19,7 +19,8 @@ partial unique index keeps.
 
 An anomaly is **suspected** when the detector first sees it, and **confirmed**
 once it has held long enough: 12 hours for the basic detector, a day for the
-peers detector. It keeps a copy of the range it left (`usual_low`,
+peers detector, and whenever its own rules say for a detector in another
+application. It keeps a copy of the range it left (`usual_low`,
 `typical`, `usual_high`), so how far it is from usual reads the same however the
 device's range moves afterwards.
 
@@ -389,8 +390,8 @@ A detector elsewhere in the cluster:
   `/status/anomalies`;
 - has at most one anomaly open per device and metric, beside any the basic
   detector has open, and ending one leaves the other;
-- calls `confirm/2` 12 hours after an anomaly started, as the basic detector
-  does;
+- calls `confirm/2` when its own rules confirm an anomaly, which needn't be
+  when the basic detector would;
 - judges only the products `judged_product_ids/0` returns. `suspect/2` refuses a
   product that's off, and switching a product off, or moving a device out of
   it, ends every detector's anomalies there;
