@@ -1,0 +1,44 @@
+defmodule NervesHubWeb.Live.BasicAnomalyDetectorSettingTest do
+  # Changes `:basic_anomaly_detector`, which the whole node reads, so it can't
+  # run beside other tests.
+  use NervesHubWeb.ConnCase.Browser, async: false
+
+  alias NervesHub.Anomalies
+
+  setup do
+    previous = Application.fetch_env(:nerves_hub, :basic_anomaly_detector)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, setting} -> Application.put_env(:nerves_hub, :basic_anomaly_detector, setting)
+        :error -> Application.delete_env(:nerves_hub, :basic_anomaly_detector)
+      end
+    end)
+  end
+
+  describe "a product's Anomalies page" do
+    test "gives the basic detector's timings where it raises anomalies", %{conn: conn, org: org, product: product} do
+      {:ok, product} = Anomalies.switch(product, :on)
+      Application.put_env(:nerves_hub, :basic_anomaly_detector, true)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/anomalies")
+      |> assert_has("#anomalies-how", text: "An anomaly is suspected after 45 minutes")
+      |> assert_has("#anomalies-how", text: "confirmed after 12 hours")
+    end
+
+    # Another detector in the cluster raises them there, with timings of its own.
+    test "gives no timings where the basic detector is off", %{conn: conn, org: org, product: product} do
+      {:ok, product} = Anomalies.switch(product, :on)
+      Application.put_env(:nerves_hub, :basic_anomaly_detector, false)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/anomalies")
+      |> assert_has("#anomalies-how", text: "Each device is judged against its own usual range.")
+      |> assert_has("#anomalies-how", text: "confirmed once it has stayed out long enough")
+      |> refute_has("#anomalies-how", text: "minutes")
+      |> refute_has("#anomalies-how", text: "hours")
+      |> refute_has("#anomalies-how", text: "days")
+    end
+  end
+end
