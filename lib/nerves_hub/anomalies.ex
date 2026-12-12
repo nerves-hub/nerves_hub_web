@@ -130,6 +130,9 @@ defmodule NervesHub.Anomalies do
     :metadata
   ]
 
+  # The metrics read in whole numbers, whatever their scale.
+  @whole_numbers ~w(cpu_usage_percent mem_used_mb disk_used_percentage mem_used_percent)
+
   # How each metric a detector judges is named on a page and in the Activity
   # tab.
   @metric_names %{
@@ -175,6 +178,28 @@ defmodule NervesHub.Anomalies do
   """
   @spec metric_name(String.t()) :: String.t()
   def metric_name(key), do: Map.get(@metric_names, key, key)
+
+  @doc """
+  How a metric is named in a product's anomaly settings: as `metric_name/1`
+  names one a detector judges by default, else by the label the product gave
+  it on the Health tab (`labels`, from
+  `NervesHub.Products.custom_health_metrics_labels/1`), else as devices send
+  it.
+  """
+  @spec metric_label(String.t(), %{optional(String.t()) => String.t()}) :: String.t()
+  def metric_label(key, labels), do: Map.get(@metric_names, key) || Map.get(labels, key) || key
+
+  @doc ~s(The unit a metric is judged in, such as "MB" or "%", or "" for one without.)
+  @spec metric_unit(String.t()) :: String.t()
+  def metric_unit(key), do: String.trim(unit(key))
+
+  @doc """
+  An amount a metric moves by, such as a minimum change or a range's width,
+  in its own unit, to two significant figures below 100: "0.05 MB", "4.3%" or
+  "6".
+  """
+  @spec format_amount(String.t(), number()) :: String.t()
+  def format_amount(key, value), do: readable(value) <> unit(key)
 
   @doc """
   A reading of a judged metric as a person reads it: "1,302 MB", "77%" or
@@ -224,7 +249,31 @@ defmodule NervesHub.Anomalies do
   end
 
   defp number("load_" <> _window, value), do: :erlang.float_to_binary(value / 1, decimals: 1)
-  defp number(_key, value), do: Number.Delimit.number_to_delimited(round(value), precision: 0)
+  defp number(key, value) when key in @whole_numbers, do: Number.Delimit.number_to_delimited(round(value), precision: 0)
+  defp number(_key, value), do: readable(value)
+
+  # A metric whose scale isn't known here, such as one a product chose to
+  # watch: whole from 100 up, and two significant figures below, so 0.05 and
+  # 6.3 don't read as 0 and 6.
+  defp readable(value) do
+    magnitude = abs(value)
+
+    cond do
+      magnitude == 0 ->
+        "0"
+
+      magnitude >= 100 ->
+        Number.Delimit.number_to_delimited(round(value), precision: 0)
+
+      true ->
+        decimals = max(1 - floor(:math.log10(magnitude)), 0)
+
+        (value / 1)
+        |> Float.round(decimals)
+        |> :erlang.float_to_binary([{:decimals, decimals}, :compact])
+        |> String.replace_suffix(".0", "")
+    end
+  end
 
   defp unit("mem_used_mb"), do: " MB"
   defp unit(key) when key in ["cpu_usage_percent", "disk_used_percentage", "mem_used_percent"], do: "%"
@@ -476,12 +525,19 @@ defmodule NervesHub.Anomalies do
 
   A list that's the same as the one watched now, in the same order, changes
   nothing and returns the product as it is.
+
+  With `version:`, the version the person's list was started from, it's
+  refused as `{:error, :stale}` if someone else has saved since, so one
+  person's save doesn't quietly undo another's.
   """
-  @spec save_metrics(Product.t(), [map()], AuditLogs.actor()) ::
-          {:ok, Product.t()} | {:error, :not_found | Ecto.Changeset.t()}
-  def save_metrics(%Product{} = product, metrics, actor) when is_list(metrics) do
+  @spec save_metrics(Product.t(), [map()], AuditLogs.actor(), version: non_neg_integer()) ::
+          {:ok, Product.t()} | {:error, :not_found | :stale | Ecto.Changeset.t()}
+  def save_metrics(%Product{} = product, metrics, actor, opts \\ []) when is_list(metrics) do
+    version = Keyword.get(opts, :version)
+
     Repo.transact(fn ->
       with {:ok, current} <- lock_product(product),
+           :ok <- check_version(current, version),
            {:ok, %Product{anomaly_metrics: chosen}} <-
              current |> Product.anomaly_metrics_changeset(metrics) |> Ecto.Changeset.apply_action(:update) do
         was = metrics(current)
@@ -501,6 +557,26 @@ defmodule NervesHub.Anomalies do
       error ->
         error
     end
+  end
+
+  defp check_version(_product, nil), do: :ok
+  defp check_version(%Product{anomaly_metrics_version: version}, version), do: :ok
+  defp check_version(_product, _version), do: {:error, :stale}
+
+  @doc """
+  The resolution a metric is saved with when a person chooses its minimum
+  change: the step it moves in (a default metric's own, or `step`, worked out
+  from its readings), but no more than `min_change`.
+
+  A resolution wider than the minimum change would widen every usual range
+  past it, so the minimum change chosen would never be the one judged. A
+  default metric whose minimum change is put back gets its own resolution
+  back too, so the list is the defaults again.
+  """
+  @spec resolution_for(String.t(), number(), number()) :: float()
+  def resolution_for(key, min_change, step) do
+    step = Enum.find_value(@default_metrics, step, fn {default, resolution, _min} -> default == key && resolution end)
+    min(step, min_change) / 1
   end
 
   defp store_metrics(product, chosen, was, actor) do
@@ -583,7 +659,60 @@ defmodule NervesHub.Anomalies do
     |> Repo.fetch()
   end
 
+  @doc """
+  How far a product's usual ranges have got with the metrics it watches now
+  (its `anomaly_metrics_version`), for the line on its Anomalies page.
+
+  The detectors counted are the basic one, where analytics is on and it
+  raises anomalies in the product (`BasicDetector.raises_in?/1`), and any
+  other that recorded ranges for the product (`record_ranges/3`) in the last
+  day before `now`, so one that has stopped doesn't hold the line for ever.
+
+    * `:none`: no detector is counted;
+    * `:not_yet`: a counted detector has never worked them out;
+    * `:working`: each has, but one only with an older version, as after a save;
+    * `{:updated, at}`: each has, with this version, the last of them at `at`.
+  """
+  @spec ranges_status(Product.t(), DateTime.t()) :: :none | :not_yet | :working | {:updated, DateTime.t()}
+  def ranges_status(%Product{} = product, %DateTime{} = now \\ DateTime.utc_now()) do
+    basic = BasicDetector.detector()
+    since = DateTime.add(now, -1, :day)
+    runs = RangeRun |> where([r], r.product_id == ^product.id) |> Repo.all()
+    others = Enum.filter(runs, &(&1.detector != basic and DateTime.after?(&1.ran_at, since)))
+
+    counted =
+      if Application.get_env(:nerves_hub, :analytics_enabled) and BasicDetector.raises_in?(product.anomalies),
+        do: [Enum.find(runs, &(&1.detector == basic)) | others],
+        else: others
+
+    cond do
+      counted == [] -> :none
+      nil in counted -> :not_yet
+      Enum.any?(counted, &(&1.metrics_version < product.anomaly_metrics_version)) -> :working
+      true -> {:updated, counted |> Enum.map(& &1.ran_at) |> Enum.max(DateTime)}
+    end
+  end
+
   ## A person's reads
+
+  @doc """
+  How many anomalies are open in a product for each metric watched each way,
+  as `{key, direction}`, from every detector but the peers one: what saving
+  a list without that metric, or with it the other way, would end
+  (`save_metrics/3`). Only those `scope` can see.
+  """
+  @spec open_counts(Scope.t(), Product.t()) :: %{optional({String.t(), :up | :down}) => pos_integer()}
+  def open_counts(%Scope{} = scope, %Product{} = product) do
+    Device
+    |> where([d], d.product_id == ^product.id)
+    |> visible_anomalies(scope)
+    |> where([_d, a], a.product_id == ^product.id and is_nil(a.ended_at) and a.detector != ^@peers)
+    |> group_by([_d, a], [a.key, a.direction])
+    |> exclude(:select)
+    |> select([_d, a], {{a.key, a.direction}, count(a.id)})
+    |> Repo.all()
+    |> Map.new()
+  end
 
   @doc """
   A device's open anomalies against its own history, newest first, if `scope` can see them.

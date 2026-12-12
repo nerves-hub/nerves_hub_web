@@ -42,141 +42,149 @@
         >
           Ended <span class="font-mono text-xs font-normal text-content-muted">{delimited(@counts.ended)} in {@recent_days} days</span>
         </.link>
+        <.link
+          id="anomaly-tab-settings"
+          patch={tab_path(assigns, :settings)}
+          aria-current={if @tab == :settings, do: "page"}
+          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
+        >
+          Settings
+        </.link>
       </div>
-      <%= if line = ranges_line(@ranges, @now, @time_zone) do %>
-        <p id="anomalies-ranges" class="truncate pb-4 text-xs text-content-muted max-lg:hidden">{line}</p>
-      <% end %>
+      <.ranges_line id="anomalies-ranges" ranges={@ranges} time_zone={@time_zone} class="pb-4 max-lg:hidden" />
     </nav>
 
-    <form id="anomaly-filters" phx-change="filter" phx-submit="filter" class="flex flex-wrap items-center gap-2 px-6 py-3.5 max-sm:px-4">
-      <nav
-        aria-label="Metric"
-        class="scrollbar-none flex max-w-full overflow-x-auto rounded border border-line-control bg-surface-raised max-sm:basis-full"
-      >
-        <.link
-          :for={{family, label, count} <- metric_options(@facets)}
-          id={"anomaly-metric-#{family}"}
-          patch={path_with(assigns, %{"metric" => if(family != "all", do: family)})}
-          aria-current={if (@filters.metric || "all") == family, do: "true"}
-          class="flex h-7 shrink-0 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap text-content-body last:border-r-0 hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong"
+    <%= if @tab == :settings do %>
+      <.ranges_line id="anomalies-ranges-narrow" ranges={@ranges} time_zone={@time_zone} class="px-6 pt-4 max-sm:px-4 max-sm:pt-3 lg:hidden" />
+      <.live_component module={AnomalySettings} id="anomaly-settings" product={@product} current_scope={@current_scope} />
+    <% else %>
+      <form id="anomaly-filters" phx-change="filter" phx-submit="filter" class="flex flex-wrap items-center gap-2 px-6 py-3.5 max-sm:px-4">
+        <nav
+          aria-label="Metric"
+          class="scrollbar-none flex max-w-full overflow-x-auto rounded border border-line-control bg-surface-raised max-sm:basis-full"
         >
-          {label} <span class="font-normal text-content-muted">{delimited(count)}</span>
-        </.link>
-      </nav>
+          <.link
+            :for={{family, label, count} <- metric_options(@facets)}
+            id={"anomaly-metric-#{family}"}
+            patch={path_with(assigns, %{"metric" => if(family != "all", do: family)})}
+            aria-current={if (@filters.metric || "all") == family, do: "true"}
+            class="flex h-7 shrink-0 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap text-content-body last:border-r-0 hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong"
+          >
+            {label} <span class="font-normal text-content-muted">{delimited(count)}</span>
+          </.link>
+        </nav>
 
-      <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
-        <span class="sr-only">{if @tab == :open, do: "Stage", else: "How it ended"}</span>
-        <select
-          :if={@tab == :open}
-          name="stage"
-          class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
-        >
-          {Phoenix.HTML.Form.options_for_select(stage_options(), to_param(@filters.stage) || "")}
-        </select>
-        <select
-          :if={@tab == :ended}
-          name="ending"
-          class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
-        >
-          {Phoenix.HTML.Form.options_for_select(ending_options(), to_param(@filters.ending) || "")}
-        </select>
-        <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
-      </label>
+        <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
+          <span class="sr-only">{if @tab == :open, do: "Stage", else: "How it ended"}</span>
+          <select
+            :if={@tab == :open}
+            name="stage"
+            class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
+          >
+            {Phoenix.HTML.Form.options_for_select(stage_options(), to_param(@filters.stage) || "")}
+          </select>
+          <select
+            :if={@tab == :ended}
+            name="ending"
+            class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
+          >
+            {Phoenix.HTML.Form.options_for_select(ending_options(), to_param(@filters.ending) || "")}
+          </select>
+          <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
+        </label>
 
-      <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
-        <span class="sr-only">Firmware</span>
-        <select
-          name="firmware"
-          class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
-        >
-          {Phoenix.HTML.Form.options_for_select(firmware_options(@facets.versions, @filters.firmware), @filters.firmware)}
-        </select>
-        <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
-      </label>
+        <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
+          <span class="sr-only">Firmware</span>
+          <select
+            name="firmware"
+            class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
+          >
+            {Phoenix.HTML.Form.options_for_select(firmware_options(@facets.versions, @filters.firmware), @filters.firmware)}
+          </select>
+          <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
+        </label>
 
-      <label class="flex h-7.5 min-w-40 flex-1 items-center gap-2 rounded border border-line-control bg-surface-raised px-2.5 focus-within:border-primary max-sm:basis-full">
-        <span class="lucide-search size-3.5 text-content-muted" aria-hidden="true"></span>
-        <span class="sr-only">Search devices</span>
-        <input
-          type="search"
-          name="search"
-          value={@filters.search}
-          placeholder="Search devices"
-          autocomplete="off"
-          phx-debounce="300"
-          class="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-ui text-content-strong placeholder:text-content-muted focus:ring-0 max-sm:text-base"
-        />
-      </label>
-    </form>
+        <label class="flex h-7.5 min-w-40 flex-1 items-center gap-2 rounded border border-line-control bg-surface-raised px-2.5 focus-within:border-primary max-sm:basis-full">
+          <span class="lucide-search size-3.5 text-content-muted" aria-hidden="true"></span>
+          <span class="sr-only">Search devices</span>
+          <input
+            type="search"
+            name="search"
+            value={@filters.search}
+            placeholder="Search devices"
+            autocomplete="off"
+            phx-debounce="300"
+            class="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-ui text-content-strong placeholder:text-content-muted focus:ring-0 max-sm:text-base"
+          />
+        </label>
+      </form>
 
-    <div id="anomaly-list" role="table" aria-label={if @tab == :open, do: "Open anomalies", else: "Ended anomalies"} class="flex flex-col">
-      <%= if @tab == :open do %>
-        <div
-          :if={@anomalies != []}
-          role="row"
-          class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
-        >
-          <span role="columnheader" class="w-49 shrink-0">Device</span>
-          <span role="columnheader" class="min-w-0 flex-1">Change</span>
-          <span role="columnheader" class="w-23 shrink-0">Stage</span>
-          <span role="columnheader" class="w-32 shrink-0">Started</span>
-          <span role="columnheader" class="w-18 shrink-0">Firmware</span>
-          <span role="columnheader" class="w-33 shrink-0 @max-5xl:hidden">Last 24 h</span>
-          <span class="w-7 shrink-0"><span class="sr-only">Actions</span></span>
+      <div id="anomaly-list" role="table" aria-label={if @tab == :open, do: "Open anomalies", else: "Ended anomalies"} class="flex flex-col">
+        <%= if @tab == :open do %>
+          <div
+            :if={@anomalies != []}
+            role="row"
+            class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
+          >
+            <span role="columnheader" class="w-49 shrink-0">Device</span>
+            <span role="columnheader" class="min-w-0 flex-1">Change</span>
+            <span role="columnheader" class="w-23 shrink-0">Stage</span>
+            <span role="columnheader" class="w-32 shrink-0">Started</span>
+            <span role="columnheader" class="w-18 shrink-0">Firmware</span>
+            <span role="columnheader" class="w-33 shrink-0 @max-5xl:hidden">Last 24 h</span>
+            <span class="w-7 shrink-0"><span class="sr-only">Actions</span></span>
+          </div>
+
+          <.open_row
+            :for={anomaly <- @anomalies}
+            anomaly={anomaly}
+            versions={@versions}
+            last_day={@last_day}
+            now={@now}
+            time_zone={@time_zone}
+            current_scope={@current_scope}
+          />
+        <% else %>
+          <.ended_header :if={@anomalies != []} />
+
+          <.ended_row
+            :for={anomaly <- @anomalies}
+            anomaly={anomaly}
+            reset_versions={@reset_versions}
+            now={@now}
+            time_zone={@time_zone}
+            current_scope={@current_scope}
+          />
+        <% end %>
+
+        <%!-- Filters emptied the tab. --%>
+        <div :if={@anomalies == [] && filtering?(@filters)} id="anomalies-no-matches" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+          <span class="text-sm font-medium text-content-strong">
+            {if @tab == :open, do: "No open anomaly matches these filters", else: "No ended anomaly matches these filters"}
+          </span>
+          <.link patch={tab_path(assigns, @tab)} class="text-ui font-medium text-notice-content hover:underline">Clear filters</.link>
         </div>
 
-        <.open_row
-          :for={anomaly <- @anomalies}
-          anomaly={anomaly}
-          versions={@versions}
-          last_day={@last_day}
-          now={@now}
-          time_zone={@time_zone}
-          current_scope={@current_scope}
-        />
-      <% else %>
-        <.ended_header :if={@anomalies != []} />
+        <div :if={@anomalies == [] && !filtering?(@filters) && @tab == :open} id="anomalies-none-open" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+          <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
+          <span class="text-sm font-medium text-content-strong">Nothing out of its usual range</span>
+          <span class="max-w-lg text-ui text-content-muted">Every device here reads within its usual range.</span>
+        </div>
 
-        <.ended_row
-          :for={anomaly <- @anomalies}
-          anomaly={anomaly}
-          reset_versions={@reset_versions}
-          now={@now}
-          time_zone={@time_zone}
-          current_scope={@current_scope}
-        />
-      <% end %>
-
-      <%!-- Filters emptied the tab. --%>
-      <div :if={@anomalies == [] && filtering?(@filters)} id="anomalies-no-matches" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
-        <span class="text-sm font-medium text-content-strong">
-          {if @tab == :open, do: "No open anomaly matches these filters", else: "No ended anomaly matches these filters"}
-        </span>
-        <.link patch={tab_path(assigns, @tab)} class="text-ui font-medium text-notice-content hover:underline">Clear filters</.link>
+        <div :if={@anomalies == [] && !filtering?(@filters) && @tab == :ended} id="anomalies-none-ended" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+          <span class="text-sm font-medium text-content-strong">No anomaly has ended yet</span>
+          <span class="max-w-lg text-ui text-content-muted">One shows here once it’s back in range, reset by an update, dismissed or its device goes offline.</span>
+        </div>
       </div>
 
-      <div :if={@anomalies == [] && !filtering?(@filters) && @tab == :open} id="anomalies-none-open" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
-        <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
-        <span class="text-sm font-medium text-content-strong">Nothing out of its usual range</span>
-        <span class="max-w-lg text-ui text-content-muted">Every device here reads within its usual range.</span>
+      <div :if={@total > 0 && (@tab == :ended || @total > @page_size)} class="pt-4">
+        <ProductList.list_footer id="anomalies" pager={pager(assigns)} label="Anomalies" />
       </div>
 
-      <div :if={@anomalies == [] && !filtering?(@filters) && @tab == :ended} id="anomalies-none-ended" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
-        <span class="text-sm font-medium text-content-strong">No anomaly has ended yet</span>
-        <span class="max-w-lg text-ui text-content-muted">One shows here once it’s back in range, reset by an update, dismissed or its device goes offline.</span>
-      </div>
-    </div>
-
-    <div :if={@total > 0 && (@tab == :ended || @total > @page_size)} class="pt-4">
-      <ProductList.list_footer id="anomalies" pager={pager(assigns)} label="Anomalies" />
-    </div>
-
-    <footer :if={@judging?} id="anomalies-how" class="flex max-w-220 flex-col gap-1.5 px-6 pt-4.5 pb-8 text-xs max-sm:px-4">
-      <p class="text-content-body">{footer_text()}</p>
-      <p :if={@tab == :open && @recently_updated != []} id="anomalies-not-judged" class="text-content-muted">
+      <p :if={@tab == :open && @recently_updated != []} id="anomalies-not-judged" class="max-w-220 px-6 pt-4.5 pb-8 text-xs text-content-muted max-sm:px-4">
         Not judged yet: {not_judged_text(@recently_updated)}
       </p>
-    </footer>
+    <% end %>
   </div>
 
   <.dialog :if={@dismissing} dismissing={@dismissing} />

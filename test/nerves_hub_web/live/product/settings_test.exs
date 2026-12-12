@@ -74,6 +74,36 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       assert Repo.reload(product).anomalies == :on
     end
 
+    test "names the metrics the product watches, and links to them once on", context do
+      %{conn: conn, org: org, user: user, product: product} = context
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> assert_has("#anomalies-watch",
+        text: "CPU, load average (5 min), load average (15 min), memory and disk climbing above a device’s usual range"
+      )
+      |> refute_has("#anomalies-metrics-link")
+
+      {:ok, product} = NervesHub.Anomalies.switch(product, :on)
+
+      {:ok, product} =
+        NervesHub.Anomalies.save_metrics(
+          product,
+          [
+            %{key: "mem_used_mb", direction: :up, resolution: 25.0, min_change: 50.0},
+            %{key: "wifi_rssi", direction: :down, resolution: 1.0, min_change: 6.0}
+          ],
+          user
+        )
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> assert_has("#anomalies-watch",
+        text: "Memory climbing above, or wifi_rssi falling below, a device’s usual range shows on its Health tab"
+      )
+      |> assert_has("#anomalies-metrics-link[href='/org/#{org.name}/#{product.name}/anomalies?tab=settings']")
+    end
+
     test "is hidden while the product is in preview", %{conn: conn, org: org, product: product} do
       {:ok, product} = NervesHub.Anomalies.set_preview(product, :preview)
 
