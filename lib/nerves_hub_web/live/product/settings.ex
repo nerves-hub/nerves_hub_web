@@ -68,6 +68,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
     |> assign(:new_secret_id, nil)
     |> assign(:profile_count, HealthProfiles.count_for_product(product))
     |> assign(:api_key_count, ApiKeys.active_count(product))
+    |> assign(:metric_labels, Products.custom_health_metrics_labels(product))
     |> assign(:extensions, extensions())
     |> assign(:optional_tools, optional_tools())
     |> assign(:confirm, nil)
@@ -658,6 +659,58 @@ defmodule NervesHubWeb.Live.Product.Settings do
   defp asking_to_turn_off?(%{kind: :extension_off, extension: key}, key), do: true
   defp asking_to_turn_off?(_confirm, _key), do: false
 
+  # "CPU and memory climbing above, or Wi-Fi signal falling below, a device's
+  # usual range", from the metrics the product watches.
+  defp anomaly_watch_text(product, labels) do
+    {up, down} = product |> Anomalies.metrics() |> Enum.split_with(&(&1.direction == :up))
+    names = &(&1 |> Enum.map(fn metric -> in_sentence(metric.key, labels) end) |> to_sentence())
+
+    phrase =
+      case {up, down} do
+        {up, []} -> "#{names.(up)} climbing above"
+        {[], down} -> "#{names.(down)} falling below"
+        {up, down} -> "#{names.(up)} climbing above, or #{names.(down)} falling below,"
+      end
+
+    capitalize(phrase) <> " a device’s usual range shows on its Health tab and in its Activity."
+  end
+
+  # "Each device's CPU and memory are checked ...", for the dialog that turns
+  # anomalies on.
+  defp anomaly_check_text(product, labels) do
+    metrics = Anomalies.metrics(product)
+    verb = if length(metrics) == 1, do: "is", else: "are"
+
+    leaves =
+      metrics
+      |> Enum.map(& &1.direction)
+      |> Enum.uniq()
+      |> case do
+        [:up] -> "climbs above it"
+        [:down] -> "falls below it"
+        _both -> "moves past it the way it’s watched"
+      end
+
+    "Each device’s #{metrics |> Enum.map(&in_sentence(&1.key, labels)) |> to_sentence()} #{verb} checked every 15 minutes " <>
+      "against the range it usually reads. One that #{leaves} shows on the device’s Health tab and in its Activity."
+  end
+
+  # A metric's name mid-sentence: "memory", but "CPU", and a product's own
+  # label as it wrote it.
+  defp in_sentence(key, labels) do
+    name = Anomalies.metric_label(key, labels)
+
+    if Anomalies.metric_name(key) == name and name != key and name != String.upcase(name),
+      do: lcfirst(name),
+      else: name
+  end
+
+  defp lcfirst(<<first::utf8, rest::binary>>), do: String.downcase(<<first::utf8>>) <> rest
+  defp capitalize(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
+
+  defp to_sentence([one]), do: one
+  defp to_sentence(names), do: Enum.join(Enum.drop(names, -1), ", ") <> " and " <> List.last(names)
+
   # Drawn as asked while the dialog asks, as an extension's switch is.
   defp anomalies_on?(_product, %{kind: :anomalies, mode: mode}), do: mode == :on
   defp anomalies_on?(product, _confirm), do: product.anomalies == :on
@@ -709,6 +762,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
 
   attr(:confirm, :map, required: true)
   attr(:product, :map, required: true)
+  attr(:metric_labels, :map, required: true, doc: "the product's own names for its metrics")
   attr(:delete_name, :string, required: true)
   attr(:device_total, :integer, required: true)
   attr(:extensions_on_devices, :map, required: true)
@@ -817,9 +871,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   defp confirm_dialog(%{confirm: %{kind: :anomalies, mode: :on}} = assigns) do
     ~H"""
     <Dialog.confirm id="confirm-dialog" title={"Watch for anomalies in #{@product.name}?"} on_cancel={JS.push("cancel-confirm")} wide>
-      <p>
-        Each device's memory, CPU, load and disk are checked every 15 minutes against the range it usually reads. One that climbs above it shows on the device's Health tab and in its Activity.
-      </p>
+      <p>{anomaly_check_text(@product, @metric_labels)}</p>
       <ul class="flex flex-col gap-1.5 rounded-card bg-surface-muted px-3 py-2.5 text-content-body">
         <li class="flex gap-2"><span class="text-content-faint">•</span><span>A device needs a day of readings on its firmware before it has a usual range</span></li>
         <li class="flex gap-2"><span class="text-content-faint">•</span><span>Members who can dismiss anomalies mark each one as expected or not a problem</span></li>

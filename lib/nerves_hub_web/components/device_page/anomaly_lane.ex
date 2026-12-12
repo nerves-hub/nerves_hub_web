@@ -84,7 +84,12 @@ defmodule NervesHubWeb.Components.DevicePage.AnomalyLane do
             ]}
           >
             <span :if={bar.open? && bar.width >= label_min()} class="truncate text-2xs/3.5 font-medium text-white">
-              {Anomalies.metric_name(bar.anomaly.key)} · climbing since {DateTimes.to_local_string(bar.anomaly.started_at, @time_zone, :short_datetime, false)}
+              {Anomalies.metric_name(bar.anomaly.key)} · {if bar.anomaly.direction == :down, do: "falling", else: "climbing"} since {DateTimes.to_local_string(
+                bar.anomaly.started_at,
+                @time_zone,
+                :short_datetime,
+                false
+              )}
             </span>
           </button>
           <div
@@ -157,15 +162,17 @@ defmodule NervesHubWeb.Components.DevicePage.AnomalyLane do
   end
 
   # "Memory 1,412 MB, usually 1,180–1,240 MB": its latest reading while open,
-  # its peak once ended.
+  # the furthest it went once ended.
   defp headline(anomaly) do
     reading = if anomaly.ended_at, do: anomaly.peak, else: anomaly.latest
 
     "#{Anomalies.metric_name(anomaly.key)} #{Anomalies.format_value(anomaly.key, reading)}, usually #{Anomalies.format_range(anomaly.key, anomaly.usual_low, anomaly.usual_high)}"
   end
 
-  defp how(%Anomaly{ended_at: nil, stage: :confirmed}), do: "Confirmed, and still above its usual range"
-  defp how(%Anomaly{ended_at: nil}), do: "Suspected, and still above its usual range"
+  defp how(%Anomaly{ended_at: nil, stage: :confirmed} = anomaly),
+    do: "Confirmed, and still #{side(anomaly)} its usual range"
+
+  defp how(%Anomaly{ended_at: nil} = anomaly), do: "Suspected, and still #{side(anomaly)} its usual range"
   defp how(%Anomaly{end_reason: :recovered}), do: "Back in its usual range"
   defp how(%Anomaly{end_reason: :reset}), do: "Ended when the device moved to other firmware"
   defp how(%Anomaly{end_reason: :offline}), do: "Ended when the device stopped reporting"
@@ -173,6 +180,9 @@ defmodule NervesHubWeb.Components.DevicePage.AnomalyLane do
   defp how(%Anomaly{end_reason: :moved}), do: "Ended when the device moved to another product"
   defp how(%Anomaly{end_reason: :dismissed, feedback: :expected}), do: "Dismissed as an expected change"
   defp how(%Anomaly{end_reason: :dismissed}), do: "Dismissed as not a problem"
+
+  defp side(%Anomaly{direction: :down}), do: "below"
+  defp side(%Anomaly{}), do: "above"
 
   defp note(%Anomaly{note: note}) when is_binary(note) and note != "", do: "“#{note}”"
   defp note(_anomaly), do: nil

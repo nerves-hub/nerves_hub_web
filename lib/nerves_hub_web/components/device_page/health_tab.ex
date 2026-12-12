@@ -778,9 +778,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp card_class(),
     do: "flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised shadow-card"
 
-  # An open anomaly above the Now card: how long the metric has been above its
-  # usual range, what it reads, when it began and whether an update came
-  # before it, and for a member who may, the buttons that dismiss it.
+  # An open anomaly above the Now card: how long the metric has been past its
+  # usual range, the way it's watched, what it reads, when it began and
+  # whether an update came before it, and for a member who may, the buttons
+  # that dismiss it.
   attr(:anomaly, Anomalies.Anomaly, required: true)
   attr(:update, :string, default: nil, doc: "the version the device was updated to before it began")
   attr(:warning, :map, default: nil, doc: "when it reaches its Warning threshold, from `warning_eta/3`")
@@ -797,12 +798,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       class="flex items-start gap-3.5 rounded-card border border-anomaly-line bg-anomaly-wash p-4 max-sm:flex-wrap max-sm:gap-3"
     >
       <span class="flex size-8 shrink-0 items-center justify-center rounded-sm bg-anomaly-soft" aria-hidden="true">
-        <span class="lucide-trending-up size-4 text-anomaly-mark"></span>
+        <span class={[if(@anomaly.direction == :down, do: "lucide-trending-down", else: "lucide-trending-up"), "size-4 text-anomaly-mark"]}></span>
       </span>
       <div class="flex min-w-0 grow basis-0 flex-col gap-1.25 max-sm:basis-[calc(100%-2.75rem)]">
         <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <h2 class="text-card-title/5 text-content-strong">
-            {Anomalies.metric_name(@anomaly.key)} has been climbing for {Anomalies.format_duration(DateTime.diff(@now, @anomaly.started_at))}
+            {Anomalies.metric_name(@anomaly.key)} has been {if @anomaly.direction == :down, do: "falling", else: "climbing"} for {Anomalies.format_duration(DateTime.diff(@now, @anomaly.started_at))}
           </h2>
           <span
             :if={@anomaly.stage == :confirmed}
@@ -818,7 +819,11 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           </span>
         </div>
         <p class="max-w-190 text-ui/5 text-content-body">
-          {Anomalies.format_value(@anomaly.key, @anomaly.latest)} now, up from a usual {Anomalies.format_range(@anomaly.key, @anomaly.usual_low, @anomaly.usual_high)}.
+          {Anomalies.format_value(@anomaly.key, @anomaly.latest)} now, {if @anomaly.direction == :down, do: "down", else: "up"} from a usual {Anomalies.format_range(
+            @anomaly.key,
+            @anomaly.usual_low,
+            @anomaly.usual_high
+          )}.
           It began {DateTimes.to_local_string(@anomaly.started_at, @time_zone, :short_date, false)} at {DateTimes.to_local_string(@anomaly.started_at, @time_zone, :time, false)}
           {if @update, do: "after an update to #{@update}", else: "with no update before it"}.<span :if={@warning}>
             At this rate it reaches {@warning.label} around {DateTimes.to_local_string(@warning.at, @time_zone, :short_date, false)}.

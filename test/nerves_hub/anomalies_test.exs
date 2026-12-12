@@ -991,6 +991,105 @@ defmodule NervesHub.AnomaliesTest do
     end
   end
 
+  describe "saving over another save" do
+    setup %{product: product}, do: %{product: set_mode(product, :on)}
+
+    test "is refused when the list moved on from the version the draft began at", context do
+      %{product: product, owner: owner} = context
+      cpu = %{key: "cpu_usage_percent", direction: :up, resolution: 1.0, min_change: 5.0}
+      disk = %{key: "disk_used_percentage", direction: :up, resolution: 1.0, min_change: 2.0}
+
+      assert {:ok, %Product{anomaly_metrics_version: 1}} = Anomalies.save_metrics(product, [cpu], owner, version: 0)
+      assert {:error, :stale} = Anomalies.save_metrics(product, [disk], owner, version: 0)
+      assert {:ok, %Product{anomaly_metrics_version: 2}} = Anomalies.save_metrics(product, [disk], owner, version: 1)
+
+      # Without a version, the newest save wins.
+      assert {:ok, %Product{anomaly_metrics_version: 3}} = Anomalies.save_metrics(product, [cpu], owner)
+    end
+  end
+
+  describe "ranges_status/2" do
+    test "follows each detector's ranges to the version watched now", %{product: product, owner: owner} do
+      now = DateTime.utc_now()
+      assert Anomalies.ranges_status(product, now) == :none
+
+      product = set_mode(product, :on)
+      assert Anomalies.ranges_status(product, now) == :not_yet
+
+      :ok = Anomalies.record_ranges(product.id, "basic", 0)
+      assert {:updated, %DateTime{}} = Anomalies.ranges_status(product, now)
+
+      {:ok, product} =
+        Anomalies.save_metrics(
+          product,
+          [%{key: "cpu_usage_percent", direction: :up, resolution: 1.0, min_change: 5.0}],
+          owner
+        )
+
+      assert Anomalies.ranges_status(product, now) == :working
+
+      :ok = Anomalies.record_ranges(product.id, "basic", 1)
+
+      # Another detector counts once it has worked ranges out for the
+      # product, until a day passes without it doing so again.
+      :ok = Anomalies.record_ranges(product.id, "external", 0)
+      assert Anomalies.ranges_status(product, now) == :working
+      assert {:updated, _at} = Anomalies.ranges_status(product, DateTime.add(now, 25, :hour))
+
+      :ok = Anomalies.record_ranges(product.id, "external", 1)
+      assert {:updated, at} = Anomalies.ranges_status(product, now)
+      assert DateTime.diff(now, at) < 60
+    end
+  end
+
+  describe "open_counts/2" do
+    test "counts each metric's open anomalies each way, other than the peers detector's", context do
+      %{org: org, product: product, owner: owner, device: device, firmware: firmware} = context
+      product = set_mode(product, :on)
+      other = Fixtures.device_fixture(org, product, firmware)
+
+      {:ok, _} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, _} = Anomalies.suspect(product.id, attrs(other))
+      {:ok, _} = Anomalies.suspect(product.id, attrs(device, %{key: "wifi_rssi", direction: :down}))
+
+      {:ok, _} =
+        Anomalies.suspect(product.id, attrs(other, %{key: "cpu_temp", detector: "peers", detector_version: "1"}))
+
+      {:ok, %{id: ended}} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_usage_percent"}))
+      {:ok, _} = Anomalies.finish(ended, :recovered, %{ended_at: DateTime.utc_now()})
+
+      assert Anomalies.open_counts(scope(owner, org), product) == %{
+               {"mem_used_mb", :up} => 2,
+               {"wifi_rssi", :down} => 1
+             }
+    end
+  end
+
+  describe "metric settings" do
+    test "a saved resolution is never coarser than the minimum change" do
+      assert Anomalies.resolution_for("mem_used_mb", 50.0, 0.001) == 25.0
+      assert Anomalies.resolution_for("mem_used_mb", 10.0, 0.001) == 10.0
+      assert Anomalies.resolution_for("wifi_rssi", 6.0, 1.0) == 1.0
+      assert Anomalies.resolution_for("wifi_rssi", 0.5, 1.0) == 0.5
+    end
+
+    test "names and amounts are written as a person reads them" do
+      assert Anomalies.metric_label("mem_used_mb", %{"mem_used_mb" => "RAM"}) == "Memory"
+      assert Anomalies.metric_label("wifi_rssi", %{"wifi_rssi" => "Wi-Fi signal"}) == "Wi-Fi signal"
+      assert Anomalies.metric_label("wifi_rssi", %{}) == "wifi_rssi"
+
+      assert Anomalies.metric_unit("mem_used_mb") == "MB"
+      assert Anomalies.metric_unit("wifi_rssi") == ""
+
+      assert Anomalies.format_amount("mem_used_mb", 1200.0) == "1,200 MB"
+      assert Anomalies.format_amount("cpu_usage_percent", 4.0) == "4%"
+      assert Anomalies.format_amount("wifi_rssi", 6.25) == "6.3"
+      assert Anomalies.format_amount("load_5min", 0.052) == "0.052"
+      assert Anomalies.format_amount("wifi_rssi", -67.3) == "-67"
+      assert Anomalies.format_amount("wifi_rssi", 0) == "0"
+    end
+  end
+
   # What another application in the cluster calls, and the shapes it gets
   # back. It has none of NervesHub's modules, so anything but plain data
   # arrives as a map it can't use, and a renamed or missing key breaks it.

@@ -6,6 +6,7 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
   alias NervesHub.Accounts
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.Anomalies.Metric
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Fixtures
   alias NervesHub.Products.Product
@@ -116,7 +117,6 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       |> assert_has("#anomaly-#{open.id}", text: "1,288 MB now, usually 1,150–1,210 MB")
       |> assert_has("#anomaly-#{open.id}", text: "Suspected")
       |> refute_has("#anomaly-#{recovered.id}")
-      |> assert_has("#anomalies-how", text: "An anomaly is suspected after 45 minutes")
       |> click_link("#anomaly-tab-ended", "Ended")
       |> assert_has("#anomaly-#{recovered.id}", text: "Back in its usual range")
       |> assert_has("#anomaly-#{recovered.id}", text: "70% at its peak")
@@ -251,23 +251,258 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
     end
   end
 
-  describe "the ranges line" do
-    alias NervesHubWeb.Live.Product.Anomalies, as: Page
+  describe "the Settings tab" do
+    setup %{product: product} do
+      %{product: set_mode(product, :on)}
+    end
 
-    test "is read again at the next run, or each minute while a run is late" do
-      # Worked out at 03:04 today, read at 14:00: the next run is at 15:00.
-      assert Page.ranges_due_at(~U[2026-12-01 03:04:00Z], ~U[2026-12-01 14:00:00Z]) == ~U[2026-12-01 15:00:00Z]
+    defp settings_path(org, product), do: page_path(org, product) <> "?tab=settings"
 
-      # Read at 15:01, before the 15:00 run has landed: read again at once.
-      assert Page.ranges_due_at(~U[2026-12-01 03:04:00Z], ~U[2026-12-01 15:01:00Z]) == ~U[2026-12-01 15:01:00Z]
-      assert Page.ranges_due_at(nil, ~U[2026-12-01 15:01:00Z]) == ~U[2026-12-01 15:01:00Z]
+    # The tab reads what each metric did last week in tasks.
+    defp settled(session), do: unwrap(session, &render_async/1)
 
-      # Once it has, not until the next.
-      assert Page.ranges_due_at(~U[2026-12-01 15:04:00Z], ~U[2026-12-01 15:05:00Z]) == ~U[2026-12-02 03:00:00Z]
+    defp keys(product), do: product |> Repo.reload!() |> Anomalies.metrics() |> Enum.map(&{&1.key, &1.direction})
 
-      # A run over an hour late is waited for at the next one.
-      assert Page.ranges_due_at(~U[2026-12-01 03:04:00Z], ~U[2026-12-01 16:00:00Z]) == ~U[2026-12-02 03:00:00Z]
-      assert Page.ranges_due_at(nil, ~U[2026-12-01 16:00:00Z]) == ~U[2026-12-02 03:00:00Z]
+    test "lists the metrics watched, which a viewer only reads", %{org: org, product: product} do
+      viewer = member(org, %{role: :view})
+
+      session =
+        viewer
+        |> signed_in_conn()
+        |> visit(page_path(org, product))
+        |> click_link("#anomaly-tab-settings", "Settings")
+        |> settled()
+        |> assert_path(page_path(org, product), query_params: %{tab: "settings"})
+        |> assert_has("#anomaly-metric-0", text: "CPU")
+        |> assert_has("#anomaly-metric-0", text: "Rises")
+        |> assert_has("#anomaly-metric-0", text: "5%")
+        |> assert_has("#anomaly-metric-3", text: "Memory")
+        |> assert_has("#anomaly-metric-3", text: "50 MB")
+        |> assert_has("#anomaly-metric-3", text: "Not reported last week")
+        |> assert_has("#anomaly-settings", text: "learned from its last 7 days")
+        |> assert_has("#anomalies-how", text: "suspected after 45 minutes")
+        |> assert_has("#anomalies-how", text: "confirmed after 12 hours")
+        |> refute_has("#anomaly-add-metric")
+        |> refute_has("#anomaly-metrics input[type=text]")
+
+      Process.flag(:trap_exit, true)
+
+      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
+               catch_exit(
+                 unwrap(session, fn view ->
+                   view |> with_target("#anomaly-settings") |> render_click("remove", %{"key" => "cpu_usage_percent"})
+                 end)
+               )
+
+      assert product |> Repo.reload!() |> Map.fetch!(:anomaly_metrics_version) == 0
+    end
+
+    test "a member who may changes a metric and removes another, after saying what that ends", context do
+      %{conn: conn, org: org, product: product, device: device} = context
+      open = anomaly(product, device, %{key: "load_15min"})
+
+      conn
+      |> visit(settings_path(org, product))
+      |> settled()
+      |> assert_has("#anomalies-ranges", text: "Usual ranges not worked out yet")
+      |> refute_has("#anomaly-metrics-save")
+      |> unwrap(fn view ->
+        view
+        |> form("#anomaly-metrics", %{
+          "metrics" => %{"0" => %{"direction" => "down", "min_change" => "8"}, "3" => %{"min_change" => "1,200"}}
+        })
+        |> render_change()
+      end)
+      |> unwrap(
+        &(&1
+          |> element("#anomaly-metric-2 button[aria-label='Remove Load average (15 min)']")
+          |> render_click())
+      )
+      |> assert_has("#anomaly-metrics-save", text: "4 unsaved changes")
+      |> assert_has("#anomaly-metrics-save", text: "CPU now alerts when it falls")
+      |> unwrap(&(&1 |> form("#anomaly-metrics") |> render_submit()))
+      |> assert_has("#anomaly-metrics-confirm", text: "CPU now alerts when it falls")
+      |> assert_has("#anomaly-metrics-confirm", text: "Alerts when it falls at least 8% below a device’s usual range.")
+      |> assert_has("#anomaly-metrics-confirm", text: "Memory minimum change 50 MB → 1,200 MB")
+      |> assert_has("#anomaly-metrics-confirm", text: "Load average (15 min) removed")
+      |> assert_has("#anomaly-metrics-confirm", text: "Its open anomaly ends, and shows under Ended as switched off.")
+      |> unwrap(&(&1 |> element("#anomaly-metrics-save-confirm") |> render_click()))
+      |> assert_has("[role=alert]", text: "Saved.")
+      |> refute_has("#anomaly-metrics-confirm")
+      |> refute_has("#anomaly-metrics-save")
+      |> assert_has("#anomaly-metric-0", text: "CPU")
+      |> refute_has("#anomaly-metrics", text: "Load average (15 min)")
+
+      product = Repo.reload!(product)
+      assert product.anomaly_metrics_version == 1
+
+      assert %Metric{direction: :down, min_change: 8.0, resolution: 1.0} =
+               Enum.find(Anomalies.metrics(product), &(&1.key == "cpu_usage_percent"))
+
+      assert %Metric{min_change: 1200.0, resolution: 25.0} =
+               Enum.find(Anomalies.metrics(product), &(&1.key == "mem_used_mb"))
+
+      assert keys(product) == [
+               {"cpu_usage_percent", :down},
+               {"load_5min", :up},
+               {"mem_used_mb", :up},
+               {"disk_used_percentage", :up}
+             ]
+
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, open.id)
+    end
+
+    test "adds a metric its devices reported, once last week's readings show it moves", context do
+      %{conn: conn, org: org, product: product, device: device, firmware: firmware} = context
+      seconds = DateTime.to_unix(DateTime.utc_now())
+      until = DateTime.from_unix!(seconds - rem(seconds, 900))
+
+      Fixtures.quarter_metrics_fixture(device, firmware.uuid, until, 100, fn quarter ->
+        %{"wifi_rssi" => -60 - rem(quarter, 2) * 10, "bytes_sent" => (100 - quarter) * 1000, "load_5min" => 0.5}
+      end)
+
+      conn
+      |> visit(settings_path(org, product))
+      |> settled()
+      |> assert_has("#anomaly-metric-1", text: "Didn’t move on any device last week")
+      |> unwrap(&(&1 |> element("#anomaly-add-metric") |> render_click()))
+      |> settled()
+      |> assert_has("#anomaly-add-picker [role=option]", text: "wifi_rssi")
+      |> unwrap(&(&1 |> element("#anomaly-add-picker [role=option]", "bytes_sent") |> render_click()))
+      |> settled()
+      |> assert_has("#anomaly-add-check", text: "It can’t be watched")
+      |> assert_has("#anomaly-add-check", text: "running total")
+      |> assert_has("#anomaly-add [type=submit][disabled]", text: "Add metric")
+      |> assert_has("#anomaly-add-min-change[value='']")
+      |> unwrap(&(&1 |> element("#anomaly-add-picker-toggle") |> render_click()))
+      |> unwrap(&(&1 |> element("#anomaly-add-picker [role=option]", "wifi_rssi") |> render_click()))
+      |> settled()
+      |> assert_has("#anomaly-add-check", text: "It has a usual range to watch")
+      |> assert_has("#anomaly-add-check", text: "within ranges about 10 wide")
+      |> assert_has("#anomaly-add-min-change[value='10']")
+      |> unwrap(&(&1 |> form("#anomaly-add-form", %{"direction" => "down"}) |> render_change()))
+      |> unwrap(&(&1 |> form("#anomaly-add-form") |> render_submit()))
+      |> refute_has("#anomaly-add")
+      |> assert_has("#anomaly-metric-5", text: "wifi_rssi")
+      |> assert_has("#anomaly-metric-5", text: "Not saved")
+      |> assert_has("#anomaly-metric-5", text: "About 10 wide")
+      |> unwrap(&(&1 |> form("#anomaly-metrics") |> render_submit()))
+      |> assert_has("#anomaly-metrics-confirm", text: "wifi_rssi added")
+      |> assert_has("#anomaly-metrics-confirm", text: "Alerts when it falls at least 10 below a device’s usual range.")
+      |> unwrap(&(&1 |> element("#anomaly-metrics-save-confirm") |> render_click()))
+      |> assert_has("[role=alert]", text: "Saved.")
+
+      assert %Metric{direction: :down, min_change: 10.0, resolution: 0.65} =
+               product |> Repo.reload!() |> Anomalies.metrics() |> Enum.find(&(&1.key == "wifi_rssi"))
+    end
+
+    test "refuses a save over one made since the draft began", %{conn: conn, user: user, org: org, product: product} do
+      session =
+        conn
+        |> visit(settings_path(org, product))
+        |> settled()
+        |> unwrap(&(&1 |> element("#anomaly-metric-4 button[aria-label='Remove Disk']") |> render_click()))
+        |> unwrap(&(&1 |> form("#anomaly-metrics") |> render_submit()))
+
+      {:ok, _product} =
+        Anomalies.save_metrics(
+          product,
+          [%{key: "cpu_usage_percent", direction: :up, resolution: 1.0, min_change: 9.0}],
+          user
+        )
+
+      session
+      |> unwrap(&(&1 |> element("#anomaly-metrics-save-confirm") |> render_click()))
+      |> assert_has("[role=alert]", text: "Someone else saved changes to this list.")
+      |> assert_has("#anomaly-metrics-save", text: "Disk removed")
+
+      assert keys(product) == [{"cpu_usage_percent", :up}]
+    end
+
+    test "says how far the usual ranges have got", %{conn: conn, user: user, org: org, product: product} do
+      :ok = Anomalies.record_ranges(product.id, "basic", 0)
+
+      session =
+        conn
+        |> visit(settings_path(org, product))
+        |> assert_has("#anomalies-ranges", text: "Usual ranges updated today at")
+        |> assert_has("#anomalies-ranges", text: "with these settings")
+
+      {:ok, _product} =
+        Anomalies.save_metrics(
+          product,
+          [%{key: "cpu_usage_percent", direction: :up, resolution: 1.0, min_change: 9.0}],
+          user
+        )
+
+      session
+      |> unwrap(fn view ->
+        send(view.pid, :refresh)
+        render(view)
+      end)
+      |> assert_has("#anomalies-ranges", text: "Working out usual ranges with the new settings")
+      |> assert_has("#anomaly-metric-0 input[value='9']")
+      |> refute_has("#anomaly-metric-1")
+    end
+
+    test "a server admin changes it while the product is in preview", %{org: org, product: product} do
+      admin = member(org, %{role: :view})
+      admin |> Ecto.Changeset.change(server_role: :admin) |> Repo.update!()
+
+      admin
+      |> signed_in_conn()
+      |> visit(settings_path(org, set_mode(product, :preview)))
+      |> settled()
+      |> unwrap(&(&1 |> element("#anomaly-metric-4 button[aria-label='Remove Disk']") |> render_click()))
+      |> unwrap(&(&1 |> form("#anomaly-metrics") |> render_submit()))
+      |> unwrap(&(&1 |> element("#anomaly-metrics-save-confirm") |> render_click()))
+      |> assert_has("[role=alert]", text: "Saved.")
+
+      refute {"disk_used_percentage", :up} in keys(product)
+
+      # Once it's on, the list is the product's members' to change.
+      admin
+      |> signed_in_conn()
+      |> visit(settings_path(org, set_mode(Repo.reload!(product), :on)))
+      |> assert_has("#anomaly-metric-0", text: "CPU")
+      |> refute_has("#anomaly-add-metric")
+    end
+
+    test "a member limited to tagged devices reads it without last week's ranges", %{org: org, product: product} do
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
+
+      org
+      |> member(%{org_role_id: role.id})
+      |> signed_in_conn()
+      |> visit(settings_path(org, product))
+      |> settled()
+      |> assert_has("#anomaly-metric-0", text: "CPU")
+      |> refute_has("#anomaly-metrics [role=columnheader]", text: "Usual range last week")
+      |> refute_has("#anomaly-metric-0", text: "Not reported last week")
+      |> refute_has("#anomaly-add-metric")
+    end
+  end
+
+  describe "a metric watched for a fall" do
+    setup %{product: product} do
+      %{product: set_mode(product, :on)}
+    end
+
+    test "ended at its lowest", %{conn: conn, org: org, product: product, device: device} do
+      fall =
+        ended(product, device, :recovered, %{
+          key: "wifi_rssi",
+          direction: :down,
+          usual_low: -62.0,
+          typical: -58.0,
+          usual_high: -55.0,
+          latest: -74.0,
+          peak: -78.0
+        })
+
+      conn
+      |> visit(page_path(org, product) <> "?tab=ended")
+      |> assert_has("#anomaly-#{fall.id}", text: "-78 at its lowest")
     end
   end
 end

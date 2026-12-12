@@ -125,7 +125,7 @@ whose devices the devices list already shows, and none of a deleted device. It
 reads through the person's scope like every other read, so a member limited to
 tagged devices sees only theirs, and the sidebar counts only those.
 
-It has two tabs:
+It has three tabs:
 
 - **Open:** the confirmed first, then the suspected, each the longest running
   first, with what the metric reads now against its usual range, when it
@@ -135,14 +135,18 @@ It has two tabs:
   health or dismisses it.
 - **Ended:** newest first, with how each ended, how long it lasted and the
   dismissal or rating it got, or the Useful and Not useful buttons.
+- **Settings:** the metrics the product watches (below).
 
-Both filter by family of metric (`Anomalies.metric_families/0`; a metric from a
-detector in another application is "other"), stage or ending, firmware version
-and device. A note beside the tabs says when the basic detector last worked out
-the product's usual ranges and when it next will
-(`BasicDetector.ranges_worked_out_at/1`, `next_ranges_at/1`), and the footer
-names the devices updated in the last day, which aren't judged until their new
-firmware has a day of readings. The page reloads every minute.
+Open and Ended filter by family of metric (`Anomalies.metric_families/0`; a
+metric from a detector in another application is "other"), stage or ending,
+firmware version and device, and the Open tab's footer names the devices
+updated in the last day, which aren't judged until their new firmware has a day
+of readings. A note beside the tabs says how far the usual ranges have got with
+the metrics watched now (`Anomalies.ranges_status/2`, read from Postgres): not
+worked out yet, being worked out again after a save, or when they were last
+updated. It counts the basic detector where it raises anomalies in the product,
+and any other detector that recorded ranges for the product in the last day.
+The page, the product included, reloads every minute.
 
 ## The metrics a product watches
 
@@ -185,12 +189,57 @@ average, which a product can add.
 
 A list the same as the one watched now, in the same order, changes nothing.
 
+A caller that began from a version of the list passes it (`version:`), and a
+save over a list that has moved on since is refused as `{:error, :stale}`
+rather than undoing someone else's.
+
 Every detector judges a product only against ranges it worked out with the
 product's current version, so nothing is raised under a list that has been
 saved over, and nothing under the new one until its ranges are ready. Each
 detector records the version it last worked ranges out with in
 `anomaly_range_runs` (`Anomalies.record_ranges/3`), so a page can say when a
 save has taken effect.
+
+### The Settings tab
+
+The Anomalies page's Settings tab (`NervesHubWeb.Components.AnomalySettings`)
+lists the metrics with which way each is watched and its minimum change. A
+member with `anomaly:configure` edits it as a draft, and so does a server
+admin while the product is in preview. Saving opens a dialog that says what
+each change does, including how many open anomalies it ends
+(`Anomalies.open_counts/2`), then saves the whole list with the version the
+draft began from. Anyone else who sees the page reads it. A role limited to
+tagged devices can't hold `anomaly:configure`, since a save acts on every
+device.
+
+The tab gives the basic detector's timings (how much history a range is
+learned from, and how long before an anomaly is suspected and confirmed) only
+where it raises anomalies in the product (`BasicDetector.raises_in?/1`).
+Elsewhere a detector in another application raises them, with timings of its
+own that the page doesn't know, so the tab says how anomalies are judged
+without numbers.
+
+Two things are read from ClickHouse's `device_metrics` in tasks
+(`Anomalies.MetricStats`), and only for a member who sees every device, since
+they're drawn from all of them:
+
+- Beside each metric, how wide each device's usual range of it was last week:
+  the median, over devices with a day of readings, of the spread between the
+  10th and 90th percentile of its 15-minute means. A minimum change wider than
+  the widest device's range is marked, since only a move far past any device's
+  range would alert. A metric that held still on every device says so instead,
+  since there's no width to size the minimum change against.
+- Adding a metric picks from the names the product's devices reported in the
+  last 7 days, with how many devices sent each, and checks the one picked
+  before it can be added. A metric that only went up on nearly every device
+  is a running total, and one that drops to about zero once a day is a daily
+  count; neither has a usual range to leave, so neither can be added. One that
+  moves both ways, or holds steady, can, with a minimum change suggested from
+  last week's ranges and a resolution from the smallest step its readings
+  moved in.
+
+Where a metric is watched for a fall, the device's Health tab, its Anomalies
+lane and the Ended tab say it fell, rather than climbed.
 
 ## The basic detector
 

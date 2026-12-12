@@ -74,19 +74,6 @@ defmodule NervesHub.Anomalies.BasicDetectorTest do
     end
   end
 
-  describe "when the ranges are worked out" do
-    test "the last run is at or before now, the next one after it" do
-      assert BasicDetector.last_ranges_at(~U[2026-12-01 02:59:59Z]) == ~U[2026-11-30 15:00:00Z]
-      assert BasicDetector.next_ranges_at(~U[2026-12-01 02:59:59Z]) == ~U[2026-12-01 03:00:00Z]
-
-      assert BasicDetector.last_ranges_at(~U[2026-12-01 03:00:00Z]) == ~U[2026-12-01 03:00:00Z]
-      assert BasicDetector.next_ranges_at(~U[2026-12-01 03:00:00Z]) == ~U[2026-12-01 15:00:00Z]
-
-      assert BasicDetector.last_ranges_at(~U[2026-12-01 23:10:00Z]) == ~U[2026-12-01 15:00:00Z]
-      assert BasicDetector.next_ranges_at(~U[2026-12-01 23:10:00Z]) == ~U[2026-12-02 03:00:00Z]
-    end
-  end
-
   describe "judge_new/3" do
     test "fires on 3 means in a row at or over the line, still above at the newest" do
       assert nil == BasicDetector.judge_new(@memory, quarters([1200, 1300, 1300]), @band)

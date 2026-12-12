@@ -1,15 +1,18 @@
 defmodule NervesHubWeb.Live.Product.Anomalies do
   @moduledoc """
-  A product's open and ended anomalies, where a member says whether an ended one was useful.
+  A product's open and ended anomalies, where a member says whether an ended
+  one was useful, and the metrics it watches, on the Settings tab
+  (`NervesHubWeb.Components.AnomalySettings`).
 
   Shown only where `NervesHub.Anomalies.visible?/2` allows, so in preview only
   to server admins; anywhere else the page isn't found. Every read takes the
   member's scope, so a member who sees only some devices sees only theirs, and
   the peers detector's episodes are left out because the devices list shows
-  them. Rows come from PostgreSQL; each open one's last day and when the usual
-  ranges were last worked out come from ClickHouse in tasks, and a sparkline
-  shows a dash if it doesn't answer. Filters live in the URL, and the rows are
-  read again every minute.
+  them. Rows come from PostgreSQL; each open one's last day comes from
+  ClickHouse in a task, and a sparkline shows a dash if it doesn't answer.
+  Beside the tabs is how far the usual ranges have got with the metrics
+  watched now (`Anomalies.ranges_status/2`). Filters live in the URL, and the
+  rows, the status and the product are read again every minute.
   """
 
   use NervesHubWeb, :live_view
@@ -20,12 +23,13 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Anomalies.BasicDetector
   alias NervesHub.Devices.Device
+  alias NervesHub.Products
   alias NervesHubWeb.Components.AnomalyDismissal
+  alias NervesHubWeb.Components.AnomalySettings
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.EarlyRelease
   alias NervesHubWeb.Components.ProductList
-  alias NervesHubWeb.Helpers.Timezone
 
   @page_sizes [25, 50, 100]
 
@@ -33,9 +37,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   @recent_days 7
 
   @refresh_every to_timeout(minute: 1)
-
-  # How long after a run is due the ranges line keeps looking for it.
-  @ranges_late_for 60 * 60
 
   # The sparklines are 15-minute means, so they're read again only when the
   # rows change or a new quarter-hour may have come in.
@@ -54,10 +55,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       |> assign(:dismissing, nil)
       |> assign(:last_day, %{})
       |> assign(:last_day_for, nil)
-      |> assign(:ranges, nil)
-      |> assign(:ranges_due_at, nil)
       |> sidebar_tab(:anomalies)
-      |> start_ranges()
       |> ok()
     else
       # The same answer as a page that doesn't exist, rather than one that
@@ -69,7 +67,12 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   @impl Phoenix.LiveView
   @decorate requires_membership()
   def handle_params(params, _uri, socket) do
-    tab = if params["tab"] == "ended", do: :ended, else: :open
+    tab =
+      case params["tab"] do
+        "ended" -> :ended
+        "settings" -> :settings
+        _open -> :open
+      end
 
     socket
     |> assign(:tab, tab)
@@ -198,9 +201,32 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     schedule_refresh()
 
     socket
+    |> reload_product()
     |> load()
-    |> refresh_ranges()
     |> noreply()
+  end
+
+  def handle_info({AnomalySettings, :saved, product}, socket) do
+    socket
+    |> assign(:product, product)
+    |> put_flash(:info, "Saved. Each device's usual ranges are being worked out again with the new list.")
+    |> load()
+    |> noreply()
+  end
+
+  def handle_info({AnomalySettings, :flash, kind, message}, socket) do
+    socket
+    |> put_flash(kind, message)
+    |> noreply()
+  end
+
+  # So a save made elsewhere reaches the Settings tab and the status line. A
+  # product deleted meanwhile keeps the one the page has.
+  defp reload_product(%{assigns: %{product: product}} = socket) do
+    case Products.get_product(product.id) do
+      {:ok, fresh} -> assign(socket, :product, fresh)
+      _gone -> socket
+    end
   end
 
   defp schedule_refresh() do
@@ -240,20 +266,19 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     |> noreply()
   end
 
-  def handle_async(:ranges, {:ok, {:ok, at}}, socket) do
-    socket
-    |> assign(:ranges, {:ok, at})
-    |> assign(:ranges_due_at, ranges_due_at(at, DateTime.utc_now()))
-    |> noreply()
-  end
+  # The Settings tab lists no anomalies, but its tabs still count them.
+  defp load(%{assigns: %{tab: :settings} = assigns} = socket) do
+    %{current_scope: scope, product: product} = assigns
+    now = DateTime.truncate(DateTime.utc_now(), :second)
 
-  # The line about the ranges only says when they're worked out, so when it
-  # can't be told, it isn't shown until the next run.
-  def handle_async(:ranges, _failed, socket) do
     socket
-    |> assign(:ranges, nil)
-    |> assign(:ranges_due_at, BasicDetector.next_ranges_at(DateTime.utc_now()))
-    |> noreply()
+    |> assign(:now, now)
+    |> assign(:anomalies, [])
+    |> assign(:total, 0)
+    |> assign(:counts, Anomalies.page_counts(scope, product, DateTime.add(now, -@recent_days, :day)))
+    |> assign(:ranges, Anomalies.ranges_status(product, now))
+    |> assign(:recently_updated, [])
+    |> start_last_day(now)
   end
 
   defp load(%{assigns: assigns} = socket) do
@@ -281,7 +306,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       |> assign(:facets, Anomalies.facets(scope, product, tab, query_filters(filters)))
       |> assign(:versions, Anomalies.firmware_versions(product, page.entries))
       |> assign(:reset_versions, Anomalies.reset_versions(page.entries))
-      |> assign(:judging?, judging?)
+      |> assign(:ranges, Anomalies.ranges_status(product, now))
       |> assign(
         :recently_updated,
         if(judging? and tab == :open, do: Anomalies.recently_updated(scope, product, now), else: [])
@@ -317,39 +342,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   end
 
   defp fresh_last_day?(_assigns, _ids, _now), do: false
-
-  # When the basic detector last worked out the ranges, for the line beside
-  # the tabs. Only where it judges the product, and only with analytics on.
-  defp start_ranges(%{assigns: %{product: product}} = socket) do
-    if BasicDetector.raises_in?(product.anomalies) and analytics_enabled?() do
-      start_async(socket, :ranges, fn -> BasicDetector.ranges_worked_out_at(product.id) end)
-    else
-      socket
-    end
-  end
-
-  defp refresh_ranges(%{assigns: %{ranges_due_at: %DateTime{} = due_at}} = socket) do
-    if DateTime.after?(DateTime.utc_now(), due_at), do: start_ranges(socket), else: socket
-  end
-
-  defp refresh_ranges(socket), do: socket
-
-  @doc """
-  When the ranges line should be read again, given when the ranges were last worked out (`at`, nil if never).
-
-  At the next run, or at `now` while the last run hasn't landed and is under
-  an hour late, so the minute's reload picks it up when it does.
-  """
-  @spec ranges_due_at(DateTime.t() | nil, DateTime.t()) :: DateTime.t()
-  def ranges_due_at(at, now) do
-    last_run = BasicDetector.last_ranges_at(now)
-
-    if (is_nil(at) or DateTime.before?(at, last_run)) and DateTime.diff(now, last_run) < @ranges_late_for do
-      now
-    else
-      BasicDetector.next_ranges_at(now)
-    end
-  end
 
   defp parse_filters(params, tab) do
     %{
@@ -397,6 +389,8 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   end
 
   # A tab's URL: its own filters don't carry over.
+  defp tab_path(assigns, :settings), do: list_path(assigns, %{"tab" => "settings"})
+
   defp tab_path(assigns, tab) do
     list_path(assigns, %{"tab" => Atom.to_string(tab), "page_size" => to_string(assigns.page_size)})
   end
@@ -469,16 +463,39 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     [{"Any firmware", ""} | Enum.map(versions, &{&1, &1})]
   end
 
+  attr(:id, :string, required: true)
+  attr(:ranges, :any, required: true, doc: "from `Anomalies.ranges_status/2`")
+  attr(:time_zone, :string, required: true)
+  attr(:class, :any, default: nil)
+
   @doc false
-  def ranges_line({:ok, nil}, now, time_zone) do
-    "Usual ranges not worked out yet · first #{next_at(BasicDetector.next_ranges_at(now), now, time_zone)}"
+  # How far the usual ranges have got with the metrics watched now.
+  def ranges_line(%{ranges: :working} = assigns) do
+    ~H"""
+    <p id={@id} class={["flex items-center gap-2 text-xs text-content-body", @class]}>
+      <span class="size-3 shrink-0 animate-spin rounded-full border-2 border-line-default border-t-primary" aria-hidden="true"></span> Working out usual ranges with the new settings
+    </p>
+    """
   end
 
-  def ranges_line({:ok, at}, now, time_zone) do
-    "Usual ranges worked out #{at_text(at, time_zone)} · next #{next_at(BasicDetector.next_ranges_at(now), now, time_zone)}"
+  def ranges_line(%{ranges: :not_yet} = assigns) do
+    ~H"""
+    <p id={@id} class={["truncate text-xs text-content-muted", @class]}>Usual ranges not worked out yet</p>
+    """
   end
 
-  def ranges_line(_ranges, _now, _time_zone), do: nil
+  def ranges_line(%{ranges: {:updated, at}} = assigns) do
+    assigns = assign(assigns, :at, at)
+
+    ~H"""
+    <p id={@id} class={["truncate text-xs text-content-muted", @class]}>Usual ranges updated {at_text(@at, @time_zone)} with these settings</p>
+    """
+  end
+
+  def ranges_line(assigns) do
+    ~H"""
+    """
+  end
 
   defp at_text(at, time_zone) do
     time = to_local_string(at, time_zone, :time, false)
@@ -488,28 +505,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       "Yesterday" -> "yesterday at #{time}"
       day -> "#{day} at #{time}"
     end
-  end
-
-  defp next_at(at, now, time_zone) do
-    time = to_local_string(at, time_zone, :time, false)
-
-    case Date.diff(local_date(at, time_zone), local_date(now, time_zone)) do
-      0 -> "at #{time}"
-      1 -> "tomorrow at #{time}"
-      _ -> "#{to_local_string(at, time_zone, :short_date, false)} at #{time}"
-    end
-  end
-
-  defp local_date(at, time_zone) do
-    at |> DateTime.shift_zone!(Timezone.resolve(time_zone)) |> DateTime.to_date()
-  end
-
-  @doc false
-  def footer_text() do
-    "Each device is judged against its own usual range, worked out twice a day from its last " <>
-      "#{BasicDetector.history_days()} days. An anomaly is suspected after " <>
-      "#{BasicDetector.suspect_after_minutes()} minutes out of its range and confirmed after " <>
-      "#{BasicDetector.confirm_after_hours()} hours."
   end
 
   @doc false
@@ -650,7 +645,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       <div role="cell" class="flex min-w-0 flex-1 flex-col gap-0.75 @max-4xl:basis-full">
         <span class="text-ui/4 font-medium text-content-strong">{Anomalies.metric_name(@anomaly.key)}</span>
         <span class="truncate text-xs text-content-body">
-          {Anomalies.format_value(@anomaly.key, @anomaly.peak)} at its peak, usually {usual(@anomaly)}
+          {Anomalies.format_value(@anomaly.key, @anomaly.peak)} at its {if @anomaly.direction == :down, do: "lowest", else: "peak"}, usually {usual(@anomaly)}
         </span>
       </div>
 
