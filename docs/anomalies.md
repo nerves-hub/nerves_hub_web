@@ -103,9 +103,9 @@ those the member can't see.
 ## In the devices list
 
 Where a product's anomalies are visible, open anomalies are reasons a device
-needs attention, beside the problems (unhealthy, failing updates, not seen in
-14 days): **Anomaly** for those of the device's own detectors and **Outliers**
-for the peers detector's, which can be narrowed to a family of metrics. They
+needs attention, beside the problems (unhealthy, failing updates):
+**Anomaly** for those of the device's own detectors and **Outliers** for the
+peers detector's, which can be narrowed to a family of metrics. They
 share one row of reasons with the problems. The Needs attention
 tab, its **All** reason and the product sidebar's Devices line all count every
 device the tab lists, suspected anomalies included. With no reason picked it

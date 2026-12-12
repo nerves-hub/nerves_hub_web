@@ -610,9 +610,8 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
             enum: DeviceFiltering.filter_values(:reason),
             description:
               "Devices that need attention for this reason: unhealthy, updates on hold after repeated failures, " <>
-                "not seen in #{DeviceFiltering.not_seen_days()} days or more, a metric outside its own usual " <>
-                "range (`anomaly`), or an outlier, unlike the devices on the same firmware and memory size " <>
-                "(`peers`). The last two list devices only in a product whose anomalies are on, and `peers` only " <>
+                "a metric outside its own usual range (`anomaly`), or an outlier, unlike the devices on the same " <>
+                "firmware and memory size (`peers`). The last two list devices only in a product whose anomalies are on, and `peers` only " <>
                 "while outliers are on for the product and the platform, for a key whose role sees every device."
           },
           search: %OpenApiSpex.Schema{

@@ -177,7 +177,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   @decorate requires_membership()
   def handle_params(unsigned_params, _uri, %{assigns: %{product: product}} = socket) do
-    unsigned_params = from_outliers_tab(unsigned_params)
+    unsigned_params = unsigned_params |> from_outliers_tab() |> without_unknown_reason()
     filters = DeviceFiltering.parse_filters(unsigned_params)
     sort = DeviceFiltering.parse_sort(unsigned_params)
     changes = pagination_changes(unsigned_params)
@@ -296,6 +296,14 @@ defmodule NervesHubWeb.Live.Devices.Index do
   end
 
   defp from_outliers_tab(params), do: params
+
+  # A reason the Needs attention tab doesn't have, such as an old link to
+  # `reason=not_seen`, opens the whole tab.
+  defp without_unknown_reason(%{"reason" => reason} = params) do
+    if reason in DeviceFiltering.reasons(), do: params, else: Map.delete(params, "reason")
+  end
+
+  defp without_unknown_reason(params), do: params
 
   # What the Needs attention tab shows beside its filters: one section's
   # list (`section`) in place of the first few of each, and the family of
@@ -2310,7 +2318,6 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   defp empty_tab_title(%{state: "attention", reason: "unhealthy"}, _family), do: "No devices are unhealthy"
   defp empty_tab_title(%{state: "attention", reason: "failing"}, _family), do: "No devices are failing updates"
-  defp empty_tab_title(%{state: "attention", reason: "not_seen"}, _family), do: "Every device has been seen lately"
   defp empty_tab_title(%{state: "attention", reason: "anomaly"}, _family), do: "No devices have an anomaly"
   defp empty_tab_title(%{state: "attention", reason: "peers"}, ""), do: "No devices are unlike their peers"
   defp empty_tab_title(%{state: "attention", reason: "peers"}, "cpu"), do: "No devices are unlike their peers on CPU"
@@ -2332,9 +2339,6 @@ defmodule NervesHubWeb.Live.Devices.Index do
   defp empty_tab_detail(%{state: "attention", reason: "failing"}),
     do: "Devices show here when their updates are on hold after repeated failures."
 
-  defp empty_tab_detail(%{state: "attention", reason: "not_seen"}),
-    do: "Devices show here when they go #{DeviceFiltering.not_seen_days()} days unseen."
-
   defp empty_tab_detail(%{state: "attention", reason: "anomaly"}),
     do: "Devices show here when a metric leaves the range it usually reads."
 
@@ -2342,9 +2346,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     do:
       "Devices show here when a metric sits far from the others on their firmware and memory size in at least half the hours they reported over the last day."
 
-  defp empty_tab_detail(%{state: "attention"}),
-    do:
-      "Every device is healthy, no update is failing, and all were seen in the last #{DeviceFiltering.not_seen_days()} days."
+  defp empty_tab_detail(%{state: "attention"}), do: "Every device is healthy, and no update is failing."
 
   defp empty_tab_detail(%{state: "online"}), do: "Devices show here while they're connected."
   defp empty_tab_detail(%{state: "updating"}), do: "Devices show here while they install an update."

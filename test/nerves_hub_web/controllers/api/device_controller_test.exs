@@ -1034,7 +1034,7 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
       metrics_value: "70.5",
       only_updating: "false",
       platform: "Unknown",
-      reason: "not_seen",
+      reason: "failing",
       search: "sn",
       signer_ca: "1234",
       state: "attention",
@@ -1099,8 +1099,10 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
           # There's no Outliers state: devices unlike their peers are the
           # peers reason, and its metric families aren't reasons.
           {"state", "outliers", "must be one of attention, online, updating, offline"},
-          {"reason", "memory", "must be one of unhealthy, failing, not_seen, anomaly, peers"},
-          {"reason", "broken", "must be one of unhealthy, failing, not_seen, anomaly, peers"},
+          {"reason", "memory", "must be one of unhealthy, failing, anomaly, peers"},
+          {"reason", "broken", "must be one of unhealthy, failing, anomaly, peers"},
+          # Not being seen is a connection filter, not a reason.
+          {"reason", "not_seen", "must be one of unhealthy, failing, anomaly, peers"},
           {"display_deleted", "everything", "must be one of exclude, include, only"},
           {"metrics_operator", "eq", "must be one of gt, lt"},
           {"metrics_value", "hot", "must be a number"},

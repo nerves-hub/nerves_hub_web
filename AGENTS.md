@@ -551,9 +551,9 @@ when adding or removing one.
   done per count and per device, either costs enough that PostgreSQL
   JIT-compiles the query, adding a second to each list load.
   Needs attention is a list rather than the table,
-  split by why (`reason`): the problems (unhealthy, failing, not seen in 14
-  days), then, where the product's anomalies are visible, an anomaly of the
-  device's own and unlike its peers (the peers detector's episodes, which a
+  split by why (`reason`): the problems (unhealthy, failing), then, where
+  the product's anomalies are visible, an anomaly of the device's own and
+  unlike its peers (the peers detector's episodes, which a
   member who sees only some devices never gets, and which `family=` narrows
   to `Outliers.families/0`). Its definitions live in
   `DeviceFiltering.reason_dynamic/2`, and the row text in
