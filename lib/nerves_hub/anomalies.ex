@@ -590,12 +590,14 @@ defmodule NervesHub.Anomalies do
   A resolution wider than the minimum change would widen every usual range
   past it, so the minimum change chosen would never be the one judged. A
   default metric whose minimum change is put back gets its own resolution
-  back too, so the list is the defaults again.
+  back too, so the list is the defaults again. A step of 0, from readings
+  that differ only by float noise, gives the minimum change, since a
+  resolution has to be above zero.
   """
   @spec resolution_for(String.t(), number(), number()) :: float()
   def resolution_for(key, min_change, step) do
     step = Enum.find_value(@default_metrics, step, fn {default, resolution, _min} -> default == key && resolution end)
-    min(step, min_change) / 1
+    if step > 0, do: min(step, min_change) / 1, else: min_change / 1
   end
 
   defp store_metrics(product, chosen, was, actor) do

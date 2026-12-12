@@ -1138,6 +1138,7 @@ defmodule NervesHub.AnomaliesTest do
       assert Anomalies.resolution_for("mem_used_mb", 10.0, 0.001) == 10.0
       assert Anomalies.resolution_for("wifi_rssi", 6.0, 1.0) == 1.0
       assert Anomalies.resolution_for("wifi_rssi", 0.5, 1.0) == 0.5
+      assert Anomalies.resolution_for("wifi_rssi", 0.5, 0.0) == 0.5
     end
 
     test "names and amounts are written as a person reads them" do
