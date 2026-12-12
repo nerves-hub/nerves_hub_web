@@ -143,12 +143,10 @@ defmodule NervesHub.Devices.DeviceCSVTest do
 
       assert {:ok, [_, _, _]} = DeviceCSV.parse(csv, max_entries: 3)
 
-      assert DeviceCSV.parse(csv, max_entries: 2) ==
-               {:error, [{"entries", "must have at most 2 entries. Split it into smaller files and import each"}]}
+      assert DeviceCSV.parse(csv, max_entries: 2) == {:error, :too_many_entries}
 
       # Rows past the limit aren't read, so one that isn't CSV doesn't matter.
-      assert {:error, [{"entries", "must have at most 2 entries" <> _}]} =
-               DeviceCSV.parse(csv <> "\"d-4\n", max_entries: 2)
+      assert DeviceCSV.parse(csv <> "\"d-4\n", max_entries: 2) == {:error, :too_many_entries}
     end
 
     test "names the column of a problem with a row" do
@@ -176,6 +174,21 @@ defmodule NervesHub.Devices.DeviceCSVTest do
         assert {:ok, [{:ok, %{certificates: [{:ok, ^first}, {:ok, ^second}]}}]} =
                  parse_certificates(String.replace(cell, "\n", "\r\n"))
       end
+    end
+
+    test "refuses a row with more than 100 certificates, in blocks or in one block" do
+      too_many = {:ok, [{:error, {"certificates", "must have at most 100 certificates"}}]}
+
+      record = ~s({"serial":"1","aki":"0a","not_before":"2024-01-01T00:00:00Z","not_after":"2054-01-01T00:00:00Z"})
+      records = List.duplicate(record, 100)
+
+      assert {:ok, [{:ok, %{certificates: certificates}}]} = parse_certificates(Enum.join(records, "\n\n"))
+      assert length(certificates) == 100
+      assert parse_certificates(Enum.join([record | records], "\n\n")) == too_many
+
+      pem = (self_signed() |> X509.Certificate.to_pem() |> String.trim()) <> "\n"
+      assert parse_certificates(String.duplicate(pem, 101)) == too_many
+      assert parse_certificates(String.duplicate(pem, 60) <> "\n" <> String.duplicate(pem, 41)) == too_many
     end
 
     test "refuses a PEM certificate without an authority key identifier" do

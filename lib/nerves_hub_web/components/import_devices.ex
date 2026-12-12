@@ -23,9 +23,6 @@ defmodule NervesHubWeb.Components.ImportDevices do
   alias NervesHubWeb.Components.Dialog
   alias Phoenix.LiveView.JS
 
-  # The most the API takes, too.
-  @max_file_size 32_000_000
-
   # Problems listed before the rest are counted.
   @shown_problems 8
 
@@ -42,7 +39,7 @@ defmodule NervesHubWeb.Components.ImportDevices do
   defp init(socket) do
     socket
     |> assign_problems([])
-    |> allow_upload(:devices_csv, accept: ~w(.csv), max_entries: 1, max_file_size: @max_file_size)
+    |> allow_upload(:devices_csv, accept: ~w(.csv), max_entries: 1, max_file_size: BulkImport.max_csv_bytes())
   end
 
   @impl Phoenix.LiveComponent
@@ -178,7 +175,10 @@ defmodule NervesHubWeb.Components.ImportDevices do
   defp problem_place("file"), do: ""
   defp problem_place(path), do: "#{path}:"
 
-  defp upload_error(:too_large), do: "This file is over 32 MB. Split it into smaller files and import each."
+  defp upload_error(:too_large),
+    do:
+      "This file is over #{div(BulkImport.max_csv_bytes(), 1_000_000)} MB. Split it into smaller files and import each."
+
   defp upload_error(:not_accepted), do: "Choose a .csv file."
   defp upload_error(:too_many_files), do: "Choose one file."
   defp upload_error(_error), do: "This file couldn't be uploaded."

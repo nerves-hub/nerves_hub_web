@@ -26,9 +26,12 @@ defmodule NervesHub.Devices.BulkImport do
   @csv_format "csv"
   @formats [@default_format, @csv_format]
 
-  # A devices CSV of short rows fits millions in the 32 MB the API takes, and
-  # every entry is held in memory until its device is created, so a manifest
-  # with more is refused. A product with more devices imports its export in
+  # The most a devices CSV may be, from the API or the web UI.
+  @max_csv_bytes 32_000_000
+
+  # A devices CSV of short rows fits millions in `@max_csv_bytes`, and every
+  # entry is held in memory until its device is created, so a manifest with
+  # more is refused. A product with more devices imports its export in
   # several files.
   @max_entries 10_000
 
@@ -63,6 +66,10 @@ defmodule NervesHub.Devices.BulkImport do
   @spec max_entries() :: 10_000
   def max_entries(), do: @max_entries
 
+  @doc "The most bytes a devices CSV may have."
+  @spec max_csv_bytes() :: 32_000_000
+  def max_csv_bytes(), do: @max_csv_bytes
+
   @doc """
   Parse a manifest given as the file's contents: CSV for the `csv` format,
   JSON for the others. See `parse/2`.
@@ -92,8 +99,10 @@ defmodule NervesHub.Devices.BulkImport do
   end
 
   def parse(@csv_format, csv) when is_binary(csv) do
-    with {:ok, results} <- DeviceCSV.parse(csv, max_entries: @max_entries) do
-      {:ok, number_entries(results)}
+    case DeviceCSV.parse(csv, max_entries: @max_entries) do
+      {:ok, results} -> {:ok, number_entries(results)}
+      {:error, :too_many_entries} -> {:error, [too_many_entries()]}
+      {:error, problems} -> {:error, problems}
     end
   end
 
@@ -147,7 +156,7 @@ defmodule NervesHub.Devices.BulkImport do
   defp too_many_entries() do
     {"entries",
      "must have at most #{Number.Delimit.number_to_delimited(@max_entries, precision: 0)} entries. " <>
-       "Split the manifest into smaller ones and import each"}
+       "Split it into smaller ones and import each"}
   end
 
   defp entry_path(index, nil), do: "entries[#{index}]"

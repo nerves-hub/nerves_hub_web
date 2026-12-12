@@ -5,9 +5,11 @@ defmodule NervesHub.Devices.DeviceCSV do
   `POST .../devices/import` reads back as its `csv` format.
 
   Writing and reading both live here so that every file an export writes
-  imports again. A device exported and then imported into another product
-  comes back with the same identifier, description and tags, and with the same
-  certificates when they were exported.
+  imports again, within an import's limits: `NervesHub.Devices.BulkImport`
+  takes at most `BulkImport.max_entries/0` devices a file, and a row has at
+  most 100 certificates. A device exported and then imported into another
+  product comes back with the same identifier, description and tags, and with
+  the same certificates when they were exported.
 
   ## Columns
 
@@ -49,6 +51,10 @@ defmodule NervesHub.Devices.DeviceCSV do
   # certificates in, so an export of an import is the file imported.
   @certificates_order from(c in DeviceCertificate, order_by: c.id)
 
+  # Far more than a device has. A device's certificates are saved in one
+  # transaction, and one cell could otherwise hold hundreds of thousands.
+  @max_certificates 100
+
   @type option :: {:include_certificates, boolean()}
 
   @typedoc """
@@ -71,10 +77,6 @@ defmodule NervesHub.Devices.DeviceCSV do
   def header(opts \\ []) do
     if opts[:include_certificates], do: @all_columns, else: @columns
   end
-
-  @doc "Every column a devices CSV can have, in the order an export writes them."
-  @spec columns() :: [String.t()]
-  def columns(), do: @all_columns
 
   @doc """
   Encode rows (the header included) as CSV.
@@ -163,9 +165,9 @@ defmodule NervesHub.Devices.DeviceCSV do
   Read a devices CSV into one result per data row, in order.
 
   A problem with the whole file (it isn't CSV, it has no header naming an
-  `identifier` column, it names a column this doesn't know, it has no rows,
-  or it has more than `:max_entries`) is `{:error, problems}`. A problem with
-  one row, such as an identifier an earlier row already has, is that row's
+  `identifier` column, it names a column this doesn't know, or it has no
+  rows) is `{:error, problems}`, and a file with more rows than
+  `:max_entries` is `{:error, :too_many_entries}`. A problem with one row, such as an identifier an earlier row already has, is that row's
   `{:error, {column, message}}`, where `column` is `nil` when the problem is
   the whole row. See `NervesHub.Devices.BulkImport` for how those become the
   problems an import answers with.
@@ -185,6 +187,7 @@ defmodule NervesHub.Devices.DeviceCSV do
   @spec parse(binary(), max_entries: pos_integer() | :infinity) ::
           {:ok, [{:ok, entry()} | {:error, {String.t() | nil, String.t()}}]}
           | {:error, [{String.t(), String.t()}]}
+          | {:error, :too_many_entries}
   def parse(csv, opts \\ []) when is_binary(csv) do
     max_entries = Keyword.get(opts, :max_entries, :infinity)
 
@@ -241,14 +244,8 @@ defmodule NervesHub.Devices.DeviceCSV do
 
   defp has_entries([], _max_entries), do: {:error, [{"entries", "must have at least one entry"}]}
 
-  defp has_entries(rows, max_entries) when max_entries != :infinity and length(rows) > max_entries do
-    {:error,
-     [
-       {"entries",
-        "must have at most #{Number.Delimit.number_to_delimited(max_entries, precision: 0)} entries. " <>
-          "Split it into smaller files and import each"}
-     ]}
-  end
+  defp has_entries(rows, max_entries) when max_entries != :infinity and length(rows) > max_entries,
+    do: {:error, :too_many_entries}
 
   defp has_entries(_rows, _max_entries), do: :ok
 
@@ -356,22 +353,46 @@ defmodule NervesHub.Devices.DeviceCSV do
 
   defp certificates(nil), do: {:ok, []}
 
+  # Every block holds at least one certificate, so a cell with too many
+  # blocks is refused before any is decoded, and one with too many in a block
+  # before that block's are.
   defp certificates(cell) do
-    cell
-    |> String.replace("\r\n", "\n")
-    |> String.split(~r/\n[ \t]*\n/)
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.reduce_while({:ok, []}, fn block, {:ok, acc} ->
-      case certificate_block(block) do
-        {:ok, certificates} -> {:cont, {:ok, acc ++ certificates}}
-        {:error, message} -> {:halt, {:error, {@certificates_column, message}}}
+    blocks =
+      cell
+      |> String.replace("\r\n", "\n")
+      |> String.split(~r/\n[ \t]*\n/)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+
+    if length(blocks) > @max_certificates do
+      {:error, {@certificates_column, too_many_certificates()}}
+    else
+      blocks
+      |> Enum.reduce_while({:ok, []}, &read_block/2)
+      |> case do
+        {:ok, certificates} -> {:ok, Enum.reverse(certificates)}
+        {:error, message} -> {:error, {@certificates_column, message}}
       end
-    end)
+    end
   end
 
-  # A block edited by hand may hold several PEM certificates with no blank
-  # line between them.
+  # Gathers the row's certificates last read first.
+  defp read_block(block, {:ok, acc}) do
+    case certificate_block(block) do
+      {:ok, certificates} ->
+        acc = Enum.reverse(certificates, acc)
+
+        if length(acc) > @max_certificates,
+          do: {:halt, {:error, too_many_certificates()}},
+          else: {:cont, {:ok, acc}}
+
+      {:error, message} ->
+        {:halt, {:error, message}}
+    end
+  end
+
+  defp too_many_certificates(), do: "must have at most #{@max_certificates} certificates"
+
   defp certificate_block("{" <> _ = json) do
     with {:ok, %{} = attrs} <- Jason.decode(json),
          {:ok, serial} <- record_string(attrs, "serial"),
@@ -391,18 +412,28 @@ defmodule NervesHub.Devices.DeviceCSV do
     end
   end
 
+  # A block edited by hand may hold several PEM certificates with no blank
+  # line between them.
   defp certificate_block(pem) do
     case pem_certificates(pem) do
       [] ->
         {:error, "has text that is neither a PEM certificate nor a JSON certificate record"}
 
+      encoded when length(encoded) > @max_certificates ->
+        {:error, too_many_certificates()}
+
       encoded ->
-        Enum.reduce_while(encoded, {:ok, []}, fn der, {:ok, acc} ->
+        encoded
+        |> Enum.reduce_while({:ok, []}, fn der, {:ok, acc} ->
           case X509.Certificate.from_der(der) do
             {:ok, certificate} -> pem_certificate(certificate, acc)
             {:error, _} -> {:halt, {:error, "has a PEM certificate that isn't valid X.509"}}
           end
         end)
+        |> case do
+          {:ok, certificates} -> {:ok, Enum.reverse(certificates)}
+          error -> error
+        end
     end
   end
 
@@ -410,7 +441,7 @@ defmodule NervesHub.Devices.DeviceCSV do
   # authority key identifier, so one without can't be saved.
   defp pem_certificate(certificate, acc) do
     if Certificate.get_aki(certificate) do
-      {:cont, {:ok, acc ++ [certificate]}}
+      {:cont, {:ok, [certificate | acc]}}
     else
       {:halt, {:error, "has a PEM certificate without an authority key identifier, which a device certificate needs"}}
     end

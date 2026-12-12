@@ -253,17 +253,15 @@ defmodule NervesHubWeb.API.DeviceController do
     end
   end
 
-  @csv_import_max_bytes 32_000_000
-
   defp read_csv_body(conn) do
-    case read_body(conn, length: @csv_import_max_bytes) do
+    case read_body(conn, length: BulkImport.max_csv_bytes()) do
       {:ok, csv, conn} ->
         {:ok, csv, conn}
 
       {:more, _partial, _conn} ->
         {:error,
          {:payload_too_large,
-          "A devices CSV can be at most #{div(@csv_import_max_bytes, 1_000_000)} MB. Split it into smaller files and import each."}}
+          "A devices CSV can be at most #{div(BulkImport.max_csv_bytes(), 1_000_000)} MB. Split it into smaller files and import each."}}
 
       {:error, reason} ->
         {:error, {:invalid_manifest, [{"entries", "could not be read: #{inspect(reason)}"}]}}

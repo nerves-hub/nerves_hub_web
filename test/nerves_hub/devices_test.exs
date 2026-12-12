@@ -5064,6 +5064,19 @@ defmodule NervesHub.DevicesTest do
       assert Devices.attention_count(product, user) == 3
     end
 
+    test "export the devices the tab lists", context do
+      %{product: product, user: user, device: device, device2: device2, device3: device3} = context
+
+      exported = fn filters ->
+        filters = Map.merge(DeviceFiltering.default_filters(), filters)
+        product |> Devices.export_query(user, %{filters: filters}) |> Repo.all() |> Enum.map(& &1.id) |> Enum.sort()
+      end
+
+      assert exported.(%{state: "attention"}) == Enum.sort([device.id, device2.id, device3.id])
+      assert exported.(%{state: "attention", reason: "anomaly"}) == Enum.sort([device.id, device2.id])
+      assert exported.(%{state: "attention", reason: "peers"}) == [device3.id]
+    end
+
     test "narrow the peers reason to a family of metrics", %{product: product, user: user, device3: device3} do
       counts =
         Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters(), peer_families: ~w(memory cpu)})

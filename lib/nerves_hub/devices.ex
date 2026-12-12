@@ -262,11 +262,16 @@ defmodule NervesHub.Devices do
   list shows. `actor` is a user or a product API key. A user's pins are
   joined, as in `filter_query/3`, so that the Pinned only filter works.
   Soft-deleted devices are left out unless the `display_deleted` filter is
-  `"include"` or `"only"`, as in the API's devices list.
+  `"include"` or `"only"`, as in the API's devices list. Which anomalies the
+  Needs attention filters count is decided for `actor`
+  (`DeviceFiltering.viewer/2`), as the list decides it.
   """
   @spec export_query(Product.t(), User.t() | ApiKey.t(), map()) :: Ecto.Query.t()
   def export_query(%Product{} = product, actor, opts) do
-    opts = Map.put(opts, :filters, display_deleted_by_default(opts[:filters] || %{}))
+    opts =
+      opts
+      |> Map.put(:filters, display_deleted_by_default(opts[:filters] || %{}))
+      |> Map.put(:viewer, DeviceFiltering.viewer(actor, product.org_id))
 
     actor
     |> list_query()

@@ -110,7 +110,7 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
   @include_certificates_parameter %OpenApiSpex.Parameter{
     name: :include_certificates,
     description:
-      "Add a `certificates` column with each device's certificates. Any other value than true or false is refused with a 422.",
+      "Add a `certificates` column with each device's certificates. Any value other than true or false is refused with a 422.",
     in: :query,
     required: false,
     schema: %OpenApiSpex.Schema{type: :boolean, default: false},
@@ -310,7 +310,7 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
               @devices_csv_description <>
                 "\nThe columns are matched by name, in any order. `identifier` is required. `product` and " <>
                 "`org` are ignored: the devices are created in the product in the path. Any other column is " <>
-                "refused. At most 32 MB and #{max_entries()} devices."
+                "refused. At most #{div(BulkImport.max_csv_bytes(), 1_000_000)} MB and #{max_entries()} devices."
           },
           example: @devices_csv_example
         }
