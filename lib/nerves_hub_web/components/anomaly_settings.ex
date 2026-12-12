@@ -759,7 +759,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
     ~H"""
     <span class="flex items-start gap-1.5 text-warning-content">
-      <span class="lucide-triangle-exclamation-point mt-px size-3.5 shrink-0" aria-hidden="true"></span>
+      <span class="mt-px lucide-triangle-exclamation-point size-3.5" aria-hidden="true"></span>
       <span>
         About {Anomalies.format_amount(@row.key, @median)} wide, and {Anomalies.format_amount(@row.key, @widest)} at the widest. At {min_change_text(@row)}, only a move far past any device’s usual range alerts.
       </span>
@@ -1054,7 +1054,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   defp check_callout(%{check: :failed} = assigns) do
     ~H"""
     <div id="anomaly-add-check" class="flex items-start gap-2.5 rounded-sm bg-surface-muted px-3 py-2.5 text-ui/5 text-content-body">
-      <span class="lucide-circle-question-mark mt-0.75 size-3.5 shrink-0 text-content-muted" aria-hidden="true"></span>
+      <span class="mt-0.75 lucide-circle-question-mark size-3.5 text-content-muted" aria-hidden="true"></span>
       <span class="flex flex-col gap-0.5">
         <span class="font-medium text-content-strong">It couldn’t be checked</span>
         <span>
@@ -1081,7 +1081,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   defp check_callout(assigns) do
     ~H"""
     <div id="anomaly-add-check" class="flex items-start gap-2.5 rounded-sm bg-warning-soft px-3 py-2.5 text-ui/5 text-warning-content">
-      <span class="lucide-circle-exclamation-point mt-0.75 size-3.5 shrink-0" aria-hidden="true"></span>
+      <span class="mt-0.75 lucide-circle-exclamation-point size-3.5" aria-hidden="true"></span>
       <span class="flex flex-col gap-0.5">
         <span class="font-medium">It can’t be watched</span>
         <span>{check_text(@check, @key)}</span>
