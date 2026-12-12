@@ -9,8 +9,8 @@ defmodule NervesHub.Workers.PerProduct do
   same with `unique: [period: :infinity, keys: [:product_id], states:
   :incomplete]`, but in a transaction of five queries per job, and
   `Oban.insert_all/1` ignores `unique` on the basic engine. So this reads the
-  products already queued once and inserts the rest together, under a lock on
-  the worker so two runs at once can't both queue a product.
+  products already queued in one query and inserts the rest together, under a
+  lock on the worker so two runs at once can't both queue a product.
 
   A job `Oban.insert/1` queues for one of the products at the same moment
   takes Oban's own lock, not this one, so that product can end up with two.

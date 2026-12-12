@@ -1285,11 +1285,11 @@ defmodule NervesHub.Anomalies do
     |> Map.merge(Map.new(write_checks(valid), &{&1.id, {:ok, to_map(&1)}}))
   end
 
-  # One UPDATE from a list of values, rather than one per anomaly. It writes
-  # each anomaly's fields as the check left them, those the check didn't
-  # change included, so it gives the same result `record_check/2` would. The
-  # `ended_at` guard takes the place of `lock_open/1`: an anomaly a person
-  # dismissed since it was read is left as the dismissal left it.
+  # One UPDATE per 1,000 anomalies from a list of values, rather than one per
+  # anomaly. It writes each anomaly's fields as the check left them, those the
+  # check didn't change included, so it gives the same result `record_check/2`
+  # would. The `ended_at` guard takes the place of `lock_open/1`: an anomaly a
+  # person dismissed since it was read is left as the dismissal left it.
   defp write_checks([]), do: []
 
   defp write_checks(changesets) do
