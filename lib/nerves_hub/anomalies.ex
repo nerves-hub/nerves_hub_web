@@ -36,10 +36,18 @@ defmodule NervesHub.Anomalies do
   detector can be off while another detector in the cluster raises them
   (`BasicDetector.raises_in?/1`).
 
-  The writes (`suspect/2`, `record_check/2`, `confirm/2`, `finish/3`) and
-  reads (`judged_product_ids/0`, `open_for_product/2`, `dismissed_since/2`)
-  are a detector's, which the basic one (`NervesHub.Anomalies.BasicDetector`)
-  uses. Each write that moves an anomaly to another stage announces it on the
+  Each product watches a list of metrics (`metrics/1`), each one way: a rise
+  is the problem, or a fall. A product that never chose its own watches
+  `default_metrics/0`. Saving a list (`save_metrics/3`) moves the product's
+  `anomaly_metrics_version` on, ends the anomalies of a metric it no longer
+  watches that way, and starts new ranges at once. A detector judges each
+  product only against ranges it worked out with the product's current
+  version.
+
+  The writes (`suspect/2`, `record_check/2`, `confirm/2`, `finish/3`,
+  `record_ranges/3`) and reads (`judged_product_ids/0`, `judged_products/0`,
+  `open_for_product/2`, `dismissed_since/2`) are a detector's, which the
+  basic one (`NervesHub.Anomalies.BasicDetector`) uses. Each write that moves an anomaly to another stage announces it on the
   device's reports topic as `anomalies:updated`, so an open Health tab reloads.
 
   Every read for a person takes their scope, goes through
@@ -64,8 +72,13 @@ defmodule NervesHub.Anomalies do
   alias NervesHub.Accounts.User
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.Anomalies.BasicDetector
+  alias NervesHub.Anomalies.Metric
   alias NervesHub.Anomalies.PeersDetector
+  alias NervesHub.Anomalies.RangeRun
+  alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.DeviceTemplates
+  alias NervesHub.AuditLogs.ProductTemplates
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.Visibility
@@ -405,6 +418,151 @@ defmodule NervesHub.Anomalies do
     |> Enum.each(&(:ok = DeviceTemplates.audit_anomaly_ended(device, &1)))
 
     {:ok, ended}
+  end
+
+  ## The metrics a product watches
+
+  # What a product watches until its members choose: each as
+  # `{key, resolution, min_change}`, all rising. The numbers are the ones the
+  # basic detector's rules were picked with (`docs/anomalies.md`).
+  @default_metrics [
+    {"cpu_usage_percent", 1.0, 5.0},
+    {"load_5min", 0.1, 0.5},
+    {"load_15min", 0.1, 0.5},
+    {"mem_used_mb", 25.0, 50.0},
+    {"disk_used_percentage", 1.0, 2.0}
+  ]
+
+  @doc """
+  The metrics anomalies watch in a product that never chose its own: CPU,
+  the 5 and 15 minute load averages, memory used and disk used, each when it
+  rises.
+  """
+  @spec default_metrics() :: [Metric.t()]
+  def default_metrics() do
+    Enum.map(@default_metrics, fn {key, resolution, min_change} ->
+      %Metric{key: key, direction: :up, resolution: resolution, min_change: min_change}
+    end)
+  end
+
+  @doc "The metrics anomalies watch in a product, in order: its own list, or the defaults."
+  @spec metrics(Product.t()) :: [Metric.t()]
+  def metrics(%Product{anomaly_metrics: []}), do: default_metrics()
+  def metrics(%Product{anomaly_metrics: metrics}), do: metrics
+
+  @doc """
+  Saves the metrics anomalies watch in a product, from a person's choices:
+  a list of maps of `NervesHub.Anomalies.Metric` fields, in order, at most
+  `Product.max_anomaly_metrics/0`.
+
+  Saving starts a new run straight away. In one transaction it:
+
+    * stores the list, or nothing if it's the defaults, so a later change to
+      the defaults reaches the product, and moves the version on
+      (`anomaly_metrics_version`);
+    * ends every open anomaly, from any detector but the peers one, of a
+      metric no longer watched that way (removed, or its direction changed)
+      as `:switched_off`, with Activity entries if the product is on. One
+      whose minimum change moved stays open, since it's judged against the
+      range it kept;
+    * queues the basic detector's ranges for the new version
+      (`Workers.ComputeAnomalyBands`), where analytics is on and it raises
+      anomalies in the product (`BasicDetector.raises_in?/1`);
+    * writes an audit log entry for the product.
+
+  Each detector judges a product only against ranges worked out with its
+  current version, so nothing is raised under the old list once it's saved,
+  and nothing under the new one until its ranges are ready.
+
+  A list that's the same as the one watched now, in the same order, changes
+  nothing and returns the product as it is.
+  """
+  @spec save_metrics(Product.t(), [map()], AuditLogs.actor()) ::
+          {:ok, Product.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def save_metrics(%Product{} = product, metrics, actor) when is_list(metrics) do
+    Repo.transact(fn ->
+      with {:ok, current} <- lock_product(product),
+           {:ok, %Product{anomaly_metrics: chosen}} <-
+             current |> Product.anomaly_metrics_changeset(metrics) |> Ecto.Changeset.apply_action(:update) do
+        was = metrics(current)
+
+        if same_metrics?(chosen, was) do
+          {:ok, {current, []}}
+        else
+          store_metrics(current, chosen, was, actor)
+        end
+      end
+    end)
+    |> case do
+      {:ok, {product, ended}} ->
+        Enum.each(ended, &broadcast/1)
+        {:ok, product}
+
+      error ->
+        error
+    end
+  end
+
+  defp store_metrics(product, chosen, was, actor) do
+    stored = if same_metrics?(chosen, default_metrics()), do: [], else: chosen
+
+    with {:ok, product} <- product |> Product.put_anomaly_metrics_changeset(stored) |> Repo.update(),
+         :ok <- queue_ranges_for(product) do
+      ended = end_unwatched(product, chosen)
+      :ok = ProductTemplates.audit_anomaly_metrics_saved(actor, product, was, chosen)
+      {:ok, {product, ended}}
+    end
+  end
+
+  defp lock_product(%Product{id: id}) do
+    Product
+    |> where([p], p.id == ^id and is_nil(p.deleted_at))
+    |> lock("FOR UPDATE")
+    |> Repo.fetch()
+  end
+
+  defp same_metrics?(metrics, others), do: Enum.map(metrics, &Metric.to_map/1) == Enum.map(others, &Metric.to_map/1)
+
+  # An anomaly of a metric that's no longer watched, or no longer that way,
+  # would never be raised again, and nothing new would be raised beside it.
+  defp end_unwatched(product, watched) do
+    watched = Enum.map(watched, &{&1.key, &1.direction})
+    now = DateTime.utc_now(:second)
+
+    unwatched =
+      Anomaly
+      |> where([a], a.product_id == ^product.id and is_nil(a.ended_at) and a.detector != ^@peers)
+      |> select([a], {a.id, a.key, a.direction})
+      |> Repo.all()
+      |> Enum.reject(fn {_id, key, direction} -> {key, direction} in watched end)
+      |> Enum.map(fn {id, _key, _direction} -> id end)
+
+    {_count, ended} =
+      Anomaly
+      |> where([a], a.id in ^unwatched and is_nil(a.ended_at))
+      |> select([a], a)
+      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+
+    if product.anomalies == :on do
+      ended
+      |> Repo.preload(:device)
+      |> Enum.each(&(:ok = DeviceTemplates.audit_anomaly_ended(&1.device, &1)))
+    end
+
+    ended
+  end
+
+  # The new version has no ranges until they're worked out, so the product
+  # isn't judged until then. Queued in the transaction, so the job only exists
+  # if the save commits. A product that's off gets its ranges when it's
+  # switched on (`queue_ranges/2`).
+  defp queue_ranges_for(%Product{} = product) do
+    if Application.get_env(:nerves_hub, :analytics_enabled) and BasicDetector.raises_in?(product.anomalies) do
+      args = %{product_id: product.id, metrics_version: product.anomaly_metrics_version}
+      with {:ok, _job} <- args |> ComputeAnomalyBands.new() |> Oban.insert(), do: :ok
+    else
+      :ok
+    end
   end
 
   @doc """
@@ -1112,6 +1270,91 @@ defmodule NervesHub.Anomalies do
     else
       []
     end
+  end
+
+  @doc """
+  The products whose devices are judged, as `judged_product_ids/0` finds
+  them, each with the metrics it watches, in order, and their version:
+
+      [%{product_id: 78, metrics_version: 3,
+         metrics: [%{key: "mem_used_mb", direction: :up, resolution: 25.0, min_change: 50.0}, ...]}]
+
+  A detector judges each product's metrics with these numbers and
+  directions, and only against ranges it worked out with this
+  `metrics_version`, so nothing is raised under a list that has since been
+  saved over. When the version moves on, it works its ranges out again and
+  says so with `record_ranges/3`.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
+  """
+  @spec judged_products() :: [
+          %{
+            product_id: pos_integer(),
+            metrics_version: non_neg_integer(),
+            metrics: [%{key: String.t(), direction: :up | :down, resolution: float(), min_change: float()}]
+          }
+        ]
+  def judged_products() do
+    if enabled?() do
+      Product
+      |> where([p], p.anomalies != :off)
+      |> where([p], is_nil(p.deleted_at))
+      |> order_by(:id)
+      |> select([p], struct(p, [:id, :anomaly_metrics, :anomaly_metrics_version]))
+      |> Repo.all()
+      |> Enum.map(fn product ->
+        %{
+          product_id: product.id,
+          metrics_version: product.anomaly_metrics_version,
+          metrics: product |> metrics() |> Enum.map(&Metric.to_map/1)
+        }
+      end)
+    else
+      []
+    end
+  end
+
+  @doc """
+  Records that `detector` has worked out a product's usual ranges with
+  version `metrics_version` of its metrics (`judged_products/0`), so a page
+  can say when a save has taken effect.
+
+  Keeps the newest version each detector has recorded: a run that began
+  before a save and finished after it doesn't move it back. A product that
+  doesn't exist records nothing. Always `:ok`.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
+  """
+  @spec record_ranges(pos_integer(), String.t(), non_neg_integer()) :: :ok
+  def record_ranges(product_id, detector, metrics_version)
+      when is_integer(product_id) and is_binary(detector) and is_integer(metrics_version) and metrics_version >= 0 do
+    now = DateTime.utc_now(:second)
+
+    run =
+      from(p in Product,
+        where: p.id == ^product_id,
+        select: %{
+          product_id: p.id,
+          detector: type(^detector, :string),
+          metrics_version: type(^metrics_version, :integer),
+          ran_at: type(^now, :utc_datetime)
+        }
+      )
+
+    newer =
+      from(r in RangeRun,
+        where: fragment("EXCLUDED.metrics_version") >= r.metrics_version,
+        update: [set: [metrics_version: fragment("EXCLUDED.metrics_version"), ran_at: fragment("EXCLUDED.ran_at")]]
+      )
+
+    {_count, _rows} = Repo.insert_all(RangeRun, run, on_conflict: newer, conflict_target: [:product_id, :detector])
+    :ok
   end
 
   @doc """

@@ -144,20 +144,75 @@ the product's usual ranges and when it next will
 names the devices updated in the last day, which aren't judged until their new
 firmware has a day of readings. The page reloads every minute.
 
+## The metrics a product watches
+
+Each product watches up to seven metrics (`Anomalies.metrics/1`), kept in order
+on the product as `anomaly_metrics`. Each one goes one way: a rise is the
+problem, or a fall. Each also has two numbers in the metric's own unit:
+
+- **Minimum change**: the least a mean has to be past the edge of a device's
+  usual range to count, so a narrow range doesn't make a small move look like a
+  change.
+- **Resolution**: the step the metric moves in, and the narrowest a usual range
+  is taken to be, so a flat range still has a width.
+
+A product that never chose its own list stores none and watches the defaults
+(`Anomalies.default_metrics/0`), so a later change to them reaches it:
+
+| Metric | Goes | Resolution | Minimum change |
+| --- | --- | --- | --- |
+| CPU (`cpu_usage_percent`) | up | 1 point | 5 points |
+| Load average, 5 min (`load_5min`) | up | 0.1 | 0.5 |
+| Load average, 15 min (`load_15min`) | up | 0.1 | 0.5 |
+| Memory used (`mem_used_mb`) | up | 25 MB | 50 MB |
+| Disk used (`disk_used_percentage`) | up | 1 point | 2 points |
+
+Temperature isn't among them: it follows the weather. Nor is the 1 minute load
+average, which a product can add.
+
+`Anomalies.save_metrics/3` saves a product's list whole, in one transaction:
+
+1. It stores the list, or nothing if it's the defaults, and moves the product's
+   `anomaly_metrics_version` on.
+2. It ends every open anomaly, from any detector but the peers one, of a metric
+   that was removed or now goes the other way, as `switched_off`, with Activity
+   entries if the product is on. One whose minimum change moved stays open: an
+   open anomaly is judged against the range it kept.
+3. It queues the basic detector's ranges for the new version (below), where
+   analytics is on and the basic detector raises anomalies in the product.
+4. It writes an entry to the product's audit log naming the old list and the
+   new.
+
+A list the same as the one watched now, in the same order, changes nothing.
+
+Every detector judges a product only against ranges it worked out with the
+product's current version, so nothing is raised under a list that has been
+saved over, and nothing under the new one until its ranges are ready. Each
+detector records the version it last worked ranges out with in
+`anomaly_range_runs` (`Anomalies.record_ranges/3`), so a page can say when a
+save has taken effect.
+
 ## The basic detector
 
-The basic detector judges memory used (`mem_used_mb`), CPU, the three load
-averages and disk used, upwards only. Temperature is left out: it follows the
-weather.
+The basic detector judges the metrics each product watches, each its own way.
 
 ### Usual ranges, twice a day
 
 `Workers.ComputeAnomalyBands` runs at 03:00 and 15:00 UTC, one job per product
 that isn't off, and once for a product as it's switched on or put into preview,
-so its devices are checked from the next quarter-hour. Each job skips a product
-the basic detector can't raise anomalies in (see "Where it raises them"). Each job works out its
-product's ranges in one `INSERT … SELECT` into ClickHouse's `anomaly_bands`, so
-no readings pass through Elixir.
+so its devices are checked from the next quarter-hour. Saving a product's
+metrics queues a job of its own, with the product's new version, so a save
+while a refresh is running still gets a run. Each job skips a product the basic
+detector can't raise anomalies in (see "Where it raises them"), and a save's job
+skips a product saved again since, whose newer save queued its own. Each job
+works out its product's ranges with the product's current metrics in one
+`INSERT … SELECT` into ClickHouse's `anomaly_bands`, so no readings pass
+through Elixir.
+
+Each range is stamped with the version of the product's metrics it was worked
+out with (`metrics_version`). The version is part of the table's sort key, so a
+refresh that began before a save and wrote its rows after it never replaces the
+new version's rows when ClickHouse merges them.
 
 A range is the 10th to 90th percentile of a device's 15-minute means of a metric
 over the last 7 days (with the median as `typical`), counting only:
@@ -174,32 +229,30 @@ A device needs a day of means (96) for a range.
 
 `Workers.CheckAnomalies` runs at 5, 20, 35 and 50 minutes past the hour, after the
 analytics buffer has written the quarter that just ended. It reads the last two
-hours of 15-minute means for the devices above their range and those with an
-open anomaly.
+hours of 15-minute means for the devices past their range and those with an
+open anomaly. It reads only ranges of the product's current version.
 
-A metric is suspected when:
+Below, "past" a range is above its top for a metric that rises, and below its
+bottom for one that falls. A metric is suspected when:
 
-- 3 reported means in a row (K) are each above the top of the range by at least
-  one range-width (U), and by at least the metric's minimum step (M times the
-  step);
+- 3 reported means in a row (K) are each past the range by at least one
+  range-width (U), and by at least the metric's minimum change (M times the
+  minimum change);
 - they're on the firmware the range was learned on;
-- the newest mean is still above the range.
+- the newest mean is still past the range.
 
 The width is never less than the metric's resolution, so a flat range still has
-some. The anomaly starts at the first of the means above the range.
+some. The anomaly starts at the first of the means past the range, and its peak
+is the furthest past the range it has been.
 
-| Metric | Resolution | Minimum step |
-| --- | --- | --- |
-| CPU | 1 point | 5 points |
-| Load average | 0.1 | 0.5 |
-| Memory used | 25 MB | 50 MB |
-| Disk used | 1 point | 2 points |
+An open anomaly is checked against the range it kept and the way it went, even
+once its product no longer watches the metric that way: saving the list ends
+those. It recovers after 4 reported means in a row back inside, resets on other
+firmware, goes offline after two hours with no reading, and is confirmed 12
+hours after it started.
 
-An open anomaly is checked against the range it kept. It recovers after 4
-reported means in a row back inside, resets on other firmware, goes offline
-after two hours with no reading, and is confirmed 12 hours after it started.
-
-Both jobs run on the `anomalies` Oban queue, one at a time, unique per product.
+Both jobs run on the `anomalies` Oban queue, one at a time. A check is unique
+per product, and a ranges job per product and version of its metrics.
 A ClickHouse error cancels the run rather than retrying: the next one covers it.
 With analytics off, nothing is judged.
 
@@ -265,6 +318,8 @@ node without NervesHub's modules can use it. Their docs say so, and
 | Function | What it's for |
 | --- | --- |
 | `judged_product_ids/0` | The IDs of the products to judge: every one that isn't off, or none where the instance has anomalies off. |
+| `judged_products/0` | The same products, each with the metrics it watches (key, direction, resolution, minimum change) and their version. |
+| `record_ranges/3` | Record that the detector worked out a product's ranges with a version of its metrics. Never moves back to an older version. |
 | `open_for_product/2` | A product's open anomalies from one detector, to judge. |
 | `dismissed_since/2` | What people dismissed in a product, to learn ranges again from after it. |
 | `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off or the instance has anomalies off. |
@@ -287,7 +342,12 @@ A detector elsewhere in the cluster:
   does;
 - judges only the products `judged_product_ids/0` returns. `suspect/2` refuses a
   product that's off, and switching a product off, or moving a device out of
-  it, ends every detector's anomalies there.
+  it, ends every detector's anomalies there;
+- judges each product's metrics as `judged_products/0` gives them, each its own
+  way, and only against ranges it worked out with the product's current
+  `metrics_version`. When the version moves on, it works its ranges out again
+  and says so with `record_ranges/3`. Saving a list ends every detector's open
+  anomalies of a metric no longer watched that way.
 
 Changing one of these functions' names, arguments or what they return breaks
 that application.

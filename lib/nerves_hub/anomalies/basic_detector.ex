@@ -11,8 +11,9 @@ defmodule NervesHub.Anomalies.BasicDetector do
   device's 15-minute means of one metric over the 7 days before, counting
   only:
 
-    * the metrics in `keys/0`: CPU, the three load averages, memory used and
-      disk used;
+    * the metrics the product watches (`NervesHub.Anomalies.metrics/1`): CPU,
+      the 5 and 15 minute load averages, memory used and disk used, unless
+      its members chose others;
     * readings on the firmware the device runs now (its newest reading's);
     * readings after its last gap of more than 2 hours, so a device that was
       off, or one that came back changed, learns its range again;
@@ -22,32 +23,43 @@ defmodule NervesHub.Anomalies.BasicDetector do
     * readings under 10^15 either way, which no metric takes, as Outliers
       leaves them out.
 
-  A device needs a day of means (96) to have a range.
+  A device needs a day of means (96) to have a range. Each range is stamped
+  with the version of the product's metrics it was worked out with
+  (`anomaly_metrics_version`), and the run is recorded with
+  `NervesHub.Anomalies.record_ranges/3`.
 
   ## Checks, every 15 minutes
 
   `check/3` reads the last 8 whole quarter-hours (2 hours) of the devices
-  above their range and of those with an open anomaly, and judges them with
-  the pure functions `judge_new/3` and `judge_open/3`.
+  outside their range and of those with an open anomaly, and judges them
+  with the pure functions `judge_new/3` and `judge_open/3`. It judges new
+  ones only against ranges worked out with the product's current version of
+  its metrics, so after a save nothing is raised until the new ranges are
+  ready, a few seconds later.
+
+  Each metric the product watches goes one way: a rise is the problem, or a
+  fall. Below, "past" a range means above its top for a rise and below its
+  bottom for a fall.
 
   A metric is **suspected** when 3 reported means in a row are each at least
-  one range-width above the top of its range, and at least the metric's
-  minimum step above it (`@min_step`), and it is still above the range at
-  the newest. The width is never less than the metric's resolution
-  (`@resolution`), so a flat range isn't left with no width at all. The
-  anomaly starts at the first of the run of means above the range, and
-  keeps a copy of the range it left. Its metadata keeps the level it had to
-  pass (`fire_at`), how many means the range was worked out from
-  (`range_means`), and the mean it started at (`start_mean`), which the
-  Health tab draws a rate of rise from.
+  one range-width past its range, and at least the metric's minimum change
+  past it (`min_change`), and it is still past the range at the newest. The
+  width is never less than the metric's resolution (`resolution`), so a flat
+  range isn't left with no width at all. The anomaly starts at the first of
+  the run of means past the range, and keeps a copy of the range it left.
+  Its metadata keeps the level it had to pass (`fire_at`), how many means
+  the range was worked out from (`range_means`), and the mean it started at
+  (`start_mean`), which the Health tab draws a rate of rise from.
 
-  An open anomaly is judged against the range it kept:
+  An open anomaly is judged against the range it kept and its direction,
+  even once its metric's minimum change has moved:
 
     * no reading in 2 hours ends it `:offline`;
     * a newest reading on other firmware ends it `:reset`;
     * 4 reported means in a row (an hour) back inside ends it `:recovered`;
     * 12 hours since it started confirms it;
-    * otherwise the check records its latest reading and peak.
+    * otherwise the check records its latest reading and its peak, the
+      furthest past the range it has been.
 
   ## Where the constants came from
 
@@ -59,8 +71,8 @@ defmodule NervesHub.Anomalies.BasicDetector do
   which goes up with any change to the rules, so how often each version's
   anomalies were dismissed can be compared.
 
-  Only memory, CPU, load and disk are judged, upwards only. Temperature is
-  left out: it follows the weather.
+  Unless a product chooses otherwise, memory, CPU, load and disk are
+  judged, upwards only. Temperature is left out: it follows the weather.
 
   ## Where it raises them
 
@@ -79,34 +91,12 @@ defmodule NervesHub.Anomalies.BasicDetector do
 
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Anomalies
+  alias NervesHub.Products.Product
 
   require Logger
 
   @detector "basic"
-  @version "1"
-
-  @keys ~w(cpu_usage_percent load_1min load_5min load_15min mem_used_mb disk_used_percentage)
-
-  # The step each metric moves in, the least a range can be wide.
-  @resolution %{
-    "cpu_usage_percent" => 1.0,
-    "load_1min" => 0.1,
-    "load_5min" => 0.1,
-    "load_15min" => 0.1,
-    "mem_used_mb" => 25.0,
-    "disk_used_percentage" => 1.0
-  }
-
-  # The least a mean must be above the top of the range to count, so a
-  # narrow range doesn't make a small move look like a change.
-  @min_step %{
-    "cpu_usage_percent" => 5.0,
-    "load_1min" => 0.5,
-    "load_5min" => 0.5,
-    "load_15min" => 0.5,
-    "mem_used_mb" => 50.0,
-    "disk_used_percentage" => 2.0
-  }
+  @version "2"
 
   # K, U and M.
   @run 3
@@ -132,10 +122,6 @@ defmodule NervesHub.Anomalies.BasicDetector do
   @spec version() :: String.t()
   def version(), do: @version
 
-  @doc "The metrics it judges."
-  @spec keys() :: [String.t()]
-  def keys(), do: @keys
-
   @doc """
   Whether it raises anomalies in a product with this anomalies mode.
 
@@ -153,33 +139,36 @@ defmodule NervesHub.Anomalies.BasicDetector do
   ## Ranges
 
   @doc """
-  Works out the usual range of every device and metric in a product from the
-  7 days before `now`, into `anomaly_bands`.
+  Works out the usual range of every device and each metric the product
+  watches from the 7 days before `now`, into `anomaly_bands`, stamped with
+  the product's `anomaly_metrics_version`, and records the run
+  (`NervesHub.Anomalies.record_ranges/3`).
   """
-  @spec compute_bands(pos_integer(), DateTime.t()) :: :ok | {:error, term()}
-  def compute_bands(product_id, now \\ DateTime.utc_now()) do
+  @spec compute_bands(Product.t(), DateTime.t()) :: :ok | {:error, term()}
+  def compute_bands(%Product{} = product, now \\ DateTime.utc_now()) do
     until = quarter_floor(now)
     since = DateTime.add(until, -@history_days, :day)
 
     dismissals =
-      product_id
+      product.id
       |> Anomalies.dismissed_since(since)
       |> Enum.filter(&(&1.detector == @detector))
 
     params = [
-      product_id,
-      @keys,
+      product.id,
+      product |> Anomalies.metrics() |> Enum.map(& &1.key),
       since,
       until,
       Enum.map(dismissals, & &1.device_id),
       Enum.map(dismissals, & &1.key),
       Enum.map(dismissals, & &1.feedback_at),
       until,
-      @largest_reading
+      @largest_reading,
+      product.anomaly_metrics_version
     ]
 
     case AnalyticsRepo.query(bands_sql(), params, timeout: @query_timeout) do
-      {:ok, _result} -> :ok
+      {:ok, _result} -> Anomalies.record_ranges(product.id, @detector, product.anomaly_metrics_version)
       {:error, error} -> {:error, error}
     end
   end
@@ -244,7 +233,7 @@ defmodule NervesHub.Anomalies.BasicDetector do
 
   defp bands_sql() do
     """
-    INSERT INTO anomaly_bands (computed_at, product_id, device_id, key, firmware_uuid, low, typical, high, means, first_at)
+    INSERT INTO anomaly_bands (computed_at, product_id, device_id, key, firmware_uuid, low, typical, high, means, first_at, metrics_version)
     WITH
       quarters AS (
         SELECT
@@ -301,7 +290,8 @@ defmodule NervesHub.Anomalies.BasicDetector do
       quantileExactInclusive(0.5)(c.mean),
       quantileExactInclusive(0.9)(c.mean),
       count(),
-      min(c.quarter)
+      min(c.quarter),
+      {$9:UInt32}
     FROM current AS c
     INNER JOIN starts AS s ON s.device_id = c.device_id AND s.key = c.key
     WHERE c.quarter >= s.since
@@ -317,6 +307,11 @@ defmodule NervesHub.Anomalies.BasicDetector do
   Checks a product's devices against their ranges, as of `now`: raises the
   new anomalies, and moves on or ends the open ones.
 
+  New ones are raised only of the metrics the product watches, each its own
+  way, against ranges worked out with its current `anomaly_metrics_version`.
+  Open ones are judged whatever the product watches now: a save ends those of
+  a metric it no longer watches that way (`NervesHub.Anomalies.save_metrics/3`).
+
   With `raise: false` (the default is `true`), it raises none and only judges
   the anomalies it already has open. It doesn't read the instance's setting
   itself: `NervesHub.Workers.CheckAnomalies` passes `raise: false` where
@@ -324,37 +319,42 @@ defmodule NervesHub.Anomalies.BasicDetector do
 
   Returns how many it raised, confirmed, ended and checked.
   """
-  @spec check(pos_integer(), DateTime.t(), raise: boolean()) :: {:ok, map()} | {:error, term()}
-  def check(product_id, now \\ DateTime.utc_now(), opts \\ []) do
+  @spec check(Product.t(), DateTime.t(), raise: boolean()) :: {:ok, map()} | {:error, term()}
+  def check(%Product{} = product, now \\ DateTime.utc_now(), opts \\ []) do
     raise? = Keyword.get(opts, :raise, true)
-    open = Anomalies.open_for_product(product_id, @detector)
+    open = Anomalies.open_for_product(product.id, @detector)
 
     if raise? or open != [] do
-      check(product_id, DateTime.truncate(now, :second), open, raise?)
+      check(product, DateTime.truncate(now, :second), open, raise?)
     else
       {:ok, %{raised: 0, confirmed: 0, ended: 0, checked: 0}}
     end
   end
 
-  defp check(product_id, now, open, raise?) do
+  defp check(product, now, open, raise?) do
     until = quarter_floor(now)
     since = DateTime.add(until, -@window_quarters * 15, :minute)
+    metrics = if raise?, do: Anomalies.metrics(product), else: []
+    {up, down} = Enum.split_with(metrics, &(&1.direction == :up))
 
     params = [
-      product_id,
-      @keys,
+      product.id,
+      Enum.uniq(Enum.map(metrics, & &1.key) ++ Enum.map(open, & &1.key)),
       since,
       until,
       Enum.map(open, & &1.device_id),
       Enum.map(open, & &1.key),
-      @largest_reading
+      @largest_reading,
+      product.anomaly_metrics_version,
+      Enum.map(up, & &1.key),
+      Enum.map(down, & &1.key)
     ]
 
     case AnalyticsRepo.query(check_sql(), params, timeout: @query_timeout) do
       {:ok, %{rows: rows}} ->
         series = series(rows)
         counts = judge_open_all(series, open, now)
-        raised = if raise?, do: raise_new(product_id, series, open, now), else: 0
+        raised = if raise?, do: raise_new(product.id, metrics, series, open, now), else: 0
         {:ok, Map.put(counts, :raised, raised)}
 
       {:error, error} ->
@@ -362,6 +362,9 @@ defmodule NervesHub.Anomalies.BasicDetector do
     end
   end
 
+  # Ranges of the product's current version only, so nothing is raised under
+  # a list that has been saved over. Rows of two versions never replace each
+  # other on merge: `metrics_version` is in `anomaly_bands`' sort key.
   defp check_sql() do
     """
     WITH
@@ -369,7 +372,11 @@ defmodule NervesHub.Anomalies.BasicDetector do
         SELECT device_id, key, firmware_uuid, low, typical, high, means, computed_at
         FROM anomaly_bands FINAL
         WHERE product_id = {$0:UInt64}
-          AND computed_at = (SELECT max(computed_at) FROM anomaly_bands WHERE product_id = {$0:UInt64})
+          AND metrics_version = {$7:UInt32}
+          AND computed_at = (
+            SELECT max(computed_at) FROM anomaly_bands
+            WHERE product_id = {$0:UInt64} AND metrics_version = {$7:UInt32}
+          )
       ),
       quarters AS (
         SELECT
@@ -390,7 +397,9 @@ defmodule NervesHub.Anomalies.BasicDetector do
         SELECT q.device_id AS device_id, toString(q.key) AS key
         FROM quarters AS q
         INNER JOIN bands AS b ON b.device_id = q.device_id AND b.key = q.key
-        WHERE q.firmware = b.firmware_uuid AND q.mean > b.high
+        WHERE q.firmware = b.firmware_uuid
+          AND ((has({$8:Array(String)}, toString(q.key)) AND q.mean > b.high)
+            OR (has({$9:Array(String)}, toString(q.key)) AND q.mean < b.low))
         UNION DISTINCT
         SELECT t.1 AS device_id, t.2 AS key
         FROM (SELECT arrayJoin(arrayZip({$4:Array(UInt64)}, {$5:Array(String)})) AS t)
@@ -455,20 +464,23 @@ defmodule NervesHub.Anomalies.BasicDetector do
     end)
   end
 
-  # Raises the series above their range with nothing open, unless a person
-  # dismissed the metric since its range was worked out.
-  defp raise_new(product_id, series, open, now) do
+  # Raises the series past their range with nothing open, unless a person
+  # dismissed the metric since its range was worked out. A series of a
+  # metric the product no longer watches is there only for its open anomaly.
+  defp raise_new(product_id, metrics, series, open, now) do
+    watched = Map.new(metrics, &{&1.key, &1})
     open_series = MapSet.new(open, &{&1.device_id, &1.key})
     dismissals = dismissals(product_id, now)
 
     Enum.count(series, fn {{device_id, key} = id, %{band: band, quarters: quarters}} ->
       dismissed_at = Map.get(dismissals, id)
 
-      with false <- MapSet.member?(open_series, id),
+      with %{} = metric <- Map.get(watched, key),
+           false <- MapSet.member?(open_series, id),
            %{} <- band,
            false <- dismissed_after?(dismissed_at, band.computed_at),
            quarters = after_dismissal(quarters, dismissed_at),
-           %{} = attrs <- judge_new(key, quarters, band),
+           %{} = attrs <- judge_new(metric, quarters, band),
            {:ok, _anomaly} <-
              Anomalies.suspect(product_id, Map.merge(attrs, %{device_id: device_id, key: key, detected_at: now})) do
         true
@@ -518,48 +530,58 @@ defmodule NervesHub.Anomalies.BasicDetector do
   ## The rules
 
   @doc """
-  The least a mean of `key` must be to count towards an anomaly, against
-  `band`: a range-width above its top and the metric's minimum step above
-  it, whichever is more.
+  The level a mean of `metric` (a `NervesHub.Anomalies.Metric`, or a map
+  with its `direction`, `resolution` and `min_change`) must reach to count
+  towards an anomaly, against `band`: a range-width past its edge, or the
+  metric's minimum change past it, whichever is further. Above the top for a
+  metric that rises, below the bottom for one that falls.
   """
-  @spec fire_at(String.t(), %{low: number(), high: number()}) :: float()
-  def fire_at(key, %{low: low, high: high}) do
-    width = max(high - low, Map.fetch!(@resolution, key))
-    high + max(@widths * width, @steps * Map.fetch!(@min_step, key))
+  @spec fire_at(map(), %{low: number(), high: number()}) :: float()
+  def fire_at(%{direction: direction, resolution: resolution, min_change: min_change}, %{low: low, high: high}) do
+    width = max(high - low, resolution)
+    step = max(@widths * width, @steps * min_change)
+
+    case direction do
+      :up -> high + step
+      :down -> low - step
+    end
   end
 
   @doc """
   Whether a device and metric's recent means (oldest first, each
-  `%{at, mean, firmware_uuid}`) leave its range `band`, and if so the
-  attributes of a new anomaly, less the device, metric and `detected_at`.
+  `%{at, mean, firmware_uuid}`) leave its range `band` the way `metric`
+  goes, and if so the attributes of a new anomaly, less the device, metric
+  and `detected_at`.
 
-  Only the means at the end that are all above the range count, so a run
+  Only the means at the end that are all past the range count, so a run
   from before the metric came back inside doesn't raise a new one with the
-  next mean above it. They must hold 3 in a row at or above `fire_at/2`, and
+  next mean past it. They must hold 3 in a row at or past `fire_at/2`, and
   be on the firmware the range was worked out on.
   """
-  @spec judge_new(String.t(), [map()], map()) :: map() | nil
-  def judge_new(key, quarters, band) do
-    threshold = fire_at(key, band)
+  @spec judge_new(map(), [map()], map()) :: map() | nil
+  def judge_new(%{direction: direction} = metric, quarters, band) do
+    threshold = fire_at(metric, band)
+    edge = if direction == :up, do: band.high, else: band.low
 
-    above = trailing(quarters, &(&1.mean > band.high and &1.firmware_uuid == band.firmware_uuid))
+    outside = trailing(quarters, &(past?(direction, &1.mean, edge) and &1.firmware_uuid == band.firmware_uuid))
 
-    if longest_run(above, &(&1.mean >= threshold)) >= @run do
-      newest = List.last(above)
+    if longest_run(outside, &reached?(direction, &1.mean, threshold)) >= @run do
+      newest = List.last(outside)
 
       %{
         detector: @detector,
         detector_version: @version,
-        started_at: hd(above).at,
+        direction: direction,
+        started_at: hd(outside).at,
         usual_low: band.low,
         typical: band.typical,
         usual_high: band.high,
         latest: newest.mean,
         latest_at: newest.at,
-        peak: above |> Enum.map(& &1.mean) |> Enum.max(),
+        peak: furthest(direction, Enum.map(outside, & &1.mean)),
         last_outside_at: newest.at,
         firmware_uuid: blank_to_nil(band.firmware_uuid),
-        metadata: %{"fire_at" => threshold, "range_means" => band.means, "start_mean" => hd(above).mean}
+        metadata: %{"fire_at" => threshold, "range_means" => band.means, "start_mean" => hd(outside).mean}
       }
     end
   end
@@ -581,7 +603,7 @@ defmodule NervesHub.Anomalies.BasicDetector do
     newest = List.last(quarters)
     firmware = anomaly.firmware_uuid || ""
     seen = seen(anomaly, quarters)
-    inside = trailing(quarters, &(&1.mean <= anomaly.usual_high))
+    inside = trailing(quarters, &(not past?(anomaly.direction, &1.mean, edge(anomaly))))
 
     cond do
       newest.firmware_uuid != firmware ->
@@ -599,19 +621,35 @@ defmodule NervesHub.Anomalies.BasicDetector do
     end
   end
 
-  # The latest mean, the peak since it started, and when it was last outside.
+  # The latest mean, the peak since it started (the furthest past the range),
+  # and when it was last outside.
   defp seen(anomaly, quarters) do
     newest = List.last(quarters)
     since_start = Enum.filter(quarters, &(DateTime.compare(&1.at, anomaly.started_at) != :lt))
-    outside = Enum.filter(since_start, &(&1.mean > anomaly.usual_high))
+    outside = Enum.filter(since_start, &past?(anomaly.direction, &1.mean, edge(anomaly)))
 
     %{
       latest: newest.mean,
       latest_at: newest.at,
-      peak: Enum.max([anomaly.peak | Enum.map(since_start, & &1.mean)]),
+      peak: furthest(anomaly.direction, [anomaly.peak | Enum.map(since_start, & &1.mean)]),
       last_outside_at: if(outside == [], do: anomaly.last_outside_at, else: List.last(outside).at)
     }
   end
+
+  # The edge of the range an open anomaly left, the way it went.
+  defp edge(%{direction: :down, usual_low: low}), do: low
+  defp edge(%{usual_high: high}), do: high
+
+  # Whether a mean is outside the range past `edge`, the way it goes.
+  defp past?(:up, mean, edge), do: mean > edge
+  defp past?(:down, mean, edge), do: mean < edge
+
+  # Whether a mean has reached the level it has to, the way it goes.
+  defp reached?(:up, mean, threshold), do: mean >= threshold
+  defp reached?(:down, mean, threshold), do: mean <= threshold
+
+  defp furthest(:up, means), do: Enum.max(means)
+  defp furthest(:down, means), do: Enum.min(means)
 
   defp trailing(quarters, fun), do: quarters |> Enum.reverse() |> Enum.take_while(fun) |> Enum.reverse()
 

@@ -33,7 +33,7 @@ defmodule NervesHub.Workers.CheckAnomalies do
   def perform(%Oban.Job{args: %{"product_id" => product_id}}) do
     case Anomalies.get_product(product_id) do
       {:ok, product} ->
-        case BasicDetector.check(product.id, DateTime.utc_now(), raise: BasicDetector.raises_in?(product.anomalies)) do
+        case BasicDetector.check(product, DateTime.utc_now(), raise: BasicDetector.raises_in?(product.anomalies)) do
           {:ok, _counts} -> :ok
           {:error, error} -> {:cancel, error}
         end

@@ -1,6 +1,7 @@
 defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Accounts.OrgRole
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies.Metric
   alias NervesHub.AuditLogs
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.Devices.DeviceComponent
@@ -107,6 +108,26 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
       role -> to_string(role)
     end
   end
+
+  @spec audit_anomaly_metrics_saved(AuditLogs.actor(), Product.t(), [Metric.t()], [Metric.t()]) :: :ok
+  def audit_anomaly_metrics_saved(actor, product, was, now) do
+    description =
+      "#{AuditLogs.actor_name(actor)} changed the metrics anomalies watch in product #{product.name} " <>
+        "from #{describe_metrics(was)} to #{describe_metrics(now)}"
+
+    AuditLogs.audit!(actor, product, description)
+  end
+
+  # "mem_used_mb rises by 50, wifi_rssi falls by 6"
+  defp describe_metrics(metrics) do
+    Enum.map_join(metrics, ", ", fn %Metric{} = metric ->
+      direction = if metric.direction == :down, do: "falls", else: "rises"
+      "#{metric.key} #{direction} by #{number(metric.min_change)}"
+    end)
+  end
+
+  defp number(value) when value == trunc(value), do: Integer.to_string(trunc(value))
+  defp number(value), do: Float.to_string(value)
 
   @spec audit_error_group_resolved(AuditLogs.actor(), Product.t(), ErrorGroup.t()) :: :ok
   def audit_error_group_resolved(actor, product, group) do
