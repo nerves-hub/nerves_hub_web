@@ -739,6 +739,15 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
       assert_nothing_imported()
     end
 
+    test "counts one problem past the first 100 as one", %{conn: conn, org: org, product: product} do
+      rows = [["identifier", "tags"] | Enum.map(1..101, &["csv-#{&1}", "a b"])]
+
+      assert %{"errors" => errors} = conn |> post_csv(org, product, csv(rows)) |> json_response(422)
+
+      assert errors["entries"] == ["has 1 more problem, not listed here"]
+      assert_nothing_imported()
+    end
+
     test "refuses a CSV over 32 MB", %{conn: conn, org: org, product: product} do
       csv = "identifier\n" <> String.duplicate("a", 32_000_000)
 

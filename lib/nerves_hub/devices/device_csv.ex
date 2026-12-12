@@ -391,11 +391,11 @@ defmodule NervesHub.Devices.DeviceCSV do
   end
 
   defp parse_row({:cells, count}, columns) do
-    {:error, {nil, "has #{count} cells, but the header names #{length(columns)} columns"}}
+    {:error, {nil, "has #{count} cells, but the header has #{length(columns)}"}}
   end
 
   defp parse_row(row, columns) when length(row) > length(columns) do
-    {:error, {nil, "has #{length(row)} cells, but the header names #{length(columns)} columns"}}
+    {:error, {nil, "has #{length(row)} cells, but the header has #{length(columns)}"}}
   end
 
   defp parse_row(row, columns) do

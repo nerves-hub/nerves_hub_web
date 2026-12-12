@@ -221,13 +221,12 @@ defmodule NervesHubWeb.API.DeviceController do
         listed
 
       {listed, rest} ->
-        listed ++
-          [
-            {"entries",
-             "has #{Number.Delimit.number_to_delimited(length(rest), precision: 0)} more problems, not listed here"}
-          ]
+        listed ++ [{"entries", "has #{more_problems(length(rest))}, not listed here"}]
     end
   end
+
+  defp more_problems(1), do: "1 more problem"
+  defp more_problems(count), do: "#{Number.Delimit.number_to_delimited(count, precision: 0)} more problems"
 
   # The devices CSV an export downloads is sent as it is, as `text/csv`, which
   # means the `csv` format unless the `format` header names another.

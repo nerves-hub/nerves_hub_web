@@ -122,7 +122,7 @@ defmodule NervesHub.Devices.DeviceCSVTest do
       assert {:ok, [{:ok, %{device_identifier: "a-1", tags: []}}, {:error, {nil, message}}]} =
                DeviceCSV.parse("identifier,description,tags\na-1\nb-2,one,two,three\n")
 
-      assert message == "has 4 cells, but the header names 3 columns"
+      assert message == "has 4 cells, but the header has 3"
     end
 
     test "refuses a file it can't read as a devices CSV" do
@@ -176,7 +176,7 @@ defmodule NervesHub.Devices.DeviceCSVTest do
                 ]}
 
       assert DeviceCSV.parse("identifier\na" <> String.duplicate(",", 10) <> "\n") ==
-               {:ok, [{:error, {nil, "has 11 cells, but the header names 1 columns"}}]}
+               {:ok, [{:error, {nil, "has 11 cells, but the header has 1"}}]}
     end
 
     test "skips lines of commas and spaces between rows, but not inside a quoted cell" do
