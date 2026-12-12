@@ -403,12 +403,13 @@ when adding or removing one.
   `anomalies` queue), raising anomalies unless `ANOMALIES_BASIC_DETECTOR` is
   false (`BasicDetector.raises_in?/1`) but ending the ones it has open in
   every judged product. `ANOMALIES_ENABLED` turns anomalies off for the
-  instance (`enabled?/0`): `visible?/2` is false, `judged_product_ids/0`
-  empty, so nothing is checked, and `suspect/2` refused everywhere, and no
-  product can be switched on or put in preview. The peers detector (`PeersDetector`) keeps a device that's
-  unlike its peers (`Insights.Outliers`) as an episode with detector
-  `peers`, checked every hour (`Workers.CheckPeers`) and confirmed once it
-  has lasted a day. It follows the same mode, and also needs outliers on for
+  instance (`enabled?/0`): `visible?/2` is false, `judged_product_ids/0` is
+  empty so nothing is checked, `suspect/2` is refused everywhere, and no
+  product can be switched on or put in preview. The peers detector
+  (`PeersDetector`) keeps a device that's unlike its peers
+  (`Insights.Outliers`) as an episode with detector `peers`, checked every
+  hour (`Workers.CheckPeers`) and confirmed once it has lasted a day. It
+  follows the same mode, and also needs outliers on for
   the product and the platform (`Outliers.enabled?/1`), ending its open
   episodes as switched off when they're turned off. It writes no Activity entry, announces
   nothing, can't be dismissed, and is left out of the Health tab, which

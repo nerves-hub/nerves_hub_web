@@ -1092,7 +1092,7 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   The IDs of the products whose devices are judged: every one that isn't
-  `:off`, and wasn't deleted. None where the instance has anomalies off
+  `:off` and wasn't deleted, or none where the instance has anomalies off
   (`enabled?/0`).
 
   ## Called over `:erpc` by other applications in the cluster
