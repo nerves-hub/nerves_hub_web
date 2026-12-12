@@ -4,14 +4,14 @@ defmodule NervesHub.Workers.CheckPeers do
   once an hour, at minute 10, so the analytics buffer has written out the
   hour that just ended.
 
-  Run by cron with no arguments, it queues one job per product whose
-  anomalies aren't off, and each of those checks one product. A product never
-  has more than one job waiting or running, however long ago it was queued,
-  so checks that fall behind don't pile up. Where the platform has no
-  outliers (`Outliers.available?/0`, which needs analytics, since the
-  readings are in ClickHouse), it queues none and ends each product's open
-  peers episodes itself, so none comes back from before once they're on
-  again.
+  Run by cron with no arguments, it queues one job per product whose anomalies
+  aren't off, to check that product, and none where the instance has anomalies
+  off (`Anomalies.enabled?/0`). A product never has more than one job waiting
+  or running, however long ago it was queued, so checks that fall behind don't
+  pile up. Where the platform has no outliers (`Outliers.available?/0`, which
+  needs analytics, since the readings are in ClickHouse), it queues none and,
+  while anomalies are on, ends each product's open peers episodes itself, so
+  none comes back from before once they're on again.
 
   A ClickHouse error cancels the run rather than retrying it: the next hour's
   check reads the same day and covers it, and an outage isn't an error worth
