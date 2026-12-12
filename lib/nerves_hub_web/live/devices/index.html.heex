@@ -37,10 +37,9 @@
       >
         <span class="lucide-upload size-4" aria-hidden="true"></span>
       </.button>
-      <%!-- Exports what the list shows, its filters and sort included, as the
-            devices CSV, which Import devices reads back. The export takes the
-            list's filters, which can't name a section of Needs attention or a
-            family of metrics, so it's hidden while either is picked. --%>
+      <%!-- The export takes the list's filters, which can't name a section of
+            Needs attention or a family of metrics, so it's hidden while
+            either is picked. --%>
       <div :if={list_chrome?(@devices, @currently_filtering, @product_device_count) and @section == "" and @family == ""} class="relative">
         <.button
           id="export-devices-toggle"
