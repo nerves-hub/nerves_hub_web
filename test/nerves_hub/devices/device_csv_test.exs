@@ -176,6 +176,40 @@ defmodule NervesHub.Devices.DeviceCSVTest do
       end
     end
 
+    test "reads a JSON certificate record that shares a block with a PEM certificate, as older exports wrote it" do
+      certificate = self_signed()
+      pem = X509.Certificate.to_pem(certificate)
+
+      record =
+        ~s({"serial":"123","aki":"0A0B","ski":null,"not_before":"2024-01-01T00:00:00Z","not_after":"2054-01-01T00:00:00Z"})
+
+      # PEM certificates were written with nothing after them, and records
+      # with a blank line after them.
+      assert {:ok, [{:ok, %{certificates: [{:ok, ^certificate}, {:ok, %{from_json: true}}, {:ok, ^certificate}]}}]} =
+               parse_certificates(pem <> record <> "\n\n" <> pem)
+
+      assert {:ok, [{:ok, %{certificates: [{:ok, %{from_json: true}}, {:ok, ^certificate}]}}]} =
+               parse_certificates(record <> "\n" <> pem)
+
+      # A run of blank lines, spaces and tabs on them, is one separator.
+      assert {:ok, [{:ok, %{certificates: [{:ok, ^certificate}, {:ok, %{from_json: true}}]}}]} =
+               parse_certificates(pem <> "\n \n\t\n\n" <> record)
+    end
+
+    test "refuses text in a block that is neither a PEM certificate nor a JSON record" do
+      pem = self_signed() |> X509.Certificate.to_pem()
+      key = X509.PrivateKey.new_ec(:secp256r1) |> X509.PrivateKey.to_pem()
+
+      neither =
+        {:ok, [{:error, {"certificates", "has text that is neither a PEM certificate nor a JSON certificate record"}}]}
+
+      assert parse_certificates(pem <> "a note about this device") == neither
+      assert parse_certificates(pem <> key) == neither
+
+      assert parse_certificates(pem <> "-----BEGIN CERTIFICATE-----\nQUJD\n") ==
+               {:ok, [{:error, {"certificates", "has a PEM certificate that isn't valid X.509"}}]}
+    end
+
     test "refuses a row with more than 100 certificates, in blocks or in one block" do
       too_many = {:ok, [{:error, {"certificates", "must have at most 100 certificates"}}]}
 

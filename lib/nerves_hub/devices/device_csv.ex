@@ -55,6 +55,15 @@ defmodule NervesHub.Devices.DeviceCSV do
   # transaction, and one cell could otherwise hold hundreds of thousands.
   @max_certificates 100
 
+  # A PEM certificate's armour and body. The body is base64 and line breaks,
+  # with no `-` in it, so a BEGIN without an END stops at the next `-` rather
+  # than searching the rest of the cell.
+  @pem_certificate ~r/-----BEGIN CERTIFICATE-----[^-]*-----END CERTIFICATE-----/
+
+  # What separates a cell's blocks: one or more blank lines, a blank line
+  # being one with nothing but spaces or tabs on it.
+  @blank_lines ~r/\r?\n(?:[ \t]*\r?\n)+/
+
   @type option :: {:include_certificates, boolean()}
 
   @typedoc """
@@ -355,14 +364,14 @@ defmodule NervesHub.Devices.DeviceCSV do
 
   # Every block holds at least one certificate, so a cell with too many
   # blocks is refused before any is decoded, and one with too many in a block
-  # before that block's are.
+  # before that block's are. Blocks past the first too many aren't read.
   defp certificates(cell) do
     blocks =
       cell
-      |> String.replace("\r\n", "\n")
-      |> String.split(~r/\n[ \t]*\n/)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
+      |> blocks()
+      |> Stream.map(&String.trim/1)
+      |> Stream.reject(&(&1 == ""))
+      |> Enum.take(@max_certificates + 1)
 
     if length(blocks) > @max_certificates do
       {:error, {@certificates_column, too_many_certificates()}}
@@ -374,6 +383,23 @@ defmodule NervesHub.Devices.DeviceCSV do
         {:error, message} -> {:error, {@certificates_column, message}}
       end
     end
+  end
+
+  # The text between a cell's blank lines, one block at a time. A run of
+  # blank lines is one separator, so blank lines alone make no blocks to skip.
+  defp blocks(cell) do
+    size = byte_size(cell)
+
+    Stream.unfold(0, fn
+      offset when offset > size ->
+        nil
+
+      offset ->
+        case Regex.run(@blank_lines, cell, offset: offset, return: :index) do
+          [{at, length}] -> {binary_part(cell, offset, at - offset), at + length}
+          nil -> {binary_part(cell, offset, size - offset), size + 1}
+        end
+    end)
   end
 
   # Gathers the row's certificates last read first.
@@ -393,57 +419,72 @@ defmodule NervesHub.Devices.DeviceCSV do
 
   defp too_many_certificates(), do: "must have at most #{@max_certificates} certificates"
 
-  defp certificate_block("{" <> _ = json) do
+  # A block may hold more than one certificate: one edited by hand may have
+  # several PEM certificates with no blank line between them, and an export
+  # from before this module put a JSON record straight after a PEM
+  # certificate. So a block is read as its PEM certificates and the text
+  # between them, each of which must be a JSON record, so that nothing in it
+  # is skipped without a problem. Too many pieces are refused before any is
+  # decoded.
+  defp certificate_block(block) do
+    pieces =
+      @pem_certificate
+      |> Regex.split(block, include_captures: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+
+    if length(pieces) > @max_certificates do
+      {:error, too_many_certificates()}
+    else
+      pieces
+      |> Enum.reduce_while({:ok, []}, fn piece, {:ok, acc} ->
+        case certificate_piece(piece) do
+          {:ok, certificate} -> {:cont, {:ok, [certificate | acc]}}
+          {:error, message} -> {:halt, {:error, message}}
+        end
+      end)
+      |> case do
+        {:ok, certificates} -> {:ok, Enum.reverse(certificates)}
+        error -> error
+      end
+    end
+  end
+
+  defp certificate_piece("-----BEGIN CERTIFICATE-----" <> _ = pem) do
+    with [der] <- pem_certificates(pem),
+         {:ok, certificate} <- X509.Certificate.from_der(der) do
+      pem_certificate(certificate)
+    else
+      _ -> {:error, "has a PEM certificate that isn't valid X.509"}
+    end
+  end
+
+  defp certificate_piece("{" <> _ = json) do
     with {:ok, %{} = attrs} <- Jason.decode(json),
          {:ok, serial} <- record_string(attrs, "serial"),
          {:ok, aki} <- record_hex(attrs, "aki"),
          {:ok, ski} <- record_optional_hex(attrs, "ski"),
          {:ok, not_before} <- record_datetime(attrs, "not_before"),
          {:ok, not_after} <- record_datetime(attrs, "not_after") do
-      {:ok,
-       [
-         # `from_json` lets the record be saved without a DER, as the one it was
-         # exported from was. See `NervesHub.Devices.DeviceCertificate`.
-         %{serial: serial, aki: aki, ski: ski, not_before: not_before, not_after: not_after, from_json: true}
-       ]}
+      # `from_json` lets the record be saved without a DER, as the one it was
+      # exported from was. See `NervesHub.Devices.DeviceCertificate`.
+      {:ok, %{serial: serial, aki: aki, ski: ski, not_before: not_before, not_after: not_after, from_json: true}}
     else
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> {:error, "has a certificate record that isn't a JSON object"}
     end
   end
 
-  # A block edited by hand may hold several PEM certificates with no blank
-  # line between them.
-  defp certificate_block(pem) do
-    case pem_certificates(pem) do
-      [] ->
-        {:error, "has text that is neither a PEM certificate nor a JSON certificate record"}
-
-      encoded when length(encoded) > @max_certificates ->
-        {:error, too_many_certificates()}
-
-      encoded ->
-        encoded
-        |> Enum.reduce_while({:ok, []}, fn der, {:ok, acc} ->
-          case X509.Certificate.from_der(der) do
-            {:ok, certificate} -> pem_certificate(certificate, acc)
-            {:error, _} -> {:halt, {:error, "has a PEM certificate that isn't valid X.509"}}
-          end
-        end)
-        |> case do
-          {:ok, certificates} -> {:ok, Enum.reverse(certificates)}
-          error -> error
-        end
-    end
-  end
+  defp certificate_piece(_text),
+    do: {:error, "has text that is neither a PEM certificate nor a JSON certificate record"}
 
   # A device certificate is saved under the CA that signed it, found by its
   # authority key identifier, so one without can't be saved.
-  defp pem_certificate(certificate, acc) do
+  defp pem_certificate(certificate) do
     if Certificate.get_aki(certificate) do
-      {:cont, {:ok, [certificate | acc]}}
+      {:ok, certificate}
     else
-      {:halt, {:error, "has a PEM certificate without an authority key identifier, which a device certificate needs"}}
+      {:error, "has a PEM certificate without an authority key identifier, which a device certificate needs"}
     end
   end
 
