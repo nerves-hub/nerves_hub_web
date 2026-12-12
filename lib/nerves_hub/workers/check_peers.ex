@@ -26,6 +26,7 @@ defmodule NervesHub.Workers.CheckPeers do
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Insights.Outliers
+  alias NervesHub.Workers.PerProduct
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"product_id" => product_id}}) do
@@ -39,12 +40,7 @@ defmodule NervesHub.Workers.CheckPeers do
 
   def perform(%Oban.Job{}) do
     if Outliers.available?() do
-      # One at a time: `Oban.insert_all/1` ignores `unique` on the basic
-      # engine, and a product's job still waiting from the last run would
-      # get another behind it.
-      Enum.each(Anomalies.judged_product_ids(), fn product_id ->
-        {:ok, _job} = Oban.insert(new(%{product_id: product_id}))
-      end)
+      PerProduct.queue(__MODULE__, Anomalies.judged_product_ids())
     else
       Enum.each(Anomalies.judged_product_ids(), fn product_id ->
         with {:ok, product} <- Anomalies.get_product(product_id), do: Anomalies.end_peers(product)

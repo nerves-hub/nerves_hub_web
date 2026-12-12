@@ -445,13 +445,15 @@ defmodule NervesHub.Anomalies.BasicDetector do
   end
 
   defp judge_open_all(series, open, now) do
-    Enum.reduce(open, %{confirmed: 0, ended: 0, checked: 0}, fn anomaly, counts ->
+    open
+    |> Enum.map(fn anomaly ->
       quarters = get_in(series, [{anomaly.device_id, anomaly.key}, :quarters]) || []
-
-      case apply_open(anomaly, judge_open(anomaly, quarters, now)) do
-        :skipped -> counts
-        outcome -> Map.update!(counts, outcome, &(&1 + 1))
-      end
+      {anomaly, judge_open(anomaly, quarters, now)}
+    end)
+    |> apply_all()
+    |> Enum.reduce(%{confirmed: 0, ended: 0, checked: 0}, fn
+      :skipped, counts -> counts
+      outcome, counts -> Map.update!(counts, outcome, &(&1 + 1))
     end)
   end
 
@@ -488,12 +490,22 @@ defmodule NervesHub.Anomalies.BasicDetector do
     |> Map.new(fn {series, times} -> {series, Enum.max(times, DateTime)} end)
   end
 
+  # Each open anomaly's outcome. Checks, which most get every quarter-hour,
+  # are written together (`Anomalies.record_checks/1`), and the few that
+  # confirm or end one at a time.
+  defp apply_all(judged) do
+    {checks, others} = Enum.split_with(judged, &match?({_anomaly, {:check, _attrs}}, &1))
+    checked = Anomalies.record_checks(Enum.map(checks, fn {anomaly, {:check, attrs}} -> {anomaly.id, attrs} end))
+
+    Enum.map(checks, fn {anomaly, _check} -> log_error(Map.fetch!(checked, anomaly.id), :checked) end) ++
+      Enum.map(others, fn {anomaly, judgement} -> apply_open(anomaly, judgement) end)
+  end
+
   defp apply_open(anomaly, {:finish, reason, attrs}) do
     log_error(Anomalies.finish(anomaly.id, reason, attrs), :ended)
   end
 
   defp apply_open(anomaly, {:confirm, attrs}), do: log_error(Anomalies.confirm(anomaly.id, attrs), :confirmed)
-  defp apply_open(anomaly, {:check, attrs}), do: log_error(Anomalies.record_check(anomaly.id, attrs), :checked)
 
   # An anomaly a person dismissed while the check ran is no longer open, which
   # isn't a failure.

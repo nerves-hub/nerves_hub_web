@@ -273,6 +273,7 @@ node without NervesHub's modules can use it. Their docs say so, and
 | `dismissed_since/2` | What people dismissed in a product, to learn ranges again from after it. |
 | `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off or the instance has anomalies off. |
 | `record_check/2` | Record what a check saw of an open anomaly. |
+| `record_checks/1` | Record what a check saw of many open anomalies, in one read and one write per 1,000. A map of each ID to what `record_check/2` would return. |
 | `confirm/2` | Confirm an open anomaly. `{:error, :not_suspected}` if it's already confirmed. |
 | `finish/3` | End an open anomaly as `recovered`, `reset` or `offline`. |
 

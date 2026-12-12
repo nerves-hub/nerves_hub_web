@@ -193,6 +193,7 @@
     "SNZB",
     "armhf",
     "armv",
-    "mipsle"
+    "mipsle",
+    "xact"
   ]
 }

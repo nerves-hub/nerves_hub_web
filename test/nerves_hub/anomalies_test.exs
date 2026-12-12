@@ -13,6 +13,7 @@ defmodule NervesHub.AnomaliesTest do
   alias NervesHub.Firmwares.FirmwareMetadata
   alias NervesHub.Fixtures
   alias NervesHub.Products.Product
+  alias NervesHub.Support.Queries
   alias NervesHub.Workers.ComputeAnomalyBands
   alias Phoenix.Socket.Broadcast
 
@@ -141,7 +142,7 @@ defmodule NervesHub.AnomaliesTest do
     end
   end
 
-  describe "confirm/2, finish/3 and record_check/2" do
+  describe "confirm/2, finish/3, record_check/2 and record_checks/1" do
     setup %{product: product}, do: %{product: set_mode(product, :preview)}
 
     test "confirming sets the stage and when", %{product: product, device: device} do
@@ -171,6 +172,50 @@ defmodule NervesHub.AnomaliesTest do
 
       assert {:ok, %{latest: 1320.0, peak: 1400.0, latest_at: ^at, stage: :suspected}} =
                Anomalies.record_check(id, %{latest: 1320.0, peak: 1400.0, latest_at: at})
+    end
+
+    test "checks of many anomalies are recorded in one read and one write", %{product: product, device: device} do
+      [first, second, ended, refused] =
+        for key <- ~w(mem_used_mb cpu_usage_percent load_1min load_5min) do
+          {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device, %{key: key, metadata: %{"score" => 4.0}}))
+          id
+        end
+
+      {:ok, _} = Anomalies.finish(ended, :recovered, %{ended_at: DateTime.utc_now()})
+      at = DateTime.truncate(DateTime.utc_now(), :second)
+      missing = first + 1_000_000
+
+      checks = [
+        {first, %{latest: 1320.0, peak: 1400.0, latest_at: at, last_outside_at: at, metadata: %{"score" => 5.0}}},
+        # What a check leaves out stays as it was.
+        {second, %{latest: 1250.0}},
+        {ended, %{latest: 1.0}},
+        {refused, %{latest: 1.0, metadata: %{"evidence" => String.duplicate("x", 5_000)}}},
+        {missing, %{latest: 1.0}}
+      ]
+
+      {results, queries} = Queries.capture(fn -> Anomalies.record_checks(checks) end)
+
+      assert %{
+               ^first => {:ok, %{latest: 1320.0, peak: 1400.0, latest_at: ^at, metadata: %{"score" => 5.0}}},
+               ^second => {:ok, %{latest: 1250.0, peak: 1302.0, metadata: %{"score" => 4.0}}},
+               ^ended => {:error, :not_found},
+               ^refused => {:error, %Ecto.Changeset{errors: [metadata: _]}},
+               ^missing => {:error, :not_found}
+             } = results
+
+      assert map_size(results) == 5
+
+      assert %Anomaly{latest: 1320.0, peak: 1400.0, last_outside_at: ^at} = Repo.get!(Anomaly, first)
+      assert %Anomaly{latest: 1250.0, peak: 1302.0, metadata: %{"score" => 4.0}} = Repo.get!(Anomaly, second)
+      assert %Anomaly{latest: 1302.0, end_reason: :recovered} = Repo.get!(Anomaly, ended)
+      assert %Anomaly{latest: 1302.0, metadata: %{"score" => 4.0}} = Repo.get!(Anomaly, refused)
+
+      assert [select, update] = queries
+      assert select =~ ~r/^SELECT/
+      assert update =~ ~r/^UPDATE/
+
+      assert Anomalies.record_checks([]) == %{}
     end
   end
 
@@ -887,6 +932,25 @@ defmodule NervesHub.AnomaliesTest do
       assert {:error, :not_found} = Anomalies.confirm(id, %{confirmed_at: at})
       assert {:error, :not_found} = Anomalies.finish(id, :offline, %{ended_at: at})
       assert {:error, :not_found} = Anomalies.finish(id + 1_000_000, :offline, %{ended_at: at})
+    end
+
+    test "record_checks/1 returns a map of each ID to what record_check/2 would return", context do
+      %{product: product, device: device} = context
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, external(device))
+      {:ok, %{id: ended}} = Anomalies.suspect(product.id, external(device, %{key: "cpu_usage_percent"}))
+      {:ok, _} = Anomalies.finish(ended, :offline, %{ended_at: DateTime.utc_now()})
+      at = DateTime.truncate(DateTime.utc_now(), :second)
+
+      results =
+        Anomalies.record_checks([
+          {id, %{latest: 1320.0, latest_at: at, peak: 1400.0, last_outside_at: at}},
+          {ended, %{latest: 1.0}}
+        ])
+
+      assert %{^id => {:ok, checked}, ^ended => {:error, :not_found}} = results
+      assert map_size(results) == 2
+      assert_fields(checked)
+      assert %{latest: 1320.0, peak: 1400.0, latest_at: ^at, last_outside_at: ^at} = checked
     end
 
     test "open_for_product/2 returns plain maps of that detector's open anomalies only", context do
