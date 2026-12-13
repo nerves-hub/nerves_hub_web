@@ -140,6 +140,12 @@ defmodule NervesHub.Accounts.Permissions do
        # hold it.
        {:"anomaly:configure", :manage, :optional, "Choose the metrics anomalies watch"}
      ]},
+    {"Health detections",
+     [
+       # Dismissing one ends it and keeps its device quiet until it settles,
+       # so it takes more than seeing the device.
+       {:"health_detection:dismiss", :manage, :optional, "Dismiss flapping connections"}
+     ]},
     {"Firmware and archives",
      [
        # Firmware images and archives can carry secrets, so downloading one
@@ -222,6 +228,7 @@ defmodule NervesHub.Accounts.Permissions do
     support_script:run
     anomaly:dismiss
     anomaly:feedback
+    health_detection:dismiss
   )
 
   # Custom roles store their permissions as strings. Only these are read back,

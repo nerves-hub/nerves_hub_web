@@ -49,6 +49,7 @@ defmodule NervesHub.Accounts.PermissionsTest do
     "firmware:delete": :manage,
     "firmware:download": :manage,
     "firmware:upload": :manage,
+    "health_detection:dismiss": :manage,
     "network_identity:create": :manage,
     "network_identity:delete": :manage,
     "org_role:create": :admin,

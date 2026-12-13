@@ -1257,6 +1257,7 @@ defmodule NervesHub.AnomaliesTest do
       assert Anomalies.rate(scope(owner, org), recovered, :useful) == {:error, :not_found}
     end
 
+    # A move ends it too, but through `HealthDetections.end_for_move/2`.
     test "stay open when the product's anomalies end", context do
       %{owner: owner, org: org, product: product, device: device, open: open} = context
 
@@ -1264,7 +1265,7 @@ defmodule NervesHub.AnomaliesTest do
       {:ok, product} = Anomalies.save_metrics(product, [cpu], owner)
       {:ok, _product} = Anomalies.switch(product, :off)
       other_product = Fixtures.product_fixture(owner, org, %{name: "Other"})
-      {:ok, _moved} = Devices.move(device, other_product, owner)
+      {:ok, _ended} = Anomalies.end_for_move(device, other_product)
 
       assert %{rows: [[nil]]} = Repo.query!("SELECT ended_at FROM device_health_detections WHERE id = $1", [open])
     end

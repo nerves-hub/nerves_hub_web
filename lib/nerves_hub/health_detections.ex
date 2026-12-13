@@ -1,0 +1,366 @@
+defmodule NervesHub.HealthDetections do
+  @moduledoc """
+  Health detections the platform raises itself, beside the anomalies and
+  outliers in `NervesHub.Anomalies`. So far that's flapping connections: a
+  device that keeps dropping its connection and coming back
+  (`HealthDetections.FlappingDetector`).
+
+  Flapping needs analytics, since drops are read from connection history
+  (`available?/0`), and nothing else: it doesn't follow a product's anomalies
+  mode. It's on for every product until the product's members turn it off,
+  and they change the numbers it judges with from the Health signals page
+  (`save_flapping/2`).
+
+  Every read for a person takes their scope and goes through
+  `NervesHub.Devices.Visibility.where_visible/2`, so a member who sees only
+  some devices sees only theirs. Dismissing one needs
+  `health_detection:dismiss`, checked by the caller in the scope's
+  organization.
+
+  Detections count toward nothing yet: a device's health status is still
+  worked out by `NervesHub.Devices.HealthEvaluation`.
+  """
+
+  import Ecto.Query
+
+  alias NervesHub.Accounts.Org
+  alias NervesHub.Accounts.Scope
+  alias NervesHub.Accounts.User
+  alias NervesHub.Devices.Connections
+  alias NervesHub.Devices.Device
+  alias NervesHub.Devices.Visibility
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.FlappingDetector
+  alias NervesHub.HealthDetections.FlappingRules
+  alias NervesHub.HealthDetections.FlappingSettings
+  alias NervesHub.Products.Product
+  alias NervesHub.Repo
+
+  # Postgres integer IDs; anything else from a URL is no product at all.
+  @max_id 2_147_483_647
+
+  # The most open detections the page lists at once.
+  @open_limit 500
+
+  @doc "Whether flapping connections are looked for on this instance: only where analytics is on."
+  @spec available?() :: boolean()
+  def available?(), do: Application.get_env(:nerves_hub, :analytics_enabled, false) == true
+
+  @doc """
+  A product by ID, unless it was deleted, for a detector. An ID that isn't a
+  Postgres integer, as from a URL, is `{:error, :not_found}`.
+  """
+  @spec get_product(integer()) :: {:ok, Product.t()} | {:error, :not_found}
+  def get_product(id) when not (is_integer(id) and id in 1..@max_id), do: {:error, :not_found}
+
+  def get_product(id) do
+    Product
+    |> where([p], p.id == ^id and is_nil(p.deleted_at))
+    |> Repo.fetch()
+  end
+
+  ## Settings
+
+  @doc """
+  Saves how a product's devices are judged for flapping connections, from
+  `attrs` as `FlappingSettings.changeset/2` takes them.
+
+  Turning flapping off ends the product's open flapping detections as
+  `:switched_off` in the same transaction, so a check can't keep one going,
+  and turning it back on starts every device over. Saved under a lock on the
+  product, which a check's share lock waits for (`FlappingDetector`).
+  """
+  @spec save_flapping(Product.t(), map()) :: {:ok, Product.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def save_flapping(%Product{} = product, attrs) when is_map(attrs) do
+    Repo.transact(fn ->
+      with {:ok, locked} <- lock_product(product),
+           {:ok, saved} <- locked |> Product.flapping_changeset(attrs) |> Repo.update() do
+        _ended = if not saved.flapping.enabled, do: end_flapping(saved, :switched_off)
+        {:ok, saved}
+      end
+    end)
+  end
+
+  defp lock_product(%Product{id: product_id}) do
+    Product
+    |> where([p], p.id == ^product_id and is_nil(p.deleted_at))
+    |> lock("FOR UPDATE")
+    |> Repo.fetch()
+  end
+
+  @doc """
+  The products whose devices are judged for flapping connections: those not
+  deleted, with flapping on and at least one device.
+  """
+  @spec flapping_product_ids() :: [pos_integer()]
+  def flapping_product_ids() do
+    devices = from(d in Device, where: d.product_id == parent_as(:product).id and is_nil(d.deleted_at), select: 1)
+
+    from(p in Product,
+      as: :product,
+      where: is_nil(p.deleted_at),
+      where: fragment("coalesce((?->>'enabled')::boolean, true)", p.flapping),
+      where: exists(devices),
+      select: p.id
+    )
+    |> Repo.all()
+  end
+
+  @doc """
+  How many devices each of `settings` would have suspected and confirmed
+  over the week before `now`, in the order given, from that week's drops in
+  the product's connection history (`FlappingRules.replay/3`).
+
+  Reads ClickHouse once for all of them, and returns the error it gave if it
+  doesn't answer. Counts every device in the product, so callers show it only
+  to a member who sees every device.
+  """
+  @spec replay_flapping(Product.t(), [FlappingSettings.t()], DateTime.t()) ::
+          {:ok, [%{suspected: non_neg_integer(), confirmed: non_neg_integer()}]} | {:error, term()}
+  def replay_flapping(%Product{} = product, settings, %DateTime{} = now) when is_list(settings) do
+    drops =
+      product
+      |> Connections.unplanned_drops(DateTime.add(now, -7, :day), now)
+      |> Map.new(fn {device_id, read} -> {device_id, read.drops} end)
+
+    {:ok, Enum.map(settings, &FlappingRules.replay(drops, &1, DateTime.to_unix(now)))}
+  rescue
+    error in [Ch.Error, DBConnection.ConnectionError] -> {:error, error}
+  end
+
+  ## Ending
+
+  @doc """
+  Ends a product's open flapping detections as `reason` and returns how many.
+  """
+  @spec end_flapping(Product.t(), :switched_off) :: non_neg_integer()
+  def end_flapping(%Product{id: product_id}, :switched_off) do
+    now = DateTime.utc_now(:second)
+
+    {count, _ended} =
+      Detection
+      |> where([f], f.product_id == ^product_id and f.kind == :flapping and is_nil(f.ended_at))
+      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: DateTime.to_naive(now)])
+
+    count
+  end
+
+  @doc """
+  Ends a device's open flapping detections as `:moved`, from
+  `NervesHub.Devices.move/3` inside its transaction.
+
+  The new product judges the device afresh, from the drops it has there. A
+  move within the same product ends nothing.
+  """
+  @spec end_for_move(Device.t(), Product.t()) :: {:ok, non_neg_integer()}
+  def end_for_move(%Device{product_id: product_id}, %Product{id: product_id}), do: {:ok, 0}
+
+  def end_for_move(%Device{} = device, %Product{}) do
+    now = DateTime.utc_now(:second)
+
+    {count, _ended} =
+      Detection
+      |> where([f], f.device_id == ^device.id and f.kind == :flapping and is_nil(f.ended_at))
+      |> Repo.update_all(set: [ended_at: now, end_reason: :moved, updated_at: DateTime.to_naive(now)])
+
+    {:ok, count}
+  end
+
+  @doc """
+  Dismisses an open flapping detection as `:expected` (the device was meant
+  to drop) or `:not_a_problem`, with an optional note of up to
+  `Detection.note_max_length/0` characters.
+
+  The detector raises nothing new for the device until it has held one
+  connection for the product's `hold_hours`. Finds the detection through
+  `scope`, among the devices of the scope's organization, where its caller
+  checked `health_detection:dismiss`: one the scope can't see, one in
+  another of the user's organizations, or one that has already ended, is
+  `{:error, :not_found}`.
+  """
+  @spec dismiss(Scope.t(), pos_integer(), :expected | :not_a_problem, String.t() | nil) ::
+          {:ok, Detection.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def dismiss(%Scope{user: %User{} = user, org: %Org{id: org_id}} = scope, id, feedback, note)
+      when is_integer(id) and feedback in [:expected, :not_a_problem] do
+    Repo.transact(fn ->
+      with {:ok, visible} <- fetch_open_visible(scope, org_id, id),
+           {:ok, locked} <- lock_open(visible.id) do
+        locked
+        |> Detection.dismiss_changeset(user, %{feedback: feedback, note: note})
+        |> Repo.update()
+      end
+    end)
+  end
+
+  defp fetch_open_visible(scope, org_id, id) do
+    Device
+    |> where([d], d.org_id == ^org_id and is_nil(d.deleted_at))
+    |> visible(scope)
+    |> where([_d, f], f.id == ^id and is_nil(f.ended_at))
+    |> select([_d, f], f)
+    |> Repo.fetch()
+  end
+
+  defp lock_open(id) do
+    Detection
+    |> where([f], f.id == ^id and f.kind == :flapping and is_nil(f.ended_at))
+    |> lock("FOR UPDATE")
+    |> Repo.fetch()
+  end
+
+  ## What a person sees
+
+  # The flapping detections on `devices` that `scope` sees, raised in the
+  # device's organization. `where_visible/2` needs the device as the first
+  # binding.
+  defp visible(devices, scope) do
+    devices
+    |> Visibility.where_visible(scope)
+    |> join(:inner, [d], f in Detection,
+      on:
+        f.device_id == d.id and f.org_id == d.org_id and f.kind == :flapping and
+          f.detector == ^FlappingDetector.detector()
+    )
+  end
+
+  defp product_query(scope, %Product{id: product_id}) do
+    Device
+    |> where([d], is_nil(d.deleted_at))
+    |> visible(scope)
+    |> where([_d, f], f.product_id == ^product_id)
+  end
+
+  defp where_interface(query, nil), do: query
+
+  defp where_interface(query, interface) do
+    where(query, [_d, f], fragment("?->>'interface'", f.metadata) == ^interface)
+  end
+
+  defp with_device(rows), do: Enum.map(rows, fn {detection, device} -> %{detection | device: device} end)
+
+  @doc """
+  How many flapping detections are open in `product` on devices `scope`
+  sees, for the page's tab and the sidebar.
+  """
+  @spec open_count(Scope.t(), Product.t()) :: non_neg_integer()
+  def open_count(%Scope{} = scope, %Product{} = product) do
+    if available?() do
+      scope
+      |> product_query(product)
+      |> where([_d, f], is_nil(f.ended_at))
+      |> Repo.aggregate(:count)
+    else
+      0
+    end
+  end
+
+  @doc """
+  The devices with a flapping detection open in `product` that `scope`
+  sees, for the page's summary of how many devices have something open.
+  """
+  @spec open_device_ids(Scope.t(), Product.t()) :: MapSet.t(pos_integer())
+  def open_device_ids(%Scope{} = scope, %Product{} = product) do
+    scope
+    |> product_query(product)
+    |> where([_d, f], is_nil(f.ended_at))
+    |> select([d], d.id)
+    |> Repo.all()
+    |> MapSet.new()
+  end
+
+  @doc """
+  The flapping detections of `product` that `scope` sees, counted for the
+  page's header: open ones confirmed and suspected, and how many ended in
+  the day and in the 30 days before `now`, on `interface` alone where one is
+  given.
+  """
+  @spec counts(Scope.t(), Product.t(), String.t() | nil, DateTime.t()) :: %{
+          confirmed: non_neg_integer(),
+          suspected: non_neg_integer(),
+          ended_day: non_neg_integer(),
+          ended_month: non_neg_integer()
+        }
+  def counts(%Scope{} = scope, %Product{} = product, interface, %DateTime{} = now) do
+    day = DateTime.add(now, -1, :day)
+    month = DateTime.add(now, -30, :day)
+
+    scope
+    |> product_query(product)
+    |> where_interface(interface)
+    |> where([_d, f], is_nil(f.ended_at) or f.ended_at >= ^month)
+    |> select([_d, f], %{
+      confirmed: filter(count(f.id), is_nil(f.ended_at) and f.stage == :confirmed),
+      suspected: filter(count(f.id), is_nil(f.ended_at) and f.stage == :suspected),
+      ended_day: filter(count(f.id), f.ended_at >= ^day),
+      ended_month: filter(count(f.id), f.ended_at >= ^month)
+    })
+    |> Repo.one()
+  end
+
+  @doc """
+  The networks the open flapping detections of `product` that `scope` sees
+  last dropped on, with how many are on each, most first. A detection whose
+  network wasn't known is counted under nil.
+  """
+  @spec open_interfaces(Scope.t(), Product.t()) :: [{String.t() | nil, pos_integer()}]
+  def open_interfaces(%Scope{} = scope, %Product{} = product) do
+    scope
+    |> product_query(product)
+    |> where([_d, f], is_nil(f.ended_at))
+    |> group_by([_d, f], fragment("?->>'interface'", f.metadata))
+    |> select([_d, f], {fragment("?->>'interface'", f.metadata), count(f.id)})
+    |> Repo.all()
+    |> Enum.map(fn {interface, count} -> {if(interface not in ["", "unknown"], do: interface), count} end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.map(fn {interface, counts} -> {interface, Enum.sum(counts)} end)
+    |> Enum.sort_by(fn {interface, count} -> {-count, interface || ""} end)
+  end
+
+  @doc """
+  The open flapping detections of `product` that `scope` sees, on
+  `interface` alone where one is given, each with its device: the confirmed
+  first, the one that has counted longest at the top, then the suspected,
+  the one due to be confirmed soonest at the top. At most 500.
+  """
+  @spec list_open(Scope.t(), Product.t(), String.t() | nil) :: [Detection.t()]
+  def list_open(%Scope{} = scope, %Product{} = product, interface) do
+    scope
+    |> product_query(product)
+    |> where_interface(interface)
+    |> where([_d, f], is_nil(f.ended_at))
+    |> order_by([_d, f], asc: f.stage, asc: f.confirmed_at, asc: f.detected_at, asc: f.id)
+    |> limit(@open_limit)
+    |> select([d, f], {f, d})
+    |> Repo.all()
+    |> with_device()
+  end
+
+  @doc """
+  The flapping detections of `product` that `scope` sees that ended since
+  `since`, newest first, each with its device and who dismissed it: a page
+  of them as `%{entries: entries, total: total}`.
+  """
+  @spec list_ended(Scope.t(), Product.t(), String.t() | nil, DateTime.t(), pos_integer(), pos_integer()) :: %{
+          entries: [Detection.t()],
+          total: non_neg_integer()
+        }
+  def list_ended(%Scope{} = scope, %Product{} = product, interface, %DateTime{} = since, page_number, page_size) do
+    query =
+      scope
+      |> product_query(product)
+      |> where_interface(interface)
+      |> where([_d, f], f.ended_at >= ^since)
+
+    entries =
+      query
+      |> order_by([_d, f], desc: f.ended_at, desc: f.id)
+      |> offset(^((page_number - 1) * page_size))
+      |> limit(^page_size)
+      |> select([d, f], {f, d})
+      |> Repo.all()
+      |> with_device()
+      |> Repo.preload(:feedback_by)
+
+    %{entries: entries, total: Repo.aggregate(query, :count)}
+  end
+end
