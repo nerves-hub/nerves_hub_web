@@ -1,10 +1,10 @@
-ARG ELIXIR_VERSION=1.20.4
-ARG OTP_VERSION=29.1.2
+ARG ELIXIR_VERSION=1.20.5
+ARG OTP_VERSION=29.2
 # The builder pins a snapshot because hexpm publishes one tag per snapshot. The
 # runner follows Ubuntu's release tag, so each build starts from the newest
 # snapshot and nobody has to remember to bump it. Keep both on the same release:
 # the release ships an ERTS linked against that release's glibc and OpenSSL.
-ARG DISTRO=resolute-20261024.1
+ARG DISTRO=resolute-20261123
 ARG NODE_VERSION=24.13.1
 # Firmware that requires a newer fwup than this one is rejected on upload, so
 # keep this at or above the fwup that Nerves systems build with.
