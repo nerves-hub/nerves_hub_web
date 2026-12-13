@@ -190,7 +190,7 @@ the rest have none.
   report alone for the legacy check.
 - **Level:** `warning` or `unhealthy`, moved on the same row as the alert
   level engages and lets go.
-- **End:** `recovered` when the metric is back under its warning threshold,
+- **End:** `recovered` when the metric is back within its warning threshold,
   `offline` when the device reports none of it in its window,
   `switched_off` when the metric leaves the device's health profile, and
   `moved` when the device moves to another product. Each is judged at the
@@ -200,8 +200,9 @@ the rest have none.
   expected or not a problem, from the device's Health tab. It stops
   counting at once, and writes a `threshold_dismissed` entry to the
   device's Activity tab. Nothing opens for that metric again until the
-  metric is back under its warning threshold, or leaves the profile, when
-  the detector sets its `cleared_at`; the next time over opens a new one.
+  metric is back within its warning threshold, or leaves the profile, when
+  the detector sets its `cleared_at`; the next time it crosses opens a new
+  one.
 
 An evaluation reads the device's open threshold detections, and writes only
 what its verdict changes, in the transaction that saves the verdict. Nearly

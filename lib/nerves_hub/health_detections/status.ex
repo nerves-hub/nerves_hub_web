@@ -175,7 +175,8 @@ defmodule NervesHub.HealthDetections.Status do
 
   @doc """
   The device's detections that can still matter: every open one, and the
-  dismissed thresholds whose metric hasn't been back under since.
+  dismissed thresholds whose metric hasn't been back within its warning
+  threshold since.
   """
   @spec detections(pos_integer()) :: [Detection.t()]
   def detections(device_id) do

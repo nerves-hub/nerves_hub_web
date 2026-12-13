@@ -6,7 +6,8 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
   profile as its reports arrive. Every metric it finds over a threshold has
   one open detection here (`kind: :threshold`, one per metric, `key` the
   metric's), whose `level` moves between `:warning` and `:unhealthy` on the
-  same row. When the metric is back under, or the device reports none of it,
+  same row. When the metric is back within its warning threshold, or the
+  device reports none of it,
   or it leaves the profile, the detection ends. See
   `NervesHub.HealthDetections.Detection` for what each row keeps.
 
@@ -16,7 +17,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
   Nearly every evaluation changes nothing, and then writes nothing.
 
   A dismissed one keeps its metric quiet: nothing opens for it again until
-  the metric has been back under its warning threshold, which clears it
+  the metric has been back within its warning threshold, which clears it
   (`cleared_at`).
   """
 
@@ -69,10 +70,10 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
   What `judged` changes about the device's threshold detections, from its
   `detections` as `Status.detections/1` reads them: one to open for each
   metric over a threshold without one, one to update for each whose level or
-  thresholds moved, and one to end for each metric back under, without
+  thresholds moved, and one to end for each metric back within, without
   readings or out of the profile.
 
-  A dismissed one is cleared once its metric is back under or out of the
+  A dismissed one is cleared once its metric is back within or out of the
   profile, and until then nothing opens for its metric. One left open in
   another product, as when the device moved while its evaluation waited,
   ends `:moved`, and the device's product gets its own.

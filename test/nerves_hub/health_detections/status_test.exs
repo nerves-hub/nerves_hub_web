@@ -283,7 +283,7 @@ defmodule NervesHub.HealthDetections.StatusTest do
   end
 
   describe "dismissing a threshold" do
-    test "stops it counting, and keeps its metric quiet until it's back under",
+    test "stops it counting, and keeps its metric quiet until it's back within",
          %{owner: owner, org: org, device: device, now: now} do
       info = %{device_id: device.id, product_id: device.product_id, org_id: device.org_id}
       over = %{"cpu_usage_percent" => %{level: :warning, direction: :up, warning: 80.0, alert: 90.0}}

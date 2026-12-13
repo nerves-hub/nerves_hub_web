@@ -273,7 +273,7 @@ defmodule NervesHub.HealthDetections do
   After a flapping connection, the detector raises nothing new for the
   device until it has held one connection for the product's `hold_hours`.
   After a threshold, nothing opens for its metric until the metric has been
-  back under its warning threshold (`ThresholdDetector`).
+  back within its warning threshold (`ThresholdDetector`).
 
   Writes an Activity entry on the device naming who dismissed it, in the
   same transaction. Finds the detection through `scope`, among the devices

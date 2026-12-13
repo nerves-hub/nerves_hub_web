@@ -116,7 +116,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
       assert List.last(levels) == {DateTime.add(now, 104 * 60), :warning}
     end
 
-    test "end one back under, without readings, or out of the profile", %{info: info, device: device, now: now} do
+    test "end one back within, without readings, or out of the profile", %{info: info, device: device, now: now} do
       judge(
         info,
         %{"cpu_usage_percent" => breach(:warning), "fps" => breach(:unhealthy), "load_15min" => breach(:warning)},
