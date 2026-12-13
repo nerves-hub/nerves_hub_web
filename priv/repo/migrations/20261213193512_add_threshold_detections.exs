@@ -1,6 +1,6 @@
 defmodule NervesHub.Repo.Migrations.AddThresholdDetections do
   @moduledoc """
-  Adds `level` to `device_health_detections`, and opens a threshold detection for each threshold a device's health status is over now.
+  Adds `level` to `device_health_detections` and backfills threshold detections from stored health status.
 
   A threshold detection is a device's metric over a threshold of its health
   profile, at `level` `warning` or `unhealthy`, which moves on the same row
