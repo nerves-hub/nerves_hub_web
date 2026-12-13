@@ -26,8 +26,16 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   (`Outliers.lines/5`), both read in one task as the tab opens and when its
   group or period changes. Another tab reads neither.
 
-  A product with neither signal shows no page. Filters live in the URL, and
-  the anomalies, the status and the product are read again every minute.
+  The Flapping connections tab shows devices that keep dropping their
+  connection and coming back (`NervesHub.HealthDetections`), wherever
+  analytics is on: the open ones and the ones that ended in the last day,
+  or every one that ended in the last 30 days, drawn by
+  `NervesHubWeb.Components.FlappingConnections`. Its settings are a section
+  of the Settings tab (`NervesHubWeb.Components.FlappingSettings`), beside
+  the anomalies'.
+
+  A product with none of these shows no page. Filters live in the URL, and
+  what's listed, the status and the product are read again every minute.
   """
 
   use NervesHubWeb, :live_view
@@ -41,6 +49,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Anomalies.BasicDetector
   alias NervesHub.Devices.Device
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthSignals
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
@@ -49,13 +59,27 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.EarlyRelease
+  alias NervesHubWeb.Components.FlappingConnections, as: FlappingView
+  alias NervesHubWeb.Components.FlappingSettings
   alias NervesHubWeb.Components.HealthSignals, as: HealthSignalsView
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.ProductList
   alias Phoenix.LiveView.AsyncResult
 
   @page_sizes [25, 50, 100]
-  @tabs %{"open" => :open, "ended" => :ended, "outliers" => :outliers, "settings" => :settings}
+  @tabs %{
+    "open" => :open,
+    "ended" => :ended,
+    "outliers" => :outliers,
+    "flapping" => :flapping,
+    "flapping_ended" => :flapping_ended,
+    "settings" => :settings
+  }
+
+  @flapping_tabs [:flapping, :flapping_ended]
+
+  # The networks a flapping connection can be narrowed to.
+  @interfaces ["wifi", "ethernet", "cellular"]
 
   # "Ended" counts the anomalies that ended in this many days.
   @recent_days 7
@@ -80,8 +104,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   def mount(params, _session, %{assigns: %{current_scope: scope}} = socket) do
     anomalies? = Anomalies.visible?(scope, scope.product)
     outliers? = outliers_shown?(scope)
+    flapping? = HealthDetections.available?()
 
-    if anomalies? or outliers? do
+    if anomalies? or outliers? or flapping? do
       if connected?(socket), do: schedule_refresh()
 
       socket
@@ -89,8 +114,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       |> assign(:page_title, "#{scope.product.name} Health signals")
       |> assign(:anomalies?, anomalies?)
       |> assign(:outliers?, outliers?)
+      |> assign(:flapping?, flapping?)
       |> assign(:recent_days, @recent_days)
       |> assign(:dismissing, nil)
+      |> assign(:flapping, nil)
+      |> assign(:flapping_dismissing, nil)
+      |> assign(:flapping_show_all?, false)
       |> assign(:last_day, %{})
       |> assign(:last_day_for, nil)
       |> assign(:found, nil)
@@ -127,6 +156,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:tab, tab)
     |> assign(:filters, parse_filters(params, tab))
     |> assign(:outlier_filters, parse_outlier_filters(params, tab))
+    |> assign(:interface, if(tab in @flapping_tabs, do: one_of(params["interface"], @interfaces)))
+    |> assign(:settings_section, section_param(params, socket.assigns))
     |> assign(:page_number, integer_param(params, "page", 1))
     |> assign(:page_size, page_size_param(params))
     |> follow_outlier_params(params, tab)
@@ -142,12 +173,30 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     cond do
       tab in available_tabs(assigns) -> tab
       assigns.anomalies? -> :open
-      true -> :outliers
+      assigns.outliers? -> :outliers
+      true -> :flapping
     end
   end
 
-  defp available_tabs(%{anomalies?: anomalies?, outliers?: outliers?}) do
-    if(anomalies?, do: [:open, :ended, :settings], else: []) ++ if(outliers?, do: [:outliers], else: [])
+  defp available_tabs(%{anomalies?: anomalies?, outliers?: outliers?, flapping?: flapping?}) do
+    Enum.concat([
+      if(anomalies?, do: [:open, :ended], else: []),
+      if(outliers?, do: [:outliers], else: []),
+      if(flapping?, do: @flapping_tabs, else: []),
+      if(anomalies? or flapping?, do: [:settings], else: [])
+    ])
+  end
+
+  # Which settings the Settings tab shows: flapping connections first, then
+  # anomalies, of those the product has.
+  defp section_param(params, assigns) do
+    sections = settings_sections(assigns)
+    Enum.find(sections, hd(sections ++ [nil]), &(Atom.to_string(&1) == params["section"]))
+  end
+
+  @doc false
+  def settings_sections(%{anomalies?: anomalies?, flapping?: flapping?}) do
+    if(flapping?, do: [:flapping], else: []) ++ if(anomalies?, do: [:anomalies], else: [])
   end
 
   @impl Phoenix.LiveView
@@ -287,6 +336,81 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
+  # The Flapping connections tab's network, kept in the URL.
+  @decorate requires_membership()
+  def handle_event("flapping-filter", params, socket) do
+    socket
+    |> patch_to(%{"interface" => one_of(params["interface"], @interfaces), "page" => "1"})
+    |> noreply()
+  end
+
+  @decorate requires_membership()
+  def handle_event("flapping-show-all", _params, socket) do
+    socket
+    |> assign(:flapping_show_all?, true)
+    |> noreply()
+  end
+
+  # Dismiss, on an open one's row, asks what it was.
+  @decorate requires_permission(:"health_detection:dismiss")
+  def handle_event("flapping-dismiss-open", %{"id" => id}, socket) do
+    open = if socket.assigns.flapping, do: socket.assigns.flapping.open, else: []
+
+    case Enum.find(open, &(Integer.to_string(&1.id) == to_string(id))) do
+      nil ->
+        noreply(socket)
+
+      detection ->
+        socket
+        |> assign(:flapping_dismissing, %{detection: detection, feedback: "expected", note: ""})
+        |> noreply()
+    end
+  end
+
+  @decorate requires_permission(:"health_detection:dismiss")
+  def handle_event("flapping-dismiss-change", params, socket) do
+    with %{detection: %{id: id}} = dismissing <- socket.assigns.flapping_dismissing,
+         true <- params["detection_id"] == Integer.to_string(id) do
+      socket
+      |> assign(:flapping_dismissing, AnomalyDismissal.change(dismissing, params))
+      |> noreply()
+    else
+      _closed_or_another -> noreply(socket)
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("flapping-dismiss-cancel", _params, socket) do
+    socket
+    |> assign(:flapping_dismissing, nil)
+    |> noreply()
+  end
+
+  @decorate requires_permission(:"health_detection:dismiss")
+  def handle_event("flapping-dismiss", %{"detection_id" => id, "feedback" => feedback} = params, socket) do
+    with {id, ""} <- Integer.parse(to_string(id)),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
+         {:ok, _detection} <- HealthDetections.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
+      socket
+      |> assign(:flapping_dismissing, nil)
+      |> put_flash(:info, "Flapping connection dismissed.")
+      |> load()
+      |> noreply()
+    else
+      {:error, %Ecto.Changeset{}} ->
+        socket
+        |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
+        |> noreply()
+
+      _not_found ->
+        socket
+        |> assign(:flapping_dismissing, nil)
+        |> put_flash(:error, "That flapping connection has already ended.")
+        |> load()
+        |> noreply()
+    end
+  end
+
   @impl Phoenix.LiveView
   def handle_info(:refresh, socket) do
     schedule_refresh()
@@ -316,6 +440,25 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   def handle_info({AnomalySettings, :flash, kind, message}, socket) do
+    socket
+    |> put_flash(kind, message)
+    |> noreply()
+  end
+
+  def handle_info({FlappingSettings, :saved, product}, socket) do
+    message =
+      if product.flapping.enabled,
+        do: "Saved. Devices are judged with the new numbers from the next check.",
+        else: "Saved. Flapping connections are off for this product."
+
+    socket
+    |> assign(:product, product)
+    |> put_flash(:info, message)
+    |> load()
+    |> noreply()
+  end
+
+  def handle_info({FlappingSettings, :flash, kind, message}, socket) do
     socket
     |> put_flash(kind, message)
     |> noreply()
@@ -451,6 +594,52 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
+  # The Flapping connections tab: the open ones and the ones that ended in
+  # the last day, or a page of the ones that ended in the last 30 days.
+  defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in @flapping_tabs do
+    %{current_scope: scope, product: product, interface: interface} = assigns
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+    flapping = %{counts: HealthDetections.counts(scope, product, interface, now)}
+
+    flapping =
+      if tab == :flapping do
+        open = HealthDetections.list_open(scope, product, interface)
+        recent = HealthDetections.list_ended(scope, product, interface, DateTime.add(now, -1, :day), 1, 100)
+
+        Map.merge(flapping, %{
+          open: open,
+          recent: recent.entries,
+          interfaces: HealthDetections.open_interfaces(scope, product)
+        })
+      else
+        page =
+          HealthDetections.list_ended(
+            scope,
+            product,
+            interface,
+            DateTime.add(now, -30, :day),
+            assigns.page_number,
+            assigns.page_size
+          )
+
+        Map.merge(flapping, %{
+          open: [],
+          recent: page.entries,
+          interfaces: HealthDetections.open_interfaces(scope, product)
+        })
+      end
+
+    socket
+    |> assign(:now, now)
+    |> assign(:anomalies, [])
+    |> assign(:total, if(tab == :flapping_ended, do: flapping.counts.ended_month, else: 0))
+    |> assign(:flapping, flapping)
+    |> assign_signals()
+    |> assign(:ranges, nil)
+    |> assign(:recently_updated, [])
+    |> start_last_day(now)
+  end
+
   # The Settings and Outliers tabs list no anomalies, but their tabs still
   # count them.
   defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in [:settings, :outliers] do
@@ -504,9 +693,19 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp assign_signals(%{assigns: %{current_scope: scope, product: product}} = socket) do
     since = DateTime.add(DateTime.truncate(DateTime.utc_now(), :second), -@recent_days, :day)
 
+    {flapping_count, flapping_ids} =
+      if socket.assigns.flapping? do
+        ids = HealthDetections.open_device_ids(scope, product)
+        {HealthDetections.open_count(scope, product), ids}
+      else
+        {0, MapSet.new()}
+      end
+
     socket
     |> assign(:counts, Anomalies.page_counts(scope, product, since))
     |> assign(:anomaly_since, Anomalies.open_since_by_device(scope, product))
+    |> assign(:flapping_count, flapping_count)
+    |> assign(:flapping_ids, flapping_ids)
   end
 
   ## Outliers
@@ -762,6 +961,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp patch_period(socket), do: socket
 
   @doc false
+  def settings_path(assigns, section),
+    do: list_path(assigns, %{"tab" => "settings", "section" => Atom.to_string(section)})
+
+  @doc false
   def list_path(assigns, params) do
     scope = assigns.current_scope
     ~p"/org/#{scope.org}/#{scope.product}/health?#{compact(params)}"
@@ -775,6 +978,15 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # A tab's URL: its own filters don't carry over, but the Outliers tab
   # keeps its period, so coming back to it doesn't search again.
   defp tab_path(assigns, :settings), do: list_path(assigns, %{"tab" => "settings"})
+
+  defp tab_path(assigns, tab) when tab in @flapping_tabs do
+    list_path(assigns, %{
+      "tab" => Atom.to_string(tab),
+      "interface" => assigns[:interface],
+      "page_size" => to_string(assigns.page_size)
+    })
+  end
+
   defp tab_path(assigns, :outliers), do: list_path(assigns, %{"tab" => "outliers", "period" => assigns.outliers_period})
 
   defp tab_path(assigns, tab) do
@@ -791,6 +1003,19 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       "firmware" => firmware_uuid,
       "ram" => ram_mb && Integer.to_string(ram_mb),
       "search" => filters.search
+    }
+  end
+
+  defp current_params(%{tab: :settings} = assigns) do
+    %{"tab" => "settings", "section" => to_param(assigns.settings_section)}
+  end
+
+  defp current_params(%{tab: tab} = assigns) when tab in @flapping_tabs do
+    %{
+      "tab" => Atom.to_string(tab),
+      "interface" => assigns.interface,
+      "page" => to_string(assigns.page_number),
+      "page_size" => to_string(assigns.page_size)
     }
   end
 
@@ -908,12 +1133,18 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   @doc false
-  # "13 open on 11 devices": the open anomalies and the outliers found, and
-  # how many devices have either.
-  def summary(counts, anomaly_since, outlier_ids) do
-    devices = anomaly_since |> Map.keys() |> MapSet.new() |> MapSet.union(outlier_ids) |> MapSet.size()
+  # "13 open on 11 devices": the open anomalies, the outliers found and the
+  # open flapping connections, and how many devices have any of them.
+  def summary(counts, anomaly_since, outlier_ids, flapping_count, flapping_ids) do
+    devices =
+      anomaly_since
+      |> Map.keys()
+      |> MapSet.new()
+      |> MapSet.union(outlier_ids)
+      |> MapSet.union(flapping_ids)
+      |> MapSet.size()
 
-    case counts.open + MapSet.size(outlier_ids) do
+    case counts.open + MapSet.size(outlier_ids) + flapping_count do
       0 -> "Nothing open"
       open -> "#{delimited(open)} open on #{count_noun(devices, "device", "devices")}"
     end

@@ -6,7 +6,7 @@
         <EarlyRelease.badge :if={@anomalies?} id="health-signals-early-release" feature="Anomalies" />
       </div>
       <span id="health-signals-summary" class="truncate font-mono text-xs text-content-muted max-sm:hidden">
-        {summary(@counts, @anomaly_since, @outlier_ids)}
+        {summary(@counts, @anomaly_since, @outlier_ids, @flapping_count, @flapping_ids)}
       </span>
     </div>
     <div
@@ -46,7 +46,17 @@
           Outliers <span :if={outlier_count(@found)} class="font-mono text-xs font-normal text-content-muted">{delimited(outlier_count(@found))}</span>
         </.link>
         <.link
-          :if={@anomalies?}
+          :if={@flapping?}
+          id="signal-tab-flapping"
+          patch={tab_path(assigns, :flapping)}
+          aria-current={if @tab in [:flapping, :flapping_ended], do: "page"}
+          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
+        >
+          <span class="size-1.5 rounded-full bg-flapping" aria-hidden="true"></span>
+          Flapping connections <span class="font-mono text-xs font-normal text-content-muted">{delimited(@flapping_count)}</span>
+        </.link>
+        <.link
+          :if={@anomalies? || @flapping?}
           id="signal-tab-settings"
           patch={tab_path(assigns, :settings)}
           aria-current={if @tab == :settings, do: "page"}
@@ -55,7 +65,13 @@
           Settings
         </.link>
       </div>
-      <.ranges_line :if={@tab != :outliers} id="anomalies-ranges" ranges={@ranges} time_zone={@time_zone} class="pb-4 max-lg:hidden" />
+      <.ranges_line
+        :if={@tab in [:open, :ended] || (@tab == :settings && @settings_section == :anomalies)}
+        id="anomalies-ranges"
+        ranges={@ranges}
+        time_zone={@time_zone}
+        class="pb-4 max-lg:hidden"
+      />
       <span :if={@tab == :outliers && @found_at} id="outliers-compared-at" class="pb-4 text-xs text-content-muted max-lg:hidden">
         Compared at {to_local_string(@found_at, @time_zone, :time, false)}
       </span>
@@ -63,8 +79,96 @@
 
     <%= cond do %>
       <% @tab == :settings -> %>
-        <.ranges_line id="anomalies-ranges-narrow" ranges={@ranges} time_zone={@time_zone} class="px-6 pt-4 max-sm:px-4 max-sm:pt-3 lg:hidden" />
-        <.live_component module={AnomalySettings} id="anomaly-settings" product={@product} current_scope={@current_scope} />
+        <div class="flex min-h-full @max-4xl:flex-col">
+          <nav
+            id="settings-sections"
+            aria-label="Settings"
+            class="flex w-55 shrink-0 flex-col gap-0.5 border-r border-line-default px-3 py-5 @max-4xl:w-auto @max-4xl:flex-row @max-4xl:gap-1 @max-4xl:border-r-0 @max-4xl:border-b @max-4xl:px-4 @max-4xl:py-2.5"
+          >
+            <span class="px-2.5 pb-1.5 text-label text-content-muted uppercase @max-4xl:hidden">Settings</span>
+            <.link
+              :for={section <- settings_sections(assigns)}
+              id={"settings-section-#{section}"}
+              patch={settings_path(assigns, section)}
+              aria-current={if @settings_section == section, do: "page"}
+              class="flex items-center gap-2 rounded px-2.5 py-1.75 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong aria-[current=page]:bg-surface-muted aria-[current=page]:font-semibold aria-[current=page]:text-content-strong"
+            >
+              <span class={["size-2 shrink-0 rounded-xs", if(section == :flapping, do: "bg-flapping", else: "bg-anomaly")]} aria-hidden="true"></span>
+              <span class="flex-1 whitespace-nowrap">{if section == :flapping, do: "Flapping connections", else: "Anomalies"}</span>
+              <span class="text-xs font-normal text-content-muted @max-4xl:hidden">
+                {if section == :flapping,
+                  do: if(@product.flapping.enabled, do: "On", else: "Off"),
+                  else: count_noun(length(Anomalies.metrics(@product)), "metric", "metrics")}
+              </span>
+            </.link>
+          </nav>
+
+          <div class="min-w-0 flex-1">
+            <%= if @settings_section == :flapping do %>
+              <.live_component
+                module={FlappingSettings}
+                id="flapping-settings"
+                product={@product}
+                current_scope={@current_scope}
+                open_count={@flapping_count}
+                time_zone={@time_zone}
+              />
+            <% else %>
+              <.ranges_line id="anomalies-ranges-narrow" ranges={@ranges} time_zone={@time_zone} class="px-6 pt-4 max-sm:px-4 max-sm:pt-3 lg:hidden" />
+              <.live_component module={AnomalySettings} id="anomaly-settings" product={@product} current_scope={@current_scope} />
+            <% end %>
+          </div>
+        </div>
+      <% @tab in [:flapping, :flapping_ended] -> %>
+        <FlappingView.header
+          counts={@flapping.counts}
+          interfaces={@flapping.interfaces}
+          interface={@interface}
+          view={if @tab == :flapping, do: :open, else: :ended}
+          open_path={tab_path(assigns, :flapping)}
+          ended_path={tab_path(assigns, :flapping_ended)}
+          settings_path={settings_path(assigns, :flapping)}
+        />
+
+        <%= cond do %>
+          <% !@product.flapping.enabled && @tab == :flapping && @flapping.open == [] -> %>
+            <FlappingView.off settings_path={settings_path(assigns, :flapping)} />
+          <% @tab == :flapping -> %>
+            <FlappingView.open_card
+              confirmed={Enum.filter(@flapping.open, &(&1.stage == :confirmed))}
+              suspected={Enum.filter(@flapping.open, &(&1.stage == :suspected))}
+              show_all?={@flapping_show_all?}
+              settings={@product.flapping}
+              now={@now}
+              time_zone={@time_zone}
+              current_scope={@current_scope}
+            />
+            <FlappingView.recent_card
+              ended={@flapping.recent}
+              counts={@flapping.counts}
+              all_path={tab_path(assigns, :flapping_ended)}
+              settings={@product.flapping}
+              now={@now}
+              time_zone={@time_zone}
+              current_scope={@current_scope}
+            />
+          <% true -> %>
+            <FlappingView.ended_card
+              ended={@flapping.recent}
+              settings={@product.flapping}
+              filtered?={!is_nil(@interface)}
+              now={@now}
+              time_zone={@time_zone}
+              current_scope={@current_scope}
+            />
+            <div :if={@total > @page_size} class="pt-4">
+              <ProductList.list_footer id="flapping" pager={pager(assigns)} label="Flapping connections" />
+            </div>
+        <% end %>
+
+        <p id="flapping-footnote" class="max-w-220 px-6 pt-4.5 pb-8 text-xs/4.5 text-content-muted max-sm:px-4">
+          A drop is a connection that ended without being planned. Going to sleep or rebooting doesn’t count, and neither does the server closing it, as it does during a deploy or when someone asks the device to reconnect.
+        </p>
       <% @tab == :outliers -> %>
         <HealthSignalsView.peers_banner
           :if={@found.result || !@found.failed}
@@ -348,4 +452,5 @@
   </div>
 
   <.dialog :if={@dismissing} dismissing={@dismissing} />
+  <FlappingView.dialog :if={@flapping_dismissing} dismissing={@flapping_dismissing} settings={@product.flapping} />
 </NervesHubWeb.Layouts.sidebar>

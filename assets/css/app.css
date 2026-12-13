@@ -180,6 +180,22 @@
   --color-anomaly-ended: color-mix(in oklab, var(--color-anomaly) 25%, transparent);
   --color-anomaly-ended-edge: color-mix(in oklab, var(--color-anomaly) 60%, transparent);
 
+  /* Flapping: a device that keeps dropping its connection and coming back
+     (`NervesHub.HealthDetections`). A detection like an anomaly, but about
+     the connection rather than a metric, so cyan. `flapping` marks a
+     confirmed one's swatch and its drops, `flapping-mark` a line or an icon,
+     `flapping-line` the edge of its span, `flapping-wash` the span itself,
+     `flapping-soft` a recovered one's swatch, and `flapping-ended` /
+     `flapping-ended-edge` the drops and edge of one that has ended. */
+  --color-flapping: var(--color-cyan-500);
+  --color-flapping-mark: var(--color-cyan-400);
+  --color-flapping-content: var(--color-cyan-300);
+  --color-flapping-soft: color-mix(in oklab, var(--color-flapping) 15%, transparent);
+  --color-flapping-line: color-mix(in oklab, var(--color-flapping) 35%, transparent);
+  --color-flapping-wash: color-mix(in oklab, var(--color-flapping) 7%, transparent);
+  --color-flapping-ended: color-mix(in oklab, var(--color-flapping) 45%, transparent);
+  --color-flapping-ended-edge: color-mix(in oklab, var(--color-flapping) 60%, transparent);
+
   /* Danger — solid destructive CTAs (e.g. "Delete account"). Distinct from
      `alert` (red-500 feedback/state): a heavier red-600 fill with white text,
      identical in both themes. */
@@ -407,6 +423,14 @@
   --color-anomaly-wash: var(--color-violet-50);
   --color-anomaly-ended: var(--color-violet-200);
   --color-anomaly-ended-edge: var(--color-violet-400);
+  --color-flapping: var(--color-cyan-600);
+  --color-flapping-mark: var(--color-cyan-600);
+  --color-flapping-content: var(--color-cyan-800);
+  --color-flapping-soft: var(--color-cyan-100);
+  --color-flapping-line: var(--color-cyan-200);
+  --color-flapping-wash: var(--color-cyan-50);
+  --color-flapping-ended: var(--color-cyan-300);
+  --color-flapping-ended-edge: var(--color-cyan-500);
 
   /* Thin letters read paler than a filled dot, so a step darker on white. */
   --color-status-asleep: var(--color-emerald-600);
@@ -579,6 +603,23 @@ html:has(#product-sidebar[data-attention="waiting"]) .menu-attention {
     135deg,
     var(--color-success) 0 2px,
     var(--color-line-subtle) 2px 4px
+  );
+}
+
+/* A flapping connection that's suspected but not confirmed, as its swatch:
+   flapping in diagonal stripes over its wash. The ended one's paler. */
+@utility flapping-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-flapping-ended) 0 2px,
+    var(--color-flapping-wash) 2px 4px
+  );
+}
+@utility flapping-ended-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-flapping-line) 0 2px,
+    var(--color-flapping-wash) 2px 4px
   );
 }
 

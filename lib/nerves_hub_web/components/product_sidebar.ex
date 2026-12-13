@@ -8,7 +8,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   warnings. Components the
   components that need attention, Deployment groups the group
   count and any release awaiting approval, Errors the open issues, Health signals the
-  open anomalies, and Notifications the total. Offline devices are never shown, since every product has some. On the
+  open anomalies and flapping connections, and Notifications the total. Offline devices are never shown, since every product has some. On the
   rail a dot or count on the icon stands in for the line, and a tooltip spells it
   out. Figures are counted synchronously when the product changes, so links don't
   shift as they arrive, and they never update live. The one exception is the
@@ -19,10 +19,11 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   some devices gets none of the product-wide pages or figures, except the online
   count and the Health signals link, which cover only the devices they can see.
   The Health signals link shows where the product's anomalies are visible
-  (`Anomalies.visible?/2`, so in preview only to server admins), or where its
-  outliers are on (`Outliers.enabled?/1`) for a member who sees every device.
-  Its count is the open anomalies alone: counting outliers would read
-  ClickHouse on every page. The root carries
+  (`Anomalies.visible?/2`, so in preview only to server admins), where its
+  outliers are on (`Outliers.enabled?/1`) for a member who sees every device,
+  or where flapping connections are looked for (`HealthDetections.available?/0`).
+  Its count is the open anomalies and flapping connections: counting outliers
+  would read ClickHouse on every page. The root carries
   `data-attention` with the most severe status, which the phone top bar's menu
   button shows as a dot (see `app.css`).
   """
@@ -35,6 +36,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.Health
   alias NervesHub.ErrorReports
+  alias NervesHub.HealthDetections
   alias NervesHub.Insights.Outliers
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.Workflows
@@ -123,10 +125,31 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
   ## Figures
 
+  # The open anomalies and flapping connections, violet while an anomaly is
+  # among them.
+  defp health_signals_pill(%{anomalies: anomalies, flapping: flapping}) do
+    case {anomalies || 0, (anomalies || 0) + (flapping || 0)} do
+      {_anomalies, 0} -> false
+      {0, open} -> {:neutral, "#{delimited(open)} open"}
+      {_anomalies, open} -> {:anomaly, "#{delimited(open)} open"}
+    end
+  end
+
+  defp health_signals_label(%{anomalies: anomalies, flapping: flapping}) do
+    [
+      anomalies && Fleet.count_noun(anomalies, "open anomaly", "open anomalies"),
+      flapping && Fleet.count_noun(flapping, "open flapping connection", "open flapping connections")
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(", ")
+    |> then(&if(&1 != "", do: &1))
+  end
+
   # Everything the links show for the scope's product.
   defp load_status(%Scope{product: product} = scope) do
     online = Products.get_product_counts(scope, product.id)
     anomalies = if Anomalies.visible?(scope, product), do: Anomalies.open_count(scope, product)
+    flapping = if HealthDetections.available?(), do: HealthDetections.open_count(scope, product)
 
     if Scope.devices_limited?(scope) do
       %{
@@ -139,7 +162,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         components: nil,
         notifications: nil,
         anomalies: anomalies,
-        health_signals?: not is_nil(anomalies)
+        flapping: flapping,
+        health_signals?: not is_nil(anomalies) or not is_nil(flapping)
       }
     else
       %{
@@ -153,7 +177,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         components: if(product.extensions.components, do: Components.product_missing_count(product)),
         notifications: ProductNotifications.count(product),
         anomalies: anomalies,
-        health_signals?: not is_nil(anomalies) or Outliers.enabled?(product)
+        flapping: flapping,
+        health_signals?: not is_nil(anomalies) or not is_nil(flapping) or Outliers.enabled?(product)
       }
     end
   end
@@ -389,8 +414,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             selected={@selected_tab == :health_signals}
             icon="lucide-heart-pulse"
             selected_icon="lucide-heart-pulse--bold"
-            pill={(@status.anomalies || 0) > 0 && {:anomaly, "#{delimited(@status.anomalies)} open"}}
-            pill_label={@status.anomalies && Fleet.count_noun(@status.anomalies, "open anomaly", "open anomalies")}
+            pill={health_signals_pill(@status)}
+            pill_label={health_signals_label(@status)}
           />
 
           <%= if @status.every_device? do %>
