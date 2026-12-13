@@ -9,7 +9,7 @@ defmodule NervesHub.HealthDetections do
   (`available?/0`), and nothing else: it doesn't follow a product's anomalies
   mode. It's on for every product until the product's members turn it off,
   and they change the numbers it judges with from the Health signals page
-  (`save_flapping/2`).
+  (`save_flapping/3`).
 
   Every read for a person takes their scope and goes through
   `NervesHub.Devices.Visibility.where_visible/2`, so a member who sees only

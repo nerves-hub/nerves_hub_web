@@ -103,7 +103,7 @@ defmodule NervesHub.Products.Product do
     # How the product's devices are judged for flapping connections. Empty
     # until its members change it, which reads as the defaults, so flapping
     # is on for every product. Changes through
-    # `NervesHub.HealthDetections.save_flapping/2` alone, which ends the open
+    # `NervesHub.HealthDetections.save_flapping/3` alone, which ends the open
     # detections when it's turned off.
     embeds_one(:flapping, FlappingSettings, on_replace: :update, defaults_to_struct: true)
 

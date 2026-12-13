@@ -9,7 +9,7 @@ defmodule NervesHub.HealthDetections.FlappingSettings do
   defaults, so `enabled` is true for every product until they turn it off.
 
   Stored in `products.flapping`, which changes through
-  `NervesHub.HealthDetections.save_flapping/2` alone.
+  `NervesHub.HealthDetections.save_flapping/3` alone.
   """
   use Ecto.Schema
 

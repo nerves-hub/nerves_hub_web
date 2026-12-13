@@ -4,7 +4,7 @@ defmodule NervesHubWeb.Components.FlappingSettings do
   product's devices are looked at for them, and the numbers they're judged
   with (`NervesHub.HealthDetections.FlappingSettings`).
 
-  Edited as a draft and saved whole (`HealthDetections.save_flapping/2`) by a
+  Edited as a draft and saved whole (`HealthDetections.save_flapping/3`) by a
   member with `product:update`; anyone else who sees the page reads it.
   Turning it off asks first, since saving that ends every open one.
 

@@ -61,8 +61,9 @@ cleared, count toward a new one, so the burst that raised one can't raise
 another.
 
 A check writes in one transaction under a share lock on the product, and
-`HealthDetections.save_flapping/2` saves under an update lock, so a check
+`HealthDetections.save_flapping/3` saves under an update lock, so a check
 can't open one in a product whose members have just turned flapping off.
+Every change to the settings is written to the product's audit log.
 
 ### What a row holds
 

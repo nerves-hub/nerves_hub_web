@@ -26,7 +26,7 @@ defmodule NervesHub.HealthDetections.FlappingDetector do
   for how often each dropped in the week before. Writes in one transaction,
   under a share lock on the product, so a check can't open a detection in a
   product whose members have just turned flapping off
-  (`HealthDetections.save_flapping/2`).
+  (`HealthDetections.save_flapping/3`).
   """
 
   import Ecto.Query
@@ -341,7 +341,7 @@ defmodule NervesHub.HealthDetections.FlappingDetector do
   ## Writing
 
   # Under a share lock on the product, which waits out a save under way
-  # (`HealthDetections.save_flapping/2`), and with nothing written once it
+  # (`HealthDetections.save_flapping/3`), and with nothing written once it
   # has turned flapping off.
   defp write(product, outcomes, cleared, raises, now) do
     case lock_product(product) do

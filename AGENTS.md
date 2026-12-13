@@ -471,7 +471,7 @@ when adding or removing one.
   until its members turn it off. `FlappingDetector` checks each product
   every five minutes (`Workers.CheckFlapping`) with the product's numbers
   (`products.flapping`, `FlappingSettings`, saved only through
-  `save_flapping/2`, which ends the open ones when it turns flapping off),
+  `save_flapping/3`, which ends the open ones when it turns flapping off),
   reading unplanned drops from ClickHouse with
   `Connections.unplanned_drops/3`. A dismissed one (`health_detection:dismiss`)
   keeps its device quiet until it has held a connection for the hold
