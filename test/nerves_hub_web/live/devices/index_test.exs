@@ -544,8 +544,9 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices")
       |> assert_has("a", text: device.identifier, timeout: 1000)
-      # a problem is a chip, with its reasons from `status_reasons` on hover
-      |> assert_has("#health-#{device.id}[title*='Cpu Temp: 41.2 (threshold is 40)']", text: "Warning")
+      # a problem is a badge naming its threshold, from `status_reasons` for a
+      # row with no causes
+      |> assert_has("#health-#{device.id}", text: "Warning · CPU temperature over 40 °C")
       # healthy is plain text
       |> assert_has("#health-#{healthy.id}", text: "Healthy")
     end
@@ -1514,7 +1515,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       |> assert_has("#peek-title", text: device.identifier)
       |> assert_has("#device-row-#{device.id}[data-peeked]")
       |> assert_has("#peek-why", text: "Unhealthy")
-      |> assert_has("#peek-why", text: "Mem Used: 97%")
+      |> assert_has("#peek-why", text: "Memory over 90%")
       |> assert_has(
         "#device-peek a[data-peek-open][href='/org/#{org.name}/#{product.name}/devices/#{device.identifier}']"
       )
