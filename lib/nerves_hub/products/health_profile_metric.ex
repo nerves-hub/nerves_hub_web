@@ -28,10 +28,8 @@ defmodule NervesHub.Products.HealthProfileMetric do
 
     field(:key, :string)
 
-    # A built-in metric was a platform signal judged with its own query:
-    # Disconnects, which flapping connections replaced. Nothing sets it now,
-    # and the rows were deleted, but a node on an earlier release can still
-    # add one, so readers leave out any they find.
+    # Set only on Disconnects, which nothing here adds but a node on an
+    # earlier release still can, so readers leave out any row that has it.
     field(:built_in, :boolean, default: false)
 
     # Featured metrics are the ones surfaced at the top of the device details

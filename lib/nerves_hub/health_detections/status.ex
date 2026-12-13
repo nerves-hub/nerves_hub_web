@@ -308,7 +308,16 @@ defmodule NervesHub.HealthDetections.Status do
 
   defp verdict(%{status_reasons: reasons, metrics_judged: judged}, _previous), do: {as_stored(reasons), judged}
   defp verdict(:keep, nil), do: {nil, false}
-  defp verdict(:keep, previous), do: {previous.status_reasons, previous.metrics_judged}
+  defp verdict(:keep, previous), do: {previous.status_reasons, judged?(previous)}
+
+  # Whether the last evaluation judged any metric. A node on an earlier
+  # release doesn't set `metrics_judged`, but writes a status other than
+  # Unknown only from judged metrics, and no causes. A node on this one writes
+  # Healthy only when it judged some, and Warning or Unhealthy with causes.
+  defp judged?(%{metrics_judged: true}), do: true
+  defp judged?(%{status: :healthy}), do: true
+  defp judged?(%{status: status, causes: []}) when status in [:warning, :unhealthy], do: true
+  defp judged?(_previous), do: false
 
   # As the row reads it back, so a verdict that hasn't moved compares equal.
   defp as_stored(nil), do: nil

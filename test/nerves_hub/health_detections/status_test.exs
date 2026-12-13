@@ -153,6 +153,14 @@ defmodule NervesHub.HealthDetections.StatusTest do
   end
 
   describe "update/1" do
+    test "keep a status a node on an earlier release judged, which leaves metrics_judged unset", %{device: device} do
+      Repo.insert!(%DeviceHealth{device_id: device.id, status: :healthy, status_reasons: %{}})
+      assert [{_device, %DeviceHealth{status: :healthy, metrics_judged: true}, :healthy}] = Status.update([device.id])
+
+      Repo.update_all(DeviceHealth, set: [status: :warning, metrics_judged: false])
+      assert [{_device, %DeviceHealth{status: :healthy}, :warning}] = Status.update([device.id])
+    end
+
     test "start a device that moved again as Unknown, keeping nothing from the product it left", context do
       %{owner: owner, device: device} = context
       _ = threshold(device, "cpu_usage_percent", :warning)

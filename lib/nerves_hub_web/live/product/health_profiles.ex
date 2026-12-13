@@ -321,9 +321,8 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
   # what its saved metrics make of its devices, to compare edits against.
   defp load_profile(socket, profile) do
     %{product: product, current_scope: scope, profiles: profiles} = socket.assigns
-    # A built-in metric, such as the Disconnects count a profile could once
-    # hold, is no longer judged: one a node on an earlier release added isn't
-    # shown.
+    # A built-in metric (Disconnects, which only a node on an earlier release
+    # can still add) isn't judged, so it isn't shown.
     saved = for metric <- profile.metrics, !metric.built_in, do: row(metric)
 
     socket =
