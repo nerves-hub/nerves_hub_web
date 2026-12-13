@@ -403,7 +403,7 @@ when adding or removing one.
   dismiss one with a note share their two answers (`Components.AnomalyDismissal`),
   and every dismissal reads its answer with `parse_feedback/1`. Flapping
   connections and thresholds are dismissed through one dialog,
-  `Components.DetectionDismissal`. Saying whether one
+  `Components.DetectionDismissal`. Saying whether an anomaly
   that ended was useful (`rate/3`, its own `rating` columns, once, never for a
   dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
   Health signals page (`live/product/health_signals.ex`, at `/health`;
