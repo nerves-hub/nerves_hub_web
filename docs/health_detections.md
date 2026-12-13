@@ -68,7 +68,10 @@ counted longest, and adds "+N" for the others at that level. Hovering it
 lists them all with when each began. It's the same badge in the devices
 list, the device peek, and the Details and Health tabs. A row a node on
 the earlier release wrote has no `causes`, so the badge names its
-threshold reasons instead.
+threshold reasons instead. Every member who sees the device sees its
+causes, including a member who sees only some devices and is shown no
+other outlier: an outlier that counts is named "Unlike its peers", which
+names no other device, value or group.
 
 The Health tab's Now card lists why under the readings: each detection
 that counts, then the open ones that don't (not confirmed yet, or a kind

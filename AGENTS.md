@@ -373,7 +373,9 @@ when adding or removing one.
   its group or period changes, and `compare/3` when a device's Health tab or
   a peek in the devices list opens.
   All of it needs analytics on, and none of it is shown to a member who sees
-  only some devices, since every group is drawn from all of them. The
+  only some devices, since every group is drawn from all of them. The one
+  exception is an outlier that counts toward a device's health status: its
+  badge names it ("Unlike its peers") to anyone who sees the device. The
   platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`,
   switched from its General settings) can turn all of it off, and both are
   on unless they do. `Outliers.enabled?/1` says whether a product has it,
