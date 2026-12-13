@@ -405,13 +405,15 @@ when adding or removing one.
   dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
   Health signals page (`live/product/health_signals.ex`, at `/health`;
   the old `/anomalies` address redirects there) has an Anomalies tab, an
-  Outliers tab and a Settings tab, each shown only where its signal is: the
-  page exists where anomalies are visible or outliers are on for a member who
-  sees every device. Its Anomalies tab lists the open and the ended,
+  Outliers tab, a Flapping connections tab and a Settings tab, each shown
+  only where its signal is: the page exists where anomalies are visible,
+  outliers are on for a member who sees every device, or analytics is on for
+  flapping connections. Its Anomalies tab lists the open and the ended,
   filtered by metric family, stage or ending, firmware and device, through
   `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
-  answer; its sidebar link carries `open_count/2`. Each product watches up to
+  answer; its sidebar link carries `open_count/2`, plus the open flapping
+  connections. Each product watches up to
   seven metrics, each for a rise or a fall with a minimum change
   (`Anomalies.metrics/1`, the defaults until it saves its own with
   `save_metrics/3`). A save moves `products.anomaly_metrics_version` on, ends
@@ -461,6 +463,24 @@ when adding or removing one.
   (`anomaly_useful`, `anomaly_not_useful`) without announcing it. Both detectors'
   episodes are reasons a device needs attention in the devices list (see
   `components/device_list.ex` below). See [docs/anomalies.md](docs/anomalies.md).
+- `health_detections.ex` / `health_detections/` - flapping connections: a
+  device that keeps dropping its connection and coming back, kept as a
+  `flapping` row of `device_health_detections` (`Detection`), which
+  `NervesHub.Anomalies` never reads. Needs analytics alone
+  (`available?/0`), not the anomalies mode, and is on for every product
+  until its members turn it off. `FlappingDetector` checks each product
+  every five minutes (`Workers.CheckFlapping`) with the product's numbers
+  (`products.flapping`, `FlappingSettings`, saved only through
+  `save_flapping/2`, which ends the open ones when it turns flapping off),
+  reading unplanned drops from ClickHouse with
+  `Connections.unplanned_drops/3`. A dismissed one (`health_detection:dismiss`)
+  keeps its device quiet until it has held a connection for the hold
+  (`cleared_at`). Every read for a person goes through `where_visible/2`.
+  The Health signals page shows them on its Flapping connections tab
+  (`Components.FlappingConnections`) and edits the numbers in a section of
+  its Settings tab (`Components.FlappingSettings`), beside the anomalies'.
+  They count toward no health status yet. See
+  [docs/health_detections.md](docs/health_detections.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).
 - `audit_logs.ex` / `audit_logs/` - the audit log, written from the templates

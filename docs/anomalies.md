@@ -21,7 +21,9 @@ The table is to keep other kinds of detection too, so each row has a `kind`: an
 `anomaly`, or an `outlier` for the peers detector's. Every read and write in
 `NervesHub.Anomalies` is limited to those two (`Anomaly.kinds/0`), and so are
 the devices list's reasons, so a detection of a kind this release doesn't know
-is never shown as an anomaly, ended with one, or given to a detector.
+is never shown as an anomaly, ended with one, or given to a detector. Flapping
+connections are kept in the same table by `NervesHub.HealthDetections`; see
+[health_detections.md](health_detections.md).
 
 Until December 2026 the table was `device_anomalies`. The migration that
 renamed it left a view by that name, of the anomalies and outliers only, for
