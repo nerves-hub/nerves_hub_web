@@ -1013,6 +1013,56 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
+  When each device with an anomaly open in `product` that `scope` can see
+  started its longest running one, by device ID.
+
+  Counts the ones `open_count/2` counts, one row per device, for the Health
+  signals page's count of devices and the lists that rank devices by how
+  long their anomaly has been open. Empty where the scope can't see the
+  product's anomalies.
+  """
+  @spec open_since_by_device(Scope.t(), Product.t()) :: %{pos_integer() => DateTime.t()}
+  def open_since_by_device(%Scope{} = scope, %Product{} = product) do
+    if visible?(scope, product) do
+      scope
+      |> page_query(product)
+      |> where([_d, a], is_nil(a.ended_at))
+      |> group_by([_d, a], a.device_id)
+      |> exclude(:select)
+      |> select([_d, a], {a.device_id, min(a.started_at)})
+      |> Repo.all()
+      |> Map.new()
+    else
+      %{}
+    end
+  end
+
+  @doc """
+  The open anomalies of each of `device_ids` that `scope` can see, against
+  each device's own history, the longest running first, keyed by device ID.
+
+  The peers detector's are left out, as `page/6` leaves them out. A device
+  with none isn't a key. Each comes with its device, with its latest
+  connection.
+  """
+  @spec open_on_devices(Scope.t(), Product.t(), [pos_integer()]) :: %{pos_integer() => [Anomaly.t()]}
+  def open_on_devices(_scope, _product, []), do: %{}
+
+  def open_on_devices(%Scope{} = scope, %Product{} = product, device_ids) do
+    if visible?(scope, product) do
+      scope
+      |> page_query(product)
+      |> where([d, a], d.id in ^device_ids and is_nil(a.ended_at))
+      |> order_by([_d, a], asc: a.started_at, asc: a.id)
+      |> Repo.all()
+      |> Repo.preload(device: :latest_connection)
+      |> Enum.group_by(& &1.device_id)
+    else
+      %{}
+    end
+  end
+
+  @doc """
   A page of the anomalies `scope` can see in `product`, newest first for
   `:ended`, and for `:open` the confirmed before the suspected, each the
   longest running first.
