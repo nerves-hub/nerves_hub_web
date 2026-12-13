@@ -18,6 +18,7 @@ defmodule NervesHubWeb.Components.DeviceList do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFiltering
   alias NervesHub.Devices.Updates
+  alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Fleet
   alias NervesHubWeb.Components.HealthStatus
@@ -421,48 +422,17 @@ defmodule NervesHubWeb.Components.DeviceList do
   defp unusual_why(_own, _peers), do: nil
 
   @doc """
-  What put a device's health at its status, short enough for a list row:
-  "memory at 94%", or "memory at 94%, +1 more" when more than one metric did.
+  What put a device's health at its status, short enough for a list row: the
+  detection its badge names ("Memory over 85%"), with ", +1 more" when
+  another counts at that level too.
   """
   @spec health_summary(map()) :: String.t()
-  def health_summary(%{status: status, status_reasons: %{} = all_reasons}) do
-    case all_reasons[to_string(status)] do
-      %{} = reasons when map_size(reasons) > 0 ->
-        [{key, reason} | rest] = Enum.sort(reasons)
-        summary = metric_summary(key, reason)
-
-        if rest == [], do: summary, else: "#{summary}, +#{length(rest)} more"
-
-      _ ->
-        "the device didn't say why"
+  def health_summary(health) do
+    case StatusBadge.lead(health) do
+      {name, 0} -> name
+      {name, more} -> "#{name}, +#{more} more"
+      nil -> "the device didn't say why"
     end
-  end
-
-  def health_summary(_health), do: "the device didn't say why"
-
-  # "memory at 94%", or "memory over 90%" for a reason judged on the share of
-  # a window spent over the threshold, whose value is that share.
-  defp metric_summary(key, reason) do
-    {name, unit} = metric_name(key)
-
-    case reason do
-      %{"aggregation" => "share", "threshold" => threshold} -> "#{name} over #{format_number(threshold)}#{unit}"
-      %{"value" => value} -> "#{name} at #{format_number(value)}#{unit}"
-      _ -> name
-    end
-  end
-
-  defp metric_name("mem_used_percent"), do: {"memory", "%"}
-  defp metric_name("cpu_usage_percent"), do: {"CPU", "%"}
-  defp metric_name("cpu_temp"), do: {"temperature", " °C"}
-  defp metric_name("disk_used_percentage"), do: {"disk", "%"}
-
-  defp metric_name(key) do
-    parts = key |> String.split("_") |> Enum.reject(&(&1 == "usage"))
-
-    if List.last(parts) in ["percent", "percentage"],
-      do: {Enum.join(Enum.drop(parts, -1), " "), "%"},
-      else: {Enum.join(parts, " "), ""}
   end
 
   @doc "A metric's value: a float to one decimal place under 10, and none from 10 up."
@@ -707,21 +677,15 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   attr(:device_id, :integer, required: true)
   attr(:health, :map, default: nil, doc: "the device's latest health, or nil if it has never reported one")
+  attr(:time_zone, :string, default: "Etc/UTC")
 
   @doc """
-  The device's health. Warning and unhealthy are chips, with the reasons on
-  hover; healthy and unknown are plain text.
+  The device's health. Warning and unhealthy are chips naming what drives
+  them, with every cause on hover; healthy and unknown are plain text.
   """
   def health(%{health: %{status: status}} = assigns) when status in [:warning, :unhealthy] do
     ~H"""
-    <.badge
-      id={"health-#{@device_id}"}
-      tone={if @health.status == :unhealthy, do: "alert", else: "warning"}
-      dot
-      title={Enum.join(HealthStatus.reason_lines(@health), "\n")}
-    >
-      {if @health.status == :unhealthy, do: "Unhealthy", else: "Warning"}
-    </.badge>
+    <StatusBadge.render id={"health-#{@device_id}"} health={@health} time_zone={@time_zone} strategy="fixed" />
     """
   end
 
