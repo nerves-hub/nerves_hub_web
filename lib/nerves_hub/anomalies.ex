@@ -367,7 +367,7 @@ defmodule NervesHub.Anomalies do
         {:ok, current} ->
           with {:ok, product} <- %{product | anomalies: current} |> Product.anomalies_changeset(mode) |> Repo.update(),
                :ok <- queue_ranges(product, current),
-               :ok <- refresh_status_if(product, current == :on != (product.anomalies == :on)) do
+               :ok <- refresh_status_if(product, counting_changed?(current, product.anomalies)) do
             {:ok, {product, end_open(product, current)}}
           end
 
@@ -447,6 +447,10 @@ defmodule NervesHub.Anomalies do
 
   # What counts toward health status in the product changed: its devices'
   # status is worked out again once the transaction commits.
+  # Anomalies count toward health status only while the product is on, so
+  # only a switch into or out of `:on` changes what counts.
+  defp counting_changed?(was, now), do: was != now and :on in [was, now]
+
   defp refresh_status_if(%Product{id: id}, true) do
     with {:ok, _job} <- RefreshHealthStatus.enqueue(id), do: :ok
   end

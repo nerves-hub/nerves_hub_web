@@ -5,8 +5,8 @@ defmodule NervesHub.Workers.RefreshHealthStatus do
   outliers switched on or off (`NervesHub.HealthDetections.Status`).
 
   Only the devices whose status could change are read: those with a
-  detection open, or one counting toward their status. They're done
-  `@chunk` at a time, each chunk in a transaction of its own. A product has
+  detection open, or one counting toward their status. They're done 500 at
+  a time, each batch in a transaction of its own. A product has
   at most one job waiting, and one queued while another runs reads what the
   first committed.
   """
