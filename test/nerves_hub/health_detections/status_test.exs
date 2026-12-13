@@ -142,7 +142,7 @@ defmodule NervesHub.HealthDetections.StatusTest do
 
   describe "update/1" do
     test "start a device that moved again as Unknown, keeping nothing from the product it left", context do
-      %{owner: owner, org: org, device: device} = context
+      %{owner: owner, device: device} = context
       _ = threshold(device, "cpu_usage_percent", :warning)
       reasons = %{"warning" => %{"cpu_usage_percent" => %{"operator" => "gt", "threshold" => 80, "value" => 85}}}
       [_change] = Status.update([device.id], %{status_reasons: reasons, metrics_judged: true})
