@@ -488,7 +488,8 @@ when adding or removing one.
   Health evaluation also keeps a `threshold` detection for each metric over
   a threshold of its health profile (`ThresholdDetector`), opening, moving
   its `level` and ending it in the transaction that saves the verdict. A
-  dismissed threshold keeps its metric quiet until it's back under.
+  dismissed threshold keeps its metric quiet until the metric is back under
+  its warning threshold.
   A device's health status is worked out from its detections
   (`HealthDetections.Status`): the worst level among those that count, by
   what each kind counts as in the product (`products.health_status`,
