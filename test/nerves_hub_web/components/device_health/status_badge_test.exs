@@ -63,6 +63,15 @@ defmodule NervesHubWeb.Components.DeviceHealth.StatusBadgeTest do
     assert html =~ "CPU temperature under 5 °C"
   end
 
+  test "names no reason for a row that isn't Warning or Unhealthy" do
+    # A threshold dismissed while its metric is still over it.
+    reasons = %{"warning" => %{"mem_used_percent" => %{"operator" => "gt", "threshold" => 70}}}
+    health = %{status: :healthy, causes: [], status_reasons: reasons, status_since: nil}
+
+    assert StatusBadge.causes(health) == []
+    refute badge(health) =~ "Memory"
+  end
+
   test "names nothing when Healthy, Unknown or no longer reporting" do
     assert badge(health(:healthy, [])) =~ "Healthy"
     assert badge(nil) =~ "Unknown"
