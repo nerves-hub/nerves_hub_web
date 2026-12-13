@@ -3,7 +3,7 @@
 A health detection is something about a device that someone may need to
 look at, raised by a detector and kept as one row of `device_health_detections`
 from when it starts until it ends. Anomalies and outliers are detections
-already (see [anomalies.md](anomalies.md)). This document is the ones
+already (see [anomalies.md](anomalies.md)). This document covers the ones
 `NervesHub.HealthDetections` keeps, which so far is one kind: flapping
 connections.
 

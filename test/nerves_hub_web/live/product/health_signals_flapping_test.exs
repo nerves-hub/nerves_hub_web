@@ -91,7 +91,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
       |> refute_has("#flapping-#{on_wifi.id}")
     end
 
-    test "shows the ones that ended today, and every one in 30 days in Ended", context do
+    test "shows the ones that ended in the last day, and every one in 30 days in Ended", context do
       %{conn: conn, org: org, product: product, firmware: firmware, device: device} = context
       recovered = ended(device, %{end_reason: :recovered})
       never = ended(Fixtures.device_fixture(org, product, firmware), %{end_reason: :recovered, stage: :suspected})

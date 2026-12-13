@@ -666,10 +666,10 @@ defmodule NervesHub.Devices.Connections do
 
   A drop is a connection that ended without being planned
   (`DisconnectReason.planned_values/0`). Keeps each device's latest 5,000. A
-  connection that held for over a week before it dropped isn't read, which
-  keeps the read to the last few days of history. One query, for the flapping
-  detector and the replay on its settings page; callers are expected to check
-  that analytics is enabled first.
+  connection established more than a week before `from` isn't read, which
+  keeps the read to a few partitions. One query, for the flapping detector
+  and the replay on its settings page; callers are expected to check that
+  analytics is enabled first.
   """
   @spec unplanned_drops(Product.t(), DateTime.t(), DateTime.t()) :: %{
           pos_integer() => %{drops: [integer()], interface: String.t()}

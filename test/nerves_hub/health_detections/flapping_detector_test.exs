@@ -4,7 +4,6 @@ defmodule NervesHub.HealthDetections.FlappingDetectorTest do
   use NervesHub.DataCase, async: true
 
   alias NervesHub.Accounts.Scope
-  alias NervesHub.Firmwares.Firmware
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
@@ -20,7 +19,7 @@ defmodule NervesHub.HealthDetections.FlappingDetectorTest do
     firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
     device = Fixtures.device_fixture(org, product, firmware)
 
-    %{owner: owner, org: org, product: product, device: device, now: DateTime.utc_now(:second)}
+    %{owner: owner, org: org, product: product, firmware: firmware, device: device, now: DateTime.utc_now(:second)}
   end
 
   # A connection of `device` that lasted a minute and dropped `minutes` before `now`.
@@ -154,8 +153,8 @@ defmodule NervesHub.HealthDetections.FlappingDetectorTest do
     end
 
     test "keeps one open while the device is offline, or hasn't held long enough", %{product: product} = context do
-      offline = Fixtures.device_fixture(context.org, product, firmware(context))
-      short = Fixtures.device_fixture(context.org, product, firmware(context))
+      offline = Fixtures.device_fixture(context.org, product, context.firmware)
+      short = Fixtures.device_fixture(context.org, product, context.firmware)
       now = DateTime.utc_now(:second)
 
       Fixtures.flapping_detection_fixture(offline)
@@ -223,9 +222,5 @@ defmodule NervesHub.HealthDetections.FlappingDetectorTest do
 
       assert {:ok, %{raised: 0}} = FlappingDetector.check(product.id, now)
     end
-  end
-
-  defp firmware(%{product: product}) do
-    Firmware |> where(product_id: ^product.id) |> limit(1) |> Repo.one!()
   end
 end

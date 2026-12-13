@@ -131,7 +131,7 @@ defmodule NervesHub.HealthDetections do
   ## Ending
 
   @doc """
-  Ends a product's open flapping detections as `reason` and returns how many.
+  Ends a product's open flapping detections as `:switched_off` and returns how many.
   """
   @spec end_flapping(Product.t(), :switched_off) :: non_neg_integer()
   def end_flapping(%Product{id: product_id}, :switched_off) do
@@ -240,23 +240,20 @@ defmodule NervesHub.HealthDetections do
 
   @doc """
   How many flapping detections are open in `product` on devices `scope`
-  sees, for the page's tab and the sidebar.
+  sees, for the sidebar. Callers check `available?/0` first.
   """
   @spec open_count(Scope.t(), Product.t()) :: non_neg_integer()
   def open_count(%Scope{} = scope, %Product{} = product) do
-    if available?() do
-      scope
-      |> product_query(product)
-      |> where([_d, f], is_nil(f.ended_at))
-      |> Repo.aggregate(:count)
-    else
-      0
-    end
+    scope
+    |> product_query(product)
+    |> where([_d, f], is_nil(f.ended_at))
+    |> Repo.aggregate(:count)
   end
 
   @doc """
   The devices with a flapping detection open in `product` that `scope`
-  sees, for the page's summary of how many devices have something open.
+  sees, for the page's tab count and its summary of how many devices have
+  something open.
   """
   @spec open_device_ids(Scope.t(), Product.t()) :: MapSet.t(pos_integer())
   def open_device_ids(%Scope{} = scope, %Product{} = product) do
@@ -319,8 +316,8 @@ defmodule NervesHub.HealthDetections do
   @doc """
   The open flapping detections of `product` that `scope` sees, on
   `interface` alone where one is given, each with its device: the confirmed
-  first, the one that has counted longest at the top, then the suspected,
-  the one due to be confirmed soonest at the top. At most 500.
+  first, longest confirmed at the top, then the suspected, due to be
+  confirmed soonest at the top. At most 500.
   """
   @spec list_open(Scope.t(), Product.t(), String.t() | nil) :: [Detection.t()]
   def list_open(%Scope{} = scope, %Product{} = product, interface) do
