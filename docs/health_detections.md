@@ -3,12 +3,80 @@
 A health detection is something about a device that someone may need to
 look at, raised by a detector and kept as one row of `device_health_detections`
 from when it starts until it ends. Anomalies and outliers are detections
-already (see [anomalies.md](anomalies.md)). This document covers the ones
-`NervesHub.HealthDetections` keeps: flapping connections and thresholds.
+too (see [anomalies.md](anomalies.md)). This document covers the ones
+`NervesHub.HealthDetections` keeps, flapping connections and thresholds,
+and how a device's health status is worked out from all of them.
 
-Detections count toward nothing yet. A device's health status is still
-worked out from its health profile's thresholds by
-`NervesHub.Devices.HealthEvaluation`.
+## Health status
+
+A device's health status is the worst level among its detections that
+count (`HealthDetections.Status`). What each kind counts as is the
+product's to choose (`products.health_status`, `HealthStatusSettings`):
+
+| Setting | Counts | Default | Can be |
+| --- | --- | --- | --- |
+| `threshold_warning` | A threshold at its warning level, as soon as it opens | Warning | Warning or Unhealthy |
+| `threshold_alert` | A threshold at its alert level, as soon as it rises | Unhealthy | Warning or Unhealthy |
+| `flapping` | A flapping connection, once confirmed | Warning | Nothing, Warning or Unhealthy |
+| `anomaly` | An anomaly, once confirmed | Nothing | Nothing, Warning or Unhealthy |
+| `outlier` | An outlier, once confirmed | Nothing | Nothing, Warning or Unhealthy |
+
+An anomaly or an outlier counts only while the product's anomalies are on
+(not in preview), and an outlier only while outliers are on too
+(`Status.counting/1`). With nothing counting, a device is Healthy if its
+last evaluation judged any metric (`metrics_judged`) and Unknown if not. A
+device whose first verdict would be Unknown gets no `device_health` row at
+all, and a missing row reads as Unknown everywhere.
+
+The row keeps the detections that count as `causes`, the one that has
+counted longest first, each with its `id`, `kind`, `key`, the `level` it
+counts as, and `since`, when it began to count (a threshold when it opened,
+anything else when it was confirmed); a threshold adds its `direction` and
+`threshold`, an anomaly its `direction`, an outlier its `family`.
+`status_since` is when the status itself last moved. `status_reasons`
+still holds the thresholds the last evaluation found, which the readings
+on the Health tab mark.
+
+### When it's worked out
+
+Whatever changes a detection works the status out again in the same
+transaction: health evaluation as each report arrives, the flapping
+detector, the anomaly and outlier detectors (`suspect`, `confirm`,
+`finish`), dismissals, and a device moving to another product. Each takes
+a lock on the device's health row before it reads its detections, so
+whichever writes last has seen every change before it.
+
+A change to a whole product (what counts in it, or its anomalies or
+outliers turned on or off) queues `Workers.RefreshHealthStatus`, which
+works out again only the devices with a detection open or one counting.
+
+Once the transaction commits, a change is recorded in ClickHouse's health
+history, sent to the product's integrations as
+`device.health_status_changed` when the status moved, and broadcast to an
+open device page, which reloads the badge and the Why list.
+
+### Where it shows
+
+The badge names the detection that drives the status, after a dot
+("Warning · Memory over 85%"), the one at the status's level that has
+counted longest, and adds "+N" for the others at that level. Hovering it
+lists them all with when each began. It's the same badge in the devices
+list, the device peek, and the Details and Health tabs. A row a node on
+the earlier release wrote has no `causes`, so the badge names its
+threshold reasons instead.
+
+The Health tab's Now card lists why under the readings: each detection
+that counts, then the open ones that don't (not confirmed yet, or a kind
+that doesn't count in the product), then the device's confirmed anomalies
+that don't count. Thresholds and flapping connections can be dismissed
+there; anomalies from their callout.
+
+The Health signals page's Settings tab opens on Health status, where a
+member with `product:update` chooses what each kind counts as, beside how
+many of each are open now on the devices they see
+(`HealthDetections.open_counts/2`). Saving goes through
+`HealthDetections.save_health_status/3`, which writes the product's audit
+log.
 
 ## Flapping connections
 
@@ -104,11 +172,9 @@ A threshold detection is a device's metric over a threshold of its health
 profile. Health evaluation keeps them as it judges each report
 (`HealthDetections.ThresholdDetector`), so they're event based, not a
 scheduled check: each metric it finds over a threshold has one open, and
-the rest have none. Disconnects, the built-in threshold, is left out, since
-it's to be removed.
-
-They're kept beside the status `HealthEvaluation` stores in `device_health`,
-and change nothing it does, until status is worked out from detections.
+the rest have none. Disconnects, the built-in threshold, is gone:
+flapping connections took its place, and the migration that made status
+come from detections deleted it from every health profile.
 
 ### How one opens and ends
 
@@ -124,6 +190,12 @@ and change nothing it does, until status is worked out from detections.
   `moved` when the device moves to another product. Each is judged at the
   device's next report, so a device that stops reporting keeps what it has
   open, as it keeps its status.
+- **Dismissed:** someone with `health_detection:dismiss` said it was
+  expected or not a problem, from the device's Health tab. It stops
+  counting at once, and writes a `threshold_dismissed` entry to the
+  device's Activity tab. Nothing opens for that metric again until the
+  metric is back under its warning threshold, or leaves the profile, when
+  the detector sets its `cleared_at`; the next time over opens a new one.
 
 An evaluation reads the device's open threshold detections, and writes only
 what its verdict changes, in the transaction that saves the verdict. Nearly
