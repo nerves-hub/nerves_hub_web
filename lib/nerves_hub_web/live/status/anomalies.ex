@@ -14,6 +14,8 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
   """
   use NervesHubWeb, :live_view
 
+  import NervesHubWeb.Components.StatusPage
+
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Products.Product
@@ -253,45 +255,6 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
     </NervesHubWeb.Layouts.no_sidebar>
     """
   end
-
-  attr(:id, :string, required: true)
-  attr(:rows, :list, required: true)
-
-  slot :col, required: true do
-    attr(:label, :string, required: true)
-    attr(:numeric, :boolean)
-  end
-
-  # A plain table, scrolling sideways on a narrow screen.
-  defp table(assigns) do
-    ~H"""
-    <div class="overflow-x-auto border-t border-line-subtle">
-      <table id={@id} class="w-full text-left text-ui/4.5">
-        <thead>
-          <tr class="border-b border-line-subtle bg-surface-muted">
-            <th
-              :for={col <- @col}
-              scope="col"
-              class={["px-4 py-2 text-label font-medium whitespace-nowrap text-content-muted uppercase", col[:numeric] && "text-right"]}
-            >
-              {col.label}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr :for={row <- @rows} class="border-b border-line-subtle last:border-b-0">
-            <td :for={col <- @col} class={["px-4 py-2.5 text-content-body", col[:numeric] && "text-right font-mono"]}>
-              {render_slot(col, row)}
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    """
-  end
-
-  defp card_class(),
-    do: "flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised shadow-card"
 
   defp mode_flash(%{anomalies: :preview} = product), do: "#{product.name} is in preview."
   defp mode_flash(product), do: "#{product.name} is out of preview."

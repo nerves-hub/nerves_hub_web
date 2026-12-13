@@ -28,6 +28,7 @@ defmodule NervesHubWeb.Router do
   alias Live.Product.Insights
   alias Live.Product.Notifications
   alias Live.Status.Anomalies
+  alias Live.Status.HealthDetections
   alias Live.SupportScripts.Edit
   alias NervesHub.Telemetry.LiveViewTrace
   alias NervesHubWeb.API.Plugs.Device
@@ -637,6 +638,7 @@ defmodule NervesHubWeb.Router do
         CurrentPath
       ] do
       live("/status/anomalies", Anomalies)
+      live("/status/health-detections", HealthDetections)
     end
   end
 
