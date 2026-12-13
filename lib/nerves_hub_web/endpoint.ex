@@ -75,13 +75,14 @@ defmodule NervesHubWeb.Endpoint do
 
   # Serve at "/" the static files from "priv/static" directory.
   #
-  # You should set gzip to true if you are running phoenix.digest
-  # when deploying your static files in production.
+  # `phx.digest` writes a gzipped copy of each text asset beside it, served to
+  # browsers that accept gzip. Not with the code reloader, since a copy left
+  # from an earlier digest would shadow the assets the watchers rebuild.
   plug(
     Plug.Static,
     at: "/",
     from: :nerves_hub,
-    gzip: false,
+    gzip: not code_reloading?,
     only: ~w(assets css fonts images js favicon.ico robots.txt geo)
   )
 
