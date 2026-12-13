@@ -24,6 +24,17 @@ defmodule NervesHub.Workers.RefreshHealthStatus do
   @spec enqueue(pos_integer()) :: {:ok, Oban.Job.t()} | {:error, term()}
   def enqueue(product_id), do: %{product_id: product_id} |> new() |> Oban.insert()
 
+  @doc """
+  Queues a refresh of `product_id`'s devices when what counts in it
+  `changed?`, for a `with` chain in the transaction that changed it.
+  """
+  @spec enqueue_if(pos_integer(), boolean()) :: :ok | {:error, term()}
+  def enqueue_if(product_id, true) do
+    with {:ok, _job} <- enqueue(product_id), do: :ok
+  end
+
+  def enqueue_if(_product_id, false), do: :ok
+
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"product_id" => product_id}}) do
     product_id

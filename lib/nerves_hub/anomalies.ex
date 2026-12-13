@@ -367,7 +367,7 @@ defmodule NervesHub.Anomalies do
         {:ok, current} ->
           with {:ok, product} <- %{product | anomalies: current} |> Product.anomalies_changeset(mode) |> Repo.update(),
                :ok <- queue_ranges(product, current),
-               :ok <- refresh_status_if(product, counting_changed?(current, product.anomalies)) do
+               :ok <- RefreshHealthStatus.enqueue_if(product.id, counting_changed?(current, product.anomalies)) do
             {:ok, {product, end_open(product, current)}}
           end
 
@@ -438,7 +438,7 @@ defmodule NervesHub.Anomalies do
   def switch_outliers(%Product{} = product, enabled) when is_boolean(enabled) do
     Repo.transact(fn ->
       with {:ok, saved} <- product |> Product.changeset(%{outliers_enabled: enabled}) |> Repo.update(),
-           :ok <- refresh_status_if(saved, saved.outliers_enabled != product.outliers_enabled) do
+           :ok <- RefreshHealthStatus.enqueue_if(saved.id, saved.outliers_enabled != product.outliers_enabled) do
         _ended = if not enabled, do: end_peers(saved)
         {:ok, saved}
       end
@@ -448,14 +448,6 @@ defmodule NervesHub.Anomalies do
   # Anomalies count toward health status only while the product is on, so
   # only a switch into or out of `:on` changes what counts.
   defp counting_changed?(was, now), do: was != now and :on in [was, now]
-
-  # What counts toward health status in the product changed: its devices'
-  # status is worked out again once the transaction commits.
-  defp refresh_status_if(%Product{id: id}, true) do
-    with {:ok, _job} <- RefreshHealthStatus.enqueue(id), do: :ok
-  end
-
-  defp refresh_status_if(_product, false), do: :ok
 
   @doc """
   Ends a product's open peers episodes (`:switched_off`) and returns how many.
@@ -628,7 +620,7 @@ defmodule NervesHub.Anomalies do
     with {:ok, product} <- product |> Product.put_anomaly_metrics_changeset(stored) |> Repo.update(),
          :ok <- queue_ranges_for(product),
          ended = end_unwatched(product, chosen),
-         :ok <- refresh_status_if(product, ended != []) do
+         :ok <- RefreshHealthStatus.enqueue_if(product.id, ended != []) do
       :ok = ProductTemplates.audit_anomaly_metrics_saved(actor, product, was, chosen)
       {:ok, {product, ended}}
     end

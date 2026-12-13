@@ -42,7 +42,6 @@ defmodule NervesHub.Devices.DeviceHealth do
     # longest first (`NervesHub.HealthDetections.Status`).
     field(:causes, {:array, :map}, default: [])
 
-    # When the status began.
     field(:status_since, :utc_datetime_usec)
 
     # Whether the last evaluation judged any metric: with nothing counting,
