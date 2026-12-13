@@ -21,7 +21,6 @@ defmodule NervesHubWeb.Components.DeviceList do
   alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Fleet
-  alias NervesHubWeb.Components.HealthStatus
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.Sorting
   alias Phoenix.LiveView.JS
@@ -699,11 +698,14 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   def health(assigns) do
     ~H"""
-    <span id={"health-#{@device_id}"} class="inline-flex items-center gap-1.25 text-xs text-content-faint max-sm:hidden" title={HealthStatus.no_reasons(@health)}>
+    <span id={"health-#{@device_id}"} class="inline-flex items-center gap-1.25 text-xs text-content-faint max-sm:hidden" title={unknown_title(@health)}>
       <.status_dot class="size-1.5 bg-content-faint/60" />Unknown
     </span>
     """
   end
+
+  defp unknown_title(nil), do: "No health metrics have been received."
+  defp unknown_title(_health), do: "Health status is unknown."
 
   @typedoc "What the Firmware column says about a device's updates, from `update_state/3`."
   @type update_state ::
