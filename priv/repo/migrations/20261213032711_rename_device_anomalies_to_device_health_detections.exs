@@ -1,9 +1,9 @@
 defmodule NervesHub.Repo.Migrations.RenameDeviceAnomaliesToDeviceHealthDetections do
   @moduledoc """
-  `device_anomalies` becomes `device_health_detections`, and each row says
-  what kind of detection it is (`kind`): an `anomaly`, or an `outlier` from
-  the peers detector. Other kinds of detection are to be kept here too, so a
-  device's can be read together.
+  `device_anomalies` becomes `device_health_detections`, with a `kind` on each row.
+
+  A row is an `anomaly`, or an `outlier` from the peers detector. Other kinds
+  of detection are to be kept here too, so a device's can be read together.
 
   Nodes still on the previous release keep reading and writing
   `device_anomalies` until they are replaced, so it stays, as a view of the
