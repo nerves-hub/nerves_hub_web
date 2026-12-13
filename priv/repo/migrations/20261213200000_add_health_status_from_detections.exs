@@ -12,9 +12,9 @@ defmodule NervesHub.Repo.Migrations.AddHealthStatusFromDetections do
     Healthy from Unknown when nothing counts. The status a device has now
     began no later than its row's last change, so that's when it's taken to
     have begun.
-  - A dismissed threshold detection keeps its metric quiet until it's back
-    under, so evaluations read them beside the open ones, through an index
-    of their own.
+  - A dismissed threshold detection keeps its metric quiet until the metric
+    is back within its warning threshold, so evaluations read them beside
+    the open ones, through an index of their own.
   - Disconnects, the built-in threshold, is deleted from every health
     profile: flapping connections take its place. A device it holds changes
     status at its next evaluation.

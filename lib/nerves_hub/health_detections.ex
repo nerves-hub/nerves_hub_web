@@ -310,9 +310,8 @@ defmodule NervesHub.HealthDetections do
   defp fetch_open_visible(scope, org_id, id) do
     Device
     |> where([d], d.org_id == ^org_id and is_nil(d.deleted_at))
-    |> Visibility.where_visible(scope)
-    |> join(:inner, [d], f in Detection, on: f.device_id == d.id and f.org_id == d.org_id and f.kind in @dismissible)
-    |> where([_d, f], f.id == ^id and is_nil(f.ended_at))
+    |> open_dismissible(scope)
+    |> where([_d, f], f.id == ^id)
     |> select([d, f], {f, d})
     |> Repo.fetch()
   end
@@ -335,12 +334,20 @@ defmodule NervesHub.HealthDetections do
   def open_on_device(%Scope{} = scope, %Device{id: device_id}) do
     Device
     |> where([d], d.id == ^device_id and is_nil(d.deleted_at))
-    |> Visibility.where_visible(scope)
-    |> join(:inner, [d], f in Detection, on: f.device_id == d.id and f.org_id == d.org_id and f.kind in @dismissible)
-    |> where([_d, f], is_nil(f.ended_at))
+    |> open_dismissible(scope)
     |> order_by([_d, f], asc: f.started_at, asc: f.id)
     |> select([_d, f], f)
     |> Repo.all()
+  end
+
+  # The open detections on `devices` that `scope` sees and may dismiss,
+  # raised in the device's organization: what the Health tab lists, and so
+  # what can be dismissed.
+  defp open_dismissible(devices, scope) do
+    devices
+    |> Visibility.where_visible(scope)
+    |> join(:inner, [d], f in Detection, on: f.device_id == d.id and f.org_id == d.org_id and f.kind in @dismissible)
+    |> where([_d, f], is_nil(f.ended_at))
   end
 
   # The flapping detections on `devices` that `scope` sees, raised in the
