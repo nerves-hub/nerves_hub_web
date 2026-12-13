@@ -15,8 +15,8 @@ defmodule NervesHub.Products.HealthProfiles do
   reports arrive, in `NervesHub.Devices.HealthEvaluation`, and each metric
   over a threshold is a threshold detection that counts toward the device's
   status (`NervesHub.HealthDetections.Status`). A metric flagged `built_in`
-  was a platform signal judged with its own query, Disconnects, which
-  flapping connections replaced: none is offered, judged or shown now.
+  (Disconnects, which only a node on an earlier release can still add) is
+  never offered, judged or shown.
 
   A metric can also be flagged `featured`, which is about display rather than
   status: featured metrics are the ones surfaced at the top of the device
