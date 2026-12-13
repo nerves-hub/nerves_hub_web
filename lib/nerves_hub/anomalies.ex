@@ -902,15 +902,11 @@ defmodule NervesHub.Anomalies do
         {:ok, {anomaly, Status.update([anomaly.device_id])}}
       end
     end)
-    |> case do
-      {:ok, {anomaly, changes}} ->
-        :ok = Status.announce(changes)
-        broadcast(anomaly)
-        {:ok, anomaly}
-
-      error ->
-        error
-    end
+    |> Status.announced()
+    |> tap(fn
+      {:ok, anomaly} -> broadcast(anomaly)
+      _error -> :ok
+    end)
   end
 
   @doc """
@@ -1866,9 +1862,9 @@ defmodule NervesHub.Anomalies do
         {:ok, {anomaly, if(event, do: Status.update([anomaly.device_id]), else: [])}}
       end
     end)
+    |> Status.announced()
     |> case do
-      {:ok, {anomaly, changes}} ->
-        :ok = Status.announce(changes)
+      {:ok, anomaly} ->
         if event, do: broadcast(anomaly)
         {:ok, to_map(anomaly)}
 

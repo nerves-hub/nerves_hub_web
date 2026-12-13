@@ -139,16 +139,9 @@ defmodule NervesHub.HealthDetections.FlappingDetector do
       cleared = for detection <- quiet, settled?(connections, detection.device_id, settings, now), do: detection.id
 
       Repo.transact(fn -> write(product, outcomes, cleared, raise_rows(product, candidates, usual, now), now) end)
-      |> announced()
+      |> Status.announced()
     end
   end
-
-  defp announced({:ok, {counts, changes}}) do
-    :ok = Status.announce(changes)
-    {:ok, counts}
-  end
-
-  defp announced(error), do: error
 
   defp flapping(%Product{id: product_id}) do
     where(Detection, [f], f.product_id == ^product_id and f.kind == :flapping and f.detector == @detector)

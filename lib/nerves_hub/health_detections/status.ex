@@ -461,6 +461,20 @@ defmodule NervesHub.HealthDetections.Status do
   ## Announcing
 
   @doc """
+  Announces the changes a committed transaction returned beside its result,
+  `{:ok, {result, changes}}`, and gives `{:ok, result}`. An error passes
+  through.
+  """
+  @spec announced({:ok, {result, [change()] | change() | nil}} | error) :: {:ok, result} | error
+        when result: term(), error: {:error, term()}
+  def announced({:ok, {result, changes}}) do
+    :ok = announce(changes)
+    {:ok, result}
+  end
+
+  def announced({:error, _reason} = error), do: error
+
+  @doc """
   Announces each change once the transaction that saved it has committed:
   records it in the device's health history, sends a change of status to
   the product's integrations, and tells an open device page.

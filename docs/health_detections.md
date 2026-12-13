@@ -46,7 +46,10 @@ detector, the anomaly and outlier detectors (`suspect`, `confirm`,
 the device's health row before it changes or reads its detections
 (`Status.lock_all/1`), or, for a device with no row yet, an advisory lock
 on its id, so whichever writes last has seen every change before it, and
-two can't each hold a lock the other waits for.
+two can't each hold a lock the other waits for. A device's move takes it
+before the device's own row. Anything that locks a product and then a
+health row locks the product `FOR NO KEY UPDATE`, which leaves the key
+share lock a detection's insert takes on its product free.
 
 A change to a whole product (what counts in it, or its anomalies or
 outliers turned on or off) queues `Workers.RefreshHealthStatus`, which

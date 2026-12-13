@@ -102,7 +102,7 @@ defmodule NervesHub.HealthDetections do
         {:ok, {saved, changes}}
       end
     end)
-    |> announced()
+    |> Status.announced()
   end
 
   @doc """
@@ -156,18 +156,14 @@ defmodule NervesHub.HealthDetections do
   def health_status(%Product{health_status: %HealthStatusSettings{} = settings}), do: settings
   def health_status(%Product{}), do: %HealthStatusSettings{}
 
-  # Announces the status changes a transaction made, once it has committed.
-  defp announced({:ok, {result, changes}}) do
-    :ok = Status.announce(changes)
-    {:ok, result}
-  end
-
-  defp announced(error), do: error
-
+  # `FOR NO KEY UPDATE`, as saving the product takes anyway: it waits out a
+  # flapping check's share lock, but not the key share lock a detection's
+  # insert takes on its product, so an evaluation holding a health row that
+  # this save waits for isn't left waiting on the product.
   defp lock_product(%Product{id: product_id}) do
     Product
     |> where([p], p.id == ^product_id and is_nil(p.deleted_at))
-    |> lock("FOR UPDATE")
+    |> lock("FOR NO KEY UPDATE")
     |> Repo.fetch()
   end
 
@@ -300,7 +296,7 @@ defmodule NervesHub.HealthDetections do
         {:ok, {dismissed, Status.update([device.id])}}
       end
     end)
-    |> announced()
+    |> Status.announced()
   end
 
   defp audit_dismissed(user, device, %Detection{kind: :flapping} = detection),
