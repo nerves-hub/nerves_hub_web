@@ -982,8 +982,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   defp dismissed_name(%Detection{kind: :threshold} = detection, labels), do: Names.detection(detection, labels)
 
-  defp dismissed_name(%Detection{key: key}, labels), do: Names.metric(key, labels)
-
   defp dismiss_note(%Detection{kind: :flapping}, product, _labels),
     do:
       "Not looked at again until it holds a connection for #{Fleet.count_noun(product.flapping.hold_hours, "hour", "hours")}."

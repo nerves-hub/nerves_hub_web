@@ -174,9 +174,7 @@ A threshold detection is a device's metric over a threshold of its health
 profile. Health evaluation keeps them as it judges each report
 (`HealthDetections.ThresholdDetector`), so they're event based, not a
 scheduled check: each metric it finds over a threshold has one open, and
-the rest have none. Disconnects, the built-in threshold, is gone:
-flapping connections took its place, and the migration that made status
-come from detections deleted it from every health profile.
+the rest have none.
 
 ### How one opens and ends
 

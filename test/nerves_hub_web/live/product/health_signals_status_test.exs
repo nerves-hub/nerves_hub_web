@@ -30,7 +30,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsStatusTest do
     |> assert_has("#settings-section-thresholds[href='/org/#{org.name}/#{product.name}/settings/health']")
     |> assert_has("#health-status-example", text: "Warning · Memory over 85%")
     |> assert_has("#health-status-threshold_warning", text: "A threshold at its warning level makes a device")
-    |> assert_has("#health-status-flapping", text: "Flapping connections, once confirmed, makes a device")
+    |> assert_has("#health-status-flapping", text: "A flapping connection, once confirmed, makes a device")
     |> assert_has("#health-status-flapping", text: "1")
     |> assert_has("#health-status-flapping-level option[selected]", text: "Warning")
   end

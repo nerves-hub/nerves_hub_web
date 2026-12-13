@@ -187,7 +187,7 @@ defmodule NervesHubWeb.Components.HealthStatusSection do
       ],
       if(assigns.flapping?,
         do: [
-          %{kind: :flapping, swatch: "bg-flapping", lead: "", name: "Flapping connections", tail: ", once confirmed,"}
+          %{kind: :flapping, swatch: "bg-flapping", lead: "A ", name: "flapping connection", tail: ", once confirmed,"}
         ],
         else: []
       ),
