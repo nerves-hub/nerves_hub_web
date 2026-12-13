@@ -228,24 +228,48 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
           examples: [map()]
         }
   def compare() do
-    products =
+    # One statement, so the comparison, which every device with a status or
+    # a detection goes into, is worked out once for both.
+    %{rows: [[products, examples]]} =
       Repo.query!(
         """
-        #{compared_sql()}
-        SELECT c.product_id, p.name, o.name,
-          count(*) FILTER (WHERE c.status IS NOT NULL),
-          count(*) FILTER (WHERE c.stored IS NOT DISTINCT FROM c.detected),
-          count(*) FILTER (WHERE c.stored IS DISTINCT FROM c.detected),
-          count(*) FILTER (WHERE c.status IS NOT NULL AND c.status <> COALESCE(c.stored, 'healthy'))
-        FROM compared AS c
-        JOIN products AS p ON p.id = c.product_id
-        JOIN orgs AS o ON o.id = c.org_id
-        GROUP BY c.product_id, p.name, o.name
-        ORDER BY 6 DESC, 4 DESC, c.product_id
+        #{compared_sql()},
+        by_product AS (
+          SELECT c.product_id, p.name AS product_name, o.name AS org_name,
+            count(*) FILTER (WHERE c.status IS NOT NULL) AS not_healthy,
+            count(*) FILTER (WHERE c.stored IS NOT DISTINCT FROM c.detected) AS same,
+            count(*) FILTER (WHERE c.stored IS DISTINCT FROM c.detected) AS different,
+            count(*) FILTER (WHERE c.status IS NOT NULL AND c.status <> COALESCE(c.stored, 'healthy')) AS disconnects
+          FROM compared AS c
+          JOIN products AS p ON p.id = c.product_id
+          JOIN orgs AS o ON o.id = c.org_id
+          GROUP BY c.product_id, p.name, o.name
+        ),
+        differing AS (
+          SELECT c.device_id, c.identifier, p.name AS product_name, o.name AS org_name,
+            c.status, c.stored, c.detected, c.keys
+          FROM compared AS c
+          JOIN products AS p ON p.id = c.product_id
+          JOIN orgs AS o ON o.id = c.org_id
+          WHERE c.stored IS DISTINCT FROM c.detected
+          ORDER BY c.device_id
+          LIMIT #{@examples}
+        )
+        SELECT
+          (SELECT COALESCE(jsonb_agg(
+             jsonb_build_array(product_id, product_name, org_name, not_healthy, same, different, disconnects)
+             ORDER BY different DESC, not_healthy DESC, product_id), '[]'::jsonb)
+           FROM by_product),
+          (SELECT COALESCE(jsonb_agg(
+             jsonb_build_array(device_id, identifier, product_name, org_name, status, stored, detected, keys)
+             ORDER BY device_id), '[]'::jsonb)
+           FROM differing)
         """,
         [@detector]
-      ).rows
-      |> Enum.map(fn [product_id, product_name, org_name, not_healthy, same, different, disconnects] ->
+      )
+
+    products =
+      Enum.map(products, fn [product_id, product_name, org_name, not_healthy, same, different, disconnects] ->
         %{
           product_id: product_id,
           product_name: product_name,
@@ -255,20 +279,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
       end)
 
     examples =
-      Repo.query!(
-        """
-        #{compared_sql()}
-        SELECT c.device_id, c.identifier, p.name, o.name, c.status, c.stored, c.detected, c.keys
-        FROM compared AS c
-        JOIN products AS p ON p.id = c.product_id
-        JOIN orgs AS o ON o.id = c.org_id
-        WHERE c.stored IS DISTINCT FROM c.detected
-        ORDER BY c.device_id
-        LIMIT #{@examples}
-        """,
-        [@detector]
-      ).rows
-      |> Enum.map(fn [device_id, identifier, product_name, org_name, status, stored, detected, keys] ->
+      Enum.map(examples, fn [device_id, identifier, product_name, org_name, status, stored, detected, keys] ->
         %{
           device_id: device_id,
           identifier: identifier,

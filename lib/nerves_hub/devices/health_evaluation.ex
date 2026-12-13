@@ -177,8 +177,8 @@ defmodule NervesHub.Devices.HealthEvaluation do
     end
   end
 
-  # A verdict that changes no threshold detection is saved alone, as it was
-  # before detections, so the steady state opens no transaction.
+  # A verdict that changes no threshold detection is saved alone, so the
+  # steady state opens no transaction.
   defp save(device_info, device_health, thresholds) do
     case ThresholdDetector.changes(device_info, thresholds) do
       [] ->

@@ -25,6 +25,7 @@ defmodule NervesHubWeb.Live.Status.HealthDetections do
   # The most products the table lists.
   @products_shown 50
 
+  @impl Phoenix.LiveView
   @decorate requires_no_permission()
   def mount(_params, _session, socket) do
     socket
@@ -35,6 +36,7 @@ defmodule NervesHubWeb.Live.Status.HealthDetections do
     |> ok()
   end
 
+  @impl Phoenix.LiveView
   @decorate requires_no_permission()
   def handle_event("compare", _params, socket) do
     socket
