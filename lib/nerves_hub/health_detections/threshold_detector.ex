@@ -17,8 +17,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
 
   Disconnects, the built-in threshold, isn't kept as a detection: it's to be
   removed. Detections count toward nothing yet: the device's status is still
-  the one `HealthEvaluation` stores in `device_health`. `compare/0` counts the
-  devices whose status would change if it were worked out from these.
+  the one `HealthEvaluation` stores in `device_health`.
   """
 
   import Ecto.Query
@@ -31,9 +30,6 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
 
   # The most level changes a detection keeps.
   @levels_kept 100
-
-  # The most devices `compare/0` gives as examples.
-  @examples 25
 
   @typedoc "A metric over a threshold: its level, which way is unhealthy, and its thresholds."
   @type breach() :: %{
@@ -196,146 +192,4 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
 
     Map.merge(detection.metadata, %{"levels" => levels, "warning" => breach.warning, "alert" => breach.alert})
   end
-
-  @typedoc """
-  Devices counted by `compare/0`, in one product or the whole instance.
-
-  `not_healthy` have a stored status of warning or unhealthy. `same` would
-  keep it if status came from their open threshold detections, and
-  `different` wouldn't. Both leave Disconnects out of the stored status,
-  since it's to be removed. `disconnects` are the ones whose stored status
-  Disconnects raises above what their other thresholds give.
-  """
-  @type counts() :: %{
-          not_healthy: non_neg_integer(),
-          same: non_neg_integer(),
-          different: non_neg_integer(),
-          disconnects: non_neg_integer()
-        }
-
-  @doc """
-  Every device's stored health status beside the one its open threshold
-  detections would give it, for the server's Health detections page.
-
-  Gives the counts for the instance and each product with a device in them,
-  and up to #{@examples} devices that differ. A device's stored status is
-  read without Disconnects, and a device that's neither warning nor
-  unhealthy and has no open threshold detection isn't counted.
-  """
-  @spec compare() :: %{
-          total: counts(),
-          products: [map()],
-          examples: [map()]
-        }
-  def compare() do
-    # One statement, so the comparison, which every device with a status or
-    # a detection goes into, is worked out once for both.
-    %{rows: [[products, examples]]} =
-      Repo.query!(
-        """
-        #{compared_sql()},
-        by_product AS (
-          SELECT c.product_id, p.name AS product_name, o.name AS org_name,
-            count(*) FILTER (WHERE c.status IS NOT NULL) AS not_healthy,
-            count(*) FILTER (WHERE c.stored IS NOT DISTINCT FROM c.detected) AS same,
-            count(*) FILTER (WHERE c.stored IS DISTINCT FROM c.detected) AS different,
-            count(*) FILTER (WHERE c.status IS NOT NULL AND c.status <> COALESCE(c.stored, 'healthy')) AS disconnects
-          FROM compared AS c
-          JOIN products AS p ON p.id = c.product_id
-          JOIN orgs AS o ON o.id = c.org_id
-          GROUP BY c.product_id, p.name, o.name
-        ),
-        differing AS (
-          SELECT c.device_id, c.identifier, p.name AS product_name, o.name AS org_name,
-            c.status, c.stored, c.detected, c.keys
-          FROM compared AS c
-          JOIN products AS p ON p.id = c.product_id
-          JOIN orgs AS o ON o.id = c.org_id
-          WHERE c.stored IS DISTINCT FROM c.detected
-          ORDER BY c.device_id
-          LIMIT #{@examples}
-        )
-        SELECT
-          (SELECT COALESCE(jsonb_agg(
-             jsonb_build_array(product_id, product_name, org_name, not_healthy, same, different, disconnects)
-             ORDER BY different DESC, not_healthy DESC, product_id), '[]'::jsonb)
-           FROM by_product),
-          (SELECT COALESCE(jsonb_agg(
-             jsonb_build_array(device_id, identifier, product_name, org_name, status, stored, detected, keys)
-             ORDER BY device_id), '[]'::jsonb)
-           FROM differing)
-        """,
-        [@detector]
-      )
-
-    products =
-      Enum.map(products, fn [product_id, product_name, org_name, not_healthy, same, different, disconnects] ->
-        %{
-          product_id: product_id,
-          product_name: product_name,
-          org_name: org_name,
-          counts: %{not_healthy: not_healthy, same: same, different: different, disconnects: disconnects}
-        }
-      end)
-
-    examples =
-      Enum.map(examples, fn [device_id, identifier, product_name, org_name, status, stored, detected, keys] ->
-        %{
-          device_id: device_id,
-          identifier: identifier,
-          product_name: product_name,
-          org_name: org_name,
-          status: status_atom(status),
-          stored: status_atom(stored),
-          detected: status_atom(detected),
-          keys: keys || []
-        }
-      end)
-
-    zero = %{not_healthy: 0, same: 0, different: 0, disconnects: 0}
-
-    %{
-      total: Enum.reduce(products, zero, &Map.merge(&2, &1.counts, fn _key, a, b -> a + b end)),
-      products: products,
-      examples: examples
-    }
-  end
-
-  # Each device with a stored status of warning or unhealthy, an open
-  # threshold detection, or both: its stored status (`status`), that status
-  # without Disconnects (`stored`), and the worst level of its open
-  # detections (`detected`), with their metrics (`keys`).
-  defp compared_sql() do
-    """
-    WITH stored AS (
-      SELECT h.device_id, h.status,
-        CASE
-          WHEN jsonb_typeof(h.status_reasons -> 'unhealthy') = 'object'
-            AND (h.status_reasons -> 'unhealthy') - 'disconnects' <> '{}'::jsonb THEN 'unhealthy'
-          WHEN jsonb_typeof(h.status_reasons -> 'warning') = 'object'
-            AND (h.status_reasons -> 'warning') - 'disconnects' <> '{}'::jsonb THEN 'warning'
-        END AS level
-      FROM device_health AS h
-      WHERE h.status IN ('warning', 'unhealthy')
-    ),
-    detected AS (
-      SELECT f.device_id,
-        CASE WHEN bool_or(f.level = 'unhealthy') THEN 'unhealthy' ELSE 'warning' END AS level,
-        array_agg(f.key ORDER BY f.key) AS keys
-      FROM device_health_detections AS f
-      WHERE f.kind = 'threshold' AND f.detector = $1 AND f.ended_at IS NULL
-      GROUP BY f.device_id
-    ),
-    compared AS (
-      SELECT d.id AS device_id, d.identifier, d.org_id, d.product_id,
-        s.status, s.level AS stored, t.level AS detected, t.keys
-      FROM stored AS s
-      FULL JOIN detected AS t ON t.device_id = s.device_id
-      JOIN devices AS d ON d.id = COALESCE(s.device_id, t.device_id) AND d.deleted_at IS NULL
-    )
-    """
-  end
-
-  defp status_atom(nil), do: nil
-  defp status_atom(status) when status in ["healthy", "warning", "unhealthy"], do: String.to_existing_atom(status)
 end

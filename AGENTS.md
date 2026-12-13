@@ -483,8 +483,7 @@ when adding or removing one.
   Health evaluation also keeps a `threshold` detection for each metric over
   a threshold of its health profile (`ThresholdDetector`), opening, moving
   its `level` and ending it in the transaction that saves the verdict;
-  Disconnects has none. Server admins compare them with the stored status
-  at `/status/health-detections`. They count toward no health status yet. See
+  Disconnects has none. They count toward no health status yet. See
   [docs/health_detections.md](docs/health_detections.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).

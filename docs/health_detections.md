@@ -147,12 +147,3 @@ metric's.
 | `metadata` | `levels`, its level changes as `[unix_seconds, level]`, oldest first (the last 100), and `warning` and `alert`, the metric's thresholds when it last changed. |
 
 It has no usual range, latest reading or peak, so those columns are empty.
-
-### Checking them against status
-
-Server admins compare them with the status devices have at
-`/status/health-detections` (`ThresholdDetector.compare/0`): across every
-organization, how many devices that are warning or unhealthy their open
-threshold detections would leave as they are, how many they'd change, and
-some of those they'd change. Disconnects is left out of the stored status,
-and the devices whose status it raises are counted apart.
