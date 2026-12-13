@@ -28,11 +28,10 @@ defmodule NervesHub.Products.HealthProfileMetric do
 
     field(:key, :string)
 
-    # A built-in metric is not read from `device_metrics`: its key names a
-    # platform-provided signal (see `HealthProfiles.built_in_metrics/0`) that is
-    # evaluated with its own query, e.g. "disconnects" counts connectivity
-    # events. The flag is explicit so a device reporting a metric that happens
-    # to share a built-in's name can never change what an existing row means.
+    # A built-in metric was a platform signal judged with its own query:
+    # Disconnects, which flapping connections replaced. Nothing sets it now,
+    # and the rows were deleted, but a node on an earlier release can still
+    # add one, so readers leave out any they find.
     field(:built_in, :boolean, default: false)
 
     # Featured metrics are the ones surfaced at the top of the device details
@@ -56,7 +55,7 @@ defmodule NervesHub.Products.HealthProfileMetric do
 
   def changeset(struct, params) do
     struct
-    |> cast(params, @required ++ [:built_in, :featured, :operator])
+    |> cast(params, @required ++ [:featured, :operator])
     |> validate_required(@required)
     |> update_change(:key, &String.trim/1)
     |> validate_length(:key, min: 1, max: 255)

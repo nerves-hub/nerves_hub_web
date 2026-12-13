@@ -95,9 +95,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
   @decorate requires_membership()
   def handle_event("flip-operator", %{"index" => index}, socket) do
     socket
-    |> update_row(index, fn row ->
-      if row.built_in, do: row, else: %{row | operator: if(row.operator == :lte, do: :gte, else: :lte)}
-    end)
+    |> update_row(index, fn row -> %{row | operator: if(row.operator == :lte, do: :gte, else: :lte)} end)
     |> draft_changed()
     |> noreply()
   end
@@ -105,7 +103,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
   @decorate requires_membership()
   def handle_event("toggle-featured", %{"index" => index}, socket) do
     socket
-    |> update_row(index, fn row -> if row.built_in, do: row, else: %{row | featured: !row.featured} end)
+    |> update_row(index, fn row -> %{row | featured: !row.featured} end)
     |> draft_changed()
     |> noreply()
   end
@@ -323,7 +321,10 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
   # what its saved metrics make of its devices, to compare edits against.
   defp load_profile(socket, profile) do
     %{product: product, current_scope: scope, profiles: profiles} = socket.assigns
-    saved = Enum.map(profile.metrics, &row/1)
+    # A built-in metric, such as the Disconnects count a profile could once
+    # hold, is no longer judged: one a node on an earlier release added isn't
+    # shown.
+    saved = for metric <- profile.metrics, !metric.built_in, do: row(metric)
 
     socket =
       socket
@@ -395,7 +396,6 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
     %{
       id: metric.id,
       key: metric.key,
-      built_in: metric.built_in,
       featured: metric.featured,
       operator: metric.operator || :gte,
       warning_threshold: threshold_input(metric.warning_threshold),
@@ -414,12 +414,9 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
   defp threshold_input(value), do: Utils.format_number(value)
 
   defp new_row(key, observed_stats) do
-    built_in? = Map.has_key?(HealthProfiles.built_in_metrics(), key)
-
     row = %{
       id: nil,
       key: key,
-      built_in: built_in?,
       featured: false,
       operator: :gte,
       warning_threshold: "",
@@ -428,26 +425,11 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
       alert_period_seconds: @default_period_seconds
     }
 
-    cond do
-      # A day of disconnects is the window that tells a flaky link from a
-      # restart or two.
-      built_in? ->
-        %{
-          row
-          | warning_threshold: "3",
-            alert_threshold: "10",
-            warning_period_seconds: 86_400,
-            alert_period_seconds: 86_400
-        }
+    case suggestion(observed_stats, row) do
+      %{warning: warning, alert: alert} ->
+        %{row | warning_threshold: Utils.format_number(warning), alert_threshold: Utils.format_number(alert)}
 
-      suggestion = suggestion(observed_stats, row) ->
-        %{
-          row
-          | warning_threshold: Utils.format_number(suggestion.warning),
-            alert_threshold: Utils.format_number(suggestion.alert)
-        }
-
-      true ->
+      nil ->
         row
     end
   end
@@ -483,12 +465,11 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
     end
   end
 
-  # Only a key the picker offers: a built-in, or one the fleet reports.
+  # Only a key the picker offers: one the fleet reports.
   defp add_picked(socket, key) when is_binary(key) and key != "" do
     key = String.trim(key)
-    offered? = Map.has_key?(HealthProfiles.built_in_metrics(), key) or key in socket.assigns.reported_keys
 
-    if offered? and not Enum.any?(socket.assigns.draft, &(&1.key == key)) do
+    if key in socket.assigns.reported_keys and not Enum.any?(socket.assigns.draft, &(&1.key == key)) do
       update(socket, :draft, &(&1 ++ [new_row(key, socket.assigns.observed_stats)]))
     else
       socket
@@ -548,7 +529,6 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
            true <- valid_period?(row.warning_period_seconds) and valid_period?(row.alert_period_seconds) do
         metric = %HealthProfileMetric{
           key: row.key,
-          built_in: row.built_in,
           operator: row.operator,
           warning_threshold: warning,
           warning_period_seconds: row.warning_period_seconds,
@@ -597,8 +577,6 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
 
   # Suggested thresholds for the direction the row points, or nil when the
   # history can't support one (see HealthProfiles.suggested_thresholds/1).
-  defp suggestion(_observed_stats, %{built_in: true}), do: nil
-
   defp suggestion(observed_stats, %{key: key, operator: operator}) do
     case HealthProfiles.suggested_thresholds(observed_stats[key]) do
       %{^operator => levels} -> levels
@@ -630,15 +608,8 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
     %{draft: draft, reported_keys: reported_keys} = socket.assigns
     taken = MapSet.new(draft, & &1.key)
 
-    built_in =
-      for {key, %{label: label}} <- Enum.sort(HealthProfiles.built_in_metrics()),
-          not MapSet.member?(taken, key),
-          do: {label, key}
-
     reported = for key <- reported_keys, not MapSet.member?(taken, key), do: {key, key}
-
-    options =
-      Enum.reject([{"Built-in", built_in}, {"Reported by devices", reported}], fn {_group, options} -> options == [] end)
+    options = if reported == [], do: [], else: [{"Reported by devices", reported}]
 
     assign(socket, :add_options, options)
   end
@@ -662,7 +633,6 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
   defp profile_name(%{platform: nil}), do: "Default"
   defp profile_name(%{platform: platform}), do: platform
 
-  defp row_name(%{built_in: true, key: key}), do: HealthProfiles.built_in_metrics()[key].label
   defp row_name(%{key: key}), do: key
 
   defp devices(1), do: "1 device"
@@ -808,7 +778,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
 
   # One level's threshold and period. The operator sits inside the threshold
   # field and flips on click: `≥` when high is unhealthy, `≤` when low is (a
-  # frame rate goes bad low). Built-ins point one way only.
+  # frame rate goes bad low).
   defp level_fields(assigns) do
     ~H"""
     <div class="flex min-w-0 items-center gap-2">
@@ -818,7 +788,6 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
       </span>
       <div class="flex h-8 w-20 shrink-0 items-center rounded border border-line-control bg-surface-raised focus-within:border-primary @max-3xl:h-9">
         <button
-          :if={!@row.built_in}
           type="button"
           phx-click="flip-operator"
           phx-value-index={@index}
@@ -832,7 +801,6 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
         >
           {if @row.operator == :lte, do: "≤", else: "≥"}
         </button>
-        <span :if={@row.built_in} class="pl-2 font-mono text-xs text-content-faint" title="A count only goes bad high">≥</span>
         <input
           type="text"
           inputmode="decimal"
@@ -844,7 +812,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
           class="size-full min-w-0 border-0 bg-transparent py-0 pr-2 pl-1.5 font-mono text-sm text-content-strong focus:ring-0 disabled:text-content-muted"
         />
       </div>
-      <span class="shrink-0 text-ui text-content-faint">{if @row.built_in, do: "in", else: "for"}</span>
+      <span class="shrink-0 text-ui text-content-faint">for</span>
       <select
         name={"metrics[#{@index}][#{@level}_period_seconds]"}
         disabled={@disabled}

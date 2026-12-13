@@ -173,9 +173,6 @@
             <div class="flex min-w-0 flex-col gap-0.5">
               <div class="flex items-center gap-2">
                 <%= cond do %>
-                  <% row.built_in -> %>
-                    <span class="text-sm/5 font-medium text-content-strong">{row_name(row)}</span>
-                    <span class="rounded bg-surface-muted px-1.5 py-0.5 text-xs/4 text-content-muted">built-in</span>
                   <% label = @custom_labels[row.key] -> %>
                     <span class="truncate text-sm/5 font-medium text-content-strong">{label}</span>
                     <span class="truncate font-mono text-xs/4 text-content-muted">{row.key}</span>
@@ -186,8 +183,6 @@
               </div>
               <div class="flex flex-wrap items-center gap-x-1 text-ui/4.5 text-content-muted">
                 <%= cond do %>
-                  <% row.built_in -> %>
-                    <span>Times the device disconnected in the period</span>
                   <% summary = fleet_summary(@observed_stats, row.key) -> %>
                     <span>{summary}</span>
                   <% @analytics? -> %>
@@ -222,15 +217,13 @@
                 type="button"
                 phx-click="toggle-featured"
                 phx-value-index={index}
-                disabled={row.built_in || !authorized?(:"product:update", @current_scope)}
+                disabled={!authorized?(:"product:update", @current_scope)}
                 aria-pressed={to_string(row.featured)}
                 aria-label={"Feature #{row_name(row)}"}
                 title={
-                  cond do
-                    row.built_in -> "A built-in metric has no tile on the device page"
-                    row.featured -> "Featured: it has a tile at the top of the device page"
-                    true -> "Feature it: give it a tile at the top of the device page"
-                  end
+                  if row.featured,
+                    do: "Featured: it has a tile at the top of the device page",
+                    else: "Feature it: give it a tile at the top of the device page"
                 }
                 class="flex size-8 cursor-pointer items-center justify-center rounded hover:bg-surface-muted disabled:cursor-default disabled:hover:bg-transparent"
               >

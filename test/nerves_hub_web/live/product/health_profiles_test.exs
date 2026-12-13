@@ -12,6 +12,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
+  alias NervesHub.Products.HealthProfileMetric
   alias NervesHub.Products.HealthProfiles
   alias NervesHub.Repo
 
@@ -245,19 +246,30 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       assert has_element?(view, "#profile-name", "Default")
     end
 
-    test "adds the disconnects built-in with a day's thresholds", %{conn: conn, path: path, product: product} do
+    # Flapping connections replaced it. A row a node on an earlier release
+    # added isn't shown or offered, and saving drops it.
+    test "leaves out Disconnects", %{conn: conn, path: path, product: product} do
+      profile = HealthProfiles.resolve(product.id, nil)
+
+      Repo.insert!(%HealthProfileMetric{
+        health_profile_id: profile.id,
+        key: "disconnects",
+        built_in: true,
+        operator: :gte,
+        warning_threshold: 3.0,
+        warning_period_seconds: 86_400,
+        alert_threshold: 10.0,
+        alert_period_seconds: 86_400
+      })
+
       {:ok, view, _html} = live(conn, path)
 
-      view |> form("#profile-metrics", %{"add_key" => "disconnects"}) |> render_change()
-      assert has_element?(view, "#metric-disconnects", "built-in")
+      refute has_element?(view, "#metric-disconnects")
+      refute has_element?(view, "#profile-metrics option[value='disconnects']")
 
       view |> form("#profile-metrics") |> render_submit()
 
-      metric = default_metric(product, "disconnects")
-      assert metric.built_in
-      assert metric.operator == :gte
-      assert {metric.warning_threshold, metric.alert_threshold} == {3.0, 10.0}
-      assert {metric.warning_period_seconds, metric.alert_period_seconds} == {86_400, 86_400}
+      refute default_metric(product, "disconnects")
     end
 
     test "removing a metric takes effect on save", %{conn: conn, path: path, product: product} do
