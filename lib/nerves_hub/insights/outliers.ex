@@ -2,7 +2,8 @@ defmodule NervesHub.Insights.Outliers do
   @moduledoc """
   Devices whose metrics sit far from those of the devices like them: what
   the peers detector (`NervesHub.Anomalies.PeersDetector`) keeps as episodes
-  for the devices list's Needs attention tab, the section on a product's
+  for the devices list's Needs attention tab, the Outliers tab of a
+  product's Health signals page and the Device health signals card on its
   Insights page, and the comparison on a device's Health tab and in the
   devices list's peek.
 
@@ -56,8 +57,8 @@ defmodule NervesHub.Insights.Outliers do
   statistics come from window functions over them. A product's week is every
   reading it took that week, so this is for a page somebody opens, not for
   every device report, and the devices list runs it once when it opens
-  rather than on every page. `compare/3`, `band/5` and `spread/5` read one
-  group's readings only.
+  rather than on every page. `compare/3`, `band/5`, `spread/5` and
+  `lines/5` read one group's readings only.
   """
 
   import Ecto.Query
@@ -379,7 +380,7 @@ defmodule NervesHub.Insights.Outliers do
   Where each device in a group sits on each of `keys` over `period`.
 
   Each value is the median of the device's hourly readings, as
-  `{device_id, value}` by metric. The Insights page asks only for the metrics
+  `{device_id, value}` by metric. The Health signals page asks only for the metrics
   its strips draw, since a device names its own metrics and a group's could
   be any number. `group` is `{firmware_uuid, ram_mb}`, as a group from
   `find/3` has them.
@@ -395,6 +396,60 @@ defmodule NervesHub.Insights.Outliers do
     )
     |> AnalyticsRepo.all()
     |> Enum.group_by(& &1.key, &{&1.device_id, &1.value})
+  end
+
+  @doc """
+  Each of `wanted` (`{device_id, key}` pairs, all in `group`) hour by hour
+  over `period`, beside its group, as `band/5` gives one device's: what the
+  Health signals page draws beside each outlier in a group.
+
+  Two reads of the group's readings, whatever the number of pairs: the
+  group's median and spread for each key and hour, and the devices' own
+  hours. Only hours when at least `min_group/0` of the group reported are
+  kept, as when devices are judged. A pair with no such hour is left out.
+  """
+  @spec lines(Product.t(), {String.t(), non_neg_integer()}, [{pos_integer(), String.t()}], String.t(), DateTime.t()) ::
+          %{{pos_integer(), String.t()} => [hour()]}
+  def lines(product, group, wanted, period, now \\ DateTime.utc_now())
+
+  def lines(%Product{}, _group, [], _period, _now), do: %{}
+
+  def lines(%Product{} = product, group, wanted, period, now) do
+    since = DateTime.add(now, -Map.fetch!(@periods, period), :hour)
+    keys = wanted |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+    device_ids = wanted |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+    readings = hourly_readings(product, since, group: group, keys: keys)
+
+    bands =
+      from(r in subquery(readings),
+        group_by: [r.key, r.hour],
+        having: count() >= ^@min_group,
+        order_by: [r.key, r.hour],
+        select: %{
+          key: r.key,
+          at: fragment("toUnixTimestamp(?)", r.hour),
+          typical: fragment("medianExact(?)", r.value),
+          low: fragment("quantileExact(0.1)(?)", r.value),
+          high: fragment("quantileExact(0.9)(?)", r.value)
+        }
+      )
+      |> AnalyticsRepo.all()
+      |> Enum.group_by(& &1.key)
+
+    values =
+      from(r in subquery(readings),
+        where: r.device_id in ^device_ids,
+        select: {{r.device_id, r.key, fragment("toUnixTimestamp(?)", r.hour)}, r.value}
+      )
+      |> AnalyticsRepo.all()
+      |> Map.new()
+
+    for {device_id, key} = pair <- Enum.uniq(wanted), hours = Map.get(bands, key, []), hours != [], into: %{} do
+      {pair,
+       Enum.map(hours, fn hour ->
+         %{at: hour.at, value: values[{device_id, key, hour.at}], typical: hour.typical, low: hour.low, high: hour.high}
+       end)}
+    end
   end
 
   # Each device's outlying metrics in the group it reported in last, as
