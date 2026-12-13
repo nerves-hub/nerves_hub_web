@@ -35,7 +35,7 @@ defmodule NervesHub.HealthSignals do
         }
 
   @doc """
-  The devices with a signal worth a look first, at most `limit`, and how
+  The devices with a signal to look at first, at most `limit`, and how
   many devices have one at all.
 
   Devices with both signals come first, then those with an anomaly, the one
@@ -64,17 +64,12 @@ defmodule NervesHub.HealthSignals do
     versions = Anomalies.firmware_versions(product, anomalies |> Map.values() |> List.flatten())
 
     entries =
-      for id <- top, device = device(id, anomalies, devices), not is_nil(device) do
-        open = Map.get(anomalies, id, [])
-        outlier = by_id[id]
-
-        %{
-          device: device,
-          anomalies: open,
-          outlier: outlier,
-          firmware: firmware(outlier, open, versions)
-        }
-      end
+      for id <- top,
+          device = device(id, anomalies, devices),
+          not is_nil(device),
+          entry = entry(device, Map.get(anomalies, id, []), by_id[id], versions),
+          not is_nil(entry),
+          do: entry
 
     %{total: length(ids), entries: entries}
   end
@@ -87,6 +82,14 @@ defmodule NervesHub.HealthSignals do
       {%DateTime{} = started, nil} -> {1, DateTime.to_unix(started), 0}
       {nil, index} -> {2, 0, index}
     end
+  end
+
+  # A device whose only anomaly ended between the two reads in `leading/4`
+  # has neither signal by now, so it gets no entry.
+  defp entry(_device, [], nil, _versions), do: nil
+
+  defp entry(device, open, outlier, versions) do
+    %{device: device, anomalies: open, outlier: outlier, firmware: firmware(outlier, open, versions)}
   end
 
   defp device(id, anomalies, devices) do
