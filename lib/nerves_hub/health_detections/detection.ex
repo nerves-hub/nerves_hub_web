@@ -159,9 +159,11 @@ defmodule NervesHub.HealthDetections.Detection do
   def interface(%__MODULE__{}), do: nil
 
   @doc """
-  A threshold detection's level changes, oldest first: when each began and
-  the level it changed to. The first is when it engaged, unless it changed
-  level so often that the oldest were dropped.
+  A threshold detection's level changes, oldest first: when each began and the level it changed to.
+
+  The first is when it engaged, unless it changed level so often that the
+  oldest were dropped. A detection with no `"levels"` gives `[]`, and an
+  entry that isn't a time and a level is skipped.
   """
   @spec levels(t()) :: [{DateTime.t(), :warning | :unhealthy}]
   def levels(%__MODULE__{metadata: %{"levels" => levels}}) when is_list(levels) do

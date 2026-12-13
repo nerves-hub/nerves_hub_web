@@ -183,14 +183,14 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
   # A new level is added to the levels it went through; new thresholds
   # replace the old.
   defp updated_metadata(%Detection{} = detection, breach, now) do
+    levels = detection.metadata["levels"] || []
+
     levels =
-      if detection.level == breach.level,
-        do: detection.metadata["levels"] || [],
-        else:
-          Enum.take(
-            (detection.metadata["levels"] || []) ++ [[DateTime.to_unix(now), Atom.to_string(breach.level)]],
-            -@levels_kept
-          )
+      if detection.level == breach.level do
+        levels
+      else
+        Enum.take(levels ++ [[DateTime.to_unix(now), Atom.to_string(breach.level)]], -@levels_kept)
+      end
 
     Map.merge(detection.metadata, %{"levels" => levels, "warning" => breach.warning, "alert" => breach.alert})
   end
