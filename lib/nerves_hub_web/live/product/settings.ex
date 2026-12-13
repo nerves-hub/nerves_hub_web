@@ -666,12 +666,17 @@ defmodule NervesHubWeb.Live.Product.Settings do
 
     phrase =
       case {up, down} do
-        {up, []} -> "#{metric_names(up, labels)} climbing above"
-        {[], down} -> "#{metric_names(down, labels)} falling below"
-        {up, down} -> "#{metric_names(up, labels)} climbing above, or #{metric_names(down, labels)} falling below,"
+        {up, []} ->
+          "#{metric_names(up, labels, :start)} climbing above"
+
+        {[], down} ->
+          "#{metric_names(down, labels, :start)} falling below"
+
+        {up, down} ->
+          "#{metric_names(up, labels, :start)} climbing above, or #{metric_names(down, labels)} falling below,"
       end
 
-    capitalize(phrase) <> " a device’s usual range shows on its Health tab and in its Activity."
+    phrase <> " a device’s usual range shows on its Health tab and in its Activity."
   end
 
   # "Each device's CPU and memory are checked ...", for the dialog that turns
@@ -694,8 +699,14 @@ defmodule NervesHubWeb.Live.Product.Settings do
       "against the range it usually reads. One that #{leaves} shows on the device’s Health tab and in its Activity."
   end
 
-  # "CPU, memory and Wi-Fi signal"
-  defp metric_names(metrics, labels), do: metrics |> Enum.map(&in_sentence(&1.key, labels)) |> to_sentence()
+  # "CPU, memory and Wi-Fi signal". With `:start`, the first name begins the
+  # sentence: "Memory", but a name the product sent or labelled as it did.
+  defp metric_names(metrics, labels, at \\ :mid)
+
+  defp metric_names([first | rest], labels, :start),
+    do: to_sentence([Anomalies.metric_label(first.key, labels) | Enum.map(rest, &in_sentence(&1.key, labels))])
+
+  defp metric_names(metrics, labels, :mid), do: metrics |> Enum.map(&in_sentence(&1.key, labels)) |> to_sentence()
 
   # A metric's name mid-sentence: "memory", but "CPU", and a product's own
   # label as it wrote it.
@@ -708,7 +719,6 @@ defmodule NervesHubWeb.Live.Product.Settings do
   end
 
   defp lcfirst(<<first::utf8, rest::binary>>), do: String.downcase(<<first::utf8>>) <> rest
-  defp capitalize(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
 
   defp to_sentence([one]), do: one
   defp to_sentence(names), do: Enum.join(Enum.drop(names, -1), ", ") <> " and " <> List.last(names)

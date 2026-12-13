@@ -102,6 +102,18 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
         text: "Memory climbing above, or wifi_rssi falling below, a device’s usual range shows on its Health tab"
       )
       |> assert_has("#anomalies-metrics-link[href='/org/#{org.name}/#{product.name}/anomalies?tab=settings']")
+
+      # A name the product sent starts the sentence as it was sent.
+      {:ok, product} =
+        NervesHub.Anomalies.save_metrics(
+          product,
+          [%{key: "wifi_rssi", direction: :down, resolution: 1.0, min_change: 6.0}],
+          user
+        )
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> assert_has("#anomalies-watch", text: "wifi_rssi falling below a device’s usual range")
     end
 
     test "is hidden while the product is in preview", %{conn: conn, org: org, product: product} do
