@@ -141,11 +141,8 @@ defmodule NervesHub.HealthDetections do
 
   ## Ending
 
-  @doc """
-  Ends a product's open flapping detections as `:switched_off` and returns how many.
-  """
-  @spec end_flapping(Product.t(), :switched_off) :: non_neg_integer()
-  def end_flapping(%Product{id: product_id}, :switched_off) do
+  # Ends a product's open flapping detections as `:switched_off` and returns how many.
+  defp end_flapping(%Product{id: product_id}, :switched_off) do
     now = DateTime.utc_now(:second)
 
     {count, _ended} =

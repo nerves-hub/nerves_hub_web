@@ -251,7 +251,7 @@ defmodule NervesHubWeb.Components.FlappingConnections do
             {if @filtered?, do: "None on this connection type ended in the last 30 days", else: "None ended in the last 30 days"}
           </span>
           <span class="max-w-lg text-ui text-content-muted">
-            One ends once its device holds a connection for {count_noun(@settings.hold_hours, "hour", "hours")}, or when someone dismisses it.
+            One ends when it isn’t confirmed in time, once its device holds a connection for {count_noun(@settings.hold_hours, "hour", "hours")}, or when someone dismisses it.
           </span>
         </div>
       </div>
@@ -504,7 +504,7 @@ defmodule NervesHubWeb.Components.FlappingConnections do
   defp options() do
     [
       {"expected", "Expected change", "It was meant to drop, as when someone worked on it or moved it."},
-      {"not_a_problem", "Not a problem", "Nothing was wrong. It counts as a false alarm."}
+      {"not_a_problem", "Not a problem", "Nothing was wrong. It was a false alarm."}
     ]
   end
 

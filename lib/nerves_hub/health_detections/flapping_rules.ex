@@ -28,8 +28,8 @@ defmodule NervesHub.HealthDetections.FlappingRules do
 
   @doc """
   Whether a detection raised by the drop at `raising` is still dropping when
-  it's due to be confirmed: whether any of `drops` came after `raising`,
-  within the window before `confirm_minutes` after it, or since.
+  it's due to be confirmed: whether any of `drops` after `raising` falls
+  between one window before `confirms_at/2` and `until`.
   """
   @spec still_dropping?([integer()], integer(), FlappingSettings.t(), integer()) :: boolean()
   def still_dropping?(drops, raising, %FlappingSettings{} = settings, until) do
