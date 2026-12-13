@@ -379,7 +379,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
           <%!-- Where the product's anomalies are visible (`Anomalies.visible?/2`),
                 to a member who sees only some devices too, since the page
-                lists only theirs, or where its outliers are on. --%>
+                lists only theirs, or where its outliers are on for a member
+                who sees every device. --%>
           <.nav_link
             :if={@status.health_signals?}
             id="nav-health-signals"

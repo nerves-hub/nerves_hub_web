@@ -9,9 +9,9 @@ defmodule NervesHubWeb.Components.HealthSignals do
   its peers on, how many hours it was, and a line of its furthest metric
   over the group's band.
 
-  The card is the devices worth a look first
+  The card is the devices to look at first
   (`NervesHub.HealthSignals.leading/4`): those with both signals, then the
-  anomaly open longest.
+  anomaly open longest, then the outliers.
 
   Anomalies are violet and outliers fuchsia: neither is a health status.
   """
@@ -493,8 +493,9 @@ defmodule NervesHubWeb.Components.HealthSignals do
   attr(:health_path, :any, required: true, doc: "a function from a device to its Health tab")
 
   @doc """
-  The devices worth a look first: those with both signals, then the anomaly
-  open longest, each with a chip for each signal and what it read.
+  The devices to look at first: those with both signals, then the anomaly
+  open longest, then the outliers, each with a chip for each signal and what
+  it read.
   """
   def signals_card(assigns) do
     ~H"""
@@ -502,7 +503,7 @@ defmodule NervesHubWeb.Components.HealthSignals do
       <div class="flex items-end justify-between gap-4 border-b border-line-subtle px-5 pt-4 pb-3.5 max-sm:px-4">
         <div class="flex min-w-0 flex-col gap-1">
           <h2 class="text-card-title text-content-strong">Device health signals</h2>
-          <p class="text-xs text-content-body">Devices with both signals, then the anomaly open longest.</p>
+          <p class="text-xs text-content-body">Devices with both signals, then the anomaly open longest, then the outliers.</p>
         </div>
         <.link
           :if={@signals && @signals.total > 0}

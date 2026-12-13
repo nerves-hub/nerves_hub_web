@@ -222,7 +222,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       conn
       |> visit(insights_path(org, product))
       |> refute_has("#outliers")
-      |> assert_has("#health-signals", text: "Devices with both signals, then the anomaly open longest.")
+      |> assert_has("#health-signals",
+        text: "Devices with both signals, then the anomaly open longest, then the outliers."
+      )
       |> assert_has("#health-signals-all[href='#{page_path(org, product)}']", text: "All 2 devices", timeout: 2_000)
       |> assert_has("#health-signals > div:nth-child(2)#health-signal-#{busy.id}")
       |> assert_has("#health-signal-#{busy.id}", text: "Anomaly · Memory · suspected")

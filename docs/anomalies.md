@@ -129,8 +129,8 @@ whose devices the devices list already shows, and none of a deleted device. It
 reads through the person's scope like every other read, so a member limited to
 tagged devices sees only theirs, and the sidebar counts only those.
 
-It has three tabs, the first two only where anomalies are visible and Outliers
-only where outliers are shown:
+It has three tabs, Anomalies and Settings only where anomalies are visible and
+Outliers only where outliers are shown:
 
 - **Anomalies:** open or ended, picked at the start of its filters.
   - **Open:** the confirmed first, then the suspected, each the longest

@@ -156,7 +156,7 @@ defmodule NervesHubWeb.Live.Product.Insights do
   end
 
   # The Device health signals card: the devices with both an anomaly and an
-  # outlier, then the anomaly open longest. Outliers are found from
+  # outlier, then the anomaly open longest, then the outliers. Outliers are found from
   # ClickHouse once, on the connected mount, rather than on every poll: a
   # day of a product's readings is too much to read every minute. With them
   # off for the product, or for the platform, nothing is read and the card
