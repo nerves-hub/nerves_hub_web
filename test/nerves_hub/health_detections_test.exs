@@ -92,13 +92,23 @@ defmodule NervesHub.HealthDetectionsTest do
       assert %FlappingSettings{drops: 3} = Repo.reload!(product).flapping
     end
 
-    test "turned off end the open detections", %{owner: owner, product: product, device: device} do
+    # So once it's back on, every device starts afresh.
+    test "turned off end the open detections and clear the dismissed ones", context do
+      %{owner: owner, org: org, product: product, firmware: firmware, device: device} = context
       open = Fixtures.flapping_detection_fixture(device)
+
+      dismissed =
+        Fixtures.flapping_detection_fixture(Fixtures.device_fixture(org, product, firmware), %{
+          ended_at: DateTime.utc_now(:second),
+          end_reason: :dismissed,
+          feedback: :expected
+        })
 
       assert {:ok, %Product{flapping: %FlappingSettings{enabled: false}}} =
                HealthDetections.save_flapping(product, %{enabled: false}, owner)
 
       assert %Detection{end_reason: :switched_off} = Repo.reload!(open)
+      assert %Detection{cleared_at: %DateTime{}} = Repo.reload!(dismissed)
       assert [entry] = audit_descriptions(product)
       assert entry =~ "turned flapping connections off in product #{product.name}"
     end

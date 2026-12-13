@@ -69,8 +69,9 @@ defmodule NervesHub.HealthDetections do
   `attrs` as `FlappingSettings.changeset/2` takes them.
 
   Turning flapping off ends the product's open flapping detections as
-  `:switched_off` in the same transaction, so a check can't keep one going,
-  and turning it back on starts every device over. Saved under a lock on the
+  `:switched_off` and clears its dismissed ones, in the same transaction, so
+  a check can't keep one going and turning it back on starts every device
+  over. Saved under a lock on the
   product, which a check's share lock waits for (`FlappingDetector`), with
   an audit log entry naming `actor` when anything changed.
   """
@@ -80,7 +81,11 @@ defmodule NervesHub.HealthDetections do
     Repo.transact(fn ->
       with {:ok, locked} <- lock_product(product),
            {:ok, saved} <- locked |> Product.flapping_changeset(attrs) |> Repo.update() do
-        _ended = if not saved.flapping.enabled, do: end_flapping(saved, :switched_off)
+        if not saved.flapping.enabled do
+          _ended = end_flapping(saved, :switched_off)
+          _cleared = clear_dismissed(saved)
+        end
+
         :ok = ProductTemplates.audit_flapping_settings_saved(actor, saved, locked.flapping, saved.flapping)
         {:ok, saved}
       end
@@ -147,6 +152,21 @@ defmodule NervesHub.HealthDetections do
       Detection
       |> where([f], f.product_id == ^product_id and f.kind == :flapping and is_nil(f.ended_at))
       |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: DateTime.to_naive(now)])
+
+    count
+  end
+
+  # A product with flapping off judges nothing, so its dismissed ones would
+  # never settle. Clearing them lets a device dismissed before it was turned
+  # off be judged again once it's back on.
+  defp clear_dismissed(%Product{id: product_id}) do
+    now = DateTime.utc_now(:second)
+
+    {count, _cleared} =
+      Detection
+      |> where([f], f.product_id == ^product_id and f.kind == :flapping)
+      |> where([f], f.end_reason == :dismissed and is_nil(f.cleared_at))
+      |> Repo.update_all(set: [cleared_at: now, updated_at: DateTime.to_naive(now)])
 
     count
   end

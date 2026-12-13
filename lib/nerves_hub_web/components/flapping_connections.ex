@@ -25,10 +25,6 @@ defmodule NervesHubWeb.Components.FlappingConnections do
 
   @day 86_400
 
-  @doc "How many confirmed ones the open list shows before it's opened up."
-  @spec confirmed_shown() :: 10
-  def confirmed_shown(), do: @confirmed_shown
-
   ## The header
 
   attr(:counts, :map, required: true)
@@ -39,7 +35,7 @@ defmodule NervesHubWeb.Components.FlappingConnections do
   attr(:ended_path, :string, required: true)
   attr(:settings_path, :string, required: true)
 
-  @doc "The tab's title, what's open, Open or Ended, the network filter and a link to its settings."
+  @doc "The tab's title and open counts, the Open and Ended switch, the network filter and a link to its settings."
   def header(assigns) do
     ~H"""
     <div id="flapping-header" class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-6 pt-5 pb-4 max-sm:px-4 max-sm:pt-3">

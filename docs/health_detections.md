@@ -28,9 +28,9 @@ stopping its heartbeats, replaced by a new one, or closed with no reason
 known does.
 
 `Connections.unplanned_drops/3` reads them in one query per product. It
-only looks at connections established in the week before the window it's
+skips connections established more than a week before the window it's
 asked for, to keep ClickHouse to a few partitions, so a drop that ends a
-connection more than a week old isn't seen.
+connection that old isn't seen.
 
 ### How one opens and ends
 
@@ -56,8 +56,8 @@ product with flapping on and devices. Each check
 
 Dismissing one writes a `flapping_dismissed` entry to the device's
 Activity tab, naming who dismissed it. A dismissed one keeps its device
-quiet until the device holds one
-connection for `hold_hours`, when the detector sets its `cleared_at`. Only
+quiet until the device holds one connection for `hold_hours`, when the
+detector sets its `cleared_at`, or until flapping is turned off. Only
 drops after a device's last detection ended, or after a dismissed one
 cleared, count toward a new one, so the burst that raised one can't raise
 another.

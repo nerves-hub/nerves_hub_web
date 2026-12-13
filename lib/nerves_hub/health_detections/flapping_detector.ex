@@ -88,10 +88,6 @@ defmodule NervesHub.HealthDetections.FlappingDetector do
   @spec detector() :: String.t()
   def detector(), do: @detector
 
-  @doc "The key its detections store: one per device, for the device's connection."
-  @spec key() :: String.t()
-  def key(), do: @key
-
   @doc """
   Judges a product's devices for flapping connections as of `now`, and
   raises, confirms, ends and clears its detections to match.

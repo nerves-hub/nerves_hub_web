@@ -412,8 +412,8 @@ when adding or removing one.
   filtered by metric family, stage or ending, firmware and device, through
   `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
-  answer; its sidebar link carries `open_count/2`, plus the open flapping
-  connections. Each product watches up to
+  answer; its sidebar link carries `open_count/2` plus
+  `HealthDetections.open_count/2`. Each product watches up to
   seven metrics, each for a rise or a fall with a minimum change
   (`Anomalies.metrics/1`, the defaults until it saves its own with
   `save_metrics/3`). A save moves `products.anomaly_metrics_version` on, ends
