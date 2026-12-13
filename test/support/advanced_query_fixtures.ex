@@ -18,7 +18,6 @@ defmodule NervesHub.AdvancedQueryFixtures do
   """
 
   alias NervesHub.DeviceLink.DeviceInfo
-  alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
 
@@ -75,7 +74,7 @@ defmodule NervesHub.AdvancedQueryFixtures do
   @doc "Saves the device's current health status."
   def save_health(device, status) do
     {:ok, _} =
-      Health.save_device_health(%{
+      NervesHub.Fixtures.device_health_fixture(%{
         "device_id" => device.id,
         "status" => status,
         "status_reasons" => %{}

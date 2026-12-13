@@ -10,7 +10,6 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceMetric
-  alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections.Detection
@@ -472,7 +471,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       {:ok, _} = record_metrics(device, %{"mem_used_percent" => 88}, DateTime.now!("Etc/UTC"))
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "data" => %{"metrics" => %{"mem_used_percent" => 88}},
           "status" => :warning,

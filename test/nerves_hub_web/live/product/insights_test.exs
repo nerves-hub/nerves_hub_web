@@ -9,7 +9,6 @@ defmodule NervesHubWeb.Live.Product.InsightsTest do
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceHealthHistory
-  alias NervesHub.Devices.Health
   alias NervesHub.Fixtures
   alias NervesHub.ProductNotifications
   alias NervesHub.Products
@@ -31,7 +30,7 @@ defmodule NervesHubWeb.Live.Product.InsightsTest do
 
   defp set_health(device, status) do
     {:ok, _} =
-      Health.save_device_health(%{
+      Fixtures.device_health_fixture(%{
         "device_id" => device.id,
         "data" => %{},
         "status" => status,

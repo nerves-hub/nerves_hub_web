@@ -2,7 +2,6 @@ defmodule NervesHub.Products.HealthProfilesTest do
   use NervesHub.DataCase, async: true
 
   alias NervesHub.Devices.Device
-  alias NervesHub.Devices.Health
   alias NervesHub.Fixtures
   alias NervesHub.Products
   alias NervesHub.Products.HealthProfile
@@ -202,7 +201,7 @@ defmodule NervesHub.Products.HealthProfilesTest do
       |> Ecto.Changeset.change(deleted_at: DateTime.utc_now(:second))
       |> Repo.update!()
 
-      {:ok, _} = Health.save_device_health(%{"device_id" => warning.id, "status" => :warning})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => warning.id, "status" => :warning})
 
       {:ok, esp32_profile} = HealthProfiles.create_platform_profile(product, "esp32")
       profiles = HealthProfiles.all_for_product(product)

@@ -1,9 +1,10 @@
 defmodule NervesHub.Devices.Health do
   @moduledoc """
-  Context for recording and querying a device's current health status.
+  Context for querying a device's current health status.
 
-  One `DeviceHealth` row per device, replaced in place on each report. There is
-  no report history to truncate and no `latest_health_id` to keep pointed at
+  One `DeviceHealth` row per device, written by
+  `NervesHub.HealthDetections.Status` and replaced in place. There is no
+  report history to truncate and no `latest_health_id` to keep pointed at
   the newest row — see `NervesHub.Devices.DeviceHealth` for what moved where.
   """
 
@@ -23,42 +24,6 @@ defmodule NervesHub.Devices.Health do
   @flapping_threshold 5
   @flapping_statuses ["warning", "unhealthy"]
 
-  @doc """
-  Sets the device's stored health status directly, replacing whatever it
-  had, without its detections.
-
-  For seeding and tests: a device's status is otherwise worked out from its
-  detections (`NervesHub.HealthDetections.Status`), and its next evaluation
-  works it out again. A status other than `:unknown` counts as judged, and
-  `status_since` moves only when the status does.
-
-  A status and reasons that agree with the stored ones write nothing, and
-  answer `{:ok, :unchanged}`.
-  """
-  @spec save_device_health(health_report :: map()) ::
-          {:ok, DeviceHealth.t()} | {:ok, :unchanged} | {:error, Ecto.Changeset.t()}
-  def save_device_health(device_status) do
-    status = device_status["status"] || device_status[:status]
-
-    device_status
-    |> Map.new(fn {key, value} -> {to_string(key), value} end)
-    |> Map.merge(%{
-      "status_since" => DateTime.utc_now(),
-      "metrics_judged" => status not in [nil, :unknown, "unknown"]
-    })
-    |> DeviceHealth.save()
-    |> Repo.insert(
-      on_conflict: replace_when_changed(),
-      conflict_target: [:device_id],
-      returning: true
-    )
-  rescue
-    # `ON CONFLICT DO UPDATE ... WHERE` returns no row when the verdict is
-    # unchanged, and Ecto reads "no row came back" as a stale entry. Here it
-    # is the answer rather than an error.
-    Ecto.StaleEntryError -> {:ok, :unchanged}
-  end
-
   @doc "The device's `device_health` row, or nil before it has one."
   @spec latest(pos_integer()) :: DeviceHealth.t() | nil
   def latest(device_id), do: Repo.get_by(DeviceHealth, device_id: device_id)
@@ -72,31 +37,6 @@ defmodule NervesHub.Devices.Health do
     |> where(device_id: ^device_id)
     |> select([h], h.status)
     |> Repo.one()
-  end
-
-  # `IS DISTINCT FROM` rather than `!=` because either side can be NULL:
-  # `status_reasons` is null whenever no level is engaged, which is the
-  # common case, and `NULL != NULL` is null, not true.
-  defp replace_when_changed() do
-    from(h in DeviceHealth,
-      where:
-        fragment("? IS DISTINCT FROM ?", h.status, fragment("EXCLUDED.status")) or
-          fragment("? IS DISTINCT FROM ?", h.status_reasons, fragment("EXCLUDED.status_reasons")),
-      update: [
-        set: [
-          status: fragment("EXCLUDED.status"),
-          status_reasons: fragment("EXCLUDED.status_reasons"),
-          metrics_judged: fragment("EXCLUDED.metrics_judged"),
-          status_since:
-            fragment(
-              "CASE WHEN ? IS DISTINCT FROM EXCLUDED.status THEN EXCLUDED.status_since ELSE ? END",
-              h.status,
-              h.status_since
-            ),
-          updated_at: fragment("EXCLUDED.updated_at")
-        ]
-      ]
-    )
   end
 
   @doc """

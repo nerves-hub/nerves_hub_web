@@ -15,7 +15,6 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceUpdateAttempt
-  alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.Pinning
   alias NervesHub.FirmwareUpdates
@@ -527,14 +526,14 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       healthy = Fixtures.device_fixture(org, product, firmware)
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => healthy.id,
           "data" => %{"metrics" => %{"cpu_temp" => 41.2}},
           "status" => :healthy
         })
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "data" => %{"metrics" => %{"cpu_temp" => 41.2}},
           "status" => :warning,
@@ -562,7 +561,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       device2 = Fixtures.device_fixture(org, product, firmware)
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device2.id,
           "data" => %{},
           "status" => :healthy,
@@ -1194,8 +1193,8 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       Fixtures.device_connection_fixture(device, %{status: :connected})
       Fixtures.device_connection_fixture(healthy, %{status: :connected})
 
-      {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => "unhealthy"})
-      {:ok, _} = Health.save_device_health(%{"device_id" => healthy.id, "status" => "healthy"})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => device.id, "status" => "unhealthy"})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => healthy.id, "status" => "healthy"})
 
       %{healthy: healthy, unknown: unknown}
     end
@@ -1346,7 +1345,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
         last_seen_at: DateTime.add(DateTime.utc_now(), -20, :day)
       })
 
-      {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => "unhealthy"})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => device.id, "status" => "unhealthy"})
 
       %{device2: device2}
     end
@@ -1473,7 +1472,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
     test "say so when nothing needs attention", %{conn: conn, fixture: fixture} do
       %{device: device} = fixture
 
-      {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => "healthy"})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => device.id, "status" => "healthy"})
 
       conn
       |> visit(device_index_path(fixture) <> "?state=attention")
@@ -1495,7 +1494,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       })
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "status" => "unhealthy",
           "status_reasons" => %{"unhealthy" => %{"mem_used_percent" => %{"value" => 97, "threshold" => 90}}}

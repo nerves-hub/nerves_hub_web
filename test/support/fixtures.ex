@@ -17,6 +17,7 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
+  alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.NetworkIdentity
@@ -38,6 +39,8 @@ defmodule NervesHub.Fixtures do
   alias X509.Certificate.Extension
   alias X509.Certificate.Template
   alias X509.Certificate.Validity
+
+  require Ecto.Query
 
   @uploader Application.compile_env(:nerves_hub, :firmware_upload)
 
@@ -932,6 +935,53 @@ defmodule NervesHub.Fixtures do
       )
 
     id
+  end
+
+  @doc """
+  Sets the device's stored health status directly, replacing whatever it
+  had, without its detections: for a test that needs a status and not what
+  caused it. A device's status is otherwise worked out from its detections
+  (`NervesHub.HealthDetections.Status`).
+
+  A status other than `:unknown` counts as judged, and `status_since` moves
+  only when the status does. A status and reasons that agree with the
+  stored ones write nothing, and answer `{:ok, :unchanged}`.
+  """
+  def device_health_fixture(attrs) do
+    status = attrs["status"] || attrs[:status]
+
+    attrs
+    |> Map.new(fn {key, value} -> {to_string(key), value} end)
+    |> Map.merge(%{"status_since" => DateTime.utc_now(), "metrics_judged" => status not in [nil, :unknown, "unknown"]})
+    |> DeviceHealth.save()
+    |> Repo.insert(on_conflict: replace_health_when_changed(), conflict_target: [:device_id], returning: true)
+  rescue
+    # `ON CONFLICT DO UPDATE ... WHERE` returns no row when nothing changed,
+    # which Ecto reads as a stale entry.
+    Ecto.StaleEntryError -> {:ok, :unchanged}
+  end
+
+  # `IS DISTINCT FROM`, since either side can be NULL.
+  defp replace_health_when_changed() do
+    Ecto.Query.from(h in DeviceHealth,
+      where:
+        fragment("? IS DISTINCT FROM ?", h.status, fragment("EXCLUDED.status")) or
+          fragment("? IS DISTINCT FROM ?", h.status_reasons, fragment("EXCLUDED.status_reasons")),
+      update: [
+        set: [
+          status: fragment("EXCLUDED.status"),
+          status_reasons: fragment("EXCLUDED.status_reasons"),
+          metrics_judged: fragment("EXCLUDED.metrics_judged"),
+          status_since:
+            fragment(
+              "CASE WHEN ? IS DISTINCT FROM EXCLUDED.status THEN EXCLUDED.status_since ELSE ? END",
+              h.status,
+              h.status_since
+            ),
+          updated_at: fragment("EXCLUDED.updated_at")
+        ]
+      ]
+    )
   end
 
   @doc """

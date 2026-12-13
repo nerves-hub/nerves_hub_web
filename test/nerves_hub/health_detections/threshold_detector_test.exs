@@ -8,7 +8,6 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
 
   alias NervesHub.Accounts.Scope
   alias NervesHub.Devices.DeviceHealth
-  alias NervesHub.Devices.Health
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
@@ -185,7 +184,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
       %{org: org, product: product, firmware: firmware, device: device} = context
 
       {:ok, _saved} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "status" => :unhealthy,
           "status_reasons" => %{
@@ -195,7 +194,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
         })
 
       healthy = Fixtures.device_fixture(org, product, firmware)
-      {:ok, _saved} = Health.save_device_health(%{"device_id" => healthy.id, "status" => :healthy})
+      {:ok, _saved} = Fixtures.device_health_fixture(%{"device_id" => healthy.id, "status" => :healthy})
 
       assert AddThresholdDetections.backfill(Repo) == 2
 
