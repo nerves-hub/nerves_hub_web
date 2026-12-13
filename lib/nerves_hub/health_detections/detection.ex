@@ -35,8 +35,10 @@ defmodule NervesHub.HealthDetections.Detection do
   A dismissed detection keeps its device quiet: the detector raises nothing
   new for it until it settles again, at `cleared_at`.
 
-  A threshold detection is `:confirmed` from the start, since a threshold
-  only engages once its window holds enough readings over it. It keeps:
+  A threshold detection is `:confirmed` from the start: it opens on the
+  health evaluation's verdict, which has already judged the metric over a
+  threshold, from a window of readings or, for the legacy check, the report
+  alone. It keeps:
 
     * `key`: the metric, and `direction` `:up` when high is unhealthy, `:down`
       when low is;

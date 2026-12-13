@@ -113,8 +113,9 @@ and change nothing it does, until status is worked out from detections.
 ### How one opens and ends
 
 - **Open:** a metric's warning or alert level engages. It's confirmed from
-  the start, since a level only engages once its window holds enough
-  readings over it.
+  the start, since it opens on the evaluation's verdict, which has already
+  judged the metric over a threshold: from a window of readings, or from the
+  report alone for the legacy check.
 - **Level:** `warning` or `unhealthy`, moved on the same row as the alert
   level engages and lets go.
 - **End:** `recovered` when the metric is back under its warning threshold,

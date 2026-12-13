@@ -437,7 +437,7 @@ defmodule NervesHub.Devices.HealthEvaluationTest do
     end
 
     # It's to be removed, so it's left out of threshold detections.
-    test "is kept as no detection", %{device: device, device_info: device_info} do
+    test "opens no threshold detection", %{device: device, device_info: device_info} do
       insert_disconnects(device, 6)
 
       :ok = HealthEvaluation.evaluate_and_save(device_info, [])

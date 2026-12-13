@@ -123,7 +123,9 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
       |> Repo.update_all(set: [ended_at: now, end_reason: reason, updated_at: naive_now])
     end)
 
-    for {:update, detection, breach} <- changes do
+    changes
+    |> Enum.filter(&match?({:update, _detection, _breach}, &1))
+    |> Enum.each(fn {:update, detection, breach} ->
       Detection
       |> where([f], f.id == ^detection.id and is_nil(f.ended_at))
       |> Repo.update_all(
@@ -135,7 +137,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
           updated_at: naive_now
         ]
       )
-    end
+    end)
 
     case for({:open, key, breach} <- changes, do: new_row(device, key, breach, now, naive_now)) do
       [] ->
