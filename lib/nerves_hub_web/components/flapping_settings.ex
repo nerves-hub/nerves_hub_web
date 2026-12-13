@@ -265,7 +265,7 @@ defmodule NervesHubWeb.Components.FlappingSettings do
           </.rule>
 
           <p class="border-t border-line-subtle px-5 py-3 text-xs/4.5 text-content-muted">
-            A drop is a connection that ended without being planned. Going to sleep or rebooting doesn’t count, and neither does the server closing it, as it does during a deploy or when someone asks the device to reconnect.
+            A drop is a connection that ended without being planned. Going to sleep or rebooting doesn’t count, and neither does the server closing it during a deploy or when someone asks the device to reconnect.
           </p>
         </section>
       </form>

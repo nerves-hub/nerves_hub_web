@@ -71,8 +71,8 @@ defmodule NervesHub.HealthDetections.FlappingRules do
   (`still_dropping?/4`) and ended there otherwise, after which only later
   drops count toward another. One due after `until` counts as suspected.
   Connection history doesn't say whether a device was online between its
-  drops, so one never confirmed is the most this tells apart: how long a
-  confirmed one would have lasted doesn't change the counts.
+  drops, so the replay can't tell when a confirmed one would have ended, and
+  a device's drops after it's first confirmed don't change the counts.
   """
   @spec replay(%{optional(term()) => [integer()]}, FlappingSettings.t(), integer()) :: %{
           suspected: non_neg_integer(),

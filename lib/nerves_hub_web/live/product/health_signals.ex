@@ -191,7 +191,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # anomalies, of those the product has.
   defp section_param(params, assigns) do
     sections = settings_sections(assigns)
-    Enum.find(sections, hd(sections ++ [nil]), &(Atom.to_string(&1) == params["section"]))
+    Enum.find(sections, List.first(sections), &(Atom.to_string(&1) == params["section"]))
   end
 
   @doc false
