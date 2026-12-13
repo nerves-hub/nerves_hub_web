@@ -97,13 +97,14 @@ defmodule NervesHubWeb.Components.DeviceHealth.StatusBadge do
   end
 
   @doc """
-  The causes of a device's status, in the order they began to count. Only
-  a Warning or Unhealthy row has any. One with none, from a node on an
+  The causes of a device's status, in the order they began to count.
+
+  Only a Warning or Unhealthy row has any. One with none, from a node on an
   earlier release, gives its threshold reasons instead, alert level first.
-  Any other row has nothing counting, whatever it keeps: a node on an
-  earlier release that marks a device Healthy leaves the causes it had, and
-  a threshold that's dismissed, or that ended when the device moved, can
-  still be among its reasons until its next report.
+  Any other row gives none, whatever it keeps: a node on an earlier release
+  that marks a device Healthy leaves its causes, and a threshold that's
+  dismissed, or ended by a move, stays among its reasons until the next
+  report.
   """
   @spec causes(map() | nil) :: [map()]
   def causes(%{status: status, causes: [_ | _] = causes}) when status in [:warning, :unhealthy], do: causes

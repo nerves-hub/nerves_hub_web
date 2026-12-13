@@ -26,7 +26,7 @@ defmodule NervesHub.HealthDetections.HealthStatusSettings do
           outlier: level() | :none
         }
 
-  @typedoc "A setting: what one kind of detection counts as."
+  @typedoc "A setting's name: the kind of detection it's for, as `kinds/0` lists them."
   @type kind() :: :threshold_warning | :threshold_alert | :flapping | :anomaly | :outlier
 
   @kinds [:threshold_warning, :threshold_alert, :flapping, :anomaly, :outlier]
