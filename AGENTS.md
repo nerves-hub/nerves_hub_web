@@ -386,9 +386,13 @@ when adding or removing one.
   the Device health signals card on Insights.
 - `anomalies.ex` / `anomalies/` - a device's metric leaving the range it
   usually reads, judged against its own history rather than its peers'. Each
-  episode is a row of `device_anomalies` (suspected, confirmed, then ended as
-  recovered, reset, offline, dismissed, switched off or moved), one open per
-  device, metric and detector. A product's `anomalies` mode is `off`, `preview`
+  episode is a row of `device_health_detections` (suspected, confirmed, then
+  ended as recovered, reset, offline, dismissed, switched off or moved), one
+  open per device, metric and detector. The table is to keep other kinds of
+  detection too, so every query here and in `DeviceFiltering` is limited to
+  the rows whose `kind` is `anomaly` or, for the peers detector, `outlier`
+  (`Anomaly.kinds/0`). A view named `device_anomalies` stays for one release,
+  for nodes on the one before. A product's `anomalies` mode is `off`, `preview`
   or `on`: `visible?/2` shows preview only to server admins, and every read for
   a person takes their scope and goes through `where_visible/2`. Members switch
   it on and off from the product's settings, server admins put a product in

@@ -1205,6 +1205,71 @@ defmodule NervesHub.AnomaliesTest do
     end
   end
 
+  # The table keeps other kinds of detection too, which a node on this
+  # release reads as nothing, whichever release wrote them.
+  describe "detections of other kinds" do
+    setup %{device: device, product: product} do
+      %{
+        product: set_mode(product, :on),
+        open: Fixtures.other_kind_detection_fixture(device),
+        dismissed: Fixtures.other_kind_detection_fixture(device, end_reason: "dismissed"),
+        recovered: Fixtures.other_kind_detection_fixture(device, end_reason: "recovered")
+      }
+    end
+
+    test "are left out of a person's reads", %{owner: owner, org: org, product: product, device: device} do
+      scope = scope(owner, org)
+      now = DateTime.utc_now()
+
+      assert Anomalies.open_for_device(scope, device) == []
+      assert Anomalies.for_device(scope, device, DateTime.add(now, -1, :day), now) == []
+      assert Anomalies.open_for_devices(scope, product, [device.id]) == %{}
+      assert Anomalies.open_counts(scope, product) == %{}
+      assert Anomalies.open_since_by_device(scope, product) == %{}
+      assert Anomalies.open_on_devices(scope, product, [device.id]) == %{}
+      assert Anomalies.open_count(scope, product) == 0
+      assert Anomalies.page_counts(scope, product, DateTime.add(now, -1, :day)) == %{open: 0, ended: 0}
+
+      for tab <- [:open, :ended] do
+        assert Anomalies.page(scope, product, tab, %{}, 1, 25) == %{entries: [], total: 0}
+        assert %{metrics: %{"all" => 0}} = Anomalies.facets(scope, product, tab, %{})
+      end
+
+      assert Anomalies.list_for_product(product) == %{open: [], ended: []}
+      assert Anomalies.counts_by_detector(product) == []
+    end
+
+    test "are left out of a detector's reads, and refuse its writes", context do
+      %{product: product, open: open} = context
+      now = DateTime.truncate(DateTime.utc_now(), :second)
+
+      assert Anomalies.open_for_product(product.id, "flapping") == []
+      assert Anomalies.dismissed_since(product.id, DateTime.add(now, -1, :day)) == []
+
+      assert Anomalies.record_check(open, %{latest: 1.0, latest_at: now}) == {:error, :not_found}
+      assert Anomalies.record_checks([{open, %{latest: 1.0, latest_at: now}}]) == %{open => {:error, :not_found}}
+      assert Anomalies.confirm(open, %{confirmed_at: now}) == {:error, :not_found}
+      assert Anomalies.finish(open, :recovered, %{ended_at: now}) == {:error, :not_found}
+    end
+
+    test "can't be dismissed or rated as an anomaly", %{owner: owner, org: org, open: open, recovered: recovered} do
+      assert Anomalies.dismiss(scope(owner, org), open, :expected, nil) == {:error, :not_found}
+      assert Anomalies.rate(scope(owner, org), recovered, :useful) == {:error, :not_found}
+    end
+
+    test "stay open when the product's anomalies end", context do
+      %{owner: owner, org: org, product: product, device: device, open: open} = context
+
+      cpu = %{key: "cpu_usage_percent", direction: :up, resolution: 1.0, min_change: 5.0}
+      {:ok, product} = Anomalies.save_metrics(product, [cpu], owner)
+      {:ok, _product} = Anomalies.switch(product, :off)
+      other_product = Fixtures.product_fixture(owner, org, %{name: "Other"})
+      {:ok, _moved} = Devices.move(device, other_product, owner)
+
+      assert %{rows: [[nil]]} = Repo.query!("SELECT ended_at FROM device_health_detections WHERE id = $1", [open])
+    end
+  end
+
   # What another application in the cluster calls, and the shapes it gets
   # back. It has none of NervesHub's modules, so anything but plain data
   # arrives as a map it can't use, and a renamed or missing key breaks it.

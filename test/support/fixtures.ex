@@ -890,6 +890,48 @@ defmodule NervesHub.Fixtures do
     :ok
   end
 
+  @doc """
+  A confirmed detection on `device` of a kind `NervesHub.Anomalies` doesn't
+  read (`flapping`), written straight to `device_health_detections`, as a
+  later release would. With `end_reason:` (`"dismissed"`, `"recovered"`, ...)
+  it ended a minute ago, a dismissed one as expected. Returns its ID.
+  """
+  def other_kind_detection_fixture(%Devices.Device{} = device, opts \\ []) do
+    now = NaiveDateTime.utc_now(:second)
+    end_reason = opts[:end_reason]
+    ended_at = if end_reason, do: NaiveDateTime.add(now, -60)
+    dismissed? = end_reason == "dismissed"
+
+    %{rows: [[id]]} =
+      Repo.query!(
+        """
+        INSERT INTO device_health_detections
+          (org_id, product_id, device_id, kind, key, direction, detector, detector_version,
+           stage, started_at, detected_at, confirmed_at, usual_low, typical, usual_high,
+           latest, latest_at, peak, last_outside_at, ended_at, end_reason, feedback,
+           feedback_at, inserted_at, updated_at)
+        VALUES
+          ($1, $2, $3, 'flapping', 'connection', 'up', 'flapping', '1',
+           'confirmed', $4, $4, $4, 0, 0, 0,
+           5, $4, 5, $4, $5, $6, $7,
+           $8, $4, $4)
+        RETURNING id
+        """,
+        [
+          device.org_id,
+          device.product_id,
+          device.id,
+          NaiveDateTime.add(now, -3600),
+          ended_at,
+          end_reason,
+          if(dismissed?, do: "expected"),
+          if(dismissed?, do: ended_at)
+        ]
+      )
+
+    id
+  end
+
   def network_identity_fixture(%Devices.Device{} = device, params \\ %{}) do
     %NetworkIdentity{}
     |> NetworkIdentity.changeset(
