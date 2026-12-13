@@ -896,22 +896,29 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   # `device_health.causes`, then the open thresholds and flapping connections
   # that don't, then the device's own confirmed anomalies that don't.
   defp why_rows(%{health: health, detections: detections, anomalies: anomalies} = assigns) do
-    causes = StatusBadge.causes(health)
-    counted = MapSet.new(causes, & &1["id"])
+    causes = for cause <- StatusBadge.causes(health), do: {cause, detection_for(cause, detections)}
+    counted = MapSet.new(causes, fn {cause, detection} -> if(detection, do: detection.id, else: cause["id"]) end)
 
-    counting_rows(causes, detections, assigns) ++
+    counting_rows(causes, assigns) ++
       open_rows(detections, counted, assigns) ++ anomaly_rows(anomalies, counted, assigns)
   end
 
-  defp counting_rows(causes, detections, %{labels: labels, time_zone: time_zone}) do
-    by_id = Map.new(detections, &{&1.id, &1})
+  # The open detection a cause names: by its id, or, for a threshold reason
+  # from a row written without causes (by a node on an earlier release, or
+  # before the device's first report on this one), by its metric.
+  defp detection_for(%{"id" => id}, detections) when not is_nil(id), do: Enum.find(detections, &(&1.id == id))
 
-    for cause <- causes do
-      detection = by_id[cause["id"]]
+  defp detection_for(%{"kind" => "threshold", "key" => key}, detections),
+    do: Enum.find(detections, &(&1.kind == :threshold and &1.key == key))
+
+  defp detection_for(_cause, _detections), do: nil
+
+  defp counting_rows(causes, %{labels: labels, time_zone: time_zone}) do
+    for {cause, detection} <- causes do
       unhealthy? = cause["level"] == "unhealthy"
 
       %{
-        id: "cause-#{cause["id"] || cause["key"]}",
+        id: "cause-#{if(detection, do: detection.id, else: cause["id"] || cause["key"])}",
         text: cause_text(cause, detection, labels, time_zone),
         note: "Counts as #{if unhealthy?, do: "Unhealthy", else: "Warning"}.",
         tone: if(unhealthy?, do: "bg-alert", else: "bg-warning"),
@@ -945,10 +952,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     end
   end
 
-  defp cause_text(%{"kind" => "threshold"} = cause, %Detection{level: level}, labels, time_zone),
+  defp cause_text(%{"kind" => "threshold"} = cause, %Detection{} = detection, labels, time_zone),
     do:
-      Names.threshold_at(cause["key"], cause["direction"], level, cause["threshold"], labels) <>
-        at(cause["since"], "since", time_zone)
+      Names.threshold_at(cause["key"], cause["direction"], detection.level, cause["threshold"], labels) <>
+        at(cause["since"] || detection.started_at, "since", time_zone)
 
   defp cause_text(%{"kind" => kind} = cause, _detection, labels, time_zone) when kind in ["flapping", "anomaly"],
     do: Names.cause(cause, labels) <> at(cause["since"], "confirmed", time_zone)

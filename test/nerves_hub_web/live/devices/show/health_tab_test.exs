@@ -534,6 +534,28 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       assert user_id == user.id
     end
 
+    test "lists a threshold once when the device's row has no causes yet", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      detection = threshold(device, "mem_used_percent")
+
+      {:ok, _} =
+        Fixtures.device_health_fixture(%{
+          "device_id" => device.id,
+          "status" => :warning,
+          "status_reasons" => %{"warning" => %{"mem_used_percent" => %{"operator" => "gt", "threshold" => 70}}}
+        })
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
+      |> assert_has("#health-why-cause-#{detection.id}", text: "Counts as Warning.")
+      |> assert_has("#health-why-cause-#{detection.id} button", text: "Dismiss")
+      |> refute_has("#health-why-detection-#{detection.id}")
+    end
+
     test "a viewer reads why but can't dismiss", %{org: org, product: product, device: device} do
       detection = threshold(device, "mem_used_percent")
       Status.refresh([device.id])
