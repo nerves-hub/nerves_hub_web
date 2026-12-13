@@ -35,6 +35,7 @@ defmodule NervesHub.AuditLogs.AuditLog do
     :firmware_pushed,
     :firmware_updated,
     :firmware_validated,
+    :flapping_dismissed,
     :identify_requested,
     :managed_updates_changed,
     :penalty_box_cleared,
