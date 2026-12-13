@@ -4,8 +4,9 @@ defmodule NervesHub.Anomalies.MetricStats do
   choosing the metrics anomalies watch on the Anomalies page's Settings tab.
 
   Every figure is drawn from all of the product's devices, so a page shows
-  them only to a member who sees every device. Each function returns
-  `{:error, reason}` where analytics is off or ClickHouse doesn't answer.
+  them only to a member who sees every device. `reported/2`, `widths/3` and
+  `check/3` read ClickHouse, and return `{:error, reason}` where analytics is
+  off or ClickHouse doesn't answer.
   """
 
   alias NervesHub.AnalyticsRepo
