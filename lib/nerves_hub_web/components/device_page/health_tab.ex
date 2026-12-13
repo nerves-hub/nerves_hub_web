@@ -630,9 +630,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         </div>
 
         <.why
-          :if={@health_enabled? && why_rows(assigns) != []}
+          :if={@health_enabled?}
           health={@device.latest_health}
-          rows={why_rows(assigns)}
+          detections={@open_detections}
+          anomalies={@open_anomalies}
+          labels={@custom_health_labels}
+          time_zone={@time_zone}
           current_scope={@current_scope}
         />
 
@@ -849,15 +852,21 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   end
 
   attr(:health, :any, required: true)
-  attr(:rows, :list, required: true, doc: "from `why_rows/1`")
+  attr(:detections, :list, required: true, doc: "the device's open detections")
+  attr(:anomalies, :list, required: true, doc: "the device's open anomalies")
+  attr(:labels, :map, required: true)
+  attr(:time_zone, :string, required: true)
   attr(:current_scope, Scope, required: true)
 
   # "Why it's Warning": each detection that counts toward the status, in the
   # order it began to count, then those open that don't. A threshold or a
   # flapping connection can be dismissed here, an anomaly from its callout.
+  # Nothing at all when there's nothing to list.
   defp why(assigns) do
+    assigns = assign(assigns, :rows, why_rows(assigns))
+
     ~H"""
-    <div id="health-why" class="flex flex-col gap-1.5 border-t border-line-subtle bg-surface-muted px-4 pt-3 pb-3.5">
+    <div :if={@rows != []} id="health-why" class="flex flex-col gap-1.5 border-t border-line-subtle bg-surface-muted px-4 pt-3 pb-3.5">
       <p class="text-xs/4 font-medium text-content-body">{why_title(@health)}</p>
       <p :for={row <- @rows} id={"health-why-#{row.id}"} class="flex items-start gap-2 text-xs/4 text-content-body">
         <span class={["mt-0.75 size-2.5 shrink-0 rounded-xs", row.tone]} aria-hidden="true"></span>
@@ -886,15 +895,15 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   # The rows of the Now card's "Why" list: what counts toward the status, from
   # `device_health.causes`, then the open thresholds and flapping connections
   # that don't, then the device's own confirmed anomalies that don't.
-  defp why_rows(%{device: device, open_detections: detections} = assigns) do
-    causes = StatusBadge.causes(device.latest_health)
+  defp why_rows(%{health: health, detections: detections, anomalies: anomalies} = assigns) do
+    causes = StatusBadge.causes(health)
     counted = MapSet.new(causes, & &1["id"])
 
     counting_rows(causes, detections, assigns) ++
-      open_rows(detections, counted, assigns) ++ anomaly_rows(Map.get(assigns, :open_anomalies, []), counted, assigns)
+      open_rows(detections, counted, assigns) ++ anomaly_rows(anomalies, counted, assigns)
   end
 
-  defp counting_rows(causes, detections, %{custom_health_labels: labels, time_zone: time_zone}) do
+  defp counting_rows(causes, detections, %{labels: labels, time_zone: time_zone}) do
     by_id = Map.new(detections, &{&1.id, &1})
 
     for cause <- causes do
@@ -911,7 +920,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     end
   end
 
-  defp open_rows(detections, counted, %{custom_health_labels: labels, time_zone: time_zone}) do
+  defp open_rows(detections, counted, %{labels: labels, time_zone: time_zone}) do
     for %Detection{} = detection <- detections, !MapSet.member?(counted, detection.id) do
       %{
         id: "detection-#{detection.id}",
@@ -923,7 +932,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     end
   end
 
-  defp anomaly_rows(anomalies, counted, %{custom_health_labels: labels, time_zone: time_zone}) do
+  defp anomaly_rows(anomalies, counted, %{labels: labels, time_zone: time_zone}) do
     for anomaly <- anomalies,
         anomaly.stage == :confirmed and !Anomalies.peers?(anomaly) and !MapSet.member?(counted, anomaly.id) do
       %{
@@ -956,13 +965,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp detection_text(%Detection{} = detection, labels, time_zone),
     do: dismissed_name(detection, labels) <> at(detection.started_at, "since", time_zone)
 
-  # ", since Dec 9, 2:00 PM", or nothing without a time.
-  defp at(nil, _word, _time_zone), do: ""
+  # ", since Dec 9, 2:00 PM" (or "confirmed"), or nothing without a time.
+  defp at(time, word, time_zone), do: StatusBadge.since(time, time_zone, ", ", word)
 
-  defp at(time, word, time_zone),
-    do: StatusBadge.since(time, time_zone, ", ") |> String.replace(", since ", ", #{word} ")
-
-  # " since Dec 10, 11:00 AM" beside the badge: when the status began, for a
+  # "since Dec 10, 11:00 AM" beside the badge: when the status began, for a
   # device still reporting.
   defp status_since(%{status: status, status_since: %DateTime{} = since}, false, time_zone)
        when status in [:healthy, :warning, :unhealthy],
@@ -974,11 +980,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   # name it.
   defp dismissed_name(%Detection{kind: :flapping}, _labels), do: "Flapping connection"
 
-  defp dismissed_name(%Detection{kind: :threshold} = detection, labels) do
-    level = if detection.level == :unhealthy, do: "alert", else: "warning"
-
-    Names.threshold(detection.key, detection.direction, (detection.metadata || %{})[level], labels)
-  end
+  defp dismissed_name(%Detection{kind: :threshold} = detection, labels), do: Names.detection(detection, labels)
 
   defp dismissed_name(%Detection{key: key}, labels), do: Names.metric(key, labels)
 

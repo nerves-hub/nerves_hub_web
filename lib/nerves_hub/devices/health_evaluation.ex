@@ -142,10 +142,11 @@ defmodule NervesHub.Devices.HealthEvaluation do
       {:ok, change} ->
         :ok = Status.announce(change)
 
-        # Broadcast either way: this says a report landed, not that the
-        # status moved. It is what refreshes the readings, the charts and the
-        # metadata on an open device page, and those change on every report
-        # even when the status does not.
+        # `Status.announce/1` broadcasts a change; without one, broadcast
+        # anyway: this says a report landed, not that the status moved. It is
+        # what refreshes the readings, the charts and the metadata on an open
+        # device page, and those change on every report even when the status
+        # does not.
         if is_nil(change), do: ExtensionsPubSub.broadcast_report(device_info.device_id, "health_check_report", %{})
 
         :ok

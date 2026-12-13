@@ -145,21 +145,25 @@ defmodule NervesHubWeb.Components.DeviceHealth.StatusBadge do
 
   def engaged_reasons(_no_health_or_reasons), do: []
 
-  @doc ~s(" since Dec 9, 3:10 AM" in the user's time zone, or nothing without a time.)
-  @spec since(DateTime.t() | String.t() | nil, String.t(), String.t()) :: String.t()
-  def since(at, time_zone, lead \\ " ")
+  @doc """
+  " since Dec 9, 3:10 AM" in the user's time zone, or nothing without a time.
+  `lead` goes before it, and `word` (", confirmed Dec 9, 3:10 AM") in place
+  of "since".
+  """
+  @spec since(DateTime.t() | String.t() | nil, String.t(), String.t(), String.t()) :: String.t()
+  def since(at, time_zone, lead \\ " ", word \\ "since")
 
-  def since(%DateTime{} = at, time_zone, lead),
-    do: "#{lead}since #{DateTimes.to_local_string(at, time_zone, :short_datetime, false)}"
+  def since(%DateTime{} = at, time_zone, lead, word),
+    do: "#{lead}#{word} #{DateTimes.to_local_string(at, time_zone, :short_datetime, false)}"
 
-  def since(at, time_zone, lead) when is_binary(at) do
+  def since(at, time_zone, lead, word) when is_binary(at) do
     case DateTime.from_iso8601(at) do
-      {:ok, at, _offset} -> since(at, time_zone, lead)
+      {:ok, at, _offset} -> since(at, time_zone, lead, word)
       _not_a_time -> ""
     end
   end
 
-  def since(_none, _time_zone, _lead), do: ""
+  def since(_none, _time_zone, _lead, _word), do: ""
 
   # A threshold reason as `device_health.causes` keeps a threshold.
   defp from_reasons(reasons) do
