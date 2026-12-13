@@ -1,7 +1,10 @@
 defmodule NervesHubWeb.Live.Product.HealthSignals do
   @moduledoc """
   A product's health signals besides its devices' health status: anomalies,
-  outliers, and the metrics anomalies watch, each on its own tab.
+  outliers and flapping connections, each on its own tab, and on the
+  Settings tab what each kind of detection counts as toward a device's
+  health status (`NervesHubWeb.Components.HealthStatusSection`), which it
+  opens on, then each signal's settings.
 
   The Anomalies tab lists the open and ended anomalies (a device unlike its
   own usual range), where a member says whether an ended one was useful, and
@@ -34,7 +37,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   of the Settings tab (`NervesHubWeb.Components.FlappingSettings`), beside
   the anomalies'.
 
-  A product with none of these shows no page. Filters live in the URL, and
+  A product with no anomalies, outliers or flapping connections shows no
+  page, and so no Settings tab. Filters live in the URL, and
   what's listed, the status and the product are read again every minute.
   """
 

@@ -265,8 +265,8 @@ defmodule NervesHub.HealthDetections do
   end
 
   @doc """
-  Dismisses an open flapping connection or threshold as `:expected` (the
-  device was meant to) or `:not_a_problem`, with an optional note of up to
+  Dismisses an open flapping connection or threshold as `:expected` (it was
+  meant to happen) or `:not_a_problem`, with an optional note of up to
   `Detection.note_max_length/0` characters. It stops counting toward the
   device's health status at once.
 
