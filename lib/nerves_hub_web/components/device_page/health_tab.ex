@@ -971,8 +971,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   # "since Dec 10, 11:00 AM" beside the badge: when the status began, for a
   # device still reporting.
   defp status_since(%{status: status, status_since: %DateTime{} = since}, false, time_zone)
-       when status in [:healthy, :warning, :unhealthy],
-       do: "since " <> DateTimes.to_local_string(since, time_zone, :short_datetime, false)
+       when status in [:healthy, :warning, :unhealthy], do: StatusBadge.since(since, time_zone, "")
 
   defp status_since(_health, _stale?, _time_zone), do: nil
 
