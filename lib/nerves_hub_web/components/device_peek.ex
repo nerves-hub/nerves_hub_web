@@ -240,8 +240,8 @@ defmodule NervesHubWeb.Components.DevicePeek do
             <span :if={@online?}><span class="font-medium text-success-content">Online</span> {DeviceList.connected_for(@device.latest_connection)}</span>
             <DeviceSleep.sleep_summary :if={@online? or @sleeping?} id="peek-sleep-status" connection={@device.latest_connection} compact />
             <span :if={!@online? and !@sleeping?} class="font-medium text-content-body">Offline</span>
-            <.dot_separator :if={concerning?(@device.latest_health)} />
-            <StatusBadge.render :if={concerning?(@device.latest_health)} health={@device.latest_health} />
+            <.dot_separator :if={StatusBadge.concerning?(@device.latest_health)} />
+            <StatusBadge.render :if={StatusBadge.concerning?(@device.latest_health)} health={@device.latest_health} />
             <.dot_separator :if={@device.firmware_metadata} />
             <span :if={@device.firmware_metadata} class="font-mono text-xs">{@device.firmware_metadata.platform}</span>
             <.dot_separator :if={@device.deployment_group} />
@@ -710,9 +710,6 @@ defmodule NervesHubWeb.Components.DevicePeek do
 
   defp health_title(_health, %{} = lead), do: Names.cause(lead)
   defp health_title(health, nil), do: upcase_first(DeviceList.health_summary(health))
-
-  defp concerning?(%{status: status}) when status in [:warning, :unhealthy], do: true
-  defp concerning?(_health), do: false
 
   defp upcase_first(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
   defp upcase_first(text), do: text

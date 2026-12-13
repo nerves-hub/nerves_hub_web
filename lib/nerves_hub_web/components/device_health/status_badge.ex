@@ -185,8 +185,10 @@ defmodule NervesHubWeb.Components.DeviceHealth.StatusBadge do
     end
   end
 
-  defp concerning?(%{status: status}) when status in [:warning, :unhealthy], do: true
-  defp concerning?(_health), do: false
+  @doc "Whether the status is Warning or Unhealthy: one a badge names the cause of."
+  @spec concerning?(map() | nil) :: boolean()
+  def concerning?(%{status: status}) when status in [:warning, :unhealthy], do: true
+  def concerning?(_health), do: false
 
   defp status_name(:unhealthy), do: "Unhealthy"
   defp status_name(:warning), do: "Warning"

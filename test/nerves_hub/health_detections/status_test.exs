@@ -245,7 +245,7 @@ defmodule NervesHub.HealthDetections.StatusTest do
              |> select([a], a.description)
              |> Repo.all() == [
                "User #{owner.name} changed what counts toward health status in product #{product.name}: " <>
-                 "flapping connections from Warning to nothing, an anomaly from nothing to Warning"
+                 "a flapping connection from Warning to nothing, an anomaly from nothing to Warning"
              ]
     end
 

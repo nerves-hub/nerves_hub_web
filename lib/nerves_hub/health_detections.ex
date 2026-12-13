@@ -120,17 +120,19 @@ defmodule NervesHub.HealthDetections do
   def save_health_status(%Product{} = product, attrs, actor) when is_map(attrs) do
     Repo.transact(fn ->
       with {:ok, locked} <- lock_product(product),
-           {:ok, saved} <- locked |> Product.health_status_changeset(attrs) |> Repo.update() do
-        _ =
-          if saved.health_status != locked.health_status do
-            {:ok, _job} = RefreshHealthStatus.enqueue(saved.id)
-          end
-
+           {:ok, saved} <- locked |> Product.health_status_changeset(attrs) |> Repo.update(),
+           :ok <- refresh_status_if(saved, saved.health_status != locked.health_status) do
         :ok = ProductTemplates.audit_health_status_saved(actor, saved, locked.health_status, saved.health_status)
         {:ok, saved}
       end
     end)
   end
+
+  defp refresh_status_if(%Product{id: id}, true) do
+    with {:ok, _job} <- RefreshHealthStatus.enqueue(id), do: :ok
+  end
+
+  defp refresh_status_if(_product, false), do: :ok
 
   @doc """
   How many detections of each kind `HealthStatusSettings` sets are open in

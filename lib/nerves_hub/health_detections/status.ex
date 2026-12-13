@@ -34,6 +34,7 @@ defmodule NervesHub.HealthDetections.Status do
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
+  alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.HealthStatusSettings
   alias NervesHub.HealthDetections.Names
@@ -382,7 +383,7 @@ defmodule NervesHub.HealthDetections.Status do
   """
   @spec counting(Product.t()) :: counting()
   def counting(%Product{} = product) do
-    settings = product.health_status || %HealthStatusSettings{}
+    settings = HealthDetections.health_status(product)
     anomalies? = Anomalies.enabled?() and product.anomalies == :on
 
     %{

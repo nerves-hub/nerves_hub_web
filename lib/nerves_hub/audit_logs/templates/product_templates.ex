@@ -181,7 +181,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
 
   defp counted_kind(:threshold_warning), do: "a threshold at its warning level"
   defp counted_kind(:threshold_alert), do: "a threshold at its alert level"
-  defp counted_kind(:flapping), do: "flapping connections"
+  defp counted_kind(:flapping), do: "a flapping connection"
   defp counted_kind(:anomaly), do: "an anomaly"
   defp counted_kind(:outlier), do: "an outlier"
 
