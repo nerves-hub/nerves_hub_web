@@ -36,6 +36,7 @@ defmodule NervesHub.HealthDetections.Status do
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.HealthDetections.Names
   alias NervesHub.Insights.Outliers
   alias NervesHub.Integrations
   alias NervesHub.Products.Product
@@ -108,6 +109,29 @@ defmodule NervesHub.HealthDetections.Status do
   end
 
   @doc """
+  Locks the health rows of `device_ids`, in order, for the rest of the
+  transaction.
+
+  Whatever changes a detection and then works out status (`update/1`)
+  takes these before the detection's own row, as health evaluation does,
+  so two of them can't each hold a lock the other waits for.
+  """
+  @spec lock_all([pos_integer()]) :: :ok
+  def lock_all([]), do: :ok
+
+  def lock_all(device_ids) when is_list(device_ids) do
+    _locked =
+      DeviceHealth
+      |> where([h], h.device_id in ^Enum.uniq(device_ids))
+      |> order_by([h], h.device_id)
+      |> lock("FOR UPDATE")
+      |> select([h], h.device_id)
+      |> Repo.all()
+
+    :ok
+  end
+
+  @doc """
   The device's detections that can still matter: every open one, and the
   dismissed thresholds whose metric hasn't been back under since.
   """
@@ -157,7 +181,8 @@ defmodule NervesHub.HealthDetections.Status do
 
   Locks their health rows in order, then reads their detections, so it
   waits out an evaluation under way. Returns the changes to `announce/1`
-  once the transaction commits. A deleted device is left out.
+  once the transaction commits. A deleted device is left out. A write that
+  fails raises, rolling the transaction back.
   """
   @spec update([pos_integer()]) :: [change()]
   def update([]), do: []
@@ -178,15 +203,14 @@ defmodule NervesHub.HealthDetections.Status do
     detections = ids |> detections_query() |> Repo.all() |> Enum.group_by(& &1.device_id)
     counting = products_counting(devices)
 
-    for device <- devices,
-        {:ok, {_subject, _saved, _was} = change} <- [
-          write(
-            device,
-            previous[device.id],
-            next(previous[device.id], Map.get(detections, device.id, []), :keep, counting[device.product_id])
-          )
-        ],
-        do: change
+    Enum.flat_map(devices, fn device ->
+      was = previous[device.id]
+
+      case write(device, was, next(was, Map.get(detections, device.id, []), :keep, counting[device.product_id])) do
+        {:ok, nil} -> []
+        {:ok, change} -> [change]
+      end
+    end)
   end
 
   @doc """
@@ -195,10 +219,8 @@ defmodule NervesHub.HealthDetections.Status do
   """
   @spec refresh([pos_integer()]) :: :ok
   def refresh(device_ids) when is_list(device_ids) do
-    case Repo.transact(fn -> {:ok, update(device_ids)} end) do
-      {:ok, changes} -> announce(changes)
-      {:error, _reason} -> :ok
-    end
+    {:ok, changes} = Repo.transact(fn -> {:ok, update(device_ids)} end)
+    announce(changes)
   end
 
   @doc """
@@ -380,13 +402,11 @@ defmodule NervesHub.HealthDetections.Status do
   defp counted_since(%Detection{confirmed_at: %DateTime{} = confirmed_at}), do: confirmed_at
   defp counted_since(%Detection{started_at: started_at}), do: started_at
 
-  defp details(%Detection{kind: :threshold} = detection) do
-    threshold = if detection.level == :unhealthy, do: "alert", else: "warning"
-    %{"direction" => Atom.to_string(detection.direction), "threshold" => (detection.metadata || %{})[threshold]}
-  end
+  defp details(%Detection{kind: :threshold} = detection),
+    do: %{"direction" => Atom.to_string(detection.direction), "threshold" => Names.threshold_value(detection)}
 
   defp details(%Detection{kind: :anomaly} = detection), do: %{"direction" => Atom.to_string(detection.direction)}
-  defp details(%Detection{kind: :outlier} = detection), do: %{"family" => (detection.metadata || %{})["family"]}
+  defp details(%Detection{kind: :outlier} = detection), do: %{"family" => detection.metadata["family"]}
   defp details(%Detection{}), do: %{}
 
   ## Announcing

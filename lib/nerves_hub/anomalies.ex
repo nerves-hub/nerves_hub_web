@@ -898,6 +898,7 @@ defmodule NervesHub.Anomalies do
       when feedback in [:expected, :not_a_problem] do
     Repo.transact(fn ->
       with {:ok, visible} <- fetch_open_visible(scope, id),
+           :ok <- Status.lock_all([visible.device_id]),
            {:ok, anomaly} <- lock_open(visible.id),
            {:ok, anomaly} <-
              anomaly |> Anomaly.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
@@ -1857,10 +1858,12 @@ defmodule NervesHub.Anomalies do
   # Locks the open anomaly, so a dismissal and a check can't both end it, and
   # records the change as an Activity entry when the product is on. A stage
   # change can change what counts toward the device's health status, which
-  # is worked out again in the same transaction.
+  # is worked out again in the same transaction, so the device's health row
+  # is locked first (`Status.lock_all/1`).
   defp update_open(id, change, event) do
     Repo.transact(fn ->
-      with {:ok, anomaly} <- lock_open(id),
+      with :ok <- Status.lock_all(device_of(id)),
+           {:ok, anomaly} <- lock_open(id),
            %Ecto.Changeset{} = changeset <- change.(anomaly),
            {:ok, anomaly} <- Repo.update(changeset) do
         :ok = audit(event, anomaly, nil)
@@ -1877,6 +1880,8 @@ defmodule NervesHub.Anomalies do
         error
     end
   end
+
+  defp device_of(id), do: Anomaly |> where([a], a.id == ^id) |> select([a], a.device_id) |> Repo.all()
 
   defp lock_open(id) do
     episodes()

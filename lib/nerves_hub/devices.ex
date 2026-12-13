@@ -1440,6 +1440,9 @@ defmodule NervesHub.Devices do
       from(c in DeviceComponent, where: c.device_id == ^device.id),
       set: [product_id: product.id, updated_at: DateTime.utc_now()]
     )
+    # Its health row first, before any of its detections, as everything that
+    # changes them takes it (`Status.lock_all/1`).
+    |> Multi.run(:lock_health, fn _, _ -> {:ok, Status.lock_all([device.id])} end)
     # Its open anomalies end, from the device as it was before the move, so
     # their Activity entries stay with the organization they were raised in.
     |> Multi.run(:anomalies, fn _, _ -> Anomalies.end_for_move(device, product) end)

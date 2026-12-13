@@ -219,12 +219,16 @@ defmodule NervesHub.HealthDetections do
 
   # Ends a product's open flapping detections as `:switched_off` and returns
   # the devices they were on.
+  # Under the product's lock, which keeps a check from opening one meanwhile,
+  # and after their devices' health rows (`Status.lock_all/1`).
   defp end_flapping(%Product{id: product_id}, :switched_off) do
     now = DateTime.utc_now(:second)
+    open = where(Detection, [f], f.product_id == ^product_id and f.kind == :flapping and is_nil(f.ended_at))
+
+    :ok = open |> select([f], f.device_id) |> Repo.all() |> Status.lock_all()
 
     {_count, device_ids} =
-      Detection
-      |> where([f], f.product_id == ^product_id and f.kind == :flapping and is_nil(f.ended_at))
+      open
       |> select([f], f.device_id)
       |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: DateTime.to_naive(now)])
 
@@ -292,6 +296,7 @@ defmodule NervesHub.HealthDetections do
       when is_integer(id) and feedback in [:expected, :not_a_problem] do
     Repo.transact(fn ->
       with {:ok, {visible, device}} <- fetch_open_visible(scope, org_id, id),
+           :ok <- Status.lock_all([device.id]),
            {:ok, locked} <- lock_open(visible.id),
            {:ok, dismissed} <-
              locked |> Detection.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
