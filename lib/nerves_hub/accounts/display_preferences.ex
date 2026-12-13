@@ -66,6 +66,10 @@ defmodule NervesHub.Accounts.User.DisplayPreferences do
 
   def component_views(), do: @all_component_views
 
+  @all_peer_strips [:shown, :hidden]
+
+  def peer_strips(), do: @all_peer_strips
+
   @type t() :: %__MODULE__{}
 
   embedded_schema do
@@ -110,6 +114,8 @@ defmodule NervesHub.Accounts.User.DisplayPreferences do
     # How the user has picked to lay out a device's Components tab. Nil is a
     # list.
     field(:component_view, KnownAtom, values: @all_component_views, default: nil)
+
+    field(:peer_strips, KnownAtom, values: @all_peer_strips, default: nil)
   end
 
   def changeset(%DisplayPreferences{} = preferences, attrs \\ %{}) do
@@ -122,7 +128,8 @@ defmodule NervesHub.Accounts.User.DisplayPreferences do
       :map_style,
       :health_chart_style,
       :deployment_group_view,
-      :component_view
+      :component_view,
+      :peer_strips
     ])
     |> validate_device_details_layout()
   end
@@ -190,6 +197,14 @@ defmodule NervesHub.Accounts.User.DisplayPreferences do
   @spec component_view(t() | nil) :: :list | :grid
   def component_view(%DisplayPreferences{component_view: :grid}), do: :grid
   def component_view(_preferences), do: :list
+
+  @doc """
+  Whether the user keeps the Health signals page's strips of a group's
+  devices open: `:shown` unless they hid them.
+  """
+  @spec peer_strips(t() | nil) :: :shown | :hidden
+  def peer_strips(%DisplayPreferences{peer_strips: :hidden}), do: :hidden
+  def peer_strips(_preferences), do: :shown
 
   # A box can only be in one place.
   defp validate_device_details_layout(changeset) do
