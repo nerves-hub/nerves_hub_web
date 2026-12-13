@@ -56,7 +56,6 @@
           Flapping connections <span class="font-mono text-xs font-normal text-content-muted">{delimited(@flapping_count)}</span>
         </.link>
         <.link
-          :if={@anomalies? || @flapping?}
           id="signal-tab-settings"
           patch={tab_path(assigns, :settings)}
           aria-current={if @tab == :settings, do: "page"}
@@ -93,17 +92,41 @@
               aria-current={if @settings_section == section, do: "page"}
               class="flex items-center gap-2 rounded px-2.5 py-1.75 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong aria-[current=page]:bg-surface-muted aria-[current=page]:font-semibold aria-[current=page]:text-content-strong"
             >
-              <span class={["size-2 shrink-0 rounded-xs", if(section == :flapping, do: "bg-flapping", else: "bg-anomaly")]} aria-hidden="true"></span>
-              <span class="flex-1 whitespace-nowrap">{if section == :flapping, do: "Flapping connections", else: "Anomalies"}</span>
-              <span class="text-xs font-normal text-content-muted @max-4xl:hidden">
+              <span
+                :if={section != :health_status}
+                class={["size-2 shrink-0 rounded-xs", if(section == :flapping, do: "bg-flapping", else: "bg-anomaly")]}
+                aria-hidden="true"
+              ></span>
+              <span class="flex-1 whitespace-nowrap">{section_name(section)}</span>
+              <span :if={section != :health_status} class="text-xs font-normal text-content-muted @max-4xl:hidden">
                 {if section == :flapping,
                   do: if(@product.flapping.enabled, do: "On", else: "Off"),
                   else: count_noun(length(Anomalies.metrics(@product)), "metric", "metrics")}
               </span>
             </.link>
+            <.link
+              id="settings-section-thresholds"
+              navigate={~p"/org/#{@current_scope.org}/#{@product}/settings/health"}
+              class="flex items-center gap-2 rounded px-2.5 py-1.75 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong"
+            >
+              <span class="size-2 shrink-0 rounded-xs bg-warning" aria-hidden="true"></span>
+              <span class="flex-1 whitespace-nowrap">Thresholds</span>
+              <span class="lucide-arrow-up-right size-3.5 text-content-muted" aria-hidden="true"></span>
+            </.link>
           </nav>
 
           <div class="min-w-0 flex-1">
+            <%= if @settings_section == :health_status do %>
+              <.live_component
+                module={HealthStatusSection}
+                id="health-status-settings"
+                product={@product}
+                current_scope={@current_scope}
+                flapping?={@flapping?}
+                anomalies?={@anomalies?}
+                outliers?={@outliers?}
+              />
+            <% end %>
             <%= if @settings_section == :flapping do %>
               <.live_component
                 module={FlappingSettings}
@@ -113,7 +136,8 @@
                 open_count={@flapping_count}
                 time_zone={@time_zone}
               />
-            <% else %>
+            <% end %>
+            <%= if @settings_section == :anomalies do %>
               <.ranges_line id="anomalies-ranges-narrow" ranges={@ranges} time_zone={@time_zone} class="px-6 pt-4 max-sm:px-4 max-sm:pt-3 lg:hidden" />
               <.live_component module={AnomalySettings} id="anomaly-settings" product={@product} current_scope={@current_scope} />
             <% end %>

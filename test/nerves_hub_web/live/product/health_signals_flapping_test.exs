@@ -197,7 +197,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
   end
 
   describe "the settings" do
-    defp settings_path(org, product), do: page_path(org, product, "?tab=settings")
+    defp settings_path(org, product), do: page_path(org, product, "?tab=settings&section=flapping")
 
     defp change(session, attrs) do
       unwrap(session, &(&1 |> form("#flapping-settings-form", %{"flapping" => attrs}) |> render_change()))
