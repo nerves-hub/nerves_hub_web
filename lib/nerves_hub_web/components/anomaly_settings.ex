@@ -78,7 +78,8 @@ defmodule NervesHubWeb.Components.AnomalySettings do
       key: metric.key,
       direction: metric.direction,
       min_change: plain(metric.min_change),
-      step: metric.resolution,
+      # A metric saved before steps were kept has only its resolution.
+      step: metric.step || metric.resolution,
       new?: false
     }
   end
@@ -488,7 +489,8 @@ defmodule NervesHubWeb.Components.AnomalySettings do
       key: row.key,
       direction: row.direction,
       min_change: min_change,
-      resolution: Anomalies.resolution_for(row.key, min_change, row.step)
+      resolution: Anomalies.resolution_for(row.key, min_change, row.step),
+      step: row.step
     }
   end
 

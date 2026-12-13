@@ -240,7 +240,9 @@ they're drawn from all of them:
   count; neither has a usual range to leave, so neither can be added. One that
   moves both ways, or holds steady, can, with a minimum change suggested from
   last week's ranges and a resolution from the smallest step its readings
-  moved in.
+  moved in. The resolution is never more than the minimum change, so that
+  step is kept beside it (`step`), and raising the minimum change later gives
+  the resolution back.
 
 Where a metric is watched for a fall, the device's Health tab, its Anomalies
 lane and the Ended tab say it fell, rather than climbed.

@@ -392,8 +392,31 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       |> unwrap(&(&1 |> element("#anomaly-metrics-save-confirm") |> render_click()))
       |> assert_has("[role=alert]", text: "Saved.")
 
-      assert %Metric{direction: :down, min_change: 10.0, resolution: 0.65} =
+      assert %Metric{direction: :down, min_change: 10.0, resolution: 0.65, step: 0.65} =
                product |> Repo.reload!() |> Anomalies.metrics() |> Enum.find(&(&1.key == "wifi_rssi"))
+    end
+
+    test "gives an added metric its step back once its minimum change is raised", context do
+      %{conn: conn, user: user, org: org, product: product} = context
+
+      # Saved with a minimum change under its step, which held its resolution to it.
+      {:ok, product} =
+        Anomalies.save_metrics(
+          product,
+          [%{key: "wifi_rssi", direction: :down, resolution: 0.5, min_change: 0.5, step: 1.0}],
+          user
+        )
+
+      conn
+      |> visit(settings_path(org, product))
+      |> settled()
+      |> unwrap(&(&1 |> form("#anomaly-metrics", %{"metrics" => %{"0" => %{"min_change" => "6"}}}) |> render_change()))
+      |> unwrap(&(&1 |> form("#anomaly-metrics") |> render_submit()))
+      |> unwrap(&(&1 |> element("#anomaly-metrics-save-confirm") |> render_click()))
+      |> assert_has("[role=alert]", text: "Saved.")
+
+      assert [%Metric{key: "wifi_rssi", min_change: 6.0, resolution: 1.0, step: 1.0}] =
+               product |> Repo.reload!() |> Anomalies.metrics()
     end
 
     test "refuses a save over one made since the draft began", %{conn: conn, user: user, org: org, product: product} do
