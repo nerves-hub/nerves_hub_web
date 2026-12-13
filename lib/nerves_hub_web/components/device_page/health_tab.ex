@@ -557,10 +557,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
             </span>
           </div>
           <div :if={@health_enabled? && Enum.any?(@latest_metrics)} class="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-content-faint">
-            <span :if={status_since(@device.latest_health, @stale?, @time_zone)} id="health-status-since">
-              {status_since(@device.latest_health, @stale?, @time_zone)}
-            </span>
-            <span :if={status_since(@device.latest_health, @stale?, @time_zone)} class="hidden h-3.5 w-px bg-line-default sm:block" aria-hidden="true"></span>
+            <%= if since = status_since(@device.latest_health, @stale?, @time_zone) do %>
+              <span id="health-status-since">{since}</span>
+              <span class="hidden h-3.5 w-px bg-line-default sm:block" aria-hidden="true"></span>
+            <% end %>
             <.peers_note :if={peer_group(@peers)} group={peer_group(@peers)} path={peers_path(@org, @product, peer_group(@peers))} />
             <span :if={peer_group(@peers)} class="hidden h-3.5 w-px bg-line-default sm:block" aria-hidden="true"></span>
             <span :if={@latest_metrics["timestamp"]}>

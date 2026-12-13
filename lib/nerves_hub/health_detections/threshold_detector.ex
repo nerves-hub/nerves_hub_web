@@ -23,7 +23,6 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
   import Ecto.Query
 
   alias NervesHub.HealthDetections.Detection
-  alias NervesHub.HealthDetections.Status
   alias NervesHub.Repo
 
   @detector "threshold"
@@ -65,13 +64,6 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
   @doc "The detector's name, as its detections store it."
   @spec detector() :: String.t()
   def detector(), do: @detector
-
-  @doc """
-  What `judged` changes about the device's threshold detections, reading
-  them first. See `changes/3`.
-  """
-  @spec changes(device(), judged()) :: [change()]
-  def changes(%{device_id: device_id} = device, judged), do: changes(device, Status.detections(device_id), judged)
 
   @doc """
   What `judged` changes about the device's threshold detections, from its
