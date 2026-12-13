@@ -27,6 +27,7 @@ defmodule NervesHub.HealthDetections do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User
   alias NervesHub.AuditLogs
+  alias NervesHub.AuditLogs.DeviceTemplates
   alias NervesHub.AuditLogs.ProductTemplates
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
@@ -177,7 +178,8 @@ defmodule NervesHub.HealthDetections do
   `Detection.note_max_length/0` characters.
 
   The detector raises nothing new for the device until it has held one
-  connection for the product's `hold_hours`. Finds the detection through
+  connection for the product's `hold_hours`. Writes an Activity entry on the
+  device naming who dismissed it, in the same transaction. Finds the detection through
   `scope`, among the devices of the scope's organization, where its caller
   checked `health_detection:dismiss`: one the scope can't see, one in
   another of the user's organizations, or one that has already ended, is
@@ -188,11 +190,12 @@ defmodule NervesHub.HealthDetections do
   def dismiss(%Scope{user: %User{} = user, org: %Org{id: org_id}} = scope, id, feedback, note)
       when is_integer(id) and feedback in [:expected, :not_a_problem] do
     Repo.transact(fn ->
-      with {:ok, visible} <- fetch_open_visible(scope, org_id, id),
-           {:ok, locked} <- lock_open(visible.id) do
-        locked
-        |> Detection.dismiss_changeset(user, %{feedback: feedback, note: note})
-        |> Repo.update()
+      with {:ok, {visible, device}} <- fetch_open_visible(scope, org_id, id),
+           {:ok, locked} <- lock_open(visible.id),
+           {:ok, dismissed} <-
+             locked |> Detection.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
+        :ok = DeviceTemplates.audit_flapping_dismissed(user, device, dismissed)
+        {:ok, dismissed}
       end
     end)
   end
@@ -202,7 +205,7 @@ defmodule NervesHub.HealthDetections do
     |> where([d], d.org_id == ^org_id and is_nil(d.deleted_at))
     |> visible(scope)
     |> where([_d, f], f.id == ^id and is_nil(f.ended_at))
-    |> select([_d, f], f)
+    |> select([d, f], {f, d})
     |> Repo.fetch()
   end
 

@@ -54,7 +54,9 @@ product with flapping on and devices. Each check
 | Ended, switched off | The product's members turned flapping off. |
 | Ended, moved | The device moved to another product. |
 
-A dismissed one keeps its device quiet until the device holds one
+Dismissing one writes a `flapping_dismissed` entry to the device's
+Activity tab, naming who dismissed it. A dismissed one keeps its device
+quiet until the device holds one
 connection for `hold_hours`, when the detector sets its `cleared_at`. Only
 drops after a device's last detection ended, or after a dismissed one
 cleared, count toward a new one, so the burst that raised one can't raise

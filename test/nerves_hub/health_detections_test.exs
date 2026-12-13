@@ -127,6 +127,13 @@ defmodule NervesHub.HealthDetectionsTest do
 
       assert dismissed.feedback_by_id == owner.id
       assert dismissed.cleared_at == nil
+
+      assert AuditLog
+             |> where(resource_id: ^device.id, kind: :flapping_dismissed)
+             |> select([a], a.description)
+             |> Repo.one!() ==
+               "User #{owner.name} dismissed the flapping connection on device #{device.identifier} " <>
+                 "as an expected change: \"Swapping the antenna\""
     end
 
     test "can't reach one that ended, or one in another organization", %{owner: owner, org: org, device: device} do
