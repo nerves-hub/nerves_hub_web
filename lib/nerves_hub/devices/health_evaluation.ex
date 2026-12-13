@@ -138,10 +138,10 @@ defmodule NervesHub.Devices.HealthEvaluation do
   readings live in ClickHouse.
 
   The threshold detections the verdict opens, moves or ends are written in
-  the same transaction. A verdict that has not moved since the last report
-  writes nothing: the steady state, which is nearly every report, costs a
-  read of the device's open threshold detections and one statement that
-  touches no rows.
+  the same transaction. A report that changes neither the verdict nor a
+  detection writes nothing: the steady state, which is nearly every report,
+  costs a read of the device's open threshold detections and one statement
+  that touches no rows.
   """
   @spec evaluate_and_save(struct() | map(), [sample()]) :: :ok | :error
   def evaluate_and_save(device_info, in_hand_samples) do
