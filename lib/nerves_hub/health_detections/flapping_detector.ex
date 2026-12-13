@@ -124,21 +124,19 @@ defmodule NervesHub.HealthDetections.FlappingDetector do
       |> where([f], f.end_reason == :dismissed and is_nil(f.cleared_at))
       |> Repo.all()
 
-    with {:ok, drops} <- read_drops(product, from, now) do
-      connections = latest_connections(Enum.map(open ++ quiet, & &1.device_id))
-      judged = MapSet.new(open ++ quiet, & &1.device_id)
+    judged = MapSet.new(open ++ quiet, & &1.device_id)
 
+    with {:ok, drops} <- read_drops(product, from, now),
+         candidates =
+           drops
+           |> Map.reject(fn {device_id, _read} -> MapSet.member?(judged, device_id) end)
+           |> bursts(product, from, settings),
+         {:ok, usual} <- usual_drops(product, candidates, from) do
+      connections = latest_connections(Enum.map(open ++ quiet, & &1.device_id))
       outcomes = Enum.map(open, &judge_open(&1, Map.get(drops, &1.device_id), connections, settings, now))
       cleared = for detection <- quiet, settled?(connections, detection.device_id, settings, now), do: detection.id
 
-      candidates =
-        drops
-        |> Map.reject(fn {device_id, _read} -> MapSet.member?(judged, device_id) end)
-        |> bursts(product, from, settings)
-
-      with {:ok, usual} <- usual_drops(product, candidates, from) do
-        Repo.transact(fn -> write(product, outcomes, cleared, raise_rows(product, candidates, usual, now), now) end)
-      end
+      Repo.transact(fn -> write(product, outcomes, cleared, raise_rows(product, candidates, usual, now), now) end)
     end
   end
 

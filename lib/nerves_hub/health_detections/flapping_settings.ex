@@ -5,8 +5,9 @@ defmodule NervesHub.HealthDetections.FlappingSettings do
   A device is suspected once it drops `drops` times within `window_minutes`,
   and confirmed if it's still dropping `confirm_minutes` after the drop that
   raised it. Its detection ends once it has held one connection for
-  `hold_hours`. A product whose members never changed them has these
-  defaults, so `enabled` is true for every product until they turn it off.
+  `hold_hours`. A product whose members never changed them has the defaults
+  (3 drops in 60 minutes, confirmed after 90 minutes, ended after 2 hours),
+  so `enabled` is true for every product until they turn it off.
 
   Stored in `products.flapping`, which changes through
   `NervesHub.HealthDetections.save_flapping/3` alone.

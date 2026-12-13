@@ -160,8 +160,10 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
 
   # "3 drops in 60 minutes, confirmed 90 minutes on, ended after 2 hours connected"
   defp flapping_numbers(%FlappingSettings{} = settings) do
+    hours = if settings.hold_hours == 1, do: "1 hour", else: "#{settings.hold_hours} hours"
+
     "#{settings.drops} drops in #{settings.window_minutes} minutes, confirmed #{settings.confirm_minutes} minutes on, " <>
-      "ended after #{settings.hold_hours} hours connected"
+      "ended after #{hours} connected"
   end
 
   @spec audit_error_group_resolved(AuditLogs.actor(), Product.t(), ErrorGroup.t()) :: :ok

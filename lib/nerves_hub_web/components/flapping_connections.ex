@@ -507,7 +507,7 @@ defmodule NervesHubWeb.Components.FlappingConnections do
   # metric.
   defp options() do
     [
-      {"expected", "Expected change", "It was meant to drop, as while someone worked on it or moved it."},
+      {"expected", "Expected change", "It was meant to drop, as when someone worked on it or moved it."},
       {"not_a_problem", "Not a problem", "Nothing was wrong. It counts as a false alarm."}
     ]
   end

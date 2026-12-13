@@ -8,6 +8,7 @@ defmodule NervesHub.HealthDetectionsTest do
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.FlappingDetector
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.Products.Product
 
@@ -37,6 +38,35 @@ defmodule NervesHub.HealthDetectionsTest do
     test "are the defaults, and on, for a product that never changed them", %{product: product} do
       assert %FlappingSettings{enabled: true, drops: 3, window_minutes: 60, confirm_minutes: 90, hold_hours: 2} =
                Repo.reload!(product).flapping
+    end
+
+    # Every product made before the settings existed has `{}`, the column's default.
+    test "are the defaults, and on, for a product stored before they existed", context do
+      %{owner: owner, product: product, now: now} = context
+
+      # Ecto loads NULL as nil rather than the defaults, so the column fills
+      # every existing product with `{}`.
+      assert %{rows: [["NO", "'{}'::jsonb"]]} =
+               Repo.query!("""
+               SELECT is_nullable, column_default FROM information_schema.columns
+               WHERE table_name = 'products' AND column_name = 'flapping'
+               """)
+
+      Repo.query!("UPDATE products SET flapping = '{}' WHERE id = $1", [product.id])
+
+      assert %FlappingSettings{enabled: true, drops: 3, window_minutes: 60, confirm_minutes: 90, hold_hours: 2} =
+               Repo.reload!(product).flapping
+
+      assert product.id in HealthDetections.flapping_product_ids()
+      assert {:ok, %{raised: 0}} = FlappingDetector.check(product.id, now)
+
+      assert {:ok, %Product{flapping: %FlappingSettings{hold_hours: 1}}} =
+               HealthDetections.save_flapping(Repo.reload!(product), %{hold_hours: 1}, owner)
+
+      assert [entry] = audit_descriptions(product)
+
+      assert entry =~
+               "ended after 2 hours connected to 3 drops in 60 minutes, confirmed 90 minutes on, ended after 1 hour connected"
     end
 
     test "save the numbers given, and say who changed them", %{owner: owner, product: product} do
