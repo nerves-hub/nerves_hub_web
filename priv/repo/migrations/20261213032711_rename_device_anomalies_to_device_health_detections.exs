@@ -12,9 +12,9 @@ defmodule NervesHub.Repo.Migrations.RenameDeviceAnomaliesToDeviceHealthDetection
   peers detector's an outlier. A later release drops the view, the trigger
   and its function.
 
-  Only the indexes and foreign keys are renamed. PostgreSQL 18 also names
-  each NOT NULL constraint after the table, but earlier versions have no such
-  names to rename.
+  The sequence, indexes and foreign keys are renamed with the table, but not
+  the NOT NULL constraints PostgreSQL 18 names after it, which earlier
+  versions don't have.
   """
   use Ecto.Migration
 

@@ -891,10 +891,11 @@ defmodule NervesHub.Fixtures do
   end
 
   @doc """
-  A confirmed detection on `device` of a kind `NervesHub.Anomalies` doesn't
-  read (`flapping`), written straight to `device_health_detections`, as a
-  later release would. With `end_reason:` (`"dismissed"`, `"recovered"`, ...)
-  it ended a minute ago, a dismissed one as expected. Returns its ID.
+  A confirmed `flapping` detection on `device`, a kind `NervesHub.Anomalies` doesn't read.
+
+  Written straight to `device_health_detections`, as a later release would.
+  With `end_reason:` (`"dismissed"`, `"recovered"`, ...) it ended a minute
+  ago, a dismissed one as expected. Returns its ID.
   """
   def other_kind_detection_fixture(%Devices.Device{} = device, opts \\ []) do
     now = NaiveDateTime.utc_now(:second)
