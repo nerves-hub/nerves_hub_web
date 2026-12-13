@@ -112,6 +112,18 @@ defmodule NervesHub.HealthDetections.StatusTest do
       Repo.query!("SELECT objid FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()").rows
     end
 
+    test "lock the ids with no row first, and the rows after", context do
+      %{org: org, product: product, firmware: firmware, device: device} = context
+      reported = Fixtures.device_fixture(org, product, firmware)
+      Repo.insert!(%DeviceHealth{device_id: reported.id, status: :healthy})
+
+      Repo.transact(fn ->
+        assert :ok = Status.lock_all([reported.id, device.id])
+        assert [[_key]] = advisory_locks()
+        {:ok, nil}
+      end)
+    end
+
     test "lock a device with no health row by its id", %{device: device} do
       Repo.transact(fn ->
         assert Status.lock(device.id) == nil
@@ -258,7 +270,7 @@ defmodule NervesHub.HealthDetections.StatusTest do
       info = %{device_id: device.id, product_id: device.product_id, org_id: device.org_id}
       over = %{"cpu_usage_percent" => %{level: :warning, direction: :up, warning: 80.0, alert: 90.0}}
 
-      :ok = ThresholdDetector.write(info, ThresholdDetector.changes(info, over), now)
+      :ok = ThresholdDetector.write(info, ThresholdDetector.changes(info, Status.detections(info.device_id), over), now)
       Status.refresh([device.id])
       assert [%Detection{id: id}] = HealthDetections.open_on_device(scope(owner, org), device)
 
@@ -275,13 +287,19 @@ defmodule NervesHub.HealthDetections.StatusTest do
              |> Repo.exists?()
 
       # Still over: nothing opens.
-      assert ThresholdDetector.changes(info, over) == []
+      assert ThresholdDetector.changes(info, Status.detections(info.device_id), over) == []
 
       # Back under clears it, and the next time over opens a new one.
-      :ok = ThresholdDetector.write(info, ThresholdDetector.changes(info, %{"cpu_usage_percent" => :healthy}), now)
+      :ok =
+        ThresholdDetector.write(
+          info,
+          ThresholdDetector.changes(info, Status.detections(info.device_id), %{"cpu_usage_percent" => :healthy}),
+          now
+        )
+
       assert %Detection{cleared_at: %DateTime{}} = Repo.get!(Detection, id)
 
-      :ok = ThresholdDetector.write(info, ThresholdDetector.changes(info, over), now)
+      :ok = ThresholdDetector.write(info, ThresholdDetector.changes(info, Status.detections(info.device_id), over), now)
       assert [%Detection{id: new_id}] = HealthDetections.open_on_device(scope(owner, org), device)
       assert new_id != id
     end

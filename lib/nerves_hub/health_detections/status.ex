@@ -106,10 +106,20 @@ defmodule NervesHub.HealthDetections.Status do
 
   A device with no row is locked by its id instead (an advisory lock), so
   two writers can't both find no row and each write a status the other
-  didn't see.
+  didn't see. It then holds no row lock while it waits on that one, which
+  is what keeps the order `lock_all/1` relies on.
   """
   @spec lock(pos_integer()) :: previous()
-  def lock(device_id), do: lock_and_read([device_id])[device_id]
+  def lock(device_id) do
+    case lock_rows([device_id]) do
+      [{_device_id, row}] ->
+        row
+
+      [] ->
+        :ok = lock_missing([device_id])
+        [device_id] |> lock_rows() |> Map.new() |> Map.get(device_id)
+    end
+  end
 
   @doc """
   Locks the health rows of `device_ids`, in order, for the rest of the
@@ -117,7 +127,9 @@ defmodule NervesHub.HealthDetections.Status do
 
   Whatever changes a detection and then works out status (`update/1`)
   takes these before the detection's own row, as health evaluation does,
-  so two of them can't each hold a lock the other waits for.
+  so two of them can't each hold a lock the other waits for. The ids
+  without a row are locked before any row is, so no one waits on one of
+  those while holding a row another is waiting for.
   """
   @spec lock_all([pos_integer()]) :: :ok
   def lock_all([]), do: :ok
@@ -128,19 +140,12 @@ defmodule NervesHub.HealthDetections.Status do
   end
 
   # The health rows of `ids` (sorted), locked, by device id. Those with none
-  # are locked by id, then read again for a row added before that lock was
-  # taken, by a writer that found one.
+  # are locked by id first, then every row is, including one a writer that
+  # held such a lock added meanwhile.
   defp lock_and_read(ids) do
-    rows = lock_rows(ids)
-
-    case ids -- Enum.map(rows, &elem(&1, 0)) do
-      [] ->
-        Map.new(rows)
-
-      missing ->
-        :ok = lock_missing(missing)
-        Map.new(rows ++ lock_rows(missing))
-    end
+    existing = DeviceHealth |> where([h], h.device_id in ^ids) |> select([h], h.device_id) |> Repo.all()
+    :ok = lock_missing(ids -- existing)
+    ids |> lock_rows() |> Map.new()
   end
 
   defp lock_rows(device_ids) do
@@ -152,15 +157,19 @@ defmodule NervesHub.HealthDetections.Status do
     |> Repo.all()
   end
 
-  # One lock per device, in order, keyed by the low 32 bits of its id: two
-  # devices that share them only wait on each other.
+  # One lock per device, keyed by the low 32 bits of its id and taken in
+  # key order: two devices that share a key only wait on each other.
   defp lock_missing(device_ids) do
-    for device_id <- device_ids do
-      <<key::signed-32>> = <<device_id::32>>
-      _ = Repo.query!("SELECT pg_advisory_xact_lock($1, $2)", [@lock_class, key])
-    end
+    keys =
+      device_ids
+      |> Enum.map(fn device_id ->
+        <<key::signed-32>> = <<device_id::32>>
+        key
+      end)
+      |> Enum.uniq()
+      |> Enum.sort()
 
-    :ok
+    Enum.each(keys, &Repo.query!("SELECT pg_advisory_xact_lock($1, $2)", [@lock_class, &1]))
   end
 
   @doc """
