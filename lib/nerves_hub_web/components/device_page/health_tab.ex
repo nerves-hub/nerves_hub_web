@@ -569,7 +569,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
             has run {OutliersView.how_far(metric, "its peers")} {OutliersView.how_long(metric)}</span>
           </span>
           <.link navigate={peers_path(@org, @product, peer_group(@peers))} class="text-xs font-medium text-primary hover:underline light:text-indigo-600">
-            Others like it on Insights →
+            Others like it →
           </.link>
         </div>
 
@@ -1345,9 +1345,9 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp peer_window("load_15min"), do: ", 15 min"
   defp peer_window(_key), do: ""
 
-  # The group's section on the product's Insights page, open on this group.
+  # The Outliers tab of the product's Health signals page, open on this group.
   defp peers_path(org, product, group) do
-    ~p"/org/#{org}/#{product}/insights?#{[firmware: group.firmware_uuid, ram: group.ram_mb]}" <> "#outliers"
+    ~p"/org/#{org}/#{product}/health?#{[tab: "outliers", firmware: group.firmware_uuid, ram: group.ram_mb]}"
   end
 
   defp update_from_and_until_timestamps(socket) do

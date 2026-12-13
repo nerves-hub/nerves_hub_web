@@ -7,7 +7,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   attention tab lists (`Devices.attention_count/2`), or failing that,
   warnings. Components the
   components that need attention, Deployment groups the group
-  count and any release awaiting approval, Errors the open issues, Anomalies the
+  count and any release awaiting approval, Errors the open issues, Health signals the
   open anomalies, and Notifications the total. Offline devices are never shown, since every product has some. On the
   rail a dot or count on the icon stands in for the line, and a tooltip spells it
   out. Figures are counted synchronously when the product changes, so links don't
@@ -17,9 +17,12 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   (`notifications_count:`). The switcher's figures for every
   product in the organization are counted only when it opens. A member who sees only
   some devices gets none of the product-wide pages or figures, except the online
-  count and the Anomalies link, which cover only the devices they can see. The
-  Anomalies link shows only where the product's anomalies are visible
-  (`Anomalies.visible?/2`), so in preview only to server admins. The root carries
+  count and the Health signals link, which cover only the devices they can see.
+  The Health signals link shows where the product's anomalies are visible
+  (`Anomalies.visible?/2`, so in preview only to server admins), or where its
+  outliers are on (`Outliers.enabled?/1`) for a member who sees every device.
+  Its count is the open anomalies alone: counting outliers would read
+  ClickHouse on every page. The root carries
   `data-attention` with the most severe status, which the phone top bar's menu
   button shows as a dot (see `app.css`).
   """
@@ -32,6 +35,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.Health
   alias NervesHub.ErrorReports
+  alias NervesHub.Insights.Outliers
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.Workflows
   alias NervesHub.ProductNotifications
@@ -104,7 +108,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
     archives: "Archives",
     support_scripts: "Support scripts",
     errors: "Errors",
-    anomalies: "Anomalies",
+    health_signals: "Health signals",
     notifications: "Notifications",
     settings: "Product settings"
   }
@@ -134,7 +138,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         errors: nil,
         components: nil,
         notifications: nil,
-        anomalies: anomalies
+        anomalies: anomalies,
+        health_signals?: not is_nil(anomalies)
       }
     else
       %{
@@ -147,7 +152,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         errors: if(product.extensions.error_reports, do: ErrorReports.status_counts(product).unresolved),
         components: if(product.extensions.components, do: Components.product_missing_count(product)),
         notifications: ProductNotifications.count(product),
-        anomalies: anomalies
+        anomalies: anomalies,
+        health_signals?: not is_nil(anomalies) or Outliers.enabled?(product)
       }
     end
   end
@@ -355,7 +361,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             selected_icon="lucide-file-code-corner--bold"
           />
 
-          <.divider :if={@status.every_device? || @status.anomalies} />
+          <.divider :if={@status.every_device? || @status.health_signals?} />
 
           <%= if @status.every_device? do %>
             <.nav_link
@@ -372,18 +378,18 @@ defmodule NervesHubWeb.Components.ProductSidebar do
           <% end %>
 
           <%!-- Where the product's anomalies are visible (`Anomalies.visible?/2`),
-                to a member who sees only some devices too: the page lists
-                only theirs. --%>
+                to a member who sees only some devices too, since the page
+                lists only theirs, or where its outliers are on. --%>
           <.nav_link
-            :if={@status.anomalies}
-            id="nav-anomalies"
-            label="Anomalies"
-            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/anomalies"}
-            selected={@selected_tab == :anomalies}
-            icon="lucide-trending-up"
-            selected_icon="lucide-trending-up--bold"
-            pill={@status.anomalies > 0 && {:anomaly, "#{delimited(@status.anomalies)} open"}}
-            pill_label={Fleet.count_noun(@status.anomalies, "open anomaly", "open anomalies")}
+            :if={@status.health_signals?}
+            id="nav-health-signals"
+            label="Health signals"
+            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/health"}
+            selected={@selected_tab == :health_signals}
+            icon="lucide-heart-pulse"
+            selected_icon="lucide-heart-pulse--bold"
+            pill={(@status.anomalies || 0) > 0 && {:anomaly, "#{delimited(@status.anomalies)} open"}}
+            pill_label={@status.anomalies && Fleet.count_noun(@status.anomalies, "open anomaly", "open anomalies")}
           />
 
           <%= if @status.every_device? do %>

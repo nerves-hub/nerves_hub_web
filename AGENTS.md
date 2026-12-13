@@ -366,17 +366,24 @@ when adding or removing one.
   compared (so `find/3` reads nothing for a product with fewer), and sizes
   (memory, disk) aren't judged. The only thing stored is what the peers
   detector keeps (`anomalies/` below), which runs `find/3` once an hour;
-  otherwise `find/3` runs when Insights opens and again when its period
-  changes, `spread/5` when Insights picks a group, and `compare/3` when a
-  device's Health tab or a peek in the devices list opens.
+  otherwise `find/3` runs when Insights opens (its Device health signals
+  card) and when the Health signals page opens, again when the Outliers
+  tab's period changes, `spread/5` and `lines/5` when that tab picks a group,
+  and `compare/3` when a device's Health tab or a peek in the devices list
+  opens.
   All of it needs analytics on, and none of it is shown to a member who sees
   only some devices, since every group is drawn from all of them. The
   platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`,
   switched from its General settings) can turn all of it off, and both are
   on unless they do. `Outliers.enabled?/1` says whether a product has it,
   analytics included, so a new place that shows outliers or peers asks it
-  before calling `find/3`, `spread/5`, `compare/3` or `band/5`, and reads
-  nothing from ClickHouse when it's off.
+  before calling `find/3`, `spread/5`, `lines/5`, `compare/3` or `band/5`,
+  and reads nothing from ClickHouse when it's off.
+- `health_signals.ex` - a product's devices' anomalies and outliers put
+  together (`leading/4`): those with both first, then the anomaly open
+  longest, then the outliers. Anomalies come from Postgres through the
+  scope, outliers from a `find/3` result the caller already has. It backs
+  the Device health signals card on Insights.
 - `anomalies.ex` / `anomalies/` - a device's metric leaving the range it
   usually reads, judged against its own history rather than its peers'. Each
   episode is a row of `device_anomalies` (suspected, confirmed, then ended as
@@ -392,7 +399,11 @@ when adding or removing one.
   and every dismissal reads its answer with `parse_feedback/1`. Saying whether one
   that ended was useful (`rate/3`, its own `rating` columns, once, never for a
   dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
-  Anomalies page (`live/product/anomalies.ex`) lists the open and the ended,
+  Health signals page (`live/product/health_signals.ex`, at `/health`;
+  the old `/anomalies` address redirects there) has an Anomalies tab, an
+  Outliers tab and a Settings tab, each shown only where its signal is: the
+  page exists where anomalies are visible or outliers are on for a member who
+  sees every device. Its Anomalies tab lists the open and the ended,
   filtered by metric family, stage or ending, firmware and device, through
   `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
@@ -555,9 +566,14 @@ when adding or removing one.
 - `components/` - shared function/live components. `components/fleet_composition.ex`
   draws `NervesHub.Insights` on a product's Insights page, and
   `components/fleet_trends.ex` its trends row as SVG drawn on the server.
+  `components/health_signals.ex` draws the Health signals page's Outliers
+  tab (a banner of a group's strips, whose group picker also sets the list
+  under it, and each outlier with a line of its furthest metric over the
+  group's band) and the Insights page's Device health signals card. Whether
+  the strips are open is the user's `peer_strips` preference.
   `components/outliers.ex` draws a device that's unlike its peers wherever
-  it shows (the devices list's chip and peek, the Insights section of strips
-  per group, the Health tab's chip), and writes the copy, all in
+  it shows (the devices list's chip and peek, the Health signals page's
+  strips per group, the Health tab's chip), and writes the copy, all in
   fuchsia (`outlier` in `app.css`): an outlier isn't unhealthy, so it keeps
   out of the status colours.
   `components/fleet.ex`

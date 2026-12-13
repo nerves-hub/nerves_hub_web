@@ -34,18 +34,18 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     firmware: firmware,
     busy: busy
   } do
-    insights = "/org/#{org.name}/#{product.name}/insights?firmware=#{firmware.uuid}&ram=2048#outliers"
+    peers = "/org/#{org.name}/#{product.name}/health?tab=outliers&firmware=#{firmware.uuid}&ram=2048"
 
     conn
     |> visit(health_path(org, product, busy))
     |> assert_has("#health-now", text: "Outlier · 1 metric", timeout: 2_000)
     |> assert_has("#health-peers-group", text: "Compared with 11 others on #{firmware.version} · 2 GB")
-    |> assert_has("#health-peers-group a[href='#{insights}']")
+    |> assert_has("#health-peers-group a[href='#{peers}']")
     # The group's median takes in every device, the outlier too: 10.55%.
     |> assert_has("#health-tile-cpu", text: "Peers 11% · 69 points above")
     |> assert_has("#health-tile-memory", text: "Peers 30%")
     |> assert_has("#health-peers", text: "CPU has run 69 points above its peers in every hour it reported")
-    |> assert_has("#health-peers a[href='#{insights}']", text: "Others like it on Insights")
+    |> assert_has("#health-peers a[href='#{peers}']", text: "Others like it")
     |> assert_has("#health-chart-cpu_usage_percent", text: "Outlier")
     |> refute_has("#health-chart-mem_used_percent", text: "Outlier")
     |> assert_has("#cpu_usage_percent-chart[data-peers*='typical']")
