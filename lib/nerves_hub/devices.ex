@@ -30,6 +30,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.Extensions
   alias NervesHub.Firmwares.FirmwareMetadata
   alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentRelease
   alias NervesHub.ManagedDeployments.InflightDeploymentCheck
@@ -1443,6 +1444,8 @@ defmodule NervesHub.Devices do
     # their Activity entries stay with the organization they were raised in.
     |> Multi.run(:anomalies, fn _, _ -> Anomalies.end_for_move(device, product) end)
     |> Multi.run(:health_detections, fn _, _ -> HealthDetections.end_for_move(device, product) end)
+    # With them ended, its status is worked out again in its new product.
+    |> Multi.run(:health_status, fn _, _ -> {:ok, Status.update([device.id])} end)
     # From the device as it was before the move, whose org the keys come from.
     # Committed before `DeviceEvents.moved_product/1` below disconnects the
     # device, which is sent its new org's keys when it reconnects.
@@ -1460,7 +1463,8 @@ defmodule NervesHub.Devices do
     end)
     |> Repo.transact()
     |> case do
-      {:ok, %{move: device}} ->
+      {:ok, %{move: device, health_status: changes}} ->
+        :ok = Status.announce(changes)
         DeviceEvents.moved_product(device)
         :ok = AccessPubSub.broadcast_device_access_changed(device.id)
         {:ok, device}

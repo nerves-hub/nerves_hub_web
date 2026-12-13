@@ -1,0 +1,269 @@
+defmodule NervesHub.HealthDetections.StatusTest do
+  use NervesHub.DataCase, async: true
+
+  alias NervesHub.Accounts
+  alias NervesHub.Accounts.Scope
+  alias NervesHub.AuditLogs.AuditLog
+  alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
+  alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.HealthDetections.Status
+  alias NervesHub.HealthDetections.ThresholdDetector
+  alias NervesHub.Products.Product
+  alias NervesHub.Webhooks.Payloads
+  alias NervesHub.Workers.RefreshHealthStatus
+  alias Phoenix.Socket.Broadcast
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    owner = Fixtures.user_fixture()
+    org = Fixtures.org_fixture(owner)
+    product = Fixtures.product_fixture(owner, org)
+    org_key = Fixtures.org_key_fixture(org, owner, tmp_dir)
+    firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+    device = Fixtures.device_fixture(org, product, firmware)
+
+    %{owner: owner, org: org, product: product, firmware: firmware, device: device, now: DateTime.utc_now(:second)}
+  end
+
+  defp scope(user, org), do: user |> Repo.reload!() |> Scope.for_user() |> Scope.put_org(org)
+
+  defp threshold(device, key, level, attrs \\ %{}) do
+    Fixtures.flapping_detection_fixture(
+      device,
+      Map.merge(
+        %{
+          kind: :threshold,
+          key: key,
+          detector: "threshold",
+          level: level,
+          confirmed_at: DateTime.add(DateTime.utc_now(:second), -3_600),
+          metadata: %{"warning" => 80.0, "alert" => 90.0}
+        },
+        attrs
+      )
+    )
+  end
+
+  defp health(device), do: Repo.get_by(DeviceHealth, device_id: device.id)
+
+  describe "work_out/3" do
+    setup %{device: device, now: now} do
+      %{
+        warning: threshold(device, "cpu_usage_percent", :warning, %{started_at: DateTime.add(now, -7_200)}),
+        alert: threshold(device, "mem_used_percent", :unhealthy, %{started_at: DateTime.add(now, -3_600)}),
+        flapping: Fixtures.flapping_detection_fixture(device, %{confirmed_at: DateTime.add(now, -600)}),
+        suspected: Fixtures.flapping_detection_fixture(device, %{key: "other", stage: :suspected, confirmed_at: nil})
+      }
+    end
+
+    test "is the worst that counts, with the one counted longest first", context do
+      open = [context.flapping, context.alert, context.suspected, context.warning]
+
+      assert {:unhealthy, [warning, alert, flapping]} = Status.work_out(open, %HealthStatusSettings{}, true)
+
+      assert warning == %{
+               "id" => context.warning.id,
+               "kind" => "threshold",
+               "key" => "cpu_usage_percent",
+               "level" => "warning",
+               "since" => DateTime.to_iso8601(context.warning.started_at),
+               "direction" => "up",
+               "threshold" => 80.0
+             }
+
+      assert %{"level" => "unhealthy", "threshold" => 90.0} = alert
+      assert %{"kind" => "flapping", "level" => "warning", "since" => since} = flapping
+      assert since == DateTime.to_iso8601(context.flapping.confirmed_at)
+    end
+
+    test "counts each kind as its product says", context do
+      settings = %HealthStatusSettings{threshold_warning: :unhealthy, flapping: :none}
+
+      assert {:unhealthy, [%{"key" => "cpu_usage_percent", "level" => "unhealthy"}]} =
+               Status.work_out([context.warning, context.flapping], settings, true)
+    end
+
+    test "is Healthy with nothing counting once metrics were judged, Unknown before", context do
+      assert Status.work_out([context.suspected], %HealthStatusSettings{}, true) == {:healthy, []}
+      assert Status.work_out([], %HealthStatusSettings{}, false) == {:unknown, []}
+      assert {:warning, [_flapping]} = Status.work_out([context.flapping], %HealthStatusSettings{}, false)
+    end
+  end
+
+  describe "counting/1" do
+    test "leaves anomalies and outliers out unless the product's anomalies are on", %{product: product} do
+      product = %{product | health_status: %HealthStatusSettings{anomaly: :warning, outlier: :unhealthy}}
+
+      assert %{anomaly: :none, outlier: :none} = Status.counting(%{product | anomalies: :preview})
+      assert %{anomaly: :warning} = Status.counting(%{product | anomalies: :on})
+      assert %{outlier: :none} = Status.counting(%{product | anomalies: :on, outliers_enabled: false})
+    end
+  end
+
+  describe "update/1" do
+    test "saves the status, its causes and when it began", %{device: device} do
+      detection = threshold(device, "cpu_usage_percent", :warning)
+
+      assert [{_device, %DeviceHealth{status: :warning}, nil}] =
+               Repo.transact(fn -> {:ok, Status.update([device.id])} end) |> elem(1)
+
+      assert %DeviceHealth{status: :warning, causes: [%{"id" => id}], status_since: since} = health(device)
+      assert id == detection.id
+
+      # A status that doesn't move keeps when it began.
+      Repo.update_all(where(Detection, id: ^detection.id), set: [metadata: %{"warning" => 70.0, "alert" => 90.0}])
+      Status.refresh([device.id])
+
+      assert %DeviceHealth{status: :warning, causes: [%{"threshold" => 70.0}], status_since: ^since} = health(device)
+    end
+
+    test "writes no row for a device with nothing to say", %{device: device} do
+      Status.refresh([device.id])
+
+      refute health(device)
+    end
+
+    test "is Unknown, or Healthy once judged, after the last one ends", %{device: device, now: now} do
+      detection = threshold(device, "cpu_usage_percent", :warning)
+      Status.refresh([device.id])
+
+      Repo.update_all(where(Detection, id: ^detection.id), set: [ended_at: now, end_reason: "recovered"])
+      Status.refresh([device.id])
+      assert %DeviceHealth{status: :unknown, causes: []} = health(device)
+
+      Repo.update_all(where(DeviceHealth, device_id: ^device.id), set: [metrics_judged: true])
+      Status.refresh([device.id])
+      assert %DeviceHealth{status: :healthy} = health(device)
+    end
+  end
+
+  test "the webhook payload names what counts", %{device: device} do
+    since = "2026-12-10T11:00:00Z"
+    cause = %{"id" => 1, "kind" => "flapping", "key" => "connection", "level" => "warning", "since" => since}
+
+    assert %{
+             device: %{identifier: identifier},
+             status: "warning",
+             previous_status: "healthy",
+             detections: [%{kind: "flapping", key: "connection", level: "warning", since: ^since}]
+           } = Payloads.health_status_changed(device, :healthy, %DeviceHealth{status: :warning, causes: [cause]})
+
+    assert identifier == device.identifier
+  end
+
+  describe "save_health_status/3" do
+    test "saves what each kind counts as, says who, and refreshes the product", %{owner: owner, product: product} do
+      assert HealthDetections.health_status(product) == %HealthStatusSettings{}
+
+      assert {:ok, saved} =
+               HealthDetections.save_health_status(product, %{"flapping" => "none", "anomaly" => "warning"}, owner)
+
+      assert %HealthStatusSettings{flapping: :none, anomaly: :warning, threshold_alert: :unhealthy} =
+               saved.health_status
+
+      assert HealthDetections.health_status(Repo.reload!(product)) == saved.health_status
+
+      assert_enqueued(worker: RefreshHealthStatus, args: %{product_id: product.id})
+
+      assert AuditLog
+             |> where(resource_id: ^product.id, resource_type: ^Product)
+             |> select([a], a.description)
+             |> Repo.all() == [
+               "User #{owner.name} changed what counts toward health status in product #{product.name}: " <>
+                 "flapping connections from Warning to nothing, an anomaly from nothing to Warning"
+             ]
+    end
+
+    test "refuses a choice a kind can't be", %{owner: owner, product: product} do
+      assert {:error, %Ecto.Changeset{}} =
+               HealthDetections.save_health_status(product, %{"threshold_alert" => "none"}, owner)
+
+      refute_enqueued(worker: RefreshHealthStatus)
+    end
+
+    test "queues nothing when nothing changed", %{owner: owner, product: product} do
+      assert {:ok, _saved} = HealthDetections.save_health_status(product, %{"flapping" => "warning"}, owner)
+      refute_enqueued(worker: RefreshHealthStatus)
+    end
+
+    test "the refresh works out again the devices it could change", %{owner: owner, product: product, device: device} do
+      Fixtures.flapping_detection_fixture(device)
+      Status.refresh([device.id])
+      assert %DeviceHealth{status: :warning} = health(device)
+
+      {:ok, _saved} = HealthDetections.save_health_status(product, %{"flapping" => "unhealthy"}, owner)
+      assert :ok = perform_job(RefreshHealthStatus, %{product_id: product.id})
+
+      assert %DeviceHealth{status: :unhealthy, causes: [%{"kind" => "flapping", "level" => "unhealthy"}]} =
+               health(device)
+    end
+  end
+
+  describe "dismissing a threshold" do
+    test "stops it counting, and keeps its metric quiet until it's back under",
+         %{owner: owner, org: org, device: device, now: now} do
+      info = %{device_id: device.id, product_id: device.product_id, org_id: device.org_id}
+      over = %{"cpu_usage_percent" => %{level: :warning, direction: :up, warning: 80.0, alert: 90.0}}
+
+      :ok = ThresholdDetector.write(info, ThresholdDetector.changes(info, over), now)
+      Status.refresh([device.id])
+      assert [%Detection{id: id}] = HealthDetections.open_on_device(scope(owner, org), device)
+
+      :ok = ExtensionsPubSub.subscribe_reports(device.id)
+
+      assert {:ok, %Detection{end_reason: :dismissed, cleared_at: nil}} =
+               HealthDetections.dismiss(scope(owner, org), id, :not_a_problem, nil)
+
+      assert %DeviceHealth{status: :unknown, causes: []} = health(device)
+      assert_receive %Broadcast{event: "health_check_report"}
+
+      assert AuditLog
+             |> where(resource_id: ^device.id, kind: :threshold_dismissed)
+             |> Repo.exists?()
+
+      # Still over: nothing opens.
+      assert ThresholdDetector.changes(info, over) == []
+
+      # Back under clears it, and the next time over opens a new one.
+      :ok = ThresholdDetector.write(info, ThresholdDetector.changes(info, %{"cpu_usage_percent" => :healthy}), now)
+      assert %Detection{cleared_at: %DateTime{}} = Repo.get!(Detection, id)
+
+      :ok = ThresholdDetector.write(info, ThresholdDetector.changes(info, over), now)
+      assert [%Detection{id: new_id}] = HealthDetections.open_on_device(scope(owner, org), device)
+      assert new_id != id
+    end
+  end
+
+  describe "open_counts/2" do
+    test "counts each kind the settings set, on the devices a member sees", context do
+      %{owner: owner, org: org, product: product, firmware: firmware, device: device} = context
+      tagged = Fixtures.device_fixture(org, product, firmware, %{tags: ["support"]})
+
+      threshold(device, "cpu_usage_percent", :warning)
+      threshold(device, "mem_used_percent", :unhealthy)
+      threshold(tagged, "cpu_usage_percent", :warning)
+      Fixtures.flapping_detection_fixture(device)
+      Fixtures.flapping_detection_fixture(tagged, %{stage: :suspected, confirmed_at: nil})
+
+      assert HealthDetections.open_counts(scope(owner, org), product) == %{
+               threshold_warning: 2,
+               threshold_alert: 1,
+               flapping: 1,
+               anomaly: 0,
+               outlier: 0
+             }
+
+      member = Fixtures.user_fixture()
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
+      {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
+
+      assert %{threshold_warning: 1, threshold_alert: 0, flapping: 0} =
+               HealthDetections.open_counts(scope(member, org), product)
+    end
+  end
+end

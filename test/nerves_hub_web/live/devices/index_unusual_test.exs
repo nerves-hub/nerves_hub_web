@@ -110,11 +110,13 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     product: product,
     busy: busy
   } do
-    {:ok, _} = Devices.Health.save_device_health(%{device_id: busy.id, status: :unhealthy})
-
     for detector <- ["peers", "basic"], %{id: id} <- Anomalies.open_for_product(product.id, detector) do
       {:ok, _} = Anomalies.finish(id, :recovered, %{ended_at: DateTime.utc_now()})
     end
+
+    # After the anomalies end: ending one works the device's status out again
+    # from its detections, which would undo a status set before.
+    {:ok, _} = Devices.Health.save_device_health(%{device_id: busy.id, status: :unhealthy})
 
     conn
     |> visit(devices_path(org, product) <> "?state=attention&section=unusual")

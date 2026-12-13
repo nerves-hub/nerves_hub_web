@@ -1,0 +1,59 @@
+defmodule NervesHub.HealthDetections.HealthStatusSettings do
+  @moduledoc """
+  What each kind of detection counts as toward a device's health status in
+  a product.
+
+  A threshold counts as soon as it opens: at its warning level as
+  `threshold_warning` and at its alert level as `threshold_alert`. A
+  flapping connection, an anomaly and an outlier count once confirmed, as
+  `flapping`, `anomaly` and `outlier`, or not at all (`:none`). A product
+  whose members never changed them has the defaults: thresholds as Warning
+  and Unhealthy, flapping as Warning, and anomalies and outliers as nothing.
+
+  Stored in `products.health_status`, which changes through
+  `NervesHub.HealthDetections.save_health_status/3` alone.
+  """
+  use Ecto.Schema
+
+  import Ecto.Changeset
+
+  @type level() :: :warning | :unhealthy
+  @type t :: %__MODULE__{
+          threshold_warning: level(),
+          threshold_alert: level(),
+          flapping: level() | :none,
+          anomaly: level() | :none,
+          outlier: level() | :none
+        }
+
+  @typedoc "A setting: what one kind of detection counts as."
+  @type kind() :: :threshold_warning | :threshold_alert | :flapping | :anomaly | :outlier
+
+  @kinds [:threshold_warning, :threshold_alert, :flapping, :anomaly, :outlier]
+
+  @primary_key false
+  embedded_schema do
+    field(:threshold_warning, Ecto.Enum, values: [:warning, :unhealthy], default: :warning)
+    field(:threshold_alert, Ecto.Enum, values: [:warning, :unhealthy], default: :unhealthy)
+    field(:flapping, Ecto.Enum, values: [:none, :warning, :unhealthy], default: :warning)
+    field(:anomaly, Ecto.Enum, values: [:none, :warning, :unhealthy], default: :none)
+    field(:outlier, Ecto.Enum, values: [:none, :warning, :unhealthy], default: :none)
+  end
+
+  @doc "Each setting, in the order the settings page lists them."
+  @spec kinds() :: [kind(), ...]
+  def kinds(), do: @kinds
+
+  @doc "What a setting can be: a threshold always counts, the rest can count for nothing."
+  @spec choices(kind()) :: [level() | :none, ...]
+  def choices(kind) when kind in [:threshold_warning, :threshold_alert], do: [:warning, :unhealthy]
+  def choices(kind) when kind in [:flapping, :anomaly, :outlier], do: [:none, :warning, :unhealthy]
+
+  @doc "Checks the settings: each one among its `choices/1`."
+  @spec changeset(t(), map()) :: Ecto.Changeset.t()
+  def changeset(%__MODULE__{} = settings, attrs) do
+    settings
+    |> cast(attrs, @kinds)
+    |> validate_required(@kinds)
+  end
+end

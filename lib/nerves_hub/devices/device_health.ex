@@ -24,7 +24,7 @@ defmodule NervesHub.Devices.DeviceHealth do
   @type t :: %__MODULE__{}
 
   @required_params [:device_id]
-  @optional_params [:status, :status_reasons]
+  @optional_params [:status, :status_reasons, :causes, :status_since, :metrics_judged]
 
   schema "device_health" do
     belongs_to(:device, Device)
@@ -34,7 +34,20 @@ defmodule NervesHub.Devices.DeviceHealth do
       default: :unknown
     )
 
+    # What the device's last evaluation found over its health profile's
+    # thresholds, by level: the readings behind its threshold detections.
     field(:status_reasons, :map)
+
+    # The detections that count toward the status, the one that has counted
+    # longest first (`NervesHub.HealthDetections.Status`).
+    field(:causes, {:array, :map}, default: [])
+
+    # When the status began.
+    field(:status_since, :utc_datetime_usec)
+
+    # Whether the last evaluation judged any metric: with nothing counting,
+    # the device is Healthy if so and Unknown if not.
+    field(:metrics_judged, :boolean, default: false)
 
     timestamps(type: :utc_datetime_usec)
   end

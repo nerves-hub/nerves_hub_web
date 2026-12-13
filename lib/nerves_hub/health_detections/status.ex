@@ -1,0 +1,441 @@
+defmodule NervesHub.HealthDetections.Status do
+  @moduledoc """
+  A device's health status, worked out from its detections.
+
+  The status is the worst level among the device's detections that count,
+  by what its product says each kind counts as (`HealthStatusSettings`): a
+  threshold as soon as it opens, a flapping connection, an anomaly or an
+  outlier once confirmed. Anomalies and outliers count only where the
+  product's anomalies are on, and outliers only where they're on too. With
+  nothing counting, the device is Healthy if its last evaluation judged any
+  metric and Unknown if not.
+
+  It's kept in `device_health`, with the detections that count (`causes`,
+  the one that has counted longest first) and when the status began
+  (`status_since`). Whatever changes a detection works the status out again
+  in the same transaction, under a lock on the device's health row taken
+  before its detections are read: health evaluation as each report arrives
+  (`NervesHub.Devices.HealthEvaluation`), and the other detectors and
+  dismissals through `update/1`. So whichever writes last has read every
+  change before it. Changes to a whole product, such as what counts in it,
+  go through `Workers.RefreshHealthStatus`.
+
+  A change is announced once its transaction commits (`announce/1`):
+  recorded in the device's health history, sent to the product's
+  integrations as `device.health_status_changed` when the status itself
+  moved, and broadcast to an open device page.
+  """
+
+  import Ecto.Query
+
+  alias NervesHub.Analytics.Buffer
+  alias NervesHub.Anomalies
+  alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Devices.DeviceHealthHistory
+  alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.Insights.Outliers
+  alias NervesHub.Integrations
+  alias NervesHub.Products.Product
+  alias NervesHub.Repo
+  alias NervesHub.Webhooks.Payloads
+
+  @type status() :: :unknown | :healthy | :warning | :unhealthy
+
+  @typedoc """
+  The device whose status is worked out: a device, or a map with its
+  `device_id`, `product_id` and `org_id`, such as a connection's
+  `NervesHub.DeviceLink.DeviceInfo`.
+  """
+  @type subject() ::
+          Device.t()
+          | %{
+              required(:device_id) => pos_integer(),
+              required(:product_id) => pos_integer(),
+              required(:org_id) => pos_integer(),
+              optional(atom()) => any()
+            }
+
+  @typedoc """
+  The device's row as it stood before a change, or `nil` for a device with
+  none yet.
+  """
+  @type previous() ::
+          %{status: status(), status_reasons: map() | nil, causes: [map()], metrics_judged: boolean()} | nil
+
+  @typedoc """
+  What an evaluation found over the device's thresholds: its reasons, as
+  `device_health.status_reasons` keeps them, and whether it judged any
+  metric. Anything else keeps what the last evaluation found (`:keep`).
+  """
+  @type verdict() :: %{status_reasons: map() | nil, metrics_judged: boolean()} | :keep
+
+  @typedoc "What each kind counts as in a product, with the kinds its switches leave out as `:none`."
+  @type counting() :: HealthStatusSettings.t()
+
+  @typedoc """
+  A change to announce once its transaction commits: the device, the row
+  saved, and the status before it.
+  """
+  @type change() :: {subject(), DeviceHealth.t(), status() | nil}
+
+  @fields [:status, :status_reasons, :causes, :metrics_judged]
+
+  ## Reading
+
+  @doc "The device's health row, read without a lock, or `nil` for a device with none yet."
+  @spec current(pos_integer()) :: previous()
+  def current(device_id) do
+    DeviceHealth
+    |> where([h], h.device_id == ^device_id)
+    |> select([h], map(h, ^@fields))
+    |> Repo.one()
+  end
+
+  @doc """
+  Locks the device's health row for the rest of the transaction and reads
+  it, or `nil` for a device with none yet.
+  """
+  @spec lock(pos_integer()) :: previous()
+  def lock(device_id) do
+    DeviceHealth
+    |> where([h], h.device_id == ^device_id)
+    |> lock("FOR UPDATE")
+    |> select([h], map(h, ^@fields))
+    |> Repo.one()
+  end
+
+  @doc """
+  The device's detections that can still matter: every open one, and the
+  dismissed thresholds whose metric hasn't been back under since.
+  """
+  @spec detections(pos_integer()) :: [Detection.t()]
+  def detections(device_id) do
+    [device_id] |> detections_query() |> Repo.all()
+  end
+
+  defp detections_query(device_ids) do
+    Detection
+    |> where([f], f.device_id in ^device_ids)
+    |> where(
+      [f],
+      is_nil(f.ended_at) or (f.kind == :threshold and f.end_reason == :dismissed and is_nil(f.cleared_at))
+    )
+    |> order_by([f], f.id)
+  end
+
+  ## Saving
+
+  @doc """
+  Whether saving would change nothing: what `detections` and `verdict` give
+  the device is what `previous` holds. Reads the product only when a
+  detection is open.
+  """
+  @spec unchanged?(subject(), previous(), [Detection.t()], verdict()) :: boolean()
+  def unchanged?(subject, previous, detections, verdict) do
+    {_device_id, product_id, _org_id} = ids(subject)
+    next(previous, detections, verdict, counting_for(product_id, detections)) == :unchanged
+  end
+
+  @doc """
+  Works the device's status out from `detections` and saves it, with what
+  `verdict` found over its thresholds, unless nothing changed. Runs in the
+  transaction that `lock/1` read `previous` in, after its detections were
+  written. Returns the change to `announce/1` once it commits, or `nil`.
+  """
+  @spec save(subject(), previous(), [Detection.t()], verdict()) :: {:ok, change() | nil} | {:error, Ecto.Changeset.t()}
+  def save(subject, previous, detections, verdict) do
+    {_device_id, product_id, _org_id} = ids(subject)
+    write(subject, previous, next(previous, detections, verdict, counting_for(product_id, detections)))
+  end
+
+  @doc """
+  Works out again the status of each of `device_ids` from its detections,
+  after something changed them, in the transaction that changed them.
+
+  Locks their health rows in order, then reads their detections, so it
+  waits out an evaluation under way. Returns the changes to `announce/1`
+  once the transaction commits. A deleted device is left out.
+  """
+  @spec update([pos_integer()]) :: [change()]
+  def update([]), do: []
+
+  def update(device_ids) when is_list(device_ids) do
+    ids = device_ids |> Enum.uniq() |> Enum.sort()
+
+    previous =
+      DeviceHealth
+      |> where([h], h.device_id in ^ids)
+      |> order_by([h], h.device_id)
+      |> lock("FOR UPDATE")
+      |> select([h], {h.device_id, map(h, ^@fields)})
+      |> Repo.all()
+      |> Map.new()
+
+    devices = Device |> where([d], d.id in ^ids and is_nil(d.deleted_at)) |> Repo.all()
+    detections = ids |> detections_query() |> Repo.all() |> Enum.group_by(& &1.device_id)
+    counting = products_counting(devices)
+
+    for device <- devices,
+        {:ok, {_subject, _saved, _was} = change} <- [
+          write(
+            device,
+            previous[device.id],
+            next(previous[device.id], Map.get(detections, device.id, []), :keep, counting[device.product_id])
+          )
+        ],
+        do: change
+  end
+
+  @doc """
+  Works out again the status of each of `device_ids`, in a transaction of
+  its own, and announces what changed. For a change that has committed.
+  """
+  @spec refresh([pos_integer()]) :: :ok
+  def refresh(device_ids) when is_list(device_ids) do
+    case Repo.transact(fn -> {:ok, update(device_ids)} end) do
+      {:ok, changes} -> announce(changes)
+      {:error, _reason} -> :ok
+    end
+  end
+
+  @doc """
+  The devices of `product_id` whose status could change when what counts
+  in it changes: those with a detection open, or one counting toward their
+  status.
+  """
+  @spec product_device_ids(pos_integer()) :: [pos_integer()]
+  def product_device_ids(product_id) do
+    open =
+      from(f in Detection,
+        where: f.product_id == ^product_id and is_nil(f.ended_at),
+        select: f.device_id
+      )
+
+    counting =
+      from(h in DeviceHealth,
+        join: d in Device,
+        on: d.id == h.device_id,
+        where: d.product_id == ^product_id and fragment("jsonb_array_length(?) > 0", h.causes),
+        select: h.device_id
+      )
+
+    open |> union(^counting) |> Repo.all()
+  end
+
+  # What saving would write, or `:unchanged`. A device with no row and
+  # nothing to say about it gets none.
+  defp next(previous, detections, verdict, counting) do
+    {status_reasons, metrics_judged} = verdict(verdict, previous)
+
+    {status, causes} =
+      detections
+      |> Enum.filter(&is_nil(&1.ended_at))
+      |> work_out(counting, metrics_judged)
+
+    row = %{status: status, status_reasons: status_reasons, causes: causes, metrics_judged: metrics_judged}
+
+    cond do
+      previous == row -> :unchanged
+      is_nil(previous) and row == %{row | status: :unknown, status_reasons: nil, causes: []} -> :unchanged
+      true -> row
+    end
+  end
+
+  defp verdict(%{status_reasons: reasons, metrics_judged: judged}, _previous), do: {as_stored(reasons), judged}
+  defp verdict(:keep, nil), do: {nil, false}
+  defp verdict(:keep, previous), do: {previous.status_reasons, previous.metrics_judged}
+
+  # As the row reads it back, so a verdict that hasn't moved compares equal.
+  defp as_stored(nil), do: nil
+  defp as_stored(reasons), do: reasons |> Jason.encode!() |> Jason.decode!()
+
+  defp write(_subject, _previous, :unchanged), do: {:ok, nil}
+
+  defp write(subject, previous, row) do
+    {device_id, _product_id, _org_id} = ids(subject)
+    now = DateTime.utc_now()
+
+    attrs =
+      row
+      |> Map.merge(%{device_id: device_id, status_since: now})
+      |> DeviceHealth.save()
+
+    # A status that hasn't moved keeps when it began.
+    replace =
+      from(h in DeviceHealth,
+        update: [
+          set: [
+            status: fragment("EXCLUDED.status"),
+            status_reasons: fragment("EXCLUDED.status_reasons"),
+            causes: fragment("EXCLUDED.causes"),
+            metrics_judged: fragment("EXCLUDED.metrics_judged"),
+            status_since:
+              fragment(
+                "CASE WHEN ? IS DISTINCT FROM EXCLUDED.status THEN EXCLUDED.status_since ELSE ? END",
+                h.status,
+                h.status_since
+              ),
+            updated_at: fragment("EXCLUDED.updated_at")
+          ]
+        ]
+      )
+
+    with {:ok, saved} <- Repo.insert(attrs, on_conflict: replace, conflict_target: [:device_id], returning: true) do
+      {:ok, {subject, saved, previous && previous.status}}
+    end
+  end
+
+  ## Working it out
+
+  @doc """
+  The status `open` detections give a device, and the ones that count, as
+  `device_health.causes` keeps them: the one that has counted longest
+  first.
+  """
+  @spec work_out([Detection.t()], counting(), boolean()) :: {status(), [map()]}
+  def work_out(open, counting, metrics_judged) do
+    causes =
+      for detection <- open, level = counts_as(detection, counting), level != :none do
+        {counted_since(detection), detection.id, cause(detection, level)}
+      end
+      |> Enum.sort_by(fn {since, id, _cause} -> {DateTime.to_unix(since), id} end)
+      |> Enum.map(fn {_since, _id, cause} -> cause end)
+
+    status =
+      cond do
+        Enum.any?(causes, &(&1["level"] == "unhealthy")) -> :unhealthy
+        causes != [] -> :warning
+        metrics_judged -> :healthy
+        true -> :unknown
+      end
+
+    {status, causes}
+  end
+
+  @doc """
+  What each kind counts as in `product`: its settings, with anomalies and
+  outliers as `:none` where the product's switches leave them out.
+  """
+  @spec counting(Product.t()) :: counting()
+  def counting(%Product{} = product) do
+    settings = product.health_status || %HealthStatusSettings{}
+    anomalies? = Anomalies.enabled?() and product.anomalies == :on
+
+    %{
+      settings
+      | anomaly: if(anomalies?, do: settings.anomaly, else: :none),
+        outlier: if(anomalies? and Outliers.enabled?(product), do: settings.outlier, else: :none)
+    }
+  end
+
+  @doc "What `detection` counts as by `counting`, or `:none`."
+  @spec counts_as(Detection.t(), counting()) :: :warning | :unhealthy | :none
+  def counts_as(%Detection{kind: :threshold, level: :warning}, counting), do: counting.threshold_warning
+  def counts_as(%Detection{kind: :threshold, level: :unhealthy}, counting), do: counting.threshold_alert
+  def counts_as(%Detection{kind: :flapping, stage: :confirmed}, counting), do: counting.flapping
+  def counts_as(%Detection{kind: :anomaly, stage: :confirmed}, counting), do: counting.anomaly
+  def counts_as(%Detection{kind: :outlier, stage: :confirmed}, counting), do: counting.outlier
+  def counts_as(%Detection{}, _counting), do: :none
+
+  # What counts in the product, read only for a device with something open.
+  defp counting_for(product_id, detections) do
+    if Enum.any?(detections, &is_nil(&1.ended_at)) do
+      case Repo.get(Product, product_id) do
+        %Product{} = product -> counting(product)
+        nil -> %HealthStatusSettings{}
+      end
+    else
+      %HealthStatusSettings{}
+    end
+  end
+
+  defp products_counting(devices) do
+    product_ids = devices |> Enum.map(& &1.product_id) |> Enum.uniq()
+
+    Product
+    |> where([p], p.id in ^product_ids)
+    |> Repo.all()
+    |> Map.new(&{&1.id, counting(&1)})
+  end
+
+  # What the badge and its tooltip need to name it, without reading it
+  # again: since when it has counted, and for a threshold, the threshold.
+  defp cause(%Detection{} = detection, level) do
+    Map.merge(
+      %{
+        "id" => detection.id,
+        "kind" => Atom.to_string(detection.kind),
+        "key" => detection.key,
+        "level" => Atom.to_string(level),
+        "since" => detection |> counted_since() |> DateTime.to_iso8601()
+      },
+      details(detection)
+    )
+  end
+
+  defp counted_since(%Detection{kind: :threshold, started_at: started_at}), do: started_at
+  defp counted_since(%Detection{confirmed_at: %DateTime{} = confirmed_at}), do: confirmed_at
+  defp counted_since(%Detection{started_at: started_at}), do: started_at
+
+  defp details(%Detection{kind: :threshold} = detection) do
+    threshold = if detection.level == :unhealthy, do: "alert", else: "warning"
+    %{"direction" => Atom.to_string(detection.direction), "threshold" => (detection.metadata || %{})[threshold]}
+  end
+
+  defp details(%Detection{kind: :anomaly} = detection), do: %{"direction" => Atom.to_string(detection.direction)}
+  defp details(%Detection{kind: :outlier} = detection), do: %{"family" => (detection.metadata || %{})["family"]}
+  defp details(%Detection{}), do: %{}
+
+  ## Announcing
+
+  @doc """
+  Announces each change once the transaction that saved it has committed:
+  records it in the device's health history, sends a change of status to
+  the product's integrations, and tells an open device page.
+  """
+  @spec announce([change()] | change() | nil) :: :ok
+  def announce(changes) when is_list(changes), do: Enum.each(changes, &announce/1)
+  def announce(nil), do: :ok
+
+  def announce({subject, %DeviceHealth{} = health, previous}) do
+    {device_id, product_id, org_id} = ids(subject)
+    :ok = record(device_id, product_id, org_id, health)
+
+    if health.status != previous do
+      :ok =
+        Integrations.dispatch(product_id, "device.health_status_changed", fn ->
+          Payloads.health_status_changed(subject, previous, health)
+        end)
+    end
+
+    ExtensionsPubSub.broadcast_report(device_id, "health_check_report", %{})
+  end
+
+  # Gated explicitly rather than relying on a cast to a missing buffer
+  # quietly succeeding: a deployment without analytics is a decision.
+  defp record(device_id, product_id, org_id, health) do
+    if Application.get_env(:nerves_hub, :analytics_enabled) do
+      Buffer.insert(
+        DeviceHealthHistory,
+        DeviceHealthHistory.changeset(%{
+          # Taken from the row itself, so the two stores agree rather than
+          # nearly agree.
+          timestamp: health.updated_at,
+          org_id: org_id,
+          product_id: product_id,
+          device_id: device_id,
+          status: to_string(health.status),
+          status_reasons: if(health.status_reasons, do: Jason.encode!(health.status_reasons), else: "")
+        })
+      )
+    end
+
+    :ok
+  end
+
+  defp ids(%Device{id: id, product_id: product_id, org_id: org_id}), do: {id, product_id, org_id}
+  defp ids(%{device_id: id, product_id: product_id, org_id: org_id}), do: {id, product_id, org_id}
+end

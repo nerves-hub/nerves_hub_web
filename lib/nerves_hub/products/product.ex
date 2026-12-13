@@ -13,6 +13,7 @@ defmodule NervesHub.Products.Product do
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.UpdateTool
   alias NervesHub.HealthDetections.FlappingSettings
+  alias NervesHub.HealthDetections.HealthStatusSettings
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.Products.CustomHealthMetricsLabel
   alias NervesHub.Products.HealthProfile
@@ -24,6 +25,7 @@ defmodule NervesHub.Products.Product do
   # records no dependency on it, so a new field there would leave a stale
   # default here.
   require FlappingSettings, warn: false
+  require HealthStatusSettings, warn: false
 
   @required_params [:name, :org_id]
 
@@ -107,6 +109,12 @@ defmodule NervesHub.Products.Product do
     # detections when it's turned off.
     embeds_one(:flapping, FlappingSettings, on_replace: :update, defaults_to_struct: true)
 
+    # What each kind of detection counts as toward a device's health status.
+    # Empty until its members change it, which reads as the defaults. Changes
+    # through `NervesHub.HealthDetections.save_health_status/3` alone, which
+    # works every device's status out again.
+    embeds_one(:health_status, HealthStatusSettings, on_replace: :update, defaults_to_struct: true)
+
     embeds_one(:extensions, ProductExtensionsSetting, on_replace: :update)
 
     field(:device_count, :integer, virtual: true)
@@ -148,6 +156,18 @@ defmodule NervesHub.Products.Product do
     product
     |> cast(%{flapping: attrs}, [])
     |> cast_embed(:flapping, with: &FlappingSettings.changeset/2, required: true)
+  end
+
+  @doc """
+  Changes what each kind of detection counts as toward the health status of
+  the product's devices, from `attrs` as `HealthStatusSettings.changeset/2`
+  takes them.
+  """
+  @spec health_status_changeset(t(), map()) :: Ecto.Changeset.t()
+  def health_status_changeset(%__MODULE__{} = product, attrs) when is_map(attrs) do
+    product
+    |> cast(%{health_status: attrs}, [])
+    |> cast_embed(:health_status, with: &HealthStatusSettings.changeset/2, required: true)
   end
 
   @doc """

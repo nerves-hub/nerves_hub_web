@@ -1,0 +1,34 @@
+defmodule NervesHub.Workers.RefreshHealthStatus do
+  @moduledoc """
+  Works out again the health status of a product's devices after something
+  changed what counts in it: its health status settings, or its anomalies or
+  outliers switched on or off (`NervesHub.HealthDetections.Status`).
+
+  Only the devices whose status could change are read: those with a
+  detection open, or one counting toward their status. They're done
+  `@chunk` at a time, each chunk in a transaction of its own. A product has
+  at most one job waiting, and one queued while another runs reads what the
+  first committed.
+  """
+
+  use Oban.Worker,
+    queue: :health_detections,
+    max_attempts: 3,
+    unique: [period: :infinity, keys: [:product_id], states: [:available, :scheduled, :retryable]]
+
+  alias NervesHub.HealthDetections.Status
+
+  @chunk 500
+
+  @doc "Queues a refresh of `product_id`'s devices, unless one is already waiting."
+  @spec enqueue(pos_integer()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def enqueue(product_id), do: %{product_id: product_id} |> new() |> Oban.insert()
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{args: %{"product_id" => product_id}}) do
+    product_id
+    |> Status.product_device_ids()
+    |> Enum.chunk_every(@chunk)
+    |> Enum.each(&Status.refresh/1)
+  end
+end

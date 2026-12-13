@@ -15,12 +15,14 @@ defmodule NervesHub.HealthDetections do
 
   Every read for a person takes their scope and goes through
   `NervesHub.Devices.Visibility.where_visible/2`, so a member who sees only
-  some devices sees only theirs. Dismissing a flapping connection needs
-  `health_detection:dismiss`, checked by the caller in the scope's
-  organization.
+  some devices sees only theirs. Dismissing a flapping connection or a
+  threshold needs `health_detection:dismiss`, checked by the caller in the
+  scope's organization.
 
-  Detections count toward nothing yet: a device's health status is still
-  worked out by `NervesHub.Devices.HealthEvaluation`.
+  A device's health status is worked out from its detections
+  (`HealthDetections.Status`), by what each kind counts as in its product
+  (`save_health_status/3`). Whatever here ends a detection that counts works
+  it out again in the same transaction.
   """
 
   import Ecto.Query
@@ -38,8 +40,11 @@ defmodule NervesHub.HealthDetections do
   alias NervesHub.HealthDetections.FlappingDetector
   alias NervesHub.HealthDetections.FlappingRules
   alias NervesHub.HealthDetections.FlappingSettings
+  alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Products.Product
   alias NervesHub.Repo
+  alias NervesHub.Workers.RefreshHealthStatus
 
   # Postgres integer IDs; anything else from a URL is no product at all.
   @max_id 2_147_483_647
@@ -73,9 +78,10 @@ defmodule NervesHub.HealthDetections do
   Turning flapping off ends the product's open flapping detections as
   `:switched_off` and clears its dismissed ones, in the same transaction, so
   a check can't keep one going and turning it back on starts every device
-  over. Saved under a lock on the
-  product, which a check's share lock waits for (`FlappingDetector`), with
-  an audit log entry naming `actor` when anything changed.
+  over, and works out again the status of the devices they ended on. Saved
+  under a lock on the product, which a check's share lock waits for
+  (`FlappingDetector`), with an audit log entry naming `actor` when anything
+  changed.
   """
   @spec save_flapping(Product.t(), map(), AuditLogs.actor()) ::
           {:ok, Product.t()} | {:error, :not_found | Ecto.Changeset.t()}
@@ -83,16 +89,84 @@ defmodule NervesHub.HealthDetections do
     Repo.transact(fn ->
       with {:ok, locked} <- lock_product(product),
            {:ok, saved} <- locked |> Product.flapping_changeset(attrs) |> Repo.update() do
-        if not saved.flapping.enabled do
-          _ended = end_flapping(saved, :switched_off)
-          _cleared = clear_dismissed(saved)
-        end
+        changes =
+          if saved.flapping.enabled do
+            []
+          else
+            ended = end_flapping(saved, :switched_off)
+            _cleared = clear_dismissed(saved)
+            Status.update(ended)
+          end
 
         :ok = ProductTemplates.audit_flapping_settings_saved(actor, saved, locked.flapping, saved.flapping)
+        {:ok, {saved, changes}}
+      end
+    end)
+    |> announced()
+  end
+
+  @doc """
+  Saves what each kind of detection counts as toward the health status of a
+  product's devices, from `attrs` as `HealthStatusSettings.changeset/2`
+  takes them.
+
+  Saved under a lock on the product, with an audit log entry naming `actor`
+  when anything changed, and a job that works out again the status of every
+  device it could change (`Workers.RefreshHealthStatus`), queued in the same
+  transaction.
+  """
+  @spec save_health_status(Product.t(), map(), AuditLogs.actor()) ::
+          {:ok, Product.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def save_health_status(%Product{} = product, attrs, actor) when is_map(attrs) do
+    Repo.transact(fn ->
+      with {:ok, locked} <- lock_product(product),
+           {:ok, saved} <- locked |> Product.health_status_changeset(attrs) |> Repo.update() do
+        _ =
+          if saved.health_status != locked.health_status do
+            {:ok, _job} = RefreshHealthStatus.enqueue(saved.id)
+          end
+
+        :ok = ProductTemplates.audit_health_status_saved(actor, saved, locked.health_status, saved.health_status)
         {:ok, saved}
       end
     end)
   end
+
+  @doc """
+  How many detections of each kind `HealthStatusSettings` sets are open in
+  the product now, on the devices `scope` sees: thresholds by the level
+  they're at, and flapping connections, anomalies and outliers once
+  confirmed. Keyed as `HealthStatusSettings.kinds/0` names them.
+  """
+  @spec open_counts(Scope.t(), Product.t()) :: %{atom() => non_neg_integer()}
+  def open_counts(%Scope{} = scope, %Product{id: product_id}) do
+    Device
+    |> where([d], d.product_id == ^product_id and is_nil(d.deleted_at))
+    |> Visibility.where_visible(scope)
+    |> join(:inner, [d], f in Detection, on: f.device_id == d.id and f.org_id == d.org_id)
+    |> where([_d, f], is_nil(f.ended_at) and (f.kind == :threshold or f.stage == :confirmed))
+    |> group_by([_d, f], [f.kind, f.level])
+    |> select([_d, f], {f.kind, f.level, count(f.id)})
+    |> Repo.all()
+    |> Enum.reduce(Map.new(HealthStatusSettings.kinds(), &{&1, 0}), fn
+      {:threshold, :unhealthy, count}, counts -> Map.update!(counts, :threshold_alert, &(&1 + count))
+      {:threshold, _warning, count}, counts -> Map.update!(counts, :threshold_warning, &(&1 + count))
+      {kind, _level, count}, counts -> Map.update(counts, kind, count, &(&1 + count))
+    end)
+  end
+
+  @doc "What each kind of detection counts as toward health status in `product`."
+  @spec health_status(Product.t()) :: HealthStatusSettings.t()
+  def health_status(%Product{health_status: %HealthStatusSettings{} = settings}), do: settings
+  def health_status(%Product{}), do: %HealthStatusSettings{}
+
+  # Announces the status changes a transaction made, once it has committed.
+  defp announced({:ok, {result, changes}}) do
+    :ok = Status.announce(changes)
+    {:ok, result}
+  end
+
+  defp announced(error), do: error
 
   defp lock_product(%Product{id: product_id}) do
     Product
@@ -143,16 +217,18 @@ defmodule NervesHub.HealthDetections do
 
   ## Ending
 
-  # Ends a product's open flapping detections as `:switched_off` and returns how many.
+  # Ends a product's open flapping detections as `:switched_off` and returns
+  # the devices they were on.
   defp end_flapping(%Product{id: product_id}, :switched_off) do
     now = DateTime.utc_now(:second)
 
-    {count, _ended} =
+    {_count, device_ids} =
       Detection
       |> where([f], f.product_id == ^product_id and f.kind == :flapping and is_nil(f.ended_at))
+      |> select([f], f.device_id)
       |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: DateTime.to_naive(now)])
 
-    count
+    device_ids
   end
 
   # A product with flapping off judges nothing, so its dismissed ones would
@@ -193,16 +269,21 @@ defmodule NervesHub.HealthDetections do
   end
 
   @doc """
-  Dismisses an open flapping detection as `:expected` (the device was meant
-  to drop) or `:not_a_problem`, with an optional note of up to
-  `Detection.note_max_length/0` characters.
+  Dismisses an open flapping connection or threshold as `:expected` (the
+  device was meant to) or `:not_a_problem`, with an optional note of up to
+  `Detection.note_max_length/0` characters. It stops counting toward the
+  device's health status at once.
 
-  The detector raises nothing new for the device until it has held one
-  connection for the product's `hold_hours`. Writes an Activity entry on the
-  device naming who dismissed it, in the same transaction. Finds the detection through
-  `scope`, among the devices of the scope's organization, where its caller
-  checked `health_detection:dismiss`: one the scope can't see, one in
-  another of the user's organizations, or one that has already ended, is
+  After a flapping connection, the detector raises nothing new for the
+  device until it has held one connection for the product's `hold_hours`.
+  After a threshold, nothing opens for its metric until the metric has been
+  back under its warning threshold (`ThresholdDetector`).
+
+  Writes an Activity entry on the device naming who dismissed it, in the
+  same transaction. Finds the detection through `scope`, among the devices
+  of the scope's organization, where its caller checked
+  `health_detection:dismiss`: one the scope can't see, one in another of
+  the user's organizations, or one that has already ended, is
   `{:error, :not_found}`.
   """
   @spec dismiss(Scope.t(), pos_integer(), :expected | :not_a_problem, String.t() | nil) ::
@@ -214,16 +295,26 @@ defmodule NervesHub.HealthDetections do
            {:ok, locked} <- lock_open(visible.id),
            {:ok, dismissed} <-
              locked |> Detection.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
-        :ok = DeviceTemplates.audit_flapping_dismissed(user, device, dismissed)
-        {:ok, dismissed}
+        :ok = audit_dismissed(user, device, dismissed)
+        {:ok, {dismissed, Status.update([device.id])}}
       end
     end)
+    |> announced()
   end
+
+  defp audit_dismissed(user, device, %Detection{kind: :flapping} = detection),
+    do: DeviceTemplates.audit_flapping_dismissed(user, device, detection)
+
+  defp audit_dismissed(user, device, %Detection{kind: :threshold} = detection),
+    do: DeviceTemplates.audit_threshold_dismissed(user, device, detection)
+
+  @dismissible [:flapping, :threshold]
 
   defp fetch_open_visible(scope, org_id, id) do
     Device
     |> where([d], d.org_id == ^org_id and is_nil(d.deleted_at))
-    |> visible(scope)
+    |> Visibility.where_visible(scope)
+    |> join(:inner, [d], f in Detection, on: f.device_id == d.id and f.org_id == d.org_id and f.kind in @dismissible)
     |> where([_d, f], f.id == ^id and is_nil(f.ended_at))
     |> select([d, f], {f, d})
     |> Repo.fetch()
@@ -231,12 +322,29 @@ defmodule NervesHub.HealthDetections do
 
   defp lock_open(id) do
     Detection
-    |> where([f], f.id == ^id and f.kind == :flapping and is_nil(f.ended_at))
+    |> where([f], f.id == ^id and f.kind in @dismissible and is_nil(f.ended_at))
     |> lock("FOR UPDATE")
     |> Repo.fetch()
   end
 
   ## What a person sees
+
+  @doc """
+  The device's open thresholds and flapping connections, the ones that can be
+  dismissed, oldest first, for its Health tab. None for a device `scope`
+  doesn't see.
+  """
+  @spec open_on_device(Scope.t(), Device.t()) :: [Detection.t()]
+  def open_on_device(%Scope{} = scope, %Device{id: device_id}) do
+    Device
+    |> where([d], d.id == ^device_id and is_nil(d.deleted_at))
+    |> Visibility.where_visible(scope)
+    |> join(:inner, [d], f in Detection, on: f.device_id == d.id and f.org_id == d.org_id and f.kind in @dismissible)
+    |> where([_d, f], is_nil(f.ended_at))
+    |> order_by([_d, f], asc: f.started_at, asc: f.id)
+    |> select([_d, f], f)
+    |> Repo.all()
+  end
 
   # The flapping detections on `devices` that `scope` sees, raised in the
   # device's organization. `where_visible/2` needs the device as the first

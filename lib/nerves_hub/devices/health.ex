@@ -24,20 +24,28 @@ defmodule NervesHub.Devices.Health do
   @flapping_statuses ["warning", "unhealthy"]
 
   @doc """
-  Record the device's current health status, replacing whatever it had.
+  Sets the device's stored health status directly, replacing whatever it
+  had, without its detections.
 
-  One statement: the row is the device's current verdict, so a second report
-  overwrites the first rather than appending to it.
+  For seeding and tests: a device's status is otherwise worked out from its
+  detections (`NervesHub.HealthDetections.Status`), and its next evaluation
+  works it out again. A status other than `:unknown` counts as judged, and
+  `status_since` moves only when the status does.
 
-  The update carries a `WHERE`, so a report that agrees with the stored
-  verdict writes nothing — which is most of them, since a device's status
-  changes far more rarely than it reports. That case answers `{:ok,
-  :unchanged}`.
+  A status and reasons that agree with the stored ones write nothing, and
+  answer `{:ok, :unchanged}`.
   """
   @spec save_device_health(health_report :: map()) ::
           {:ok, DeviceHealth.t()} | {:ok, :unchanged} | {:error, Ecto.Changeset.t()}
   def save_device_health(device_status) do
+    status = device_status["status"] || device_status[:status]
+
     device_status
+    |> Map.new(fn {key, value} -> {to_string(key), value} end)
+    |> Map.merge(%{
+      "status_since" => DateTime.utc_now(),
+      "metrics_judged" => status not in [nil, :unknown, "unknown"]
+    })
     |> DeviceHealth.save()
     |> Repo.insert(
       on_conflict: replace_when_changed(),
@@ -50,6 +58,10 @@ defmodule NervesHub.Devices.Health do
     # is the answer rather than an error.
     Ecto.StaleEntryError -> {:ok, :unchanged}
   end
+
+  @doc "The device's `device_health` row, or nil before it has one."
+  @spec latest(pos_integer()) :: DeviceHealth.t() | nil
+  def latest(device_id), do: Repo.get_by(DeviceHealth, device_id: device_id)
 
   @doc """
   The device's stored health status, or `nil` before its first verdict.
@@ -74,6 +86,13 @@ defmodule NervesHub.Devices.Health do
         set: [
           status: fragment("EXCLUDED.status"),
           status_reasons: fragment("EXCLUDED.status_reasons"),
+          metrics_judged: fragment("EXCLUDED.metrics_judged"),
+          status_since:
+            fragment(
+              "CASE WHEN ? IS DISTINCT FROM EXCLUDED.status THEN EXCLUDED.status_since ELSE ? END",
+              h.status,
+              h.status_since
+            ),
           updated_at: fragment("EXCLUDED.updated_at")
         ]
       ]
