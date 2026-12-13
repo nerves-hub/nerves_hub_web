@@ -5,8 +5,9 @@ defmodule NervesHub.HealthDetections.Detection do
   Detections are rows of `device_health_detections`, and each says which kind
   it is (`kind`). Anomalies and outliers are read through
   `NervesHub.Anomalies.Anomaly`; this schema is for the kinds the platform's
-  own detectors in `NervesHub.HealthDetections` raise, which so far is
-  `:flapping`, a device that keeps dropping its connection and coming back.
+  own detectors in `NervesHub.HealthDetections` raise: `:flapping`, a device
+  that keeps dropping its connection and coming back, and `:threshold`, a
+  device's metric over a threshold of its health profile.
 
   A detection is raised as `:suspected` and becomes `:confirmed` once it has
   held. It ends `:recovered` when the device settled, `:dismissed` when a
@@ -33,6 +34,23 @@ defmodule NervesHub.HealthDetections.Detection do
 
   A dismissed detection keeps its device quiet: the detector raises nothing
   new for it until it settles again, at `cleared_at`.
+
+  A threshold detection is `:confirmed` from the start, since a threshold
+  only engages once its window holds enough readings over it. It keeps:
+
+    * `key`: the metric, and `direction` `:up` when high is unhealthy, `:down`
+      when low is;
+    * `level`: `:warning` or `:unhealthy`, which moves on the same row while
+      the metric stays over its warning threshold;
+    * `started_at`: when it engaged, and `latest_at` when its level or
+      thresholds last changed;
+    * in `metadata`, `"levels"`, its level changes as `[unix_seconds, level]`,
+      oldest first (`levels/1`), and `"warning"` and `"alert"`, the metric's
+      thresholds when it last changed.
+
+  It ends `:recovered` when the metric is back under, `:offline` when the
+  device reports none of it in its window, `:switched_off` when the metric
+  leaves the device's health profile, or `:moved`.
   """
   use Ecto.Schema
 
@@ -45,7 +63,7 @@ defmodule NervesHub.HealthDetections.Detection do
 
   @type t :: %__MODULE__{}
 
-  @kinds [:anomaly, :outlier, :flapping]
+  @kinds [:anomaly, :outlier, :flapping, :threshold]
   @stages [:suspected, :confirmed]
   @end_reasons [:recovered, :reset, :offline, :dismissed, :switched_off, :moved]
   @feedback [:expected, :not_a_problem]
@@ -64,6 +82,7 @@ defmodule NervesHub.HealthDetections.Detection do
     field(:detector_version, :string)
 
     field(:stage, Ecto.Enum, values: @stages, default: :suspected)
+    field(:level, Ecto.Enum, values: [:warning, :unhealthy])
     field(:started_at, :utc_datetime)
     field(:detected_at, :utc_datetime)
     field(:confirmed_at, :utc_datetime)
@@ -136,4 +155,18 @@ defmodule NervesHub.HealthDetections.Detection do
       when is_binary(interface) and interface not in ["", "unknown"], do: interface
 
   def interface(%__MODULE__{}), do: nil
+
+  @doc """
+  A threshold detection's level changes, oldest first: when each began and
+  the level it changed to. The first is when it engaged, unless it changed
+  level so often that the oldest were dropped.
+  """
+  @spec levels(t()) :: [{DateTime.t(), :warning | :unhealthy}]
+  def levels(%__MODULE__{metadata: %{"levels" => levels}}) when is_list(levels) do
+    for [seconds, level] when is_integer(seconds) and level in ["warning", "unhealthy"] <- levels do
+      {DateTime.from_unix!(seconds), String.to_existing_atom(level)}
+    end
+  end
+
+  def levels(%__MODULE__{}), do: []
 end
