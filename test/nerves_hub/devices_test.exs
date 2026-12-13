@@ -1234,7 +1234,10 @@ defmodule NervesHub.DevicesTest do
       assert summary.firmware_metadata.version == firmware.version
       assert summary.latest_connection |> Map.keys() |> Enum.sort() == [:last_seen_at, :status]
       assert summary.latest_connection.status == :connected
-      assert summary.latest_health |> Map.keys() |> Enum.sort() == [:status, :status_reasons, :updated_at]
+
+      assert summary.latest_health |> Map.keys() |> Enum.sort() ==
+               [:causes, :status, :status_reasons, :status_since, :updated_at]
+
       assert summary.latest_health.status == :healthy
 
       assert summary.deployment_group == %{

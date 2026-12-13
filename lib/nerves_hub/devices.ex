@@ -416,7 +416,9 @@ defmodule NervesHub.Devices do
         `nil`
       * `latest_connection`, a map of `status` and `last_seen_at`, or `nil`
         for a device that has never connected
-      * `latest_health`, a map of `status`, `status_reasons` and
+      * `latest_health`, a map of `status`, `status_reasons`, `causes`
+        (the detections that count toward the status, as
+        `NervesHub.HealthDetections.Status` keeps them), `status_since` and
         `updated_at`, or `nil`
       * `deployment_group`, a map of `name`, `is_active` and
         `current_release`, or `nil`. `current_release` is
@@ -576,7 +578,7 @@ defmodule NervesHub.Devices do
         d.id,
         map(d, ^@summary_fields),
         {lc.id, map(lc, [:status, :last_seen_at])},
-        {lh.id, map(lh, [:status, :status_reasons, :updated_at])},
+        {lh.id, map(lh, [:status, :status_reasons, :causes, :status_since, :updated_at])},
         {dg.id, map(dg, [:name, :is_active])},
         {f.id, map(f, [:uuid, :version])}
       })
