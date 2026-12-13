@@ -208,7 +208,19 @@ defmodule NervesHubWeb.Components.HealthStatusSection do
         else: []
       ),
       if(assigns.outliers?,
-        do: [%{kind: :outlier, swatch: "bg-outlier", lead: "An ", name: "outlier", tail: ", once confirmed,"}],
+        do: [
+          %{
+            kind: :outlier,
+            swatch: "bg-outlier",
+            lead: "An ",
+            name: "outlier",
+            tail: ", once confirmed,",
+            note:
+              if(assigns.product.anomalies != :on,
+                do: "Counts once anomalies are on for this product, not while they're in preview."
+              )
+          }
+        ],
         else: []
       )
     ])
