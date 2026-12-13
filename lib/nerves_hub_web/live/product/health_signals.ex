@@ -100,6 +100,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       |> assign(:outlier_group, group_param(params))
       |> assign(:group_reads, AsyncResult.loading())
       |> assign(:group_reading, nil)
+      |> assign(:group_reads_for, nil)
       |> assign(:outlier_devices, %{})
       |> assign(:peer_strips, DisplayPreferences.peer_strips(scope.user.display_preferences))
       |> sidebar_tab(:health_signals)
@@ -128,6 +129,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:page_number, integer_param(params, "page", 1))
     |> assign(:page_size, page_size_param(params))
     |> follow_outlier_params(params, tab)
+    |> assign_outlier_list()
     |> load()
     |> noreply()
   end
@@ -390,10 +392,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       socket
       |> settle_group()
       |> load_group_reads()
+      |> assign_outlier_list()
       |> noreply()
     else
       socket
       |> find_outliers()
+      |> assign_outlier_list()
       |> noreply()
     end
   end
@@ -421,6 +425,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
       socket
       |> assign(:group_reads, reads)
+      |> assign(:group_reads_for, assigns.group_reading)
       |> noreply()
     else
       socket
@@ -526,13 +531,27 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
         _other -> find_outliers(socket)
       end
 
-    case group_param(params) do
-      nil -> socket
-      group -> pick_group(socket, group)
-    end
+    socket =
+      case group_param(params) do
+        nil -> socket
+        group -> pick_group(socket, group)
+      end
+
+    read_group_if_unread(socket)
   end
 
   defp follow_outlier_params(socket, _params, _tab), do: socket
+
+  # Outliers found while another tab was open had their group's strips and
+  # lines left unread, so entering the Outliers tab reads them, unless
+  # they're already read for the group, period and metrics it shows.
+  defp read_group_if_unread(%{assigns: assigns} = socket) do
+    case group_wanted(assigns) do
+      nil -> socket
+      wanted when wanted == assigns.group_reads_for -> socket
+      _wanted -> load_group_reads(socket)
+    end
+  end
 
   # Only a group that was compared can be picked, so its strips have
   # something to show. Before the outliers are found any can be asked for,
@@ -566,6 +585,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       |> assign(:group_reads, AsyncResult.loading())
     end
   end
+
+  # Only the Outliers tab draws the strips and lines, so no other tab reads
+  # them: ClickHouse would spend seconds on reads nobody sees.
+  defp load_group_reads(%{assigns: %{tab: tab}} = socket) when tab != :outliers, do: socket
 
   # One read at a time: a newer one doesn't stop ClickHouse running the one
   # before. A group picked while one runs waits for it, and then whichever
@@ -607,6 +630,28 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   defp group_wanted(_assigns), do: nil
+
+  # The Outliers tab's rows (the group's outliers, filtered) and its metric
+  # control's choices (All, then each family, with how many of the group's
+  # outliers are out on it), worked out once whenever the outliers found,
+  # the group or the filters change, rather than on every render.
+  defp assign_outlier_list(%{assigns: assigns} = socket) do
+    outliers = assigns.found |> found_result() |> HealthSignalsView.group_outliers(assigns.outlier_group)
+    counts = HealthSignalsView.family_counts(outliers)
+
+    options =
+      [{"all", "All", length(outliers)}] ++
+        for family <- Outliers.families(),
+            family != "other" or Map.has_key?(counts, family),
+            do: {family, OutliersView.family_label(family), Map.get(counts, family, 0)}
+
+    socket
+    |> assign(:outlier_rows, HealthSignalsView.filter_outliers(outliers, assigns.outlier_filters))
+    |> assign(:outlier_metric_options, options)
+  end
+
+  defp found_result(%AsyncResult{result: result}), do: result
+  defp found_result(_found), do: nil
 
   defp start_last_day(%{assigns: %{tab: :open, anomalies: [_ | _] = anomalies}} = socket, now) do
     ids = Enum.map(anomalies, & &1.id)
@@ -859,31 +904,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # How many devices are outliers, once they've been found.
   def outlier_count(%AsyncResult{result: %{devices: devices}}), do: length(devices)
   def outlier_count(_found), do: nil
-
-  @doc false
-  # The rows of the Outliers tab: the group's outliers, filtered.
-  def outlier_rows(found, group, filters) do
-    found
-    |> found_result()
-    |> HealthSignalsView.group_outliers(group)
-    |> HealthSignalsView.filter_outliers(filters)
-  end
-
-  @doc false
-  # The metric control's choices: All, then each family, with how many of
-  # the group's outliers are out on it.
-  def outlier_metric_options(found, group) do
-    outliers = found |> found_result() |> HealthSignalsView.group_outliers(group)
-    counts = HealthSignalsView.family_counts(outliers)
-
-    [{"all", "All", length(outliers)}] ++
-      for family <- Outliers.families(),
-          family != "other" or Map.has_key?(counts, family),
-          do: {family, OutliersView.family_label(family), Map.get(counts, family, 0)}
-  end
-
-  defp found_result(%AsyncResult{result: result}), do: result
-  defp found_result(_found), do: nil
 
   @doc false
   # A row's line: its hours once read over the period its row shows, else

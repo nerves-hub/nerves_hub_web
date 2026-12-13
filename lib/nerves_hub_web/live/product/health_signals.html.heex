@@ -81,7 +81,7 @@
             class="scrollbar-none flex max-w-full overflow-x-auto rounded border border-line-control bg-surface-raised max-sm:basis-full"
           >
             <.link
-              :for={{family, label, count} <- outlier_metric_options(@found, @outlier_group)}
+              :for={{family, label, count} <- @outlier_metric_options}
               id={"outlier-metric-#{family}"}
               patch={list_path(assigns, Map.put(current_params(assigns), "metric", if(family != "all", do: family)))}
               aria-current={if (@outlier_filters.metric || "all") == family, do: "true"}
@@ -142,7 +142,7 @@
                   <span class="h-2 flex-1 animate-pulse rounded-full bg-surface-muted motion-reduce:animate-none"></span>
                 </div>
               </div>
-            <% outlier_rows(@found, @outlier_group, @outlier_filters) != [] -> %>
+            <% @outlier_rows != [] -> %>
               <div
                 role="row"
                 class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
@@ -155,7 +155,7 @@
               </div>
 
               <HealthSignalsView.outlier_row
-                :for={outlier <- outlier_rows(@found, @outlier_group, @outlier_filters)}
+                :for={outlier <- @outlier_rows}
                 outlier={outlier}
                 device={@outlier_devices[outlier.id]}
                 anomaly={Map.has_key?(@anomaly_since, outlier.id)}

@@ -170,6 +170,27 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#peer-strips", timeout: 2_000)
     end
 
+    test "reads a group's strips and lines only once the Outliers tab opens", %{
+      conn: conn,
+      org: org,
+      product: product
+    } do
+      product = product |> Product.anomalies_changeset(:on) |> Repo.update!()
+
+      conn
+      |> visit(page_path(org, product))
+      |> assert_has("#anomaly-tab-open[aria-current]")
+      |> assert_has("#signal-tab-outliers", text: "1", timeout: 2_000)
+      |> unwrap(fn view ->
+        assigns = :sys.get_state(view.pid).socket.assigns
+        assert assigns.group_reading == nil
+        refute assigns.group_reads.ok?
+        render(view)
+      end)
+      |> click_link("#signal-tab-outliers", "Outliers")
+      |> assert_has("#peer-strip-cpu_usage_percent", text: "CPU · 11%", timeout: 2_000)
+    end
+
     test "a device with an anomaly open too says so on both tabs", %{
       conn: conn,
       org: org,
