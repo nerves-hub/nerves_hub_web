@@ -44,8 +44,9 @@ transaction: health evaluation as each report arrives, the flapping
 detector, the anomaly and outlier detectors (`suspect`, `confirm`,
 `finish`), dismissals, and a device moving to another product. Each locks
 the device's health row before it changes or reads its detections
-(`Status.lock_all/1`), so whichever writes last has seen every change
-before it, and two can't each hold a lock the other waits for.
+(`Status.lock_all/1`), or, for a device with no row yet, an advisory lock
+on its id, so whichever writes last has seen every change before it, and
+two can't each hold a lock the other waits for.
 
 A change to a whole product (what counts in it, or its anomalies or
 outliers turned on or off) queues `Workers.RefreshHealthStatus`, which

@@ -95,22 +95,25 @@ defmodule NervesHub.HealthDetections.Status do
     |> Repo.one()
   end
 
+  # The class of the advisory lock that stands in for a device's health row
+  # while it has none (`lock_missing/1`). Postgres keeps two-key advisory
+  # locks apart from single-key ones, such as `Workers.PerProduct`'s.
+  @lock_class 41_660_001
+
   @doc """
   Locks the device's health row for the rest of the transaction and reads
   it, or `nil` for a device with none yet.
+
+  A device with no row is locked by its id instead (an advisory lock), so
+  two writers can't both find no row and each write a status the other
+  didn't see.
   """
   @spec lock(pos_integer()) :: previous()
-  def lock(device_id) do
-    DeviceHealth
-    |> where([h], h.device_id == ^device_id)
-    |> lock("FOR UPDATE")
-    |> select([h], map(h, ^@fields))
-    |> Repo.one()
-  end
+  def lock(device_id), do: lock_and_read([device_id])[device_id]
 
   @doc """
   Locks the health rows of `device_ids`, in order, for the rest of the
-  transaction.
+  transaction, and the ids of any without one, as `lock/1` does.
 
   Whatever changes a detection and then works out status (`update/1`)
   takes these before the detection's own row, as health evaluation does,
@@ -120,13 +123,42 @@ defmodule NervesHub.HealthDetections.Status do
   def lock_all([]), do: :ok
 
   def lock_all(device_ids) when is_list(device_ids) do
-    _locked =
-      DeviceHealth
-      |> where([h], h.device_id in ^Enum.uniq(device_ids))
-      |> order_by([h], h.device_id)
-      |> lock("FOR UPDATE")
-      |> select([h], h.device_id)
-      |> Repo.all()
+    _previous = device_ids |> Enum.uniq() |> Enum.sort() |> lock_and_read()
+    :ok
+  end
+
+  # The health rows of `ids` (sorted), locked, by device id. Those with none
+  # are locked by id, then read again for a row added before that lock was
+  # taken, by a writer that found one.
+  defp lock_and_read(ids) do
+    rows = lock_rows(ids)
+
+    case ids -- Enum.map(rows, &elem(&1, 0)) do
+      [] ->
+        Map.new(rows)
+
+      missing ->
+        :ok = lock_missing(missing)
+        Map.new(rows ++ lock_rows(missing))
+    end
+  end
+
+  defp lock_rows(device_ids) do
+    DeviceHealth
+    |> where([h], h.device_id in ^device_ids)
+    |> order_by([h], h.device_id)
+    |> lock("FOR UPDATE")
+    |> select([h], {h.device_id, map(h, ^@fields)})
+    |> Repo.all()
+  end
+
+  # One lock per device, in order, keyed by the low 32 bits of its id: two
+  # devices that share them only wait on each other.
+  defp lock_missing(device_ids) do
+    for device_id <- device_ids do
+      <<key::signed-32>> = <<device_id::32>>
+      _ = Repo.query!("SELECT pg_advisory_xact_lock($1, $2)", [@lock_class, key])
+    end
 
     :ok
   end
@@ -179,8 +211,8 @@ defmodule NervesHub.HealthDetections.Status do
   Works out again the status of each of `device_ids` from its detections,
   after something changed them, in the transaction that changed them.
 
-  Locks their health rows in order, then reads their detections, so it
-  waits out an evaluation under way. Returns the changes to `announce/1`
+  Locks their health rows in order (`lock_all/1`), then reads their
+  detections, so it waits out an evaluation under way. Returns the changes to `announce/1`
   once the transaction commits. A deleted device is left out. A write that
   fails raises, rolling the transaction back.
   """
@@ -189,15 +221,7 @@ defmodule NervesHub.HealthDetections.Status do
 
   def update(device_ids) when is_list(device_ids) do
     ids = device_ids |> Enum.uniq() |> Enum.sort()
-
-    previous =
-      DeviceHealth
-      |> where([h], h.device_id in ^ids)
-      |> order_by([h], h.device_id)
-      |> lock("FOR UPDATE")
-      |> select([h], {h.device_id, map(h, ^@fields)})
-      |> Repo.all()
-      |> Map.new()
+    previous = lock_and_read(ids)
 
     devices = Device |> where([d], d.id in ^ids and is_nil(d.deleted_at)) |> Repo.all()
     detections = ids |> detections_query() |> Repo.all() |> Enum.group_by(& &1.device_id)

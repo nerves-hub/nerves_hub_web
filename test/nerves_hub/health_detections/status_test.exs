@@ -105,6 +105,41 @@ defmodule NervesHub.HealthDetections.StatusTest do
     end
   end
 
+  describe "lock/1 and lock_all/1" do
+    # The advisory locks this connection holds: what stands in for a health
+    # row a device doesn't have yet.
+    defp advisory_locks() do
+      Repo.query!("SELECT objid FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()").rows
+    end
+
+    test "lock a device with no health row by its id", %{device: device} do
+      Repo.transact(fn ->
+        assert Status.lock(device.id) == nil
+        assert [[_key]] = advisory_locks()
+        {:ok, nil}
+      end)
+
+      Repo.transact(fn ->
+        assert :ok = Status.lock_all([device.id, device.id])
+        assert [[_key]] = advisory_locks()
+        {:ok, nil}
+      end)
+    end
+
+    test "lock a device's row once it has one, and nothing more", %{device: device} do
+      # Written directly: an advisory lock lasts until the test's own
+      # transaction ends.
+      Repo.insert!(%DeviceHealth{device_id: device.id, status: :warning})
+
+      Repo.transact(fn ->
+        assert %{status: :warning} = Status.lock(device.id)
+        assert :ok = Status.lock_all([device.id])
+        assert advisory_locks() == []
+        {:ok, nil}
+      end)
+    end
+  end
+
   describe "update/1" do
     test "saves the status, its causes and when it began", %{device: device} do
       detection = threshold(device, "cpu_usage_percent", :warning)
