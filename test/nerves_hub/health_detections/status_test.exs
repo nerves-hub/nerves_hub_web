@@ -166,6 +166,16 @@ defmodule NervesHub.HealthDetections.StatusTest do
       assert %DeviceHealth{status: :unknown, status_reasons: nil, metrics_judged: false, causes: []} = health(device)
     end
 
+    test "keep what a device was judged when it moves into the product it's in", context do
+      %{owner: owner, product: product, device: device} = context
+      [_change] = Status.update([device.id], %{status_reasons: %{}, metrics_judged: true})
+      assert %DeviceHealth{status: :healthy} = health(device)
+
+      {:ok, _moved} = NervesHub.Devices.move(device, product, owner)
+
+      assert %DeviceHealth{status: :healthy, metrics_judged: true} = health(device)
+    end
+
     test "saves the status, its causes and when it began", %{device: device} do
       detection = threshold(device, "cpu_usage_percent", :warning)
 

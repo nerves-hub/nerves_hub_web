@@ -1449,9 +1449,11 @@ defmodule NervesHub.Devices do
     |> Multi.run(:health_detections, fn _, _ -> HealthDetections.end_for_move(device, product) end)
     # With them ended, its status is worked out again in its new product,
     # Unknown until it reports there: the thresholds it was judged by, and
-    # its readings against them, stay with the product it left.
+    # its readings against them, stay with the product it left. A move into
+    # the product it's in ends nothing, and keeps what it was judged.
     |> Multi.run(:health_status, fn _, _ ->
-      {:ok, Status.update([device.id], %{status_reasons: nil, metrics_judged: false})}
+      verdict = if device.product_id == product.id, do: :keep, else: %{status_reasons: nil, metrics_judged: false}
+      {:ok, Status.update([device.id], verdict)}
     end)
     # From the device as it was before the move, whose org the keys come from.
     # Committed before `DeviceEvents.moved_product/1` below disconnects the
