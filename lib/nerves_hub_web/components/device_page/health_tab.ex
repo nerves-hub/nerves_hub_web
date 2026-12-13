@@ -9,18 +9,24 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   alias NervesHub.Anomalies
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.ConnectionTimeline
+  alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Names
   alias NervesHub.Helpers.RelativeTime
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.HealthProfiles
   alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.DateTimes
+  alias NervesHubWeb.Components.DetectionDismissal
   alias NervesHubWeb.Components.DeviceHealth.AlarmsRow
   alias NervesHubWeb.Components.DeviceHealth.MetricLabels
   alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DevicePage.AnomalyLane
   alias NervesHubWeb.Components.DevicePage.ConnectionLane
+  alias NervesHubWeb.Components.Fleet
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.Utils
   alias Phoenix.LiveView.AsyncResult
@@ -110,6 +116,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> assign(:peer_bands_reading, nil)
     |> assign(:anomaly_updates, %{})
     |> assign(:anomaly_dismiss, nil)
+    |> assign(:detection_dismiss, nil)
+    |> assign(:open_detections, HealthDetections.open_on_device(socket.assigns.current_scope, socket.assigns.device))
     |> async_assign_charts()
     |> load_offline_periods()
     |> load_peers()
@@ -144,7 +152,9 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       :anomaly_bands,
       :anomaly_updates,
       :anomaly_dismiss,
-      :anomalies_read_at
+      :anomalies_read_at,
+      :open_detections,
+      :detection_dismiss
     ]
   end
 
@@ -396,46 +406,80 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     end
   end
 
+  # Dismiss, on a threshold or flapping connection in the Now card's "Why"
+  # list, asks what it was.
+  @decorate requires_permission(:"health_detection:dismiss")
+  def hooked_event("health-detection-dismiss-open", %{"id" => id}, socket) do
+    case Enum.find(socket.assigns.open_detections, &(Integer.to_string(&1.id) == to_string(id))) do
+      nil ->
+        halt(socket)
+
+      detection ->
+        socket
+        |> assign(:detection_dismiss, %{detection: detection, feedback: "expected", note: ""})
+        |> halt()
+    end
+  end
+
+  @decorate requires_permission(:"health_detection:dismiss")
+  def hooked_event("health-detection-dismiss-change", params, socket) do
+    with %{detection: %{id: id}} = dismissing <- socket.assigns.detection_dismiss,
+         true <- params["detection_id"] == Integer.to_string(id) do
+      socket
+      |> assign(:detection_dismiss, AnomalyDismissal.change(dismissing, params))
+      |> halt()
+    else
+      _closed_or_another -> halt(socket)
+    end
+  end
+
+  @decorate requires_membership()
+  def hooked_event("health-detection-dismiss-cancel", _params, socket) do
+    socket
+    |> assign(:detection_dismiss, nil)
+    |> halt()
+  end
+
+  @decorate requires_permission(:"health_detection:dismiss")
+  def hooked_event("health-detection-dismiss", %{"detection_id" => id, "feedback" => feedback} = params, socket) do
+    with {id, ""} <- Integer.parse(to_string(id)),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
+         {:ok, dismissed} <- HealthDetections.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
+      socket
+      |> assign(:detection_dismiss, nil)
+      |> reload_health()
+      |> put_flash(:info, "#{dismissed_name(dismissed, socket.assigns.custom_health_labels)} dismissed.")
+      |> halt()
+    else
+      {:error, %Ecto.Changeset{}} ->
+        socket
+        |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
+        |> halt()
+
+      _not_found ->
+        socket
+        |> assign(:detection_dismiss, nil)
+        |> reload_health()
+        |> put_flash(:error, "That has already ended.")
+        |> halt()
+    end
+  end
+
   @decorate requires_membership()
   def hooked_event(_event, _params, socket), do: {:cont, socket}
 
   def hooked_info(%Broadcast{event: "health_check_report"}, %{assigns: %{device: device}} = socket) do
     latest_metrics = Metrics.get_latest_metric_set(device.id)
-    charted = metrics_to_chart(socket.assigns.latest_metrics)
 
-    socket =
+    # A status that changed without a report, as when a detection opens, ends
+    # or is dismissed, brings no reading to chart.
+    if latest_metrics["timestamp"] == socket.assigns.latest_metrics["timestamp"] do
       socket
-      |> update_from_and_until_timestamps()
-      |> assign(:latest_metrics, latest_metrics)
-      |> assign_metadata()
-
-    bounds = time_frame_bounds(socket)
-
-    # A report's keys can differ from those charted: a device has none before
-    # its first report, a metric can come and go, and a report without the 15
-    # minute load average brings back the 1 and 5 minute charts. A key not
-    # charted gets its chart from this report. Its history would miss this
-    # reading (the write is buffered), and leftover `:chart_data` lacks the
-    # readings pushed since it was drawn. Its history shows once the time
-    # frame changes.
-    latest_metrics
-    |> metrics_to_chart()
-    |> Enum.reduce(socket, fn key, socket ->
-      data = %{
-        x: DateTime.to_unix(latest_metrics["timestamp"], :millisecond),
-        y: latest_metrics[key]
-      }
-
-      socket =
-        if key in charted do
-          push_event(socket, "add-data-point", Map.merge(%{key: key, data: data}, bounds))
-        else
-          put_chart_data(socket, key, AsyncResult.ok([data]))
-        end
-
-      put_has_chart_data(socket, key, true)
-    end)
-    |> halt()
+      |> reload_health()
+      |> halt()
+    else
+      add_report(socket, latest_metrics)
+    end
   end
 
   # Sent by `NervesHub.Devices.Alarms` whenever the device's raised set moves.
@@ -493,7 +537,15 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         <div class="flex min-h-12 flex-wrap items-center justify-between gap-x-3.5 gap-y-1 px-4 py-2.5 sm:py-0">
           <div class="flex items-center gap-2.5">
             <h2 class="text-sm/4.5 font-semibold text-content-strong">Now</h2>
-            <StatusBadge.render :if={@health_enabled? && Enum.any?(@latest_metrics)} health={@device.latest_health} stale?={@stale?} />
+            <StatusBadge.render
+              :if={@health_enabled? && Enum.any?(@latest_metrics)}
+              id="health-status"
+              health={@device.latest_health}
+              stale?={@stale?}
+              labels={@custom_health_labels}
+              time_zone={@time_zone}
+              strategy="fixed"
+            />
             <OutliersView.chip :if={@health_enabled? && outlying(@peers) != []} count={length(outlying(@peers))} />
             <span
               :if={@open_anomalies != []}
@@ -505,6 +557,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
             </span>
           </div>
           <div :if={@health_enabled? && Enum.any?(@latest_metrics)} class="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-content-faint">
+            <span :if={status_since(@device.latest_health, @stale?, @time_zone)} id="health-status-since">
+              {status_since(@device.latest_health, @stale?, @time_zone)}
+            </span>
+            <span :if={status_since(@device.latest_health, @stale?, @time_zone)} class="hidden h-3.5 w-px bg-line-default sm:block" aria-hidden="true"></span>
             <.peers_note :if={peer_group(@peers)} group={peer_group(@peers)} path={peers_path(@org, @product, peer_group(@peers))} />
             <span :if={peer_group(@peers)} class="hidden h-3.5 w-px bg-line-default sm:block" aria-hidden="true"></span>
             <span :if={@latest_metrics["timestamp"]}>
@@ -572,6 +628,13 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
             Others like it →
           </.link>
         </div>
+
+        <.why
+          :if={@health_enabled? && why_rows(assigns) != []}
+          health={@device.latest_health}
+          rows={why_rows(assigns)}
+          current_scope={@current_scope}
+        />
 
         <AlarmsRow.render :if={alarms_reported?(@product, @device)} id="health-alarms" alarms={@health_alarms} time_zone={@time_zone} />
 
@@ -771,8 +834,162 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           </div>
         </div>
       </section>
+
+      <DetectionDismissal.dialog
+        :if={@detection_dismiss}
+        id="health-detection-dismiss"
+        dismissing={@detection_dismiss}
+        options={DetectionDismissal.options(@detection_dismiss.detection.kind)}
+      >
+        <:subtitle>{dismissed_name(@detection_dismiss.detection, @custom_health_labels)}</:subtitle>
+        <:note>{dismiss_note(@detection_dismiss.detection, @product, @custom_health_labels)}</:note>
+      </DetectionDismissal.dialog>
     </div>
     """
+  end
+
+  attr(:health, :any, required: true)
+  attr(:rows, :list, required: true, doc: "from `why_rows/1`")
+  attr(:current_scope, Scope, required: true)
+
+  # "Why it's Warning": each detection that counts toward the status, in the
+  # order it began to count, then those open that don't. A threshold or a
+  # flapping connection can be dismissed here, an anomaly from its callout.
+  defp why(assigns) do
+    ~H"""
+    <div id="health-why" class="flex flex-col gap-1.5 border-t border-line-subtle bg-surface-muted px-4 pt-3 pb-3.5">
+      <p class="text-xs/4 font-medium text-content-body">{why_title(@health)}</p>
+      <p :for={row <- @rows} id={"health-why-#{row.id}"} class="flex items-start gap-2 text-xs/4 text-content-body">
+        <span class={["mt-0.75 size-2.5 shrink-0 rounded-xs", row.tone]} aria-hidden="true"></span>
+        <span>
+          {row.text}. <span class="text-content-muted">{row.note}</span>
+          <button
+            :if={row.dismiss_id && authorized?(:"health_detection:dismiss", @current_scope)}
+            type="button"
+            phx-click="health-detection-dismiss-open"
+            phx-value-id={row.dismiss_id}
+            class="cursor-pointer font-medium text-primary hover:underline light:text-indigo-600"
+          >
+            Dismiss
+          </button>
+        </span>
+      </p>
+    </div>
+    """
+  end
+
+  defp why_title(%{status: status}) when status in [:warning, :unhealthy],
+    do: "Why it's #{if status == :unhealthy, do: "Unhealthy", else: "Warning"}"
+
+  defp why_title(_health), do: "Open, not counting toward its status"
+
+  # The rows of the Now card's "Why" list: what counts toward the status, from
+  # `device_health.causes`, then the open thresholds and flapping connections
+  # that don't, then the device's own confirmed anomalies that don't.
+  defp why_rows(%{device: device, open_detections: detections} = assigns) do
+    causes = StatusBadge.causes(device.latest_health)
+    counted = MapSet.new(causes, & &1["id"])
+
+    counting_rows(causes, detections, assigns) ++
+      open_rows(detections, counted, assigns) ++ anomaly_rows(Map.get(assigns, :open_anomalies, []), counted, assigns)
+  end
+
+  defp counting_rows(causes, detections, %{custom_health_labels: labels, time_zone: time_zone}) do
+    by_id = Map.new(detections, &{&1.id, &1})
+
+    for cause <- causes do
+      detection = by_id[cause["id"]]
+      unhealthy? = cause["level"] == "unhealthy"
+
+      %{
+        id: "cause-#{cause["id"] || cause["key"]}",
+        text: cause_text(cause, detection, labels, time_zone),
+        note: "Counts as #{if unhealthy?, do: "Unhealthy", else: "Warning"}.",
+        tone: if(unhealthy?, do: "bg-alert", else: "bg-warning"),
+        dismiss_id: detection && detection.id
+      }
+    end
+  end
+
+  defp open_rows(detections, counted, %{custom_health_labels: labels, time_zone: time_zone}) do
+    for %Detection{} = detection <- detections, !MapSet.member?(counted, detection.id) do
+      %{
+        id: "detection-#{detection.id}",
+        text: detection_text(detection, labels, time_zone),
+        note: if(detection.stage == :suspected, do: "Not confirmed yet.", else: "Doesn't count in this product."),
+        tone: "bg-content-faint",
+        dismiss_id: detection.id
+      }
+    end
+  end
+
+  defp anomaly_rows(anomalies, counted, %{custom_health_labels: labels, time_zone: time_zone}) do
+    for anomaly <- anomalies,
+        anomaly.stage == :confirmed and !Anomalies.peers?(anomaly) and !MapSet.member?(counted, anomaly.id) do
+      %{
+        id: "anomaly-#{anomaly.id}",
+        text: "#{Names.metric(anomaly.key, labels)} anomaly#{at(anomaly.confirmed_at, "confirmed", time_zone)}",
+        note: "Doesn't count in this product.",
+        tone: "bg-anomaly",
+        dismiss_id: nil
+      }
+    end
+  end
+
+  defp cause_text(%{"kind" => "threshold"} = cause, %Detection{level: level}, labels, time_zone),
+    do:
+      Names.threshold_at(cause["key"], cause["direction"], level, cause["threshold"], labels) <>
+        at(cause["since"], "since", time_zone)
+
+  defp cause_text(%{"kind" => kind} = cause, _detection, labels, time_zone) when kind in ["flapping", "anomaly"],
+    do: Names.cause(cause, labels) <> at(cause["since"], "confirmed", time_zone)
+
+  defp cause_text(cause, _detection, labels, time_zone),
+    do: Names.cause(cause, labels) <> at(cause["since"], "since", time_zone)
+
+  defp detection_text(%Detection{kind: :flapping, stage: :confirmed} = detection, _labels, time_zone),
+    do: "Flapping connections" <> at(detection.confirmed_at, "confirmed", time_zone)
+
+  defp detection_text(%Detection{kind: :flapping} = detection, _labels, time_zone),
+    do: "Flapping connections" <> at(detection.started_at, "since", time_zone)
+
+  defp detection_text(%Detection{} = detection, labels, time_zone),
+    do: dismissed_name(detection, labels) <> at(detection.started_at, "since", time_zone)
+
+  # ", since Dec 9, 2:00 PM", or nothing without a time.
+  defp at(nil, _word, _time_zone), do: ""
+
+  defp at(time, word, time_zone),
+    do: StatusBadge.since(time, time_zone, ", ") |> String.replace(", since ", ", #{word} ")
+
+  # " since Dec 10, 11:00 AM" beside the badge: when the status began, for a
+  # device still reporting.
+  defp status_since(%{status: status, status_since: %DateTime{} = since}, false, time_zone)
+       when status in [:healthy, :warning, :unhealthy],
+       do: "since " <> DateTimes.to_local_string(since, time_zone, :short_datetime, false)
+
+  defp status_since(_health, _stale?, _time_zone), do: nil
+
+  # A threshold or flapping connection as the dismiss dialog and its flash
+  # name it.
+  defp dismissed_name(%Detection{kind: :flapping}, _labels), do: "Flapping connection"
+
+  defp dismissed_name(%Detection{kind: :threshold} = detection, labels) do
+    level = if detection.level == :unhealthy, do: "alert", else: "warning"
+
+    Names.threshold(detection.key, detection.direction, (detection.metadata || %{})[level], labels)
+  end
+
+  defp dismissed_name(%Detection{key: key}, labels), do: Names.metric(key, labels)
+
+  defp dismiss_note(%Detection{kind: :flapping}, product, _labels),
+    do:
+      "Not looked at again until it holds a connection for #{Fleet.count_noun(product.flapping.hold_hours, "hour", "hours")}."
+
+  defp dismiss_note(%Detection{kind: :threshold} = detection, _product, labels) do
+    way = if detection.direction == :down, do: "over", else: "under"
+
+    "Not raised again until #{Names.metric(detection.key, labels)} is back #{way} its Warning threshold."
   end
 
   defp card_class(),
@@ -1411,6 +1628,55 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       |> put_has_chart_data(key, false)
       |> start_async("load_chart:#{key}", fn -> formatted_metrics(device, key, time_frame) end)
     end)
+  end
+
+  # A new report: its readings, and the device's status, which it may have
+  # changed.
+  defp add_report(socket, latest_metrics) do
+    charted = metrics_to_chart(socket.assigns.latest_metrics)
+
+    socket =
+      socket
+      |> update_from_and_until_timestamps()
+      |> assign(:latest_metrics, latest_metrics)
+      |> assign_metadata()
+      |> reload_health()
+
+    bounds = time_frame_bounds(socket)
+
+    # A report's keys can differ from those charted: a device has none before
+    # its first report, a metric can come and go, and a report without the 15
+    # minute load average brings back the 1 and 5 minute charts. A key not
+    # charted gets its chart from this report. Its history would miss this
+    # reading (the write is buffered), and leftover `:chart_data` lacks the
+    # readings pushed since it was drawn. Its history shows once the time
+    # frame changes.
+    latest_metrics
+    |> metrics_to_chart()
+    |> Enum.reduce(socket, fn key, socket ->
+      data = %{
+        x: DateTime.to_unix(latest_metrics["timestamp"], :millisecond),
+        y: latest_metrics[key]
+      }
+
+      socket =
+        if key in charted do
+          push_event(socket, "add-data-point", Map.merge(%{key: key, data: data}, bounds))
+        else
+          put_chart_data(socket, key, AsyncResult.ok([data]))
+        end
+
+      put_has_chart_data(socket, key, true)
+    end)
+    |> halt()
+  end
+
+  # The device's health status and the detections behind it, after a report
+  # or a change to a detection.
+  defp reload_health(%{assigns: %{device: device, current_scope: scope}} = socket) do
+    socket
+    |> assign(:device, %{device | latest_health: Health.latest(device.id)})
+    |> assign(:open_detections, HealthDetections.open_on_device(scope, device))
   end
 
   defp assign_metadata(%{assigns: %{device: device}} = socket) do

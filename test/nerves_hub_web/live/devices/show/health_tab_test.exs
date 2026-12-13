@@ -8,11 +8,15 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
   alias NervesHub.Analytics.Buffer
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Alarms
+  alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Products
+  alias NervesHub.Repo
   alias NervesHubWeb.Endpoint
   alias Phoenix.Socket.Broadcast
 
@@ -490,6 +494,70 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       |> assert_has("#health-tile-memory .text-warning-content", text: "≥ 70% for 62% of the last hour")
     end
 
+    test "says why it's Warning, and dismisses a threshold from there", %{
+      conn: conn,
+      user: user,
+      org: org,
+      product: product,
+      device: device
+    } do
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id, "198.51.100.2")
+      :ok = Connections.device_connected(connection.id)
+      {:ok, _} = record_metrics(device, %{"mem_used_percent" => 75}, DateTime.now!("Etc/UTC"))
+      detection = threshold(device, "mem_used_percent")
+      flapping = Fixtures.flapping_detection_fixture(device, %{stage: :suspected, confirmed_at: nil})
+      Status.refresh([device.id])
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
+      |> assert_has("#health-status", text: "Warning · Memory over 70%")
+      |> assert_has("#health-status-since", text: "since")
+      |> assert_has("#health-why", text: "Why it's Warning")
+      |> assert_has("#health-why-cause-#{detection.id}", text: "Memory over its Warning threshold, 70%")
+      |> assert_has("#health-why-cause-#{detection.id}", text: "Counts as Warning.")
+      |> assert_has("#health-why-detection-#{flapping.id}", text: "Flapping connections")
+      |> assert_has("#health-why-detection-#{flapping.id}", text: "Not confirmed yet.")
+      |> click_button("#health-why-cause-#{detection.id} button", "Dismiss")
+      |> assert_has("#health-detection-dismiss", text: "Memory over 70%")
+      |> assert_has("#health-detection-dismiss",
+        text: "Not raised again until Memory is back under its Warning threshold."
+      )
+      |> within("#health-detection-dismiss-form", &choose(&1, "Not a problem", exact: false))
+      |> click_button("#health-detection-dismiss button[type=submit]", "Dismiss")
+      |> assert_has("div", text: "Memory over 70% dismissed.")
+      |> assert_has("#health-status", text: "Unknown")
+      |> assert_has("#health-why", text: "Open, not counting toward its status")
+      |> refute_has("#health-why-cause-#{detection.id}")
+
+      assert %Detection{end_reason: :dismissed, feedback: :not_a_problem, feedback_by_id: user_id} =
+               Repo.reload!(detection)
+
+      assert user_id == user.id
+    end
+
+    test "a viewer reads why but can't dismiss", %{org: org, product: product, device: device} do
+      detection = threshold(device, "mem_used_percent")
+      Status.refresh([device.id])
+      viewer = Fixtures.user_fixture()
+      {:ok, _} = Accounts.add_org_user(org, viewer, %{role: :view})
+
+      session =
+        viewer
+        |> signed_in_conn()
+        |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
+        |> assert_has("#health-why-cause-#{detection.id}", text: "Counts as Warning.")
+        |> refute_has("#health-why button", text: "Dismiss")
+
+      Process.flag(:trap_exit, true)
+
+      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
+               catch_exit(
+                 unwrap(session, &render_click(&1, "health-detection-dismiss-open", %{"id" => "#{detection.id}"}))
+               )
+
+      assert %Detection{ended_at: nil} = Repo.reload!(detection)
+    end
+
     test "lists the device's active alarms", %{
       conn: conn,
       org: org,
@@ -732,5 +800,15 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
 
     # How many readings were stored, which is what these tests check.
     {:ok, map_size(stored)}
+  end
+
+  defp threshold(device, key) do
+    Fixtures.flapping_detection_fixture(device, %{
+      kind: :threshold,
+      key: key,
+      detector: "threshold",
+      level: :warning,
+      metadata: %{"warning" => 70, "alert" => 80}
+    })
   end
 end

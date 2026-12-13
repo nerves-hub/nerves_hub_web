@@ -12,6 +12,7 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
   alias NervesHub.Devices.SharedSecretAuth
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Names
   alias NervesHub.Helpers.RelativeTime
   alias NervesHub.ManagedDeployments.DeploymentGroup
 
@@ -121,6 +122,24 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
       "#{AuditLogs.actor_name(actor)} dismissed the flapping connection on device #{device.identifier} as #{what}#{note}"
 
     AuditLogs.audit!(actor, device, description, kind: :flapping_dismissed)
+  end
+
+  @spec audit_threshold_dismissed(AuditLogs.actor(), Device.t(), Detection.t()) :: :ok
+  def audit_threshold_dismissed(actor, device, %Detection{kind: :threshold} = detection) do
+    what =
+      case detection.feedback do
+        :expected -> "an expected change"
+        :not_a_problem -> "not a problem"
+      end
+
+    note = if detection.note in [nil, ""], do: "", else: ": \"#{detection.note}\""
+    threshold = if detection.level == :unhealthy, do: "alert", else: "warning"
+    name = Names.threshold(detection.key, detection.direction, (detection.metadata || %{})[threshold])
+
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the threshold \"#{name}\" on device #{device.identifier} as #{what}#{note}"
+
+    AuditLogs.audit!(actor, device, description, kind: :threshold_dismissed)
   end
 
   @spec audit_anomaly_rated(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok
