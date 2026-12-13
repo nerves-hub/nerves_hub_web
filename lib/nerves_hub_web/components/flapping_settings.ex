@@ -113,7 +113,7 @@ defmodule NervesHubWeb.Components.FlappingSettings do
   def handle_event("save", _params, socket), do: save(socket)
 
   defp save(%{assigns: %{product: product, draft: draft}} = socket) do
-    case HealthDetections.save_flapping(product, draft) do
+    case HealthDetections.save_flapping(product, draft, socket.assigns.current_scope.user) do
       {:ok, product} ->
         send(self(), {__MODULE__, :saved, product})
 
@@ -235,8 +235,7 @@ defmodule NervesHubWeb.Components.FlappingSettings do
           <label for="flapping-enabled" class="flex min-w-0 flex-col gap-0.5">
             <span class="text-sm font-medium text-content-strong">Look for flapping connections</span>
             <span class="text-xs/4.5 text-content-muted">
-              {if @open_count > 0,
-                do: "Turning it off ends #{if @open_count == 1, do: "the open detection", else: "the #{delimited(@open_count)} open detections"}."} It’s on for every product unless turned off here.
+              {ends_line(@open_count, @sees_every_device?)} It’s on for every product unless turned off here.
             </span>
           </label>
           <input type="hidden" name="flapping[enabled]" value="false" />
@@ -289,8 +288,7 @@ defmodule NervesHubWeb.Components.FlappingSettings do
 
       <Dialog.confirm :if={@confirm == :off} id="flapping-off-confirm" title="Turn off flapping connections?" on_cancel={JS.push("cancel-save", target: @myself)}>
         <p class="text-ui/5 text-content-body">
-          No device in {@product.name} will be looked at for dropping its connection{if @open_count > 0,
-            do: ", and #{if @open_count == 1, do: "the open detection ends", else: "the #{delimited(@open_count)} open detections end"}"}. Turning it back on starts every device afresh.
+          No device in {@product.name} will be looked at for dropping its connection{ends_clause(@open_count, @sees_every_device?)}. Turning it back on starts every device afresh.
         </p>
         <:actions>
           <.button id="flapping-off-confirm-save" style="contrast" phx-click="save" phx-target={@myself}>Turn off</.button>
@@ -326,6 +324,19 @@ defmodule NervesHubWeb.Components.FlappingSettings do
     </div>
     """
   end
+
+  # What turning flapping off ends. A member who sees only some devices
+  # counts only theirs, and turning it off ends every one in the product, so
+  # they get no count.
+  defp ends_line(_open_count, false), do: "Turning it off ends every open detection."
+  defp ends_line(0, true), do: nil
+  defp ends_line(1, true), do: "Turning it off ends the open detection."
+  defp ends_line(open_count, true), do: "Turning it off ends the #{delimited(open_count)} open detections."
+
+  defp ends_clause(_open_count, false), do: ", and every open detection ends"
+  defp ends_clause(0, true), do: ""
+  defp ends_clause(1, true), do: ", and the open detection ends"
+  defp ends_clause(open_count, true), do: ", and the #{delimited(open_count)} open detections end"
 
   defp was(saved, changed) do
     Enum.map_join(changed, ", ", fn

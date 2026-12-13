@@ -652,10 +652,10 @@ defmodule NervesHub.Devices.Connections do
     |> Devices.with_counts(product)
   end
 
-  # How long before the first drop it reads a connection can have been
-  # established. `device_connection_history` is partitioned by the day a
-  # connection was established and keeps every one, so reading without a
-  # lower bound would read a product's whole history.
+  # How long before `from` a connection read can have been established.
+  # `device_connection_history` is partitioned by the day a connection was
+  # established and keeps every one, so reading without a lower bound would
+  # read a product's whole history.
   @drop_lookback_days 7
 
   @doc """

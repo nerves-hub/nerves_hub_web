@@ -77,8 +77,8 @@ defmodule NervesHub.HealthDetections.FlappingDetectorTest do
       assert {:ok, %{raised: 0}} = FlappingDetector.check(product.id, now)
     end
 
-    test "judges with the product's numbers", %{product: product, device: device, now: now} do
-      {:ok, product} = HealthDetections.save_flapping(product, %{drops: 4})
+    test "judges with the product's numbers", %{owner: owner, product: product, device: device, now: now} do
+      {:ok, product} = HealthDetections.save_flapping(product, %{drops: 4}, owner)
       for minutes <- [40, 30, 20], do: drop(device, now, minutes)
 
       assert {:ok, %{raised: 0}} = FlappingDetector.check(product.id, now)
@@ -87,8 +87,8 @@ defmodule NervesHub.HealthDetections.FlappingDetectorTest do
       assert {:ok, %{raised: 1}} = FlappingDetector.check(product.id, now)
     end
 
-    test "does nothing in a product with flapping off", %{product: product, device: device, now: now} do
-      {:ok, product} = HealthDetections.save_flapping(product, %{enabled: false})
+    test "does nothing in a product with flapping off", %{owner: owner, product: product, device: device, now: now} do
+      {:ok, product} = HealthDetections.save_flapping(product, %{enabled: false}, owner)
       for minutes <- [40, 30, 20], do: drop(device, now, minutes)
 
       assert {:ok, %{raised: 0}} = FlappingDetector.check(product.id, now)

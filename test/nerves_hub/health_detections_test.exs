@@ -3,6 +3,7 @@ defmodule NervesHub.HealthDetectionsTest do
 
   alias NervesHub.Accounts
   alias NervesHub.Accounts.Scope
+  alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Devices
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
@@ -25,40 +26,58 @@ defmodule NervesHub.HealthDetectionsTest do
 
   defp scope(user, org), do: user |> Repo.reload!() |> Scope.for_user() |> Scope.put_org(org)
 
+  defp audit_descriptions(product) do
+    AuditLog
+    |> where(resource_id: ^product.id, resource_type: ^Product)
+    |> select([a], a.description)
+    |> Repo.all()
+  end
+
   describe "flapping settings" do
     test "are the defaults, and on, for a product that never changed them", %{product: product} do
       assert %FlappingSettings{enabled: true, drops: 3, window_minutes: 60, confirm_minutes: 90, hold_hours: 2} =
                Repo.reload!(product).flapping
     end
 
-    test "save the numbers given", %{product: product} do
+    test "save the numbers given, and say who changed them", %{owner: owner, product: product} do
       assert {:ok, %Product{flapping: %FlappingSettings{drops: 5, window_minutes: 30, hold_hours: 2}}} =
-               HealthDetections.save_flapping(product, %{"drops" => "5", "window_minutes" => "30"})
+               HealthDetections.save_flapping(product, %{"drops" => "5", "window_minutes" => "30"}, owner)
 
       assert %FlappingSettings{drops: 5, window_minutes: 30} = Repo.reload!(product).flapping
+
+      assert [entry] = audit_descriptions(product)
+
+      assert entry =~
+               "changed when flapping connections open and end from 3 drops in 60 minutes, confirmed 90 minutes on, " <>
+                 "ended after 2 hours connected to 5 drops in 30 minutes"
+
+      {:ok, _same} = HealthDetections.save_flapping(product, %{"drops" => "5"}, owner)
+      assert [_entry] = audit_descriptions(product)
     end
 
-    test "refuse numbers out of range", %{product: product} do
-      assert {:error, %Ecto.Changeset{}} = HealthDetections.save_flapping(product, %{drops: 1})
-      assert {:error, %Ecto.Changeset{}} = HealthDetections.save_flapping(product, %{window_minutes: 45})
-      assert {:error, %Ecto.Changeset{}} = HealthDetections.save_flapping(product, %{hold_hours: 0})
+    test "refuse numbers out of range", %{owner: owner, product: product} do
+      assert {:error, %Ecto.Changeset{}} = HealthDetections.save_flapping(product, %{drops: 1}, owner)
+      assert {:error, %Ecto.Changeset{}} = HealthDetections.save_flapping(product, %{window_minutes: 45}, owner)
+      assert {:error, %Ecto.Changeset{}} = HealthDetections.save_flapping(product, %{hold_hours: 0}, owner)
       assert %FlappingSettings{drops: 3} = Repo.reload!(product).flapping
     end
 
-    test "turned off end the open detections", %{product: product, device: device} do
+    test "turned off end the open detections", %{owner: owner, product: product, device: device} do
       open = Fixtures.flapping_detection_fixture(device)
 
       assert {:ok, %Product{flapping: %FlappingSettings{enabled: false}}} =
-               HealthDetections.save_flapping(product, %{enabled: false})
+               HealthDetections.save_flapping(product, %{enabled: false}, owner)
 
       assert %Detection{end_reason: :switched_off} = Repo.reload!(open)
+      assert [entry] = audit_descriptions(product)
+      assert entry =~ "turned flapping connections off in product #{product.name}"
     end
   end
 
   test "flapping_product_ids/0 lists the products with flapping on and devices", context do
     %{owner: owner, org: org, product: product} = context
     off = Fixtures.product_fixture(owner, org, %{name: "off"})
-    {:ok, _off} = HealthDetections.save_flapping(off, %{enabled: false})
+    {:ok, _off} = HealthDetections.save_flapping(off, %{enabled: false}, owner)
     Fixtures.device_fixture(org, off, context.firmware)
     empty = Fixtures.product_fixture(owner, org, %{name: "empty"})
 
@@ -160,9 +179,9 @@ defmodule NervesHub.HealthDetectionsTest do
       assert id == context.suspected.id
 
       since = DateTime.add(context.now, -30, :day)
-      assert %{entries: [first, second], total: 2} = HealthDetections.list_ended(scope, product, nil, since, 1, 25)
+      assert [first, second] = HealthDetections.list_ended(scope, product, nil, since, 1, 25)
       assert {first.id, second.id} == {context.recovered.id, context.last_week.id}
-      assert %{entries: [_one], total: 2} = HealthDetections.list_ended(scope, product, nil, since, 2, 1)
+      assert [_one] = HealthDetections.list_ended(scope, product, nil, since, 2, 1)
     end
 
     test "is only their devices' for a member limited to tagged devices", %{org: org, product: product} = context do

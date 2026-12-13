@@ -185,8 +185,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
       |> assert_has("#flapping-summary", text: "1 confirmed")
     end
 
-    test "says when flapping connections are off", %{conn: conn, org: org, product: product} do
-      {:ok, product} = HealthDetections.save_flapping(product, %{enabled: false})
+    test "says when flapping connections are off", %{conn: conn, user: user, org: org, product: product} do
+      {:ok, product} = HealthDetections.save_flapping(product, %{enabled: false}, user)
 
       conn
       |> visit(page_path(org, product, "?tab=flapping"))
@@ -297,14 +297,16 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
       |> assert_has("#flapping-last-week-suspected", text: "was 1")
     end
 
-    test "a member limited to tagged devices doesn't get last week's counts", %{org: org, product: product} do
+    # Turning it off ends the open ones on every device, not only theirs.
+    test "a member limited to tagged devices gets no counts", %{org: org, product: product, device: device} do
+      Fixtures.flapping_detection_fixture(device)
       role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
       limited = member(org, %{org_role_id: role.id})
 
       limited
       |> signed_in_conn()
       |> visit(settings_path(org, product))
-      |> assert_has("#flapping-settings")
+      |> assert_has("#flapping-settings", text: "Turning it off ends every open detection.")
       |> refute_has("#flapping-last-week")
     end
   end

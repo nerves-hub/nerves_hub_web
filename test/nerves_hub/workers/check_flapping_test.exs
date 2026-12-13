@@ -14,7 +14,7 @@ defmodule NervesHub.Workers.CheckFlappingTest do
     org = Fixtures.org_fixture(owner)
     on = Fixtures.product_fixture(owner, org, %{name: "on"})
     off = Fixtures.product_fixture(owner, org, %{name: "off"})
-    {:ok, off} = HealthDetections.save_flapping(off, %{enabled: false})
+    {:ok, off} = HealthDetections.save_flapping(off, %{enabled: false}, owner)
     org_key = Fixtures.org_key_fixture(org, owner, tmp_dir)
 
     for product <- [on, off] do

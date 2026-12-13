@@ -288,8 +288,8 @@ defmodule NervesHub.HealthDetections.FlappingDetector do
     |> Map.new(fn {device_id, at} -> {device_id, DateTime.to_unix(at)} end)
   end
 
-  # How many times a day each device raised dropped over the week before
-  # the read.
+  # How many times a day each candidate dropped over the week before the
+  # read.
   defp usual_drops(_product, [], _from), do: {:ok, %{}}
 
   defp usual_drops(product, candidates, from) do

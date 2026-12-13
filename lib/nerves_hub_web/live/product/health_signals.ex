@@ -610,7 +610,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
         open = HealthDetections.list_open(scope, product, interface)
         recent = HealthDetections.list_ended(scope, product, interface, DateTime.add(now, -1, :day), 1, 100)
 
-        Map.merge(flapping, %{open: open, recent: recent.entries})
+        Map.merge(flapping, %{open: open, recent: recent})
       else
         page =
           HealthDetections.list_ended(
@@ -622,7 +622,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
             assigns.page_size
           )
 
-        Map.merge(flapping, %{open: [], recent: page.entries})
+        Map.merge(flapping, %{open: [], recent: page})
       end
 
     socket

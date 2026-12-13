@@ -26,6 +26,8 @@ defmodule NervesHub.HealthDetections do
   alias NervesHub.Accounts.Org
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User
+  alias NervesHub.AuditLogs
+  alias NervesHub.AuditLogs.ProductTemplates
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.Visibility
@@ -68,14 +70,17 @@ defmodule NervesHub.HealthDetections do
   Turning flapping off ends the product's open flapping detections as
   `:switched_off` in the same transaction, so a check can't keep one going,
   and turning it back on starts every device over. Saved under a lock on the
-  product, which a check's share lock waits for (`FlappingDetector`).
+  product, which a check's share lock waits for (`FlappingDetector`), with
+  an audit log entry naming `actor` when anything changed.
   """
-  @spec save_flapping(Product.t(), map()) :: {:ok, Product.t()} | {:error, :not_found | Ecto.Changeset.t()}
-  def save_flapping(%Product{} = product, attrs) when is_map(attrs) do
+  @spec save_flapping(Product.t(), map(), AuditLogs.actor()) ::
+          {:ok, Product.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def save_flapping(%Product{} = product, attrs, actor) when is_map(attrs) do
     Repo.transact(fn ->
       with {:ok, locked} <- lock_product(product),
            {:ok, saved} <- locked |> Product.flapping_changeset(attrs) |> Repo.update() do
         _ended = if not saved.flapping.enabled, do: end_flapping(saved, :switched_off)
+        :ok = ProductTemplates.audit_flapping_settings_saved(actor, saved, locked.flapping, saved.flapping)
         {:ok, saved}
       end
     end)
@@ -333,31 +338,23 @@ defmodule NervesHub.HealthDetections do
   end
 
   @doc """
-  The flapping detections of `product` that `scope` sees that ended since
-  `since`, newest first, each with its device and who dismissed it: a page
-  of them as `%{entries: entries, total: total}`.
+  A page of the flapping detections of `product` that `scope` sees that
+  ended since `since`, newest first, each with its device and who dismissed
+  it. `counts/4` gives how many there are.
   """
-  @spec list_ended(Scope.t(), Product.t(), String.t() | nil, DateTime.t(), pos_integer(), pos_integer()) :: %{
-          entries: [Detection.t()],
-          total: non_neg_integer()
-        }
+  @spec list_ended(Scope.t(), Product.t(), String.t() | nil, DateTime.t(), pos_integer(), pos_integer()) ::
+          [Detection.t()]
   def list_ended(%Scope{} = scope, %Product{} = product, interface, %DateTime{} = since, page_number, page_size) do
-    query =
-      scope
-      |> product_query(product)
-      |> where_interface(interface)
-      |> where([_d, f], f.ended_at >= ^since)
-
-    entries =
-      query
-      |> order_by([_d, f], desc: f.ended_at, desc: f.id)
-      |> offset(^((page_number - 1) * page_size))
-      |> limit(^page_size)
-      |> select([d, f], {f, d})
-      |> Repo.all()
-      |> with_device()
-      |> Repo.preload(:feedback_by)
-
-    %{entries: entries, total: Repo.aggregate(query, :count)}
+    scope
+    |> product_query(product)
+    |> where_interface(interface)
+    |> where([_d, f], f.ended_at >= ^since)
+    |> join(:left, [_d, f], u in assoc(f, :feedback_by))
+    |> order_by([_d, f], desc: f.ended_at, desc: f.id)
+    |> offset(^((page_number - 1) * page_size))
+    |> limit(^page_size)
+    |> select([d, f, u], {f, d, u})
+    |> Repo.all()
+    |> Enum.map(fn {detection, device, user} -> %{detection | device: device, feedback_by: user} end)
   end
 end
