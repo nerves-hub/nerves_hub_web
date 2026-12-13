@@ -212,14 +212,20 @@ defmodule NervesHub.HealthDetections.Status do
   after something changed them, in the transaction that changed them.
 
   Locks their health rows in order (`lock_all/1`), then reads their
-  detections, so it waits out an evaluation under way. Returns the changes to `announce/1`
-  once the transaction commits. A deleted device is left out. A write that
-  fails raises, rolling the transaction back.
-  """
-  @spec update([pos_integer()]) :: [change()]
-  def update([]), do: []
+  detections, so it waits out an evaluation under way. Returns the changes
+  to `announce/1` once the transaction commits. A deleted device is left
+  out. A write that fails raises, rolling the transaction back.
 
-  def update(device_ids) when is_list(device_ids) do
+  Each keeps what its last evaluation found over its thresholds, unless
+  `verdict` says otherwise: a device that moved to another product starts
+  again with nothing judged.
+  """
+  @spec update([pos_integer()], verdict()) :: [change()]
+  def update(device_ids, verdict \\ :keep)
+
+  def update([], _verdict), do: []
+
+  def update(device_ids, verdict) when is_list(device_ids) do
     ids = device_ids |> Enum.uniq() |> Enum.sort()
     previous = lock_and_read(ids)
 
@@ -230,7 +236,7 @@ defmodule NervesHub.HealthDetections.Status do
     Enum.flat_map(devices, fn device ->
       was = previous[device.id]
 
-      case write(device, was, next(was, Map.get(detections, device.id, []), :keep, counting[device.product_id])) do
+      case write(device, was, next(was, Map.get(detections, device.id, []), verdict, counting[device.product_id])) do
         {:ok, nil} -> []
         {:ok, change} -> [change]
       end

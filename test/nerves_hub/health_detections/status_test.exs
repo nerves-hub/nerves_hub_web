@@ -141,6 +141,19 @@ defmodule NervesHub.HealthDetections.StatusTest do
   end
 
   describe "update/1" do
+    test "start a device that moved again as Unknown, keeping nothing from the product it left", context do
+      %{owner: owner, org: org, device: device} = context
+      _ = threshold(device, "cpu_usage_percent", :warning)
+      reasons = %{"warning" => %{"cpu_usage_percent" => %{"operator" => "gt", "threshold" => 80, "value" => 85}}}
+      [_change] = Status.update([device.id], %{status_reasons: reasons, metrics_judged: true})
+      assert %DeviceHealth{status: :warning, status_reasons: ^reasons} = health(device)
+
+      other_org = Fixtures.org_fixture(owner, %{name: "other-org"})
+      {:ok, _moved} = NervesHub.Devices.move(device, Fixtures.product_fixture(owner, other_org), owner)
+
+      assert %DeviceHealth{status: :unknown, status_reasons: nil, metrics_judged: false, causes: []} = health(device)
+    end
+
     test "saves the status, its causes and when it began", %{device: device} do
       detection = threshold(device, "cpu_usage_percent", :warning)
 
