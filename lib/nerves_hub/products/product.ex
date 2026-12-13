@@ -112,7 +112,7 @@ defmodule NervesHub.Products.Product do
     # What each kind of detection counts as toward a device's health status.
     # Empty until its members change it, which reads as the defaults. Changes
     # through `NervesHub.HealthDetections.save_health_status/3` alone, which
-    # works every device's status out again.
+    # works out again the status of every device it could change.
     embeds_one(:health_status, HealthStatusSettings, on_replace: :update, defaults_to_struct: true)
 
     embeds_one(:extensions, ProductExtensionsSetting, on_replace: :update)

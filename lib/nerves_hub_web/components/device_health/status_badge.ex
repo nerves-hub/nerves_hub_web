@@ -152,9 +152,10 @@ defmodule NervesHubWeb.Components.DeviceHealth.StatusBadge do
   def engaged_reasons(_no_health_or_reasons), do: []
 
   @doc """
-  " since Dec 9, 3:10 AM" in the user's time zone, or nothing without a time.
-  `lead` goes before it, and `word` (", confirmed Dec 9, 3:10 AM") in place
-  of "since".
+  " since Dec 9, 3:10 AM" in the user's time zone, or "" without a time.
+
+  `lead` replaces the leading space and `word` replaces "since", so
+  `since(at, time_zone, ", ", "confirmed")` gives ", confirmed Dec 9, 3:10 AM".
   """
   @spec since(DateTime.t() | String.t() | nil, String.t(), String.t(), String.t()) :: String.t()
   def since(at, time_zone, lead \\ " ", word \\ "since")
