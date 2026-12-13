@@ -133,8 +133,7 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
       end
 
     note = if detection.note in [nil, ""], do: "", else: ": \"#{detection.note}\""
-    threshold = if detection.level == :unhealthy, do: "alert", else: "warning"
-    name = Names.threshold(detection.key, detection.direction, (detection.metadata || %{})[threshold])
+    name = Names.detection(detection)
 
     description =
       "#{AuditLogs.actor_name(actor)} dismissed the threshold \"#{name}\" on device #{device.identifier} as #{what}#{note}"

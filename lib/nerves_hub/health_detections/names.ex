@@ -9,6 +9,7 @@ defmodule NervesHub.HealthDetections.Names do
   """
 
   alias NervesHub.Anomalies
+  alias NervesHub.HealthDetections.Detection
 
   # Short enough to lead a badge, for the metrics devices report by default.
   @metric_names %{
@@ -53,6 +54,23 @@ defmodule NervesHub.HealthDetections.Names do
     do: "#{metric(key, labels)} #{way(direction)} #{value(key, threshold)}"
 
   def threshold(key, direction, _none, labels), do: "#{metric(key, labels)} #{way(direction)} its threshold"
+
+  @doc """
+  A threshold detection as a person reads it, by the threshold it's over at
+  its level: "Memory over 85%".
+  """
+  @spec detection(Detection.t(), %{optional(String.t()) => String.t()}) :: String.t()
+  def detection(%Detection{kind: :threshold} = detection, labels \\ %{}),
+    do: threshold(detection.key, detection.direction, threshold_value(detection), labels)
+
+  @doc """
+  The threshold a threshold detection is over, from what it was judged by
+  (`metadata`): the alert threshold while it's Unhealthy, else the warning
+  one.
+  """
+  @spec threshold_value(Detection.t()) :: number() | nil
+  def threshold_value(%Detection{kind: :threshold, level: level, metadata: metadata}),
+    do: metadata[if(level == :unhealthy, do: "alert", else: "warning")]
 
   @doc """
   A threshold named with the level it's at, as the Health tab lists it:
