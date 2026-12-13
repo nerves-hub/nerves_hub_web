@@ -212,6 +212,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
       |> assert_has("#settings-section-flapping[aria-current=page]", text: "On")
       |> assert_has("#flapping-settings", text: "Look for flapping connections")
       |> assert_has("#flapping-settings", text: "Defaults: 3 in 1 hour · 90 minutes · 2 hours")
+      |> refute_has("#flapping-settings", text: "Turning it off ends")
     end
 
     test "a member who may changes the numbers", %{conn: conn, org: org, product: product} do

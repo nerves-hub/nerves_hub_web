@@ -235,7 +235,8 @@ defmodule NervesHubWeb.Components.FlappingSettings do
           <label for="flapping-enabled" class="flex min-w-0 flex-col gap-0.5">
             <span class="text-sm font-medium text-content-strong">Look for flapping connections</span>
             <span class="text-xs/4.5 text-content-muted">
-              Turning it off ends {if @open_count == 1, do: "the open detection", else: "the #{delimited(@open_count)} open detections"}. It’s on for every product unless turned off here.
+              {if @open_count > 0,
+                do: "Turning it off ends #{if @open_count == 1, do: "the open detection", else: "the #{delimited(@open_count)} open detections"}."} It’s on for every product unless turned off here.
             </span>
           </label>
           <input type="hidden" name="flapping[enabled]" value="false" />

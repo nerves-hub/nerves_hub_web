@@ -1,11 +1,11 @@
 defmodule NervesHub.HealthDetections do
   @moduledoc """
   Health detections the platform raises itself, beside the anomalies and
-  outliers in `NervesHub.Anomalies`. So far that's flapping connections: a
-  device that keeps dropping its connection and coming back
-  (`HealthDetections.FlappingDetector`).
+  outliers in `NervesHub.Anomalies`.
 
-  Flapping needs analytics, since drops are read from connection history
+  So far that's flapping connections: a device that keeps dropping its
+  connection and coming back (`HealthDetections.FlappingDetector`). Flapping
+  needs analytics, since drops are read from connection history
   (`available?/0`), and nothing else: it doesn't follow a product's anomalies
   mode. It's on for every product until the product's members turn it off,
   and they change the numbers it judges with from the Health signals page

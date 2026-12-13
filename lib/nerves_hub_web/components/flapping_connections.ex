@@ -230,7 +230,7 @@ defmodule NervesHubWeb.Components.FlappingConnections do
       </div>
       <div role="table" aria-label="Ended in the last 24 hours" class="flex flex-col">
         <.row :for={detection <- @ended} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
-        <p :if={@ended == []} id="flapping-none-recent" class="px-5 py-4 text-xs text-content-muted">None ended today.</p>
+        <p :if={@ended == []} id="flapping-none-recent" class="px-5 py-4 text-xs text-content-muted">None ended in the last 24 hours.</p>
       </div>
     </section>
     """
@@ -525,6 +525,10 @@ defmodule NervesHubWeb.Components.FlappingConnections do
   def ordinal(8), do: "eighth"
   def ordinal(9), do: "ninth"
   def ordinal(10), do: "tenth"
+  def ordinal(count) when rem(count, 100) in 11..13, do: "#{count}th"
+  def ordinal(count) when rem(count, 10) == 1, do: "#{count}st"
+  def ordinal(count) when rem(count, 10) == 2, do: "#{count}nd"
+  def ordinal(count) when rem(count, 10) == 3, do: "#{count}rd"
   def ordinal(count), do: "#{count}th"
 
   @doc ~S|"1 hour", "30 minutes": a window as the settings name it.|

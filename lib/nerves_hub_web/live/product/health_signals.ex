@@ -599,18 +599,18 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in @flapping_tabs do
     %{current_scope: scope, product: product, interface: interface} = assigns
     now = DateTime.truncate(DateTime.utc_now(), :second)
-    flapping = %{counts: HealthDetections.counts(scope, product, interface, now)}
+
+    flapping = %{
+      counts: HealthDetections.counts(scope, product, interface, now),
+      interfaces: HealthDetections.open_interfaces(scope, product)
+    }
 
     flapping =
       if tab == :flapping do
         open = HealthDetections.list_open(scope, product, interface)
         recent = HealthDetections.list_ended(scope, product, interface, DateTime.add(now, -1, :day), 1, 100)
 
-        Map.merge(flapping, %{
-          open: open,
-          recent: recent.entries,
-          interfaces: HealthDetections.open_interfaces(scope, product)
-        })
+        Map.merge(flapping, %{open: open, recent: recent.entries})
       else
         page =
           HealthDetections.list_ended(
@@ -622,11 +622,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
             assigns.page_size
           )
 
-        Map.merge(flapping, %{
-          open: [],
-          recent: page.entries,
-          interfaces: HealthDetections.open_interfaces(scope, product)
-        })
+        Map.merge(flapping, %{open: [], recent: page.entries})
       end
 
     socket
@@ -695,8 +691,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
     {flapping_count, flapping_ids} =
       if socket.assigns.flapping? do
+        # A device has at most one open, so the count is the set's size.
         ids = HealthDetections.open_device_ids(scope, product)
-        {HealthDetections.open_count(scope, product), ids}
+        {MapSet.size(ids), ids}
       else
         {0, MapSet.new()}
       end
