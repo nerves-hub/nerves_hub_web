@@ -9,9 +9,8 @@ defmodule NervesHubWeb.Components.HealthStatusSection do
   by a member with `product:update`; anyone else who sees the page reads it.
   Saving queues the status of every device it could change to be worked out
   again. Beside each kind is how many are open now on the devices the viewer
-  sees (`HealthDetections.open_counts/2`).
-
-  Anomalies and outliers are listed only where the product has them.
+  sees (`HealthDetections.open_counts/2`). Flapping connections, anomalies
+  and outliers are listed only where the product has them.
   """
 
   use NervesHubWeb, :live_component

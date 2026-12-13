@@ -1,10 +1,10 @@
 defmodule NervesHubWeb.Components.DetectionDismissal do
   @moduledoc """
   The dialog that dismisses a threshold or a flapping connection: what it
-  was, one of two answers, and a note. The Health signals page asks it for a
-  flapping connection, and the device's Health tab for either.
+  was, one of two answers, and a note.
 
-  The answers are those `NervesHub.Anomalies.parse_feedback/1` takes, in the
+  The Health signals page asks it for a flapping connection, and the
+  device's Health tab for either. The answers are those `NervesHub.Anomalies.parse_feedback/1` takes, in the
   words of what's dismissed, and `AnomalyDismissal.change/2` keeps them as
   they're changed. Its events are named for its `id`: `<id>-change` as it
   changes, `<id>` when it's sent and `<id>-cancel`.
