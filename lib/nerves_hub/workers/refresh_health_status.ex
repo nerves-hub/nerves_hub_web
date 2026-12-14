@@ -6,9 +6,9 @@ defmodule NervesHub.Workers.RefreshHealthStatus do
   Queued when its health status settings are saved, its anomalies or
   outliers are switched on or off, saving its anomaly metrics ends
   anomalies on metrics it no longer watches, or the hourly peers check ends
-  its outliers because outliers are off for the platform. Only the devices whose status
-  could change are read: those with a detection open, or one counting
-  toward their status. They're done 500 at a time, each batch in a
+  its outliers because outliers are off for the platform. Only the devices
+  whose status could change are read: those with a detection open, or one
+  counting toward their status. They're done 500 at a time, each batch in a
   transaction of its own. A product has at most one job waiting, and one
   queued while another runs reads what the first committed.
   """
