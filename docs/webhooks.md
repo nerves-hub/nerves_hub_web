@@ -308,9 +308,9 @@ counted longest first. Each has its `kind` (`threshold`, `flapping`,
 flapping connection), the `level` it counts as (`warning` or `unhealthy`),
 and `since`, when it began to count. A threshold also has its `direction`
 (`up` when it went over, `down` when it went under) and the `threshold` it's
-past at its level, and an anomaly its `direction`. It's empty when nothing counts, and
-then the status is `healthy`, or `unknown` for a device not judged yet. See
-[health_detections.md](health_detections.md).
+past at its level, and an anomaly its `direction`. It's empty when nothing
+counts, and then the status is `healthy`, or `unknown` for a device not
+judged yet. See [health_detections.md](health_detections.md).
 
 `reasons` names each metric over a threshold of the device's health profile,
 as its last report was judged, with the threshold in force at the time, and
