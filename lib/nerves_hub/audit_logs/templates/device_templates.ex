@@ -94,32 +94,16 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
 
   @spec audit_anomaly_dismissed(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok
   def audit_anomaly_dismissed(actor, device, anomaly) do
-    what =
-      case anomaly.feedback do
-        :expected -> "an expected change"
-        :not_a_problem -> "not a problem"
-      end
-
-    note = if anomaly.note in [nil, ""], do: "", else: ": \"#{anomaly.note}\""
-
     description =
-      "#{AuditLogs.actor_name(actor)} dismissed the #{in_sentence(anomaly_name(anomaly))} anomaly on device #{device.identifier} as #{what}#{note}"
+      "#{AuditLogs.actor_name(actor)} dismissed the #{in_sentence(anomaly_name(anomaly))} anomaly on device #{device.identifier} as #{dismissed_as(anomaly)}"
 
     AuditLogs.audit!(actor, device, description, kind: :anomaly_dismissed)
   end
 
   @spec audit_outlier_dismissed(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok
   def audit_outlier_dismissed(actor, device, %Anomaly{} = anomaly) do
-    what =
-      case anomaly.feedback do
-        :expected -> "an expected change"
-        :not_a_problem -> "not a problem"
-      end
-
-    note = if anomaly.note in [nil, ""], do: "", else: ": \"#{anomaly.note}\""
-
     description =
-      "#{AuditLogs.actor_name(actor)} dismissed the outlier on #{in_sentence(anomaly_name(anomaly))} on device #{device.identifier} as #{what}#{note}"
+      "#{AuditLogs.actor_name(actor)} dismissed the outlier on #{in_sentence(anomaly_name(anomaly))} on device #{device.identifier} as #{dismissed_as(anomaly)}"
 
     AuditLogs.audit!(actor, device, description, kind: :outlier_dismissed)
   end
@@ -140,9 +124,9 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
     AuditLogs.audit!(actor, device, description, kind: :threshold_dismissed)
   end
 
-  # How a dismissed detection was answered, with its note: "not a problem:
-  # \"rebooting it\"".
-  defp dismissed_as(%Detection{feedback: feedback, note: note}) do
+  # How a dismissed detection or anomaly was answered, with its note: "not a
+  # problem: \"rebooting it\"".
+  defp dismissed_as(%{feedback: feedback, note: note}) do
     what =
       case feedback do
         :expected -> "an expected change"
