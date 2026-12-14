@@ -108,6 +108,7 @@
           <HealthOverview.drivers_card
             drivers={@drivers}
             settings={Status.counting(@product)}
+            flapping={@flapping? and @product.flapping.enabled}
             labels={@product_labels}
             settings_path={settings_path(assigns, :health_status)}
           />

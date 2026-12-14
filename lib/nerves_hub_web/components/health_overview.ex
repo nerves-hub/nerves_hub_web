@@ -77,11 +77,10 @@ defmodule NervesHubWeb.Components.HealthOverview do
 
   defp statuses(), do: @statuses
 
-  @doc false
-  def status_name(:unhealthy), do: "Unhealthy"
-  def status_name(:warning), do: "Warning"
-  def status_name(:healthy), do: "Healthy"
-  def status_name(:unknown), do: "Unknown"
+  defp status_name(:unhealthy), do: "Unhealthy"
+  defp status_name(:warning), do: "Warning"
+  defp status_name(:healthy), do: "Healthy"
+  defp status_name(:unknown), do: "Unknown"
 
   defp dot(:unhealthy), do: "bg-alert"
   defp dot(:warning), do: "bg-warning"
@@ -157,6 +156,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
 
   attr(:drivers, :list, required: true, doc: "from `Overview.drivers/3`")
   attr(:settings, :any, required: true, doc: "what each kind counts as, from `Status.counting/1`")
+  attr(:flapping, :boolean, required: true, doc: "whether flapping connections are looked for")
   attr(:labels, :map, default: %{}, doc: "the product's custom metric labels")
   attr(:settings_path, :string, required: true)
 
@@ -189,7 +189,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
         </div>
 
         <p :if={@drivers == []} id="health-drivers-empty" class="border-t border-line-subtle px-5 py-6 text-ui text-content-muted max-lg:border-t-0">
-          Nothing open. Every device is clear of thresholds{if @settings.flapping != :none, do: ", flapping connections"} and the rest.
+          Nothing open. Every device is clear of thresholds{if @flapping, do: ", flapping connections"} and the rest.
         </p>
 
         <div
@@ -284,9 +284,8 @@ defmodule NervesHubWeb.Components.HealthOverview do
   attr(:settings, :any, required: true)
   attr(:short, :boolean, default: false, doc: "leave out how it counts, as the History tab's cards do")
 
-  @doc false
   # What a kind counts as: a chip per level, then how.
-  def counts_as(assigns) do
+  defp counts_as(assigns) do
     assigns = assign(assigns, :counts_as, Overview.counts_as(assigns.settings, assigns.kind))
 
     ~H"""
@@ -314,28 +313,26 @@ defmodule NervesHubWeb.Components.HealthOverview do
     """
   end
 
-  @doc false
   # "Memory over its threshold", "Flapping connections", "Memory anomaly",
   # "CPU outlier".
-  def driver_name(%{kind: :threshold, key: key, direction: direction}, labels),
+  defp driver_name(%{kind: :threshold, key: key, direction: direction}, labels),
     do: Names.threshold(key, direction, nil, labels)
 
-  def driver_name(%{kind: :flapping}, _labels), do: "Flapping connections"
-  def driver_name(%{kind: :anomaly, key: key}, labels), do: Names.metric(key, labels) <> " anomaly"
-  def driver_name(%{kind: :outlier, key: key}, labels), do: Names.metric(key, labels) <> " outlier"
+  defp driver_name(%{kind: :flapping}, _labels), do: "Flapping connections"
+  defp driver_name(%{kind: :anomaly, key: key}, labels), do: Names.metric(key, labels) <> " anomaly"
+  defp driver_name(%{kind: :outlier, key: key}, labels), do: Names.metric(key, labels) <> " outlier"
 
-  @doc false
-  def driver_detail(%{kind: :threshold, key: key, thresholds: {warning, alert}})
-      when is_number(warning) or is_number(alert) do
+  defp driver_detail(%{kind: :threshold, key: key, thresholds: {warning, alert}})
+       when is_number(warning) or is_number(alert) do
     levels = [{"warning", warning}, {"alert", alert}] |> Enum.filter(&is_number(elem(&1, 1)))
     "Threshold · " <> Enum.map_join(levels, ", ", fn {name, value} -> "#{name} #{Names.value(key, value)}" end)
   end
 
-  def driver_detail(%{kind: :threshold, thresholds: :mixed}), do: "Threshold · differs by health profile"
-  def driver_detail(%{kind: :threshold}), do: "Threshold"
-  def driver_detail(%{kind: :flapping}), do: "Reconnecting far more than usual"
-  def driver_detail(%{kind: :anomaly}), do: "Unlike its own usual range"
-  def driver_detail(%{kind: :outlier}), do: "Unlike its peers"
+  defp driver_detail(%{kind: :threshold, thresholds: :mixed}), do: "Threshold · differs by health profile"
+  defp driver_detail(%{kind: :threshold}), do: "Threshold"
+  defp driver_detail(%{kind: :flapping}), do: "Reconnecting far more than usual"
+  defp driver_detail(%{kind: :anomaly}), do: "Unlike its own usual range"
+  defp driver_detail(%{kind: :outlier}), do: "Unlike its peers"
 
   attr(:rows, :list, required: true, doc: "from `Overview.longest/3`")
   attr(:not_healthy, :integer, required: true, doc: "how many devices are Unhealthy or Warning")

@@ -6,6 +6,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
   alias NervesHub.Accounts
   alias NervesHub.Devices.Device
   alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Status
   alias NervesHub.Repo
@@ -58,7 +59,20 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     conn
     |> visit(page_path(org, product))
     |> assert_has("#health-drivers-empty", text: "Nothing open.")
+    |> assert_has("#health-drivers-empty", text: "clear of thresholds, flapping connections and the rest")
     |> assert_has("#health-longest-empty")
+  end
+
+  test "names flapping connections as clear only where they're looked for", context do
+    %{conn: conn, org: org, product: product, user: user} = context
+    {:ok, product} = HealthDetections.save_flapping(product, %{enabled: false}, user)
+    Repo.update_all(Detection, set: [ended_at: DateTime.utc_now(:second), end_reason: :recovered])
+    Repo.all(Device) |> Enum.map(& &1.id) |> Status.update()
+
+    conn
+    |> visit(page_path(org, product))
+    |> assert_has("#health-drivers-empty", text: "clear of thresholds and the rest")
+    |> refute_has("#health-drivers-empty", text: "flapping connections")
   end
 
   test "shows the change since yesterday", %{conn: conn, org: org, product: product, device: device} do
