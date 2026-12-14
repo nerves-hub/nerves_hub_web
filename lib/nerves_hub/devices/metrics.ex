@@ -29,12 +29,22 @@ defmodule NervesHub.Devices.Metrics do
       limit loses the same readings every report rather than an arbitrary
       subset that changes shape between them.
     * Values that are not numbers are dropped.
+    * New names past the product's limit are dropped. Besides
+      `default_metrics/0`, a product's devices may hold `:max_keys_per_product`
+      names (50 by default) between them, each holding its place until no
+      device in the product has reported it for 30 days; see
+      `NervesHub.Devices.MetricKeys`. The per-report cap bounds one report, and
+      this bounds what a product adds up to over ClickHouse's 30 days, which a
+      counter in a device's names would otherwise grow without end.
 
   In each case the rest of the report is stored — a device that gets one metric
-  wrong should not lose the reading it got right — and the operator is told
-  through `NervesHub.ProductNotifications`, throttled per device by
+  wrong should not lose the reading it got right. The operator is told about
+  over-long names and too many in a report through
+  `NervesHub.ProductNotifications`, throttled per device by
   `NervesHub.RateLimit.Metrics` so a permanently broken client costs one
-  notification a minute rather than one per report.
+  notification a minute rather than one per report. A product reaching its
+  limit on names raises a notification for the product, spaced by
+  `MetricKeys`.
   """
 
   import Ecto.Query
@@ -45,6 +55,7 @@ defmodule NervesHub.Devices.Metrics do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceLatestMetrics
   alias NervesHub.Devices.DeviceMetric
+  alias NervesHub.Devices.MetricKeys
   alias NervesHub.ProductNotifications
   alias NervesHub.RateLimit.Metrics, as: RateLimit
   alias NervesHub.Repo
@@ -528,13 +539,16 @@ defmodule NervesHub.Devices.Metrics do
   what `NervesHub.Extensions.Health` wants: a 0.0.1 report carries no timestamp
   of its own, so the only one available is the moment it arrived.
 
-  Returns how many readings were stored, which is not necessarily how many were
-  sent — see the module documentation for what gets trimmed and why.
+  Returns the readings it stored, as `%{name => float}`. That is not
+  necessarily what was sent, and the module documentation says what gets
+  trimmed and why. Callers pass these on (to a webhook) rather than working out
+  again what was kept, which for a new name depends on whether this call gave
+  it a place.
   """
-  @spec record(DeviceInfo.t(), map(), DateTime.t()) :: {:ok, non_neg_integer()}
+  @spec record(DeviceInfo.t(), map(), DateTime.t()) :: {:ok, %{optional(String.t()) => float()}}
   def record(device_info, metrics, timestamp \\ DateTime.utc_now())
 
-  def record(%DeviceInfo{}, metrics, _timestamp) when map_size(metrics) == 0, do: {:ok, 0}
+  def record(%DeviceInfo{}, metrics, _timestamp) when map_size(metrics) == 0, do: {:ok, %{}}
 
   def record(%DeviceInfo{} = device_info, metrics, %DateTime{} = timestamp) do
     timestamp = with_microsecond_precision(timestamp)
@@ -544,31 +558,13 @@ defmodule NervesHub.Devices.Metrics do
       |> Enum.flat_map(&normalize/1)
       |> reject_oversized_keys(device_info)
       |> cap_key_count(device_info)
+      |> MetricKeys.admit(device_info)
 
     :ok = write_analytics(device_info, readings, timestamp)
     :ok = write_latest(device_info, readings, timestamp)
 
-    {:ok, length(readings)}
+    {:ok, Map.new(readings)}
   end
-
-  @doc """
-  The readings `record/3` keeps from `metrics`, as `%{name => float}`.
-
-  Records nothing and raises none of the notifications `record/3` raises for
-  what it drops: this is for passing a report on (to a webhook) as it was
-  stored.
-  """
-  @spec storable(term()) :: %{optional(String.t()) => float()}
-  def storable(metrics) when is_map(metrics) do
-    metrics
-    |> Enum.flat_map(&normalize/1)
-    |> Enum.filter(fn {key, _value} -> byte_size(key) <= @max_key_bytes end)
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.take(max_keys_per_report())
-    |> Map.new()
-  end
-
-  def storable(_not_a_map), do: %{}
 
   # Both PostgreSQL columns are `:utc_datetime_usec`, and the rows are written
   # with `insert_all`/`insert!`, which dump straight to the database rather than

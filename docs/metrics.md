@@ -123,10 +123,21 @@ So a report is trimmed rather than trusted:
   (`DEVICE_METRICS_MAX_KEYS_PER_REPORT`).
 - A value that is not a number is dropped.
 - Spaces are stripped from names.
+- A product's devices may hold at most **50 names** between them, besides the
+  default set NervesHubLink sends (`cpu_temp`, `mem_used_percent` and the
+  rest). A name holds its place until no device in the product has reported
+  it for 30 days, and names the product holds are always stored. New names
+  past the limit are dropped, in sorted order. A product's firmware should
+  report the same names on every device, so put a counter, a timestamp or a
+  serial number in the value, never in the name: one device doing that can
+  use up its whole product's room. A deployment can change this
+  (`DEVICE_METRICS_MAX_KEYS_PER_PRODUCT`).
 
-In every case the rest of the report is stored, and the product's operators get
-a notification saying what was discarded and by which device. A device that
-keeps sending such reports raises at most one notification a minute.
+In every case the rest of the report is stored. For the first two, the
+product's operators get a notification saying what was discarded and by which
+device, and a device that keeps sending such reports raises at most one
+notification a minute. A product reaching its limit raises one notification
+for the product, naming a dropped name and the device that sent it.
 
 ## What is stored
 

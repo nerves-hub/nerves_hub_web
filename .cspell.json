@@ -35,6 +35,7 @@
     "GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}"
   ],
   "words": [
+    "buildx",
     "Consolas",
     "Cuatro",
     "Espressif",
@@ -92,6 +93,7 @@
     "getstat",
     "guint",
     "haspopup",
+    "hcho",
     "healthcheck",
     "healthz",
     "heatshrink",
@@ -185,6 +187,14 @@
     "unmute",
     "unmuted",
     "unmuting",
-    "referer"
+    "referer",
+    "zigbee",
+    "raspberrypi",
+    "Sonoff",
+    "SNZB",
+    "armhf",
+    "armv",
+    "mipsle",
+    "xact"
   ]
 }

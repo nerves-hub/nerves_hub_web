@@ -15,7 +15,7 @@ defmodule NervesHubWeb.AccountController do
     :checked_by_the_invite_token when action in [:invite, :accept_invite, :decline_invite, :register_from_invite]
   )
 
-  plug(:require_no_permission, :checked_by_the_confirmation_token when action in [:confirm_email])
+  plug(:require_no_permission, :checked_by_the_confirmation_token when action in [:confirm_email, :verify_email])
   plug(:registrations_allowed when action in [:new, :create])
 
   def new(conn, _params) do
@@ -230,6 +230,24 @@ defmodule NervesHubWeb.AccountController do
       {:error, %Changeset{}} ->
         conn
         |> put_flash(:error, "Your email address couldn't be changed. It may now belong to another account.")
+        |> redirect(to: ~p"/account")
+    end
+  end
+
+  @doc """
+  Verifies the signed in user's email address, from the link the account page
+  emailed to it, and shows them the invitations that were waiting on it.
+  """
+  def verify_email(conn, %{"token" => token}) do
+    case Accounts.verify_user_email(current_user(conn), token) do
+      {:ok, user} ->
+        conn
+        |> put_flash(:info, "#{user.email} is verified.")
+        |> redirect(to: ~p"/account/invitations")
+
+      {:error, _reason} ->
+        conn
+        |> put_flash(:error, "That link is invalid or has expired. You can send a new one from here.")
         |> redirect(to: ~p"/account")
     end
   end

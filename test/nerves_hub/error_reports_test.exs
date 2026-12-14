@@ -254,6 +254,20 @@ defmodule NervesHub.ErrorReportsTest do
       assert hd(groups).reason == "alpha failure"
     end
 
+    # Every group here has one occurrence: only the tiebreaker orders them.
+    test "pages tied counts without repeating or skipping an issue", %{product: product} do
+      {all, _meta} = ErrorReports.groups_for_product(product, sort: :count)
+
+      paged =
+        Enum.flat_map(1..3, fn page ->
+          {groups, _meta} = ErrorReports.groups_for_product(product, sort: :count, page: page, page_size: 1)
+          groups
+        end)
+
+      assert Enum.map(paged, & &1.id) == Enum.map(all, & &1.id)
+      assert Enum.map(all, & &1.id) == all |> Enum.map(& &1.id) |> Enum.sort(:desc)
+    end
+
     test "paginates", %{product: product} do
       {groups, meta} = ErrorReports.groups_for_product(product, page: 2, page_size: 2)
 

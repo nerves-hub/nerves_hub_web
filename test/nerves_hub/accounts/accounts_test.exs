@@ -524,6 +524,212 @@ defmodule NervesHub.AccountsTest do
     end
   end
 
+  describe "invitations waiting on a user" do
+    setup %{user: admin} do
+      %{invitee: Fixtures.user_fixture(%{email: "invitee@test.org"}), admin: admin}
+    end
+
+    test "are the pending invites to their address, newest first, whatever its case", %{admin: admin, invitee: invitee} do
+      first = Fixtures.org_fixture(admin, %{name: "First"})
+      second = Fixtures.org_fixture(admin, %{name: "Second"})
+
+      {:ok, older} = Accounts.invite(%{"email" => "Invitee@Test.org", "role" => "manage"}, first, admin)
+      {:ok, newer} = Accounts.invite(%{"email" => "invitee@test.org", "role" => "view"}, second, admin)
+      set_invite_sent_at(older, NaiveDateTime.add(NaiveDateTime.utc_now(:second), -1, :hour))
+
+      assert [listed_newer, listed_older] = Accounts.list_pending_invites_for_user(invitee)
+      assert listed_newer.id == newer.id
+      assert listed_older.id == older.id
+      assert listed_newer.org.name == "Second"
+      assert listed_newer.invited_by.id == admin.id
+
+      assert Accounts.count_pending_invites_for_user(invitee) == 2
+    end
+
+    test "leave out invites that were answered, expired, or are from orgs that are gone or already joined", %{
+      admin: admin,
+      invitee: invitee
+    } do
+      invite_from = fn name ->
+        org = Fixtures.org_fixture(admin, %{name: name})
+        {:ok, invite} = Accounts.invite(%{"email" => invitee.email, "role" => "view"}, org, admin)
+        {org, invite}
+      end
+
+      {_org, accepted} = invite_from.("Accepted")
+      {:ok, _} = Accounts.accept_invite(accepted, invitee)
+
+      {_org, declined} = invite_from.("Declined")
+      {:ok, _} = Accounts.decline_invite(declined)
+
+      {_org, expired} = invite_from.("Expired")
+      set_invite_sent_at(expired, NaiveDateTime.add(NaiveDateTime.utc_now(:second), -49, :hour))
+
+      {deleted_org, _invite} = invite_from.("Deleted")
+      deleted_org |> Changeset.change(deleted_at: DateTime.utc_now(:second)) |> Repo.update!()
+
+      {joined_org, _invite} = invite_from.("Joined")
+      {:ok, _} = Accounts.add_org_user(joined_org, invitee, %{role: :view})
+
+      other_org = Fixtures.org_fixture(admin, %{name: "Other"})
+      {:ok, _} = Accounts.invite(%{"email" => "someone.else@test.org", "role" => "view"}, other_org, admin)
+
+      assert Accounts.list_pending_invites_for_user(invitee) == []
+      assert Accounts.count_pending_invites_for_user(invitee) == 0
+    end
+
+    test "are none for an account that hasn't proved its address", %{admin: admin, invitee: invitee} do
+      org = Fixtures.org_fixture(admin, %{name: "Halcyon"})
+      {:ok, invite} = Accounts.invite(%{"email" => invitee.email, "role" => "view"}, org, admin)
+
+      # Confirmed before proving an address was recorded, as every older account was
+      older = invitee |> Changeset.change(email_verified_at: nil) |> Repo.update!()
+      unconfirmed = older |> Changeset.change(confirmed_at: nil) |> Repo.update!()
+
+      for user <- [older, unconfirmed] do
+        assert Accounts.list_pending_invites_for_user(user) == []
+        assert Accounts.count_pending_invites_for_user(user) == 0
+        assert Accounts.get_pending_invite_for_user(user, invite.id) == {:error, :invite_not_found}
+      end
+    end
+
+    test "can be looked up by id only by the user they're addressed to", %{admin: admin, invitee: invitee} do
+      org = Fixtures.org_fixture(admin, %{name: "Halcyon"})
+      {:ok, invite} = Accounts.invite(%{"email" => invitee.email, "role" => "view"}, org, admin)
+
+      assert {:ok, %Invite{org: %Org{name: "Halcyon"}}} = Accounts.get_pending_invite_for_user(invitee, invite.id)
+
+      someone_else = Fixtures.user_fixture()
+      assert Accounts.get_pending_invite_for_user(someone_else, invite.id) == {:error, :invite_not_found}
+    end
+
+    defp set_invite_sent_at(invite, at) do
+      {1, _} =
+        Invite
+        |> where([i], i.id == ^invite.id)
+        |> Repo.update_all(set: [inserted_at: at, updated_at: at])
+    end
+  end
+
+  describe "verifying an address by email" do
+    # An account from before proving an address was recorded.
+    setup do
+      older = Fixtures.user_fixture(%{email: "jane@person.com"})
+      %{older: older |> Changeset.change(email_verified_at: nil) |> Repo.update!()}
+    end
+
+    test "proves it from a link followed by the account it was sent for, once", %{older: older} do
+      {:ok, _job} = Accounts.deliver_email_verification(older, &verify_url/1)
+      assert_received {:verify_email_token, token}
+
+      assert Accounts.verify_user_email(Fixtures.user_fixture(), token) == {:error, :invalid_token}
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.verify_user_email(older, token)
+      assert Accounts.verify_user_email(older, token) == {:error, :invalid_token}
+    end
+
+    test "won't use a link once the address has changed", %{older: older} do
+      {:ok, _job} = Accounts.deliver_email_verification(older, &verify_url/1)
+      assert_received {:verify_email_token, token}
+
+      moved = older |> Changeset.change(email: "moved@person.com") |> Repo.update!()
+
+      assert Accounts.verify_user_email(moved, token) == {:error, :invalid_token}
+    end
+
+    test "won't use a link older than a day", %{older: older} do
+      {:ok, _job} = Accounts.deliver_email_verification(older, &verify_url/1)
+      assert_received {:verify_email_token, token}
+
+      two_days_ago = NaiveDateTime.add(NaiveDateTime.utc_now(:second), -2, :day)
+      Repo.update_all(UserToken.by_user_and_contexts_query(older, :all), set: [inserted_at: two_days_ago])
+
+      assert Accounts.verify_user_email(older, token) == {:error, :invalid_token}
+    end
+
+    test "sends nothing to an address already proven" do
+      assert Accounts.deliver_email_verification(Fixtures.user_fixture(), &verify_url/1) == {:error, :already_verified}
+      refute_received {:verify_email_token, _token}
+    end
+  end
+
+  describe "proving an account's address" do
+    # An account from before proving an address was recorded: confirmed, but
+    # nothing shows it reads the address's mail.
+    setup do
+      older = Fixtures.user_fixture(%{email: "jane@person.com"})
+      %{older: older |> Changeset.change(email_verified_at: nil) |> Repo.update!()}
+    end
+
+    test "is recorded by the confirmation link only in a session signed in to the account", %{older: older} do
+      assert {:ok, %User{email_verified_at: nil}} = Accounts.confirm_user(older)
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.confirm_user(older, proves_email: true)
+    end
+
+    test "is recorded by signing in soon after the confirmation link was followed", %{older: older} do
+      pending = Accounts.pending_email_proof(older)
+
+      assert Accounts.prove_pending_email(Fixtures.user_fixture(), pending) == {:error, :invalid}
+
+      expired = %{pending | "confirmed_at" => pending["confirmed_at"] - 11 * 60}
+      assert Accounts.prove_pending_email(older, expired) == {:error, :expired}
+
+      moved = %{pending | "email" => "elsewhere@example.com"}
+      assert Accounts.prove_pending_email(older, moved) == {:error, :email_mismatch}
+
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.prove_pending_email(older, pending)
+    end
+
+    test "is recorded by the link that changes the address", %{older: older} do
+      {:ok, _user, _new_email} =
+        Accounts.update_user(
+          older,
+          %{"email" => "new@example.com", "current_password" => "test_password"},
+          &confirm_url/1
+        )
+
+      assert_received {:confirm_email_token, token}
+
+      assert {:ok, %User{email: "new@example.com", email_verified_at: %NaiveDateTime{}}} =
+               Accounts.update_user_email(older, token)
+    end
+
+    test "is recorded by a password reset", %{older: older} do
+      password = "a new long password"
+
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} =
+               Accounts.reset_user_password(older, %{password: password, password_confirmation: password})
+    end
+
+    test "is recorded by signing in with Google", %{older: older} do
+      auth = Fixtures.ueberauth_google_success_fixture()
+      older |> Changeset.change(google_id: auth.uid) |> Repo.update!()
+
+      assert {:ok, %User{id: id, email_verified_at: %NaiveDateTime{}}} =
+               Accounts.update_or_create_user_from_ueberauth(auth)
+
+      assert id == older.id
+    end
+
+    test "is recorded by linking a Google account", %{older: older} do
+      pending = Accounts.pending_google_link(Fixtures.ueberauth_google_success_fixture())
+
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.link_google_account(older, pending)
+    end
+
+    test "is recorded by registering from the invite link emailed to the address, not a copied one", %{user: admin} do
+      org = Fixtures.org_fixture(admin)
+      params = %{"password" => "password123456", "name" => "Invited"}
+      {:ok, emailed} = Accounts.invite(%{"email" => "emailed@test.org", "role" => "view"}, org, admin)
+      {:ok, copied} = Accounts.invite(%{"email" => "copied@test.org", "role" => "view"}, org, admin)
+
+      {:ok, _} = Accounts.create_user_from_invite(emailed, org, params, email_confirmed: true)
+      {:ok, _} = Accounts.create_user_from_invite(copied, org, params)
+
+      assert {:ok, %User{email_verified_at: %NaiveDateTime{}}} = Accounts.get_user_by_email("emailed@test.org")
+      assert {:ok, %User{email_verified_at: nil}} = Accounts.get_user_by_email("copied@test.org")
+    end
+  end
+
   test "can create a valid base 62 encoded user token", %{user: user} do
     assert <<"nhu_", token::binary>> =
              Accounts.create_user_api_token(user, "Test token")
@@ -749,6 +955,11 @@ defmodule NervesHub.AccountsTest do
 
       assert {:ok, %User{confirmed_at: %NaiveDateTime{}}} = Accounts.update_user_email(user, token)
     end
+  end
+
+  defp verify_url(token) do
+    send(self(), {:verify_email_token, token})
+    "http://localhost/account/verify-email/#{token}"
   end
 
   defp confirm_url(token) do

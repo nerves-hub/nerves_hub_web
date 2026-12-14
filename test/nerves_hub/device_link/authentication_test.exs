@@ -239,6 +239,34 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
                Authentication.authenticate({:shared_secret, Map.new(headers)})
     end
 
+    # A shared secret sits in firmware, and anyone who can create a product can
+    # mint one, so a valid signature doesn't make the payload trustworthy. The
+    # helper signs whatever term it is given, as an attacker holding a secret
+    # can.
+    test "refuses a correctly signed identifier that isn't a string, and creates no device", %{auth: auth} do
+      ref = :telemetry_test.attach_event_handlers(self(), [[:nerves_hub, :devices, :invalid_auth]])
+      devices = Repo.aggregate(Device, :count)
+
+      for identifier <- [
+            %URI{host: "example.com"},
+            %{identifier: "a-device"},
+            {"a-device", "another"},
+            ["a-device"],
+            ~c"a-device",
+            :a_device,
+            nil,
+            42,
+            ""
+          ] do
+        headers = Map.new(Utils.nh1_key_secret_headers(auth, identifier))
+
+        assert {:error, :invalid_auth} = Authentication.authenticate({:shared_secret, headers})
+        assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _, %{reason: {:error, :invalid}}}
+      end
+
+      assert Repo.aggregate(Device, :count) == devices
+    end
+
     # The key is derived before the signature is checked, so these carry a
     # real key and a signature that can't match, as an attacker's would. The
     # reason shows they were turned away before any derivation started.

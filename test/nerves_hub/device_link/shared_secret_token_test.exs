@@ -1,0 +1,153 @@
+defmodule NervesHub.DeviceLink.SharedSecretTokenTest do
+  use ExUnit.Case, async: true
+
+  alias NervesHub.DeviceLink.SharedSecretToken
+  alias Plug.Crypto.KeyGenerator
+  alias Plug.Crypto.MessageVerifier
+
+  @secret "a shared secret"
+  @salt "a salt"
+  @opts [max_age: 90]
+
+  # A token over any payload at all, signed correctly: what somebody holding a
+  # shared secret can send.
+  defp token(payload), do: MessageVerifier.sign(payload, KeyGenerator.generate(@secret, @salt))
+
+  defp now_ms(), do: System.os_time(:millisecond)
+
+  describe "verify/4 with a token from a device" do
+    test "returns the identifier Plug.Crypto signed" do
+      token = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil)
+
+      assert SharedSecretToken.verify(@secret, @salt, token, @opts) == {:ok, "a-device"}
+    end
+
+    test "follows the key derivation the device named" do
+      opts = [key_iterations: 2000, key_length: 64, key_digest: :sha512]
+      token = Plug.Crypto.sign(@secret, @salt, "a-device", [cache: nil] ++ opts)
+
+      assert SharedSecretToken.verify(@secret, @salt, token, @opts ++ opts) == {:ok, "a-device"}
+      assert SharedSecretToken.verify(@secret, @salt, token, @opts) == {:error, :invalid}
+    end
+
+    # The payload in the test vector that nerves-hub-link-agent and
+    # nerves-hub-link-esp32 check their own encoders against. They write the
+    # term by hand, as the AtomVM client does.
+    test "reads the payload the agent and ESP32 clients write" do
+      payload = Base.url_decode64!("g2gDbQAAAAlteS1kZXZpY2VuBgAQ9bMYoAFiAAFRgA", padding: false)
+      {"my-device", signed_at_ms, 86_400} = :erlang.binary_to_term(payload)
+      max_age = div(now_ms() - signed_at_ms, 1000) + 60
+
+      assert SharedSecretToken.verify(@secret, @salt, token(payload), max_age: max_age) == {:ok, "my-device"}
+    end
+
+    test "reads a signing time or age written as any integer the encoders use" do
+      for signed_at <- [<<97, 255>>, <<98, 1_000_000::32>>, <<110, 8, 0, 1_000_000::little-64>>],
+          max_age <- [<<97, 90>>, <<98, 86_400::32>>, <<110, 4, 0, 86_400::little-32>>] do
+        payload = <<131, 104, 3, 109, 8::32, "a-device", signed_at::binary, max_age::binary>>
+
+        assert SharedSecretToken.verify(@secret, @salt, token(payload), max_age: 10_000_000_000) ==
+                 {:ok, "a-device"}
+      end
+    end
+  end
+
+  describe "verify/4 with a token it should refuse" do
+    test "refuses a signature made with another secret or salt" do
+      token = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil)
+
+      assert SharedSecretToken.verify("another secret", @salt, token, @opts) == {:error, :invalid}
+      assert SharedSecretToken.verify(@secret, "another salt", token, @opts) == {:error, :invalid}
+      assert SharedSecretToken.verify(@secret, @salt, "not a token", @opts) == {:error, :invalid}
+      assert SharedSecretToken.verify(@secret, @salt, nil, @opts) == {:error, :invalid}
+    end
+
+    test "refuses a token older than the max age, and one from the future" do
+      old = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil, signed_at: System.os_time(:second) - 120)
+      ahead = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil, signed_at: System.os_time(:second) + 120)
+
+      assert SharedSecretToken.verify(@secret, @salt, old, @opts) == {:error, :expired}
+      assert SharedSecretToken.verify(@secret, @salt, old, max_age: 180) == {:ok, "a-device"}
+      assert SharedSecretToken.verify(@secret, @salt, ahead, @opts) == {:error, :invalid}
+    end
+
+    test "refuses a correctly signed identifier that isn't a string" do
+      for identifier <- [
+            %URI{host: "example.com"},
+            %{identifier: "a-device"},
+            {"a-device", "another"},
+            ["a-device"],
+            ~c"a-device",
+            :a_device,
+            nil,
+            42,
+            1.5,
+            "",
+            <<255, 254>>,
+            <<1::1>>,
+            self(),
+            make_ref()
+          ] do
+        payload = :erlang.term_to_binary({identifier, now_ms(), 86_400})
+
+        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid}
+      end
+    end
+
+    test "refuses a correctly signed payload of any other shape" do
+      now = now_ms()
+
+      for term <- [
+            "a-device",
+            {"a-device", now},
+            {"a-device", now, 86_400, :more},
+            %{data: "a-device", signed: now},
+            {"a-device", -now, 86_400},
+            {"a-device", now * 1.0, 86_400},
+            {"a-device", "#{now}", 86_400},
+            {"a-device", Integer.pow(2, 64), 86_400},
+            {"a-device", now, :infinity},
+            {"a-device", now, -1},
+            {"a-device", now, nil}
+          ] do
+        payload = :erlang.term_to_binary(term)
+
+        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid}
+      end
+    end
+
+    test "refuses bytes that aren't one whole term" do
+      good = :erlang.term_to_binary({"a-device", now_ms(), 86_400})
+      assert SharedSecretToken.verify(@secret, @salt, token(good), @opts) == {:ok, "a-device"}
+
+      truncated = for size <- 0..(byte_size(good) - 1), do: binary_part(good, 0, size)
+      compressed = :erlang.term_to_binary({String.duplicate("a", 1000), now_ms(), 86_400}, compressed: 9)
+
+      # A binary that claims to be 4GB long, and a bignum longer than its bytes.
+      overlong = <<131, 104, 3, 109, 0xFFFFFFFF::32, "a-device">>
+      short_integer = <<131, 104, 3, 109, 8::32, "a-device", 110, 8, 0, 1, 2, 3>>
+
+      for payload <- [good <> <<0>>, compressed, overlong, short_integer | truncated] do
+        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid}
+      end
+    end
+
+    # `:erlang.binary_to_term/1` would create the atom, and atoms are never
+    # collected: enough of them and the node goes down.
+    test "creates no atom a payload names" do
+      name = "shared_secret_token_test_#{System.unique_integer([:positive])}"
+      atom = <<119, byte_size(name), name::binary>>
+      integers = <<110, 6, 0, now_ms()::little-48, 98, 86_400::32>>
+
+      for payload <- [
+            <<131, 104, 3, atom::binary, integers::binary>>,
+            <<131, 104, 3, 109, 8::32, "a-device", atom::binary, 98, 86_400::32>>,
+            <<131, 104, 3, 109, 8::32, "a-device", 110, 6, 0, now_ms()::little-48, atom::binary>>
+          ] do
+        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid}
+      end
+
+      assert_raise ArgumentError, fn -> String.to_existing_atom(name) end
+    end
+  end
+end

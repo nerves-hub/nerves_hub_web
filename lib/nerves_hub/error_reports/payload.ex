@@ -40,6 +40,7 @@ defmodule NervesHub.ErrorReports.Payload do
   """
 
   alias NervesHub.Devices.DeviceMessages.Payload, as: DevicePayload
+  alias NervesHub.Helpers.UTF8
 
   @max_reason_bytes 2_048
   @max_message_bytes 8_192
@@ -255,17 +256,7 @@ defmodule NervesHub.ErrorReports.Payload do
     if byte_size(value) <= max_bytes do
       {value, false}
     else
-      {truncate_utf8(value, max_bytes), true}
-    end
-  end
-
-  defp truncate_utf8(value, max_bytes) do
-    value
-    |> binary_part(0, max_bytes)
-    |> String.chunk(:valid)
-    |> case do
-      [valid | _rest] -> valid
-      [] -> ""
+      {UTF8.truncate(value, max_bytes), true}
     end
   end
 

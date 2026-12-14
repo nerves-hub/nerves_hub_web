@@ -3,6 +3,7 @@ defmodule NervesHub.ManagedDeployments do
 
   alias Ecto.Changeset
   alias NervesHub.Accounts.User
+  alias NervesHub.Archives.Archive
   alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.DeploymentGroupTemplates
   alias NervesHub.AuditLogs.DeviceTemplates
@@ -383,6 +384,9 @@ defmodule NervesHub.ManagedDeployments do
         if Map.has_key?(changeset.changes, :is_active) do
           if deployment_group.is_active do
             :ok = deployment_activated_event(deployment_group)
+            # A paused group sent its devices nothing, so resuming sends each
+            # the components its release carries.
+            :ok = broadcast(deployment_group, "components/updated")
           else
             :ok = deployment_deactivated_event(deployment_group)
           end
@@ -413,26 +417,50 @@ defmodule NervesHub.ManagedDeployments do
     end
   end
 
+  @doc """
+  Makes a release of `firmware` (and `archive`, if any) the deployment group's
+  current release, checked by `DeploymentRelease.new_changeset/6`.
+
+  `opts`:
+    * `:component_artifacts` - the component artifacts it carries, already
+      found (none by default), or `:current` for those the group's current
+      release carries
+    * `:audit` - whether to write the audit log entry (default `true`)
+    * `:broadcast` - whether to tell the group's devices and pages (default
+      `true`)
+  """
+  @spec create_deployment_release(
+          DeploymentGroup.t(),
+          Firmware.t() | nil,
+          Archive.t() | nil,
+          User.t() | ApiKey.t() | nil,
+          map(),
+          keyword()
+        ) :: {:ok, {DeploymentRelease.t(), DeploymentGroup.t()}} | {:error, Changeset.t() | String.t()}
   def create_deployment_release(deployment_group, firmware, archive, actor, params, opts \\ []) do
     Repo.transact(fn ->
       deployment_group = lock_current_release(deployment_group)
-      dr_changeset = DeploymentRelease.new_changeset(deployment_group, firmware, archive, params, actor)
+      component_artifacts = release_component_artifacts(deployment_group, Keyword.get(opts, :component_artifacts, []))
+
+      dr_changeset =
+        DeploymentRelease.new_changeset(deployment_group, firmware, archive, params, actor, component_artifacts)
 
       previous_release_id = deployment_group.current_deployment_release_id
+      previous_firmware_id = get_in(deployment_group.current_release.firmware_id)
 
       with {:ok, release} <- Repo.insert(dr_changeset),
            :ok <- WorkflowEvents.release_replaced(previous_release_id, release),
            {:ok, deployment_group} = recalculate_current_release(deployment_group),
            deployment_group = load_current_release(deployment_group, force: true),
            :ok <- maybe_audit_new_deployment_release(actor, deployment_group, opts) do
-        {:ok, {release, deployment_group}}
+        {:ok, {release, deployment_group, previous_firmware_id}}
       else
         {:error, _} = error -> error
         {:update_deployment, _} -> {:error, "could not update deployment group current release information"}
       end
     end)
     |> case do
-      {:ok, {release, deployment_group}} ->
+      {:ok, {release, deployment_group, previous_firmware_id}} ->
         # Before the broadcast, so the orchestrator sees the release waiting on
         # the deltas that were queued. `queue_deltas_after_commit/3` says why
         # it's after the commit.
@@ -445,21 +473,32 @@ defmodule NervesHub.ManagedDeployments do
           end
 
         if Keyword.get(opts, :broadcast, true) do
-          :ok = broadcast(deployment_group, "deployments/update")
+          :ok = broadcast_new_release(deployment_group, release, previous_firmware_id)
         end
-
-        archive = get_in(deployment_group.current_release.archive)
-
-        _ =
-          if Keyword.get(opts, :broadcast, true) && archive do
-            broadcast(deployment_group, "archives/updated", %{archive_id: archive.id})
-          end
 
         {:ok, {release, deployment_group}}
 
       error ->
         error
     end
+  end
+
+  # Tells the group's devices and pages about its new release.
+  defp broadcast_new_release(deployment_group, release, previous_firmware_id) do
+    :ok = broadcast(deployment_group, "deployments/update")
+
+    # Devices already run a release's firmware when it doesn't change, so
+    # they're sent its components now. A release with new firmware sends them
+    # as each device joins on it.
+    if previous_firmware_id && release.firmware_id == previous_firmware_id do
+      :ok = broadcast(deployment_group, "components/updated")
+    end
+
+    if archive = get_in(deployment_group.current_release.archive) do
+      :ok = broadcast(deployment_group, "archives/updated", %{archive_id: archive.id})
+    end
+
+    :ok
   end
 
   # A new release is checked against the current one, which the caller's copy of
@@ -478,6 +517,18 @@ defmodule NervesHub.ManagedDeployments do
     |> Map.put(:current_deployment_release_id, current_deployment_release_id)
     |> load_current_release(force: true)
   end
+
+  # Read once the current release is locked, so they're what the release
+  # being made replaces.
+  defp release_component_artifacts(%DeploymentGroup{current_release: %DeploymentRelease{} = current}, :current) do
+    current
+    |> Repo.preload(release_component_artifacts: :component_artifact)
+    |> Map.fetch!(:release_component_artifacts)
+    |> Enum.map(& &1.component_artifact)
+  end
+
+  defp release_component_artifacts(_deployment_group, :current), do: []
+  defp release_component_artifacts(_deployment_group, component_artifacts), do: component_artifacts
 
   defp maybe_audit_new_deployment_release(actor, deployment_group, opts) do
     if Keyword.get(opts, :audit, true) do
@@ -573,9 +624,11 @@ defmodule NervesHub.ManagedDeployments do
   # holds whatever it last recorded, and a release still reading `:preparing`
   # holds its own devices back.
   defp recalculate_delta_statuses(releases) do
+    statuses = release_delta_statuses(releases)
+
     {updated, failed} =
       releases
-      |> Enum.map(&recalculate_release_delta_status/1)
+      |> Enum.map(&record_delta_status(&1, Map.get(statuses, &1.id, [])))
       |> Enum.split_with(&match?({:ok, _}, &1))
 
     Enum.each(failed, fn {:error, changeset} ->
@@ -600,22 +653,51 @@ defmodule NervesHub.ManagedDeployments do
   @spec recalculate_release_delta_status(DeploymentRelease.t()) ::
           {:ok, DeploymentRelease.t()} | {:error, Changeset.t()}
   def recalculate_release_delta_status(%DeploymentRelease{} = release) do
-    delta_status =
-      release
-      |> release_deltas_query()
-      |> select([firmware_delta: fd], fd.status)
+    statuses = release_delta_statuses([release])
+    record_delta_status(release, Map.get(statuses, release.id, []))
+  end
+
+  # The statuses of the deltas each release's devices need, keyed by release ID.
+  # A release with none has no key.
+  #
+  # A delta event recalculates every release headed for its firmware, which can
+  # be a dozen or more across a product's groups, so this asks for all of them
+  # at once rather than once per release. Groups whose devices are all headed
+  # for their current release join it directly; the rest work out each device's
+  # release (`join_target_release/1`), which costs more per device, so they get
+  # a query of their own.
+  defp release_delta_statuses([]), do: %{}
+
+  defp release_delta_statuses(releases) do
+    release_ids = Enum.map(releases, & &1.id)
+    group_ids = releases |> Enum.map(& &1.deployment_group_id) |> Enum.uniq()
+    earlier_required = groups_with_earlier_required_release(group_ids)
+    {per_device, current_only} = Enum.split_with(group_ids, &MapSet.member?(earlier_required, &1))
+
+    [{current_only, &join_current_release_as_target/1}, {per_device, &join_target_release/1}]
+    |> Enum.reject(fn {ids, _join_target} -> ids == [] end)
+    |> Enum.flat_map(fn {ids, join_target} ->
+      device_firmware_query()
+      |> where([deployment_group: dg], dg.id in ^ids)
+      |> join_target.()
+      |> where([target_release: tr], tr.id in ^release_ids)
+      |> join_release_deltas()
+      |> select([target_release: tr, firmware_delta: fd], {tr.id, fd.status})
       |> Repo.all()
-      # A release's devices can be running several different firmware versions,
-      # so its deltas can be in several states at once. It waits while any is
-      # still being built, and reports the failures once nothing is left to wait
-      # for.
-      |> then(fn statuses ->
-        cond do
-          Enum.any?(statuses, &(&1 == :processing)) -> :preparing
-          Enum.any?(statuses, &(&1 in [:failed, :timed_out])) -> :failed
-          true -> :ready
-        end
-      end)
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
+  defp record_delta_status(%DeploymentRelease{} = release, statuses) do
+    # A release's devices can be running several different firmware versions, so
+    # its deltas can be in several states at once. It waits while any is still
+    # being built, and reports the failures once nothing is left to wait for.
+    delta_status =
+      cond do
+        Enum.any?(statuses, &(&1 == :processing)) -> :preparing
+        Enum.any?(statuses, &(&1 in [:failed, :timed_out])) -> :failed
+        true -> :ready
+      end
 
     release
     |> DeploymentRelease.delta_status_changeset(delta_status)
@@ -690,9 +772,17 @@ defmodule NervesHub.ManagedDeployments do
     %DeploymentGroup{id: release.deployment_group_id}
     |> group_device_firmware_query()
     |> where([target_release: tr], tr.id == ^release.id)
-    |> where([firmware: f], f.id != ^release.firmware_id)
-    |> join(:inner, [firmware: f], fd in FirmwareDelta,
-      on: fd.source_id == f.id and fd.target_id == ^release.firmware_id,
+    |> join_release_deltas()
+  end
+
+  # Joins the delta each device needs to reach the release it is headed for, as
+  # `:firmware_delta`, one row per distinct result. A device already on that
+  # firmware needs none.
+  defp join_release_deltas(query) do
+    query
+    |> where([firmware: f, target_release: tr], f.id != tr.firmware_id)
+    |> join(:inner, [firmware: f, target_release: tr], fd in FirmwareDelta,
+      on: fd.source_id == f.id and fd.target_id == tr.firmware_id,
       as: :firmware_delta
     )
     |> distinct(true)
@@ -700,23 +790,29 @@ defmodule NervesHub.ManagedDeployments do
 
   # Every device in the group, with the firmware it is running and the release it
   # is headed for.
+  defp group_device_firmware_query(%DeploymentGroup{id: deployment_group_id}) do
+    device_firmware_query()
+    |> where([deployment_group: dg], dg.id == ^deployment_group_id)
+    |> join_target_release(deployment_group_id)
+  end
+
+  # Every device in a deployment group, with the firmware it is running. Callers
+  # narrow it to their groups and join the release each device is headed for.
   #
   # Only live firmware counts as what a device is running. A delta can only be
   # built from live firmware, so a device on deleted firmware takes the full
   # image and needs no delta. A delta left over from a deleted source would
   # otherwise keep the release waiting on a build that can never run.
-  defp group_device_firmware_query(%DeploymentGroup{id: deployment_group_id}) do
+  defp device_firmware_query() do
     Device
     |> from(as: :device)
     |> join(:inner, [device: d], dg in DeploymentGroup, on: dg.id == d.deployment_id, as: :deployment_group)
-    |> where([deployment_group: dg], dg.id == ^deployment_group_id)
     |> join(:inner, [device: d], f in Firmware,
       on:
         f.product_id == d.product_id and f.uuid == fragment("?->>'uuid'", d.firmware_metadata) and
           is_nil(f.deleted_at),
       as: :firmware
     )
-    |> join_target_release(deployment_group_id)
     |> Repo.exclude_deleted()
   end
 
@@ -965,11 +1061,15 @@ defmodule NervesHub.ManagedDeployments do
     if earlier_required_release?(deployment_group) do
       join_target_release(query)
     else
-      join(query, :inner, [deployment_group: dg], tr in DeploymentRelease,
-        on: tr.id == dg.current_deployment_release_id,
-        as: :target_release
-      )
+      join_current_release_as_target(query)
     end
+  end
+
+  defp join_current_release_as_target(query) do
+    join(query, :inner, [deployment_group: dg], tr in DeploymentRelease,
+      on: tr.id == dg.current_deployment_release_id,
+      as: :target_release
+    )
   end
 
   @doc """
@@ -986,11 +1086,26 @@ defmodule NervesHub.ManagedDeployments do
   def earlier_required_release?(%DeploymentGroup{id: id}), do: earlier_required_release?(id)
 
   def earlier_required_release?(deployment_group_id) do
-    DeploymentRelease
-    |> join(:inner, [r], dg in assoc(r, :deployment_group))
-    |> where([r, dg], dg.id == ^deployment_group_id)
-    |> where([r, dg], r.required and r.id != dg.current_deployment_release_id)
+    earlier_required_releases_query()
+    |> where([deployment_group: dg], dg.id == ^deployment_group_id)
     |> Repo.exists?()
+  end
+
+  # Which of these deployment groups have a required release before their
+  # current one, in one query.
+  defp groups_with_earlier_required_release(deployment_group_ids) do
+    earlier_required_releases_query()
+    |> where([deployment_group: dg], dg.id in ^deployment_group_ids)
+    |> select([deployment_group: dg], dg.id)
+    |> distinct(true)
+    |> Repo.all()
+    |> MapSet.new()
+  end
+
+  defp earlier_required_releases_query() do
+    DeploymentRelease
+    |> join(:inner, [r], dg in assoc(r, :deployment_group), as: :deployment_group)
+    |> where([r, deployment_group: dg], r.required and r.id != dg.current_deployment_release_id)
   end
 
   @doc """
@@ -1139,7 +1254,13 @@ defmodule NervesHub.ManagedDeployments do
     |> where([r], r.deployment_group_id == ^deployment_group_id)
     # `deleted_by` because release history outlives the firmware it names: a
     # deleted release firmware is badged with who retired it.
-    |> preload([:created_by, :created_by_api_key, :archive, firmware: :deleted_by])
+    |> preload([
+      :created_by,
+      :created_by_api_key,
+      :archive,
+      firmware: :deleted_by,
+      release_component_artifacts: :component_artifact
+    ])
   end
 
   @spec broadcast(DeploymentGroup.t() | atom(), String.t(), map()) :: :ok | {:error, term()}

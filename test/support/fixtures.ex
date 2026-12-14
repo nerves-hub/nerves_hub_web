@@ -9,12 +9,15 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Archives
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Certificate
+  alias NervesHub.ComponentArtifacts
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices
   alias NervesHub.Devices.CACertificates
   alias NervesHub.Devices.Certificates
+  alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
+  alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.NetworkIdentity
   alias NervesHub.Firmwares
@@ -220,7 +223,7 @@ defmodule NervesHub.Fixtures do
       |> Enum.into(user_params())
       |> Accounts.create_user()
 
-    {:ok, user} = Accounts.confirm_user(user)
+    {:ok, user} = Accounts.confirm_user(user, proves_email: true)
 
     user
   end
@@ -399,6 +402,35 @@ defmodule NervesHub.Fixtures do
     filepath = archive_file_fixture(org_key, product, params)
     {:ok, archive} = Archives.create(product, filepath)
     archive
+  end
+
+  @doc """
+  Reports `components` from `device`, as its `components` snapshot would.
+  """
+  def device_components_fixture(device, components) do
+    info = %DeviceInfo{
+      device_id: device.id,
+      device_identifier: device.identifier,
+      org_id: device.org_id,
+      product_id: device.product_id
+    }
+
+    now = DateTime.utc_now()
+    {:ok, entries} = Components.parse(components, now)
+    :ok = Components.sync_snapshot(info, entries, now)
+  end
+
+  @doc """
+  Uploads a plain file as a component artifact for `model`, which some device
+  in `product` must report. `params` give the `"key"` (`"firmware"` by
+  default), `"version"` and `"label"`.
+  """
+  def component_artifact_fixture(%Product{} = product, user, model, params) do
+    params = Map.merge(%{"key" => "firmware"}, params)
+    path = Support.ComponentArtifactFiles.write!("artifact.bin", "#{model.model} #{params["version"]}")
+    {:ok, info} = ComponentArtifacts.inspect_file(path, "artifact.bin")
+    {:ok, artifact} = ComponentArtifacts.create(product, user, model, info, path, params)
+    artifact
   end
 
   def deployment_group_fixture(%Firmwares.Firmware{} = firmware, params \\ %{}) do
@@ -796,6 +828,66 @@ defmodule NervesHub.Fixtures do
     |> DeviceConnectionHistory.from_device_connection_changeset()
     |> Ecto.Changeset.apply_changes()
     |> AnalyticsRepo.insert!()
+  end
+
+  @doc """
+  The device's metric history in ClickHouse: one reading of each metric `n`
+  hours less five minutes before `until`, for each `n` from 1 to `hours`, on
+  `firmware_uuid`.
+
+  `values` maps each metric's key to its value, or is a function of the hour
+  (1 is the latest) that returns such a map.
+  """
+  def hourly_metrics_fixture(%Devices.Device{} = device, firmware_uuid, until, hours, values) do
+    values = if is_function(values, 1), do: values, else: fn _hour -> values end
+
+    rows =
+      for hour <- 1..hours, {key, value} <- values.(hour) do
+        %{
+          timestamp: until |> DateTime.add(-hour, :hour) |> DateTime.add(5, :minute),
+          org_id: device.org_id,
+          product_id: device.product_id,
+          device_id: device.id,
+          key: key,
+          value: value / 1,
+          firmware_uuid: firmware_uuid
+        }
+      end
+
+    {_count, _} = AnalyticsRepo.insert_all(DeviceMetric, rows)
+    :ok
+  end
+
+  @doc """
+  The device's metric history in ClickHouse, a quarter-hour at a time: one
+  reading of each metric five minutes into each of the `quarters`
+  quarter-hours before `until` (which should start a quarter-hour), on
+  `firmware_uuid`.
+
+  `values` maps each metric's key to its value, or is a function of the
+  quarter-hour (1 is the latest) that returns such a map.
+  """
+  def quarter_metrics_fixture(%Devices.Device{} = device, firmware_uuid, until, quarters, values) do
+    values = if is_function(values, 1), do: values, else: fn _quarter -> values end
+
+    rows =
+      for quarter <- 1..quarters, {key, value} <- values.(quarter) do
+        %{
+          timestamp: until |> DateTime.add(-quarter * 15 + 5, :minute) |> Map.put(:microsecond, {0, 6}),
+          org_id: device.org_id,
+          product_id: device.product_id,
+          device_id: device.id,
+          key: key,
+          value: value / 1,
+          firmware_uuid: firmware_uuid
+        }
+      end
+
+    rows
+    |> Enum.chunk_every(10_000)
+    |> Enum.each(fn chunk -> {_count, _} = AnalyticsRepo.insert_all(DeviceMetric, chunk) end)
+
+    :ok
   end
 
   def network_identity_fixture(%Devices.Device{} = device, params \\ %{}) do

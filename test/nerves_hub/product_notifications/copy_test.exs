@@ -77,6 +77,32 @@ defmodule NervesHub.ProductNotifications.CopyTest do
     end
   end
 
+  test "a product at its limit of metric names reads the same on the card and away from it" do
+    metadata = %{identifier: "sp-0042", example_key: "rx_0193", max_keys: 50}
+
+    card = Copy.card(notification(:metric_keys_limit, metadata))
+
+    assert card == Copy.full(:metric_keys_limit, metadata)
+    assert card.title == "Devices reported more metric names than NervesHub keeps for a product."
+
+    assert card.message =~
+             "Devices in this product have reported 50 metric names besides the default ones in the last 30 days"
+
+    assert card.message =~ "New names are dropped, such as 'rx_0193' from the device 'sp-0042'"
+  end
+
+  test "an oversized metric name stored before it was cut by bytes is shown cut by bytes" do
+    # One grapheme: a letter and 1,000 combining accents, two bytes each.
+    key = "a" <> String.duplicate("\u0301", 1000)
+    metadata = %{identifier: "sp-0042", example_key: key, count: 1, max_bytes: 64}
+
+    message = Copy.card(notification(:oversized_metric_keys, metadata)).message
+
+    assert [_, shown] = Regex.run(~r/starting with '(.*?)'\./su, message)
+    assert byte_size(shown) <= 64
+    assert String.valid?(shown)
+  end
+
   describe "rollup/4" do
     test "writes one card for a kind raised on many devices" do
       latest = notification(:wrong_websocket_host, %{identifier: "sp-0042", host: "devices.example.com"})
@@ -118,5 +144,61 @@ defmodule NervesHub.ProductNotifications.CopyTest do
              "212 metrics"
 
     assert Copy.detail(notification(:wrong_websocket_host, %{identifier: "a", host: "b"})) == nil
+
+    assert Copy.detail(notification(:invalid_device_metadata, %{identifier: "a", reasons: ["too_many"], count: 8})) ==
+             "8 keys dropped"
+
+    assert Copy.detail(notification(:invalid_device_metadata, %{identifier: "a", reasons: ["not_an_object"], count: 0})) ==
+             "not an object"
+  end
+
+  describe "invalid_device_metadata" do
+    test "says why keys were dropped, and names one" do
+      metadata = %{identifier: "sp-0042", reasons: ["reserved", "too_many"], count: 9, example_key: "location"}
+
+      assert Copy.card(notification(:invalid_device_metadata, metadata)).message ==
+               "It sent metadata with names NervesHub sets itself and more than 32 keys. " <>
+                 "9 keys were dropped, such as 'location', and the rest was kept."
+
+      assert Copy.full(:invalid_device_metadata, metadata).message =~ "The device 'sp-0042' sent metadata"
+    end
+
+    test "says when a key had no name, without naming one" do
+      metadata = %{identifier: "sp-0042", reasons: ["unnamed"], count: 1, example_key: nil}
+
+      assert Copy.card(notification(:invalid_device_metadata, metadata)).message ==
+               "It sent metadata with a key with no name. 1 key was dropped, and the rest was kept."
+    end
+
+    test "says when a key or value couldn't be stored as text" do
+      metadata = %{identifier: "sp-0042", reasons: ["not_text"], count: 1, example_key: "notes"}
+
+      assert Copy.card(notification(:invalid_device_metadata, metadata)).message ==
+               "It sent metadata with text it can't store, such as a NUL character. " <>
+                 "1 key was dropped, such as 'notes', and the rest was kept."
+    end
+
+    test "says when the connection had no room left for the report" do
+      metadata = %{identifier: "sp-0042", reasons: ["full"], count: 2, example_key: "extra"}
+
+      assert Copy.card(notification(:invalid_device_metadata, metadata)).message ==
+               "It sent metadata with more than its connection holds (at most 32 of its keys and 16 KiB). " <>
+                 "2 keys were dropped, such as 'extra', and none of that report was stored."
+    end
+
+    test "says when none of it could be stored" do
+      metadata = %{identifier: "sp-0042", reasons: ["not_an_object"], count: 0, example_key: nil}
+
+      assert Copy.card(notification(:invalid_device_metadata, metadata)).message ==
+               "It sent metadata that wasn't an object of names and values, so none of it was stored. " <>
+                 "Check the metadata its firmware reports."
+    end
+
+    test "rolls many devices up into one card" do
+      latest = notification(:invalid_device_metadata, %{identifier: "a", reasons: ["too_long"], count: 1})
+
+      assert %{title: "12 devices reported metadata NervesHub couldn't store."} =
+               Copy.rollup(:invalid_device_metadata, 12, 12, latest)
+    end
   end
 end

@@ -15,14 +15,16 @@
         class="group flex items-center gap-1.5 rounded-full p-1 pr-2 text-content-muted hover:bg-primary/10 hover:text-content-strong"
         phx-click={toggle_user_menu()}
       >
-        <span class="sr-only">Your profile</span>
-        <.user_avatar user={@current_scope.user} />
+        <span class="sr-only">{profile_label(@current_scope)}</span>
+        <.invites_dot count={@current_scope.pending_invites}>
+          <.user_avatar user={@current_scope.user} />
+        </.invites_dot>
         <span class="lucide-chevron-down size-4 group-aria-expanded:rotate-180" aria-hidden="true"></span>
       </button>
 
       <div id="user-menu-container" class="absolute top-full right-0 z-40 mt-2 hidden w-66">
         <div id="user-menu" class="flex flex-col rounded-md border border-line-default bg-surface-overlay p-1 shadow-overlay">
-          <.user_menu_items user={@current_scope.user} theme_id="theme" />
+          <.user_menu_items user={@current_scope.user} theme_id="theme" pending_invites={@current_scope.pending_invites} />
         </div>
       </div>
     </div>

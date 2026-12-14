@@ -91,4 +91,59 @@ defmodule NervesHub.Devices.Visibility do
       )
     )
   end
+
+  @doc """
+  A condition that holds when a user or a product API key sees every device in organization `org_id`.
+
+  That is a built-in role, or a custom role that isn't limited to tags, as
+  `NervesHub.Accounts.Scope.devices_limited?/1` decides from a scope. It
+  guards what's drawn from all of an organization's devices, like a device's
+  peers, which a member limited to some of them mustn't see. It names no
+  device, so PostgreSQL works it out once per query rather than once per
+  device in every count it guards.
+  """
+  @spec sees_every_device(User.t() | ApiKey.t(), pos_integer()) :: Ecto.Query.dynamic_expr()
+  def sees_every_device(%User{id: user_id}, org_id) do
+    dynamic(
+      fragment(
+        """
+        EXISTS (
+          SELECT 1
+          FROM org_users AS ou
+          LEFT JOIN org_roles AS r ON r.id = ou.org_role_id AND r.deleted_at IS NULL
+          WHERE ou.org_id = ?
+            AND ou.user_id = ?
+            AND ou.deleted_at IS NULL
+            AND (
+              (ou.org_role_id IS NULL AND ou.role IS NOT NULL)
+              OR cardinality(r.device_tags) = 0
+            )
+        )
+        """,
+        ^org_id,
+        ^user_id
+      )
+    )
+  end
+
+  def sees_every_device(%ApiKey{id: api_key_id}, _org_id) do
+    dynamic(
+      fragment(
+        """
+        EXISTS (
+          SELECT 1
+          FROM product_api_keys AS k
+          LEFT JOIN org_roles AS r ON r.id = k.org_role_id AND r.deleted_at IS NULL
+          WHERE k.id = ?
+            AND k.deactivated_at IS NULL
+            AND (
+              (k.org_role_id IS NULL AND k.role IS NOT NULL)
+              OR cardinality(r.device_tags) = 0
+            )
+        )
+        """,
+        ^api_key_id
+      )
+    )
+  end
 end

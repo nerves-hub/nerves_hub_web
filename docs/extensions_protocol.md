@@ -107,7 +107,7 @@ attached is its own, scoped `<key>:<event>` in both directions.
 
 | Key | What it carries | Contract |
 | --- | --- | --- |
-| `health` | Metrics, metadata and alarms, on a pace the platform sets | `NervesHub.Extensions.Health` |
+| `health` | Metrics, metadata and alarms, on a pace the platform sets. Newer devices send metadata on the device channel instead ([device_metadata.md](device_metadata.md)) | `NervesHub.Extensions.Health` |
 | `metrics` | Numbers a device measures about itself, batched, on a pace the platform sets | [metrics.md](metrics.md) |
 | `alarms` | Alarms, sent by the device as they are raised and cleared | [alarms.md](alarms.md) |
 | `geo` | Device location | `NervesHub.Extensions.Geo` |
@@ -115,11 +115,12 @@ attached is its own, scoped `<key>:<event>` in both directions.
 | `local_shell` | A shell on the device | `NervesHub.Extensions.LocalShell` |
 | `network_identity` | Identities the device holds on networks NervesHub doesn't run | `NervesHub.Extensions.NetworkIdentity` |
 | `error_reports` | Exceptions and explicit error reports, grouped into issues | [error_reports.md](error_reports.md) |
+| `components` | What the device is connected to: microcontrollers, Zigbee and Z-Wave nodes, USB peripherals | [components.md](components.md) |
 
 Most are documented by the module implementing them, which is enough while
 `nerves_hub_link` is the only client that speaks them. An extension meant for
 more than one client needs something a client author can work from without
-reading Elixir. `error_reports`, `metrics` and `alarms` are those.
+reading Elixir. `error_reports`, `metrics`, `alarms` and `components` are those.
 
 ## Failure modes worth knowing
 

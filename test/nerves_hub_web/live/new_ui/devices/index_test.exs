@@ -232,12 +232,14 @@ defmodule NervesHubWeb.Live.NewUI.Devices.IndexTest do
       |> assert_has("a", text: device.identifier, timeout: 1000)
       |> assert_has("a", text: device2.identifier)
       |> open_filters()
+      # Each filter's list arrives after the change, so wait for what only
+      # the new list shows: the old one is still on the page until then.
       |> fill_in("#filter-tags", "Tags", with: "beta")
-      |> assert_has("a", text: device.identifier, timeout: 1000)
-      |> refute_has("a", text: device2.identifier)
+      |> refute_has("a", text: device2.identifier, timeout: 1000)
+      |> assert_has("a", text: device.identifier)
       |> fill_in("#filter-tags", "Tags", with: "foo")
-      |> assert_has("a", text: device2.identifier, timeout: 1000)
-      |> refute_has("a", text: device.identifier)
+      |> refute_has("a", text: device.identifier, timeout: 1000)
+      |> assert_has("a", text: device2.identifier)
     end
 
     test "excludes deleted device by default", %{
@@ -268,8 +270,8 @@ defmodule NervesHubWeb.Live.NewUI.Devices.IndexTest do
       |> visit("/org/#{org.name}/#{product.name}/devices")
       |> open_filters()
       |> choose("Include")
-      |> assert_has("a", text: device.identifier, timeout: 1000, exact: false)
-      |> assert_has("a", text: deleted_device.identifier, exact: false)
+      |> assert_has("a", text: deleted_device.identifier, timeout: 1000, exact: false)
+      |> assert_has("a", text: device.identifier, exact: false)
     end
 
     test "filter only deleted devices", %{

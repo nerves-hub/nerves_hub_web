@@ -12,6 +12,7 @@ defmodule NervesHub.Accounts.UserToken do
 
   @confirm_validity_in_days 1
   @change_email_validity_in_days 1
+  @verify_email_validity_in_days 1
   @password_reset_validity_in_days 1
   @session_validity_in_days 60
 
@@ -201,6 +202,17 @@ defmodule NervesHub.Accounts.UserToken do
     verify_token_query(token, context)
   end
 
+  @doc """
+  Checks an email verification token, and returns its lookup query.
+
+  The query returns a tuple of User and UserToken `{user, user_token}`. The
+  token's `context` is `"verify_email:"` followed by the address it was mailed
+  to, so changing the email leaves the link unusable.
+  """
+  def verify_email_verification_token_query(token, "verify_email:" <> _ = context) do
+    verify_token_query(token, context)
+  end
+
   defp verify_token_query(<<"nhu_", token_with_crc::binary>>, context) do
     with {:ok, <<token::32-bytes, crc::32>>} <- Base62.decode(token_with_crc),
          :ok <- assert_crc(token, crc) do
@@ -231,6 +243,10 @@ defmodule NervesHub.Accounts.UserToken do
 
   def token_still_valid?(:change_email, token) do
     token_still_valid?(@change_email_validity_in_days, token)
+  end
+
+  def token_still_valid?(:verify_email, token) do
+    token_still_valid?(@verify_email_validity_in_days, token)
   end
 
   def token_still_valid?(:password_reset, token) do

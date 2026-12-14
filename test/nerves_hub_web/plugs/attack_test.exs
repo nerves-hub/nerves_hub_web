@@ -91,6 +91,19 @@ defmodule NervesHubWeb.Plugs.AttackTest do
       assert login[:remaining] == @limit - 1
     end
 
+    test "allows one user 30 image lookups every ten minutes" do
+      # Far past any user a test makes, so no lookup elsewhere counts here.
+      [user, other] = [9_000_000_001, 9_000_000_002]
+      time = System.system_time(:millisecond)
+
+      for _ <- 1..30, do: assert({:allow, _} = Attack.image_lookup_throttle(user, time: time))
+
+      assert {:block, {:throttle, data}} = Attack.image_lookup_throttle(user, time: time)
+      assert data[:limit] == 30
+      assert {:allow, _} = Attack.image_lookup_throttle(other, time: time)
+      assert {:allow, _} = Attack.image_lookup_throttle(user, time: time + to_timeout(minute: 10))
+    end
+
     test "is refused with a 429 and how many seconds to wait" do
       conn =
         Attack.block_action(

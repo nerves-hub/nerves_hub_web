@@ -3,9 +3,12 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   The product half of a product page's sidebar: its header, switcher and page links.
 
   The header names the organization and product and counts devices online. Devices
-  shows unhealthy devices (or, failing that, warnings), Deployment groups the group
-  count and any release awaiting approval, Errors the open issues and Notifications
-  the total. Offline devices are never shown, since every product has some. On the
+  shows the devices that need attention, every one the devices list's Needs
+  attention tab lists (`Devices.attention_count/2`), or failing that,
+  warnings. Components the
+  components that need attention, Deployment groups the group
+  count and any release awaiting approval, Errors the open issues, Anomalies the
+  open anomalies, and Notifications the total. Offline devices are never shown, since every product has some. On the
   rail a dot or count on the icon stands in for the line, and a tooltip spells it
   out. Figures are counted synchronously when the product changes, so links don't
   shift as they arrive, and they never update live. The one exception is the
@@ -14,7 +17,9 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   (`notifications_count:`). The switcher's figures for every
   product in the organization are counted only when it opens. A member who sees only
   some devices gets none of the product-wide pages or figures, except the online
-  count, which covers only the devices they can see. The root carries
+  count and the Anomalies link, which cover only the devices they can see. The
+  Anomalies link shows only where the product's anomalies are visible
+  (`Anomalies.visible?/2`), so in preview only to server admins. The root carries
   `data-attention` with the most severe status, which the phone top bar's menu
   button shows as a dot (see `app.css`).
   """
@@ -22,6 +27,9 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
   alias NervesHub.Accounts
   alias NervesHub.Accounts.Scope
+  alias NervesHub.Anomalies
+  alias NervesHub.Devices
+  alias NervesHub.Devices.Components
   alias NervesHub.Devices.Health
   alias NervesHub.ErrorReports
   alias NervesHub.ManagedDeployments
@@ -90,11 +98,13 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   @page_labels %{
     insights: "Insights",
     devices: "Devices",
+    components: "Components",
     deployments: "Deployment groups",
     firmware: "Firmware",
     archives: "Archives",
     support_scripts: "Support scripts",
     errors: "Errors",
+    anomalies: "Anomalies",
     notifications: "Notifications",
     settings: "Product settings"
   }
@@ -112,6 +122,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   # Everything the links show for the scope's product.
   defp load_status(%Scope{product: product} = scope) do
     online = Products.get_product_counts(scope, product.id)
+    anomalies = if Anomalies.visible?(scope, product), do: Anomalies.open_count(scope, product)
 
     if Scope.devices_limited?(scope) do
       %{
@@ -121,17 +132,22 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         deployment_groups: nil,
         approvals: [],
         errors: nil,
-        notifications: nil
+        components: nil,
+        notifications: nil,
+        anomalies: anomalies
       }
     else
       %{
         every_device?: true,
         online: online,
         health: Map.get(Health.status_counts_by_product([product.id]), product.id, @no_health),
+        attention: Devices.attention_count(product, scope.user),
         deployment_groups: Map.get(ManagedDeployments.count_by_product([product.id]), product.id, 0),
         approvals: Workflows.awaiting_approval_in_products([product.id]),
         errors: if(product.extensions.error_reports, do: ErrorReports.status_counts(product).unresolved),
-        notifications: ProductNotifications.count(product)
+        components: if(product.extensions.components, do: Components.product_missing_count(product)),
+        notifications: ProductNotifications.count(product),
+        anomalies: anomalies
       }
     end
   end
@@ -174,11 +190,18 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   ## Statuses
 
   # What a link's line says, as `{tone, text}`, or nil when there's nothing to say.
+  # The sidebar counts every device the Needs attention tab lists; the
+  # switcher's rows, which only have health, count the unhealthy ones.
   defp devices_status(%{every_device?: false}), do: nil
+  defp devices_status(%{attention: n}) when is_integer(n) and n > 0, do: {:alert, "#{delimited(n)} need attention"}
   defp devices_status(%{health: %{unhealthy: n}}) when n > 0, do: {:alert, "#{delimited(n)} unhealthy"}
   defp devices_status(%{health: %{warning: 1}}), do: {:warning, "1 warning"}
   defp devices_status(%{health: %{warning: n}}) when n > 0, do: {:warning, "#{delimited(n)} warnings"}
   defp devices_status(_status), do: nil
+
+  # Missing components, the only kind of attention 0.1.0 can report.
+  defp components_status(%{components: n}) when is_integer(n) and n > 0, do: {:alert, "#{delimited(n)} need attention"}
+  defp components_status(_status), do: nil
 
   defp deployments_status(%{approvals: []}), do: nil
 
@@ -197,7 +220,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
     tones = [
       elem(devices_status(status) || {nil, nil}, 0),
       elem(deployments_status(status) || {nil, nil}, 0),
-      if((status.errors || 0) > 0, do: :alert)
+      if((status.errors || 0) > 0, do: :alert),
+      elem(components_status(status) || {nil, nil}, 0)
     ]
 
     Enum.find([:alert, :warning, :waiting], &(&1 in tones))
@@ -281,6 +305,16 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             status={devices_status(@status)}
           />
           <.nav_link
+            :if={@status.every_device? and @current_scope.product.extensions.components}
+            id="nav-components"
+            label="Components"
+            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/components"}
+            selected={@selected_tab == :components}
+            icon="lucide-microchip"
+            selected_icon="lucide-microchip--bold"
+            status={components_status(@status)}
+          />
+          <.nav_link
             :if={@status.every_device?}
             id="nav-deployment-groups"
             label="Deployment groups"
@@ -321,9 +355,9 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             selected_icon="lucide-file-code-corner--bold"
           />
 
-          <%= if @status.every_device? do %>
-            <.divider />
+          <.divider :if={@status.every_device? || @status.anomalies} />
 
+          <%= if @status.every_device? do %>
             <.nav_link
               :if={@current_scope.product.extensions.error_reports}
               id="nav-errors"
@@ -335,6 +369,24 @@ defmodule NervesHubWeb.Components.ProductSidebar do
               pill={(@status.errors || 0) > 0 && {:alert, "#{delimited(@status.errors)} open"}}
               rail_count={@status.errors}
             />
+          <% end %>
+
+          <%!-- Where the product's anomalies are visible (`Anomalies.visible?/2`),
+                to a member who sees only some devices too: the page lists
+                only theirs. --%>
+          <.nav_link
+            :if={@status.anomalies}
+            id="nav-anomalies"
+            label="Anomalies"
+            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/anomalies"}
+            selected={@selected_tab == :anomalies}
+            icon="lucide-trending-up"
+            selected_icon="lucide-trending-up--bold"
+            pill={@status.anomalies > 0 && {:anomaly, "#{delimited(@status.anomalies)} open"}}
+            pill_label={Fleet.count_noun(@status.anomalies, "open anomaly", "open anomalies")}
+          />
+
+          <%= if @status.every_device? do %>
             <.nav_link
               id="nav-notifications"
               label="Notifications"
@@ -511,6 +563,12 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
     ~H"""
     <span class={["absolute -top-0.5 -right-0.5 hidden size-1.75 rounded-full ring-2 ring-surface-muted collapsed:block", tone_dot(@tone)]}></span>
+    """
+  end
+
+  defp rail_marker(%{pill: {:anomaly, _text}} = assigns) do
+    ~H"""
+    <span class="absolute -top-0.5 -right-0.5 hidden size-1.75 rounded-full bg-anomaly ring-2 ring-surface-muted collapsed:block"></span>
     """
   end
 

@@ -54,7 +54,12 @@
         class="absolute inset-x-2 bottom-full z-50 mb-1 hidden collapsed:right-auto collapsed:bottom-2 collapsed:left-full collapsed:mb-0 collapsed:ml-2 collapsed:w-66"
       >
         <div id="user-menu" class="flex flex-col rounded-md border border-line-default bg-surface-overlay p-1 shadow-overlay">
-          <.user_menu_items user={@current_scope.user} theme_id="theme" identity_class="hidden collapsed:flex" />
+          <.user_menu_items
+            user={@current_scope.user}
+            theme_id="theme"
+            identity_class="hidden collapsed:flex"
+            pending_invites={@current_scope.pending_invites}
+          />
         </div>
       </div>
 
@@ -67,10 +72,12 @@
         class="group flex h-12 w-full cursor-pointer items-center gap-2.5 rounded-md border border-transparent pr-2.5 pl-2 text-left hover:bg-content-strong/6 aria-expanded:border-line-default aria-expanded:bg-surface-overlay aria-expanded:shadow-card collapsed:mx-auto collapsed:size-11 collapsed:justify-center collapsed:p-0"
         phx-click={toggle_user_menu()}
       >
-        <.user_avatar user={@current_scope.user} size="size-7" class="shrink-0 text-xs" />
+        <.invites_dot count={@current_scope.pending_invites} class="ring-surface-muted group-aria-expanded:ring-surface-overlay">
+          <.user_avatar user={@current_scope.user} size="size-7" class="shrink-0 text-xs" />
+        </.invites_dot>
 
         <span class="flex min-w-0 flex-1 flex-col collapsed:hidden">
-          <span class="sr-only">Your profile</span>
+          <span class="sr-only">{profile_label(@current_scope)}</span>
           <span aria-hidden="true" class="truncate text-ui/4 font-medium text-content-strong">{@current_scope.user.name}</span>
           <span aria-hidden="true" class="truncate text-xs/4 text-content-muted">{@current_scope.user.email}</span>
         </span>
@@ -132,18 +139,20 @@
         <button
           id="phone-user-menu-toggle"
           type="button"
-          aria-label="Your profile"
+          aria-label={profile_label(@current_scope)}
           aria-controls="phone-user-menu"
           aria-haspopup="menu"
           aria-expanded="false"
           phx-click={toggle_user_menu("#phone-user-menu", "#phone-user-menu-toggle")}
           class="flex cursor-pointer items-center"
         >
-          <.user_avatar user={@current_scope.user} class="size-7! text-ui" />
+          <.invites_dot count={@current_scope.pending_invites}>
+            <.user_avatar user={@current_scope.user} class="size-7! text-ui" />
+          </.invites_dot>
         </button>
         <div id="phone-user-menu" class="absolute top-full right-2 z-50 mt-1 hidden w-66">
           <div class="flex flex-col rounded-md border border-line-default bg-surface-overlay p-1 shadow-overlay">
-            <.user_menu_items user={@current_scope.user} theme_id="phone-theme" />
+            <.user_menu_items user={@current_scope.user} theme_id="phone-theme" pending_invites={@current_scope.pending_invites} />
           </div>
         </div>
       </div>

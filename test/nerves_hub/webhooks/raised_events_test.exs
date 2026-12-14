@@ -259,7 +259,7 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
 
     # Stored and flushed, so the next judgement reads it back from ClickHouse.
     defp store_reading(device_info, key, value) do
-      {:ok, 1} = NervesHub.Devices.Metrics.record(device_info, %{key => value})
+      {:ok, %{^key => _}} = NervesHub.Devices.Metrics.record(device_info, %{key => value})
       :ok = Buffer.flush(DeviceMetric)
     end
 

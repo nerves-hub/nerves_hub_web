@@ -53,6 +53,28 @@ defmodule NervesHubWeb.SessionControllerTest do
       |> assert_has("span", text: someone_else.email)
 
       assert Repo.reload(user).confirmed_at
+      refute Repo.reload(user).email_verified_at
+    end
+
+    test "confirming while signed in to the account proves its address at once" do
+      Application.put_env(:nerves_hub, :sign_up_methods, [:password, :google])
+
+      {:ok, user} =
+        Accounts.create_user(%{
+          name: "Sgt Pepper",
+          email: "confirm-while-signed-in@geocities.com",
+          password: "JohnRingoPaulGeorge"
+        })
+
+      {encoded_token, user_token} = UserToken.build_hashed_token(user, "confirm", nil)
+      Repo.insert!(user_token)
+
+      build_conn()
+      |> init_test_session(%{"user_token" => Accounts.create_user_session_token(user)})
+      |> visit(~p"/confirm/#{encoded_token}")
+      |> assert_path(~p"/orgs")
+
+      assert Repo.reload(user).email_verified_at
     end
   end
 
@@ -91,6 +113,41 @@ defmodule NervesHubWeb.SessionControllerTest do
         assert to_string(email.text_body) =~ "Welcome to #{platform_name}!"
         assert email.html_body =~ "Welcome to #{platform_name}!"
       end)
+    end
+
+    # Signing in shows the account is theirs, and following the link in the
+    # same browser shows they read its mail.
+    test "and signing in from the same browser proves the address" do
+      {user, encoded_token} = unconfirmed_user_with_link()
+
+      build_conn()
+      |> visit(~p"/confirm/#{encoded_token}")
+      |> assert_path(~p"/login")
+      |> fill_in("Email", with: "sgtpepper@geocities.com")
+      |> fill_in("Password", with: "JohnRingoPaulGeorge")
+      |> submit()
+      |> assert_path(~p"/orgs")
+
+      assert Repo.reload(user).email_verified_at
+    end
+
+    # Whoever signed up with someone else's address signs in from their own.
+    test "but signing in from another browser doesn't" do
+      {user, encoded_token} = unconfirmed_user_with_link()
+
+      build_conn()
+      |> visit(~p"/confirm/#{encoded_token}")
+      |> assert_path(~p"/login")
+
+      build_conn()
+      |> visit(~p"/login")
+      |> fill_in("Email", with: "sgtpepper@geocities.com")
+      |> fill_in("Password", with: "JohnRingoPaulGeorge")
+      |> submit()
+      |> assert_path(~p"/orgs")
+
+      assert Repo.reload(user).confirmed_at
+      refute Repo.reload(user).email_verified_at
     end
 
     test "and send new confirm account email if the token is older than 1 day" do
@@ -363,4 +420,16 @@ defmodule NervesHubWeb.SessionControllerTest do
   end
 
   defp platform_name(), do: Application.get_env(:nerves_hub, :support_email_platform_name)
+
+  defp unconfirmed_user_with_link() do
+    Application.put_env(:nerves_hub, :sign_up_methods, [:password, :google])
+
+    {:ok, user} =
+      Accounts.create_user(%{name: "Sgt Pepper", email: "sgtpepper@geocities.com", password: "JohnRingoPaulGeorge"})
+
+    {encoded_token, user_token} = UserToken.build_hashed_token(user, "confirm", nil)
+    Repo.insert!(user_token)
+
+    {user, encoded_token}
+  end
 end

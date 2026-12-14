@@ -84,7 +84,7 @@ defmodule NervesHub.Accounts.UserTest do
     assert errors_on(changeset) == %{email: ["is not a valid email address"]}
   end
 
-  test "maybe_add_confirmed_at skips already-confirmed user" do
+  test "oauth_changeset/3 keeps an already-confirmed user's confirmed_at" do
     user = Fixtures.user_fixture()
     google_auth = Fixtures.ueberauth_google_success_fixture()
     changeset = User.oauth_changeset(user, google_auth)

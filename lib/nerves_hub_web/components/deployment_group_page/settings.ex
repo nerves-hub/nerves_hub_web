@@ -296,69 +296,69 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
 
             <div :if={@deployment_group.workflow_definition} class="mx-4 mb-3 flex items-start gap-2.5 rounded-md bg-surface-muted p-3 text-ui/4.5 text-content-body">
               <span class="mt-px lucide-info size-4 text-notice" aria-hidden="true"></span>
-              <span>The workflow sets how many devices update at once in each step, so these aren’t used while the group has one.</span>
+              <span>
+                The workflow sets how many devices update at once in each step. A release that keeps the firmware has no steps, so these pace it instead.
+              </span>
             </div>
 
-            <fieldset disabled={@deployment_group.workflow_definition != nil} class="group/paced contents">
-              <.row
-                label="Devices updating at once"
-                for={@forms.sending[:concurrent_updates].id}
-                hint="A soft limit: a few more can be updating as devices reconnect."
-                errors={errors(@forms.sending[:concurrent_updates])}
-              >
-                <div class="w-24 self-end max-sm:w-full max-sm:self-auto">
-                  <input
-                    type="number"
-                    min="1"
-                    id={@forms.sending[:concurrent_updates].id}
-                    name={@forms.sending[:concurrent_updates].name}
-                    value={@forms.sending[:concurrent_updates].value}
-                    class={DeploymentGroups.field_class(error?(@forms.sending[:concurrent_updates]), "tabular-nums")}
-                  />
-                </div>
-              </.row>
-              <.switch_row form={@forms.sending} field={:priority_queue_enabled} label="Priority queue">
-                <:hint_block>{priority_queue_hint(@forms.sending)}</:hint_block>
-              </.switch_row>
-              <div
-                :if={Phoenix.HTML.Form.normalize_value("checkbox", @forms.sending[:priority_queue_enabled].value)}
-                class="grid grid-cols-2 gap-4 px-4 pb-3 max-sm:grid-cols-1"
-              >
-                <div class="flex flex-col gap-2">
-                  <label for={@forms.sending[:priority_queue_firmware_version_threshold].id} class="text-ui/4 font-medium text-content-body">
-                    On this version or older
-                  </label>
-                  <input
-                    type="text"
-                    id={@forms.sending[:priority_queue_firmware_version_threshold].id}
-                    name={@forms.sending[:priority_queue_firmware_version_threshold].name}
-                    value={@forms.sending[:priority_queue_firmware_version_threshold].value}
-                    placeholder="1.0.0"
-                    autocomplete="off"
-                    spellcheck="false"
-                    class={DeploymentGroups.field_class(error?(@forms.sending[:priority_queue_firmware_version_threshold]), "font-mono")}
-                    phx-debounce="300"
-                  />
-                  <DeploymentGroups.field_error :for={message <- errors(@forms.sending[:priority_queue_firmware_version_threshold])}>
-                    {message}
-                  </DeploymentGroups.field_error>
-                </div>
-                <div class="flex flex-col gap-2">
-                  <label for={@forms.sending[:priority_queue_concurrent_updates].id} class="text-ui/4 font-medium text-content-body">At once</label>
-                  <input
-                    type="number"
-                    min="1"
-                    id={@forms.sending[:priority_queue_concurrent_updates].id}
-                    name={@forms.sending[:priority_queue_concurrent_updates].name}
-                    value={@forms.sending[:priority_queue_concurrent_updates].value}
-                    class={DeploymentGroups.field_class(error?(@forms.sending[:priority_queue_concurrent_updates]), "tabular-nums")}
-                  />
-                  <DeploymentGroups.field_error :for={message <- errors(@forms.sending[:priority_queue_concurrent_updates])}>
-                    {message}
-                  </DeploymentGroups.field_error>
-                </div>
+            <.row
+              label="Devices updating at once"
+              for={@forms.sending[:concurrent_updates].id}
+              hint="A soft limit: a few more can be updating as devices reconnect."
+              errors={errors(@forms.sending[:concurrent_updates])}
+            >
+              <div class="w-24 self-end max-sm:w-full max-sm:self-auto">
+                <input
+                  type="number"
+                  min="1"
+                  id={@forms.sending[:concurrent_updates].id}
+                  name={@forms.sending[:concurrent_updates].name}
+                  value={@forms.sending[:concurrent_updates].value}
+                  class={DeploymentGroups.field_class(error?(@forms.sending[:concurrent_updates]), "tabular-nums")}
+                />
               </div>
-            </fieldset>
+            </.row>
+            <.switch_row form={@forms.sending} field={:priority_queue_enabled} label="Priority queue">
+              <:hint_block>{priority_queue_hint(@forms.sending)}</:hint_block>
+            </.switch_row>
+            <div
+              :if={Phoenix.HTML.Form.normalize_value("checkbox", @forms.sending[:priority_queue_enabled].value)}
+              class="grid grid-cols-2 gap-4 px-4 pb-3 max-sm:grid-cols-1"
+            >
+              <div class="flex flex-col gap-2">
+                <label for={@forms.sending[:priority_queue_firmware_version_threshold].id} class="text-ui/4 font-medium text-content-body">
+                  On this version or older
+                </label>
+                <input
+                  type="text"
+                  id={@forms.sending[:priority_queue_firmware_version_threshold].id}
+                  name={@forms.sending[:priority_queue_firmware_version_threshold].name}
+                  value={@forms.sending[:priority_queue_firmware_version_threshold].value}
+                  placeholder="1.0.0"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class={DeploymentGroups.field_class(error?(@forms.sending[:priority_queue_firmware_version_threshold]), "font-mono")}
+                  phx-debounce="300"
+                />
+                <DeploymentGroups.field_error :for={message <- errors(@forms.sending[:priority_queue_firmware_version_threshold])}>
+                  {message}
+                </DeploymentGroups.field_error>
+              </div>
+              <div class="flex flex-col gap-2">
+                <label for={@forms.sending[:priority_queue_concurrent_updates].id} class="text-ui/4 font-medium text-content-body">At once</label>
+                <input
+                  type="number"
+                  min="1"
+                  id={@forms.sending[:priority_queue_concurrent_updates].id}
+                  name={@forms.sending[:priority_queue_concurrent_updates].name}
+                  value={@forms.sending[:priority_queue_concurrent_updates].value}
+                  class={DeploymentGroups.field_class(error?(@forms.sending[:priority_queue_concurrent_updates]), "tabular-nums")}
+                />
+                <DeploymentGroups.field_error :for={message <- errors(@forms.sending[:priority_queue_concurrent_updates])}>
+                  {message}
+                </DeploymentGroups.field_error>
+              </div>
+            </div>
           </.card_form>
 
           <.card_form card={:penalty} form={@forms.penalty} can_update?={@can_update?} target={@myself}>
@@ -494,7 +494,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
       if(@stacked, do: "flex-col", else: "items-start justify-between max-sm:flex-col max-sm:items-stretch")
     ]}>
       <div class={["flex min-w-0 flex-col gap-1", !@stacked && "sm:pt-1.5"]}>
-        <label :if={@for} for={@for} class="text-sm/5 font-medium text-content-strong group-disabled/paced:text-content-muted">{@label}</label>
+        <label :if={@for} for={@for} class="text-sm/5 font-medium text-content-strong">{@label}</label>
         <span :if={!@for} class="text-sm/5 font-medium text-content-strong">{@label}</span>
         <span :if={@hint || @hint_block != []} class="text-ui/4.5 text-content-muted">{@hint}{render_slot(@hint_block)}</span>
       </div>
@@ -595,7 +595,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
         <label
           for={@field.id}
           class={[
-            "text-sm/5 font-medium group-disabled/paced:cursor-not-allowed group-disabled/paced:text-content-muted",
+            "text-sm/5 font-medium",
             if(@disabled, do: "cursor-not-allowed text-content-muted", else: "cursor-pointer text-content-strong")
           ]}
         >

@@ -25,7 +25,8 @@ defmodule NervesHub.Products.Product do
     :allowed_update_tools,
     :allow_unsigned_esp_idf_firmware,
     :allow_unsigned_atomvm_firmware,
-    :default_managed_updates_allowed
+    :default_managed_updates_allowed,
+    :outliers_enabled
   ]
 
   @type t :: %__MODULE__{}
@@ -73,6 +74,17 @@ defmodule NervesHub.Products.Product do
     # device.
     field(:default_managed_updates_allowed, :boolean, default: false)
 
+    # Whether the product's devices are judged for anomalies, and who sees
+    # them (`NervesHub.Anomalies`). Not one of `@settings`: its members switch
+    # it only between off and on, and only a server admin sets `:preview`, so
+    # it changes through `anomalies_changeset/2` alone.
+    field(:anomalies, Ecto.Enum, values: [:off, :preview, :on], default: :off)
+
+    # Whether the product's devices are compared with their peers. Pages ask
+    # `NervesHub.Insights.Outliers.enabled?/1` rather than read it, since the
+    # platform can switch outliers off for every product too.
+    field(:outliers_enabled, :boolean, default: true)
+
     embeds_one(:extensions, ProductExtensionsSetting, on_replace: :update)
 
     field(:device_count, :integer, virtual: true)
@@ -103,6 +115,16 @@ defmodule NervesHub.Products.Product do
     %__MODULE__{org_id: org.id}
     |> cast(params, [:name | @settings])
     |> validate()
+  end
+
+  @doc """
+  Sets whether the product's devices are judged for anomalies.
+
+  Who may set which mode is `NervesHub.Anomalies`' to decide.
+  """
+  @spec anomalies_changeset(t(), :off | :preview | :on) :: Ecto.Changeset.t()
+  def anomalies_changeset(%__MODULE__{} = product, mode) when mode in [:off, :preview, :on] do
+    change(product, anomalies: mode)
   end
 
   defp validate(changeset) do

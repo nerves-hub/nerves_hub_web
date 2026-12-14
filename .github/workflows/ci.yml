@@ -85,7 +85,7 @@ jobs:
         run: mix format --check-formatted
 
       - name: Check for unused dependencies
-        run: mix deps.unlock --unused
+        run: mix deps.unlock --check-unused
 
       - name: Check spelling
         run: mix spellweaver.check
