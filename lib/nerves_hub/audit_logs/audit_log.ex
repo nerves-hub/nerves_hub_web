@@ -38,6 +38,7 @@ defmodule NervesHub.AuditLogs.AuditLog do
     :flapping_dismissed,
     :identify_requested,
     :managed_updates_changed,
+    :outlier_dismissed,
     :penalty_box_cleared,
     :reconnect_requested,
     :script_run,

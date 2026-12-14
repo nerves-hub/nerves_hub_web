@@ -127,6 +127,7 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
     flapping_dismissed: "lucide-circle-x--bold",
     identify_requested: "lucide-locate--bold",
     managed_updates_changed: "lucide-cpu--bold",
+    outlier_dismissed: "lucide-circle-x--bold",
     penalty_box_cleared: "lucide-lock-open--bold",
     reconnect_requested: "lucide-wifi--bold",
     script_run: "lucide-file-code-corner--bold",
