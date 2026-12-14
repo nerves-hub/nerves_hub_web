@@ -107,7 +107,7 @@
           <HealthOverview.figures counts={@status_counts} changes={@changes} devices_path={&devices_path(assigns, &1)} />
           <HealthOverview.drivers_card
             drivers={@drivers}
-            settings={HealthDetections.health_status(@product)}
+            settings={Status.counting(@product)}
             labels={@product_labels}
             settings_path={settings_path(assigns, :health_status)}
           />
@@ -135,7 +135,7 @@
             history={@history}
             days={@history_days}
             kinds={overview_kinds(assigns)}
-            settings={HealthDetections.health_status(@product)}
+            settings={Status.counting(@product)}
             total={@status_counts.total}
             time_zone={@time_zone}
             paths={history_paths(assigns)}

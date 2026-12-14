@@ -162,6 +162,22 @@ defmodule NervesHub.HealthDetections.OverviewTest do
                |> Enum.find(&(&1.kind == :flapping))
     end
 
+    test "counts every open outlier as not counted while the product's anomalies are off", context do
+      {:ok, product} =
+        HealthDetections.save_health_status(context.product, %{"outlier" => "warning"}, context.owner)
+
+      Fixtures.flapping_detection_fixture(context.quiet, %{
+        kind: :outlier,
+        detector: "outliers",
+        key: "cpu_usage_percent"
+      })
+
+      assert %{kind: :outlier, warning: 0, suspected: 0, not_counted: 1} =
+               context.scope
+               |> Overview.drivers(product, @kinds)
+               |> Enum.find(&(&1.kind == :outlier))
+    end
+
     test "leaves out the kinds the member may not see", context do
       assert [%{kind: :threshold}] = Overview.drivers(context.scope, context.product, [:threshold])
     end

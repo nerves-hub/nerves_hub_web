@@ -66,6 +66,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.History
   alias NervesHub.HealthDetections.Overview
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.HealthSignals
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products

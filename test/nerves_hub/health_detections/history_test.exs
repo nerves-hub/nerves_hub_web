@@ -163,6 +163,21 @@ defmodule NervesHub.HealthDetections.HistoryTest do
                History.detections(product, [:flapping], 7, "Etc/UTC", now)
     end
 
+    test "counts an outlier as making nothing worse while the product's anomalies are off", context do
+      %{product: product, user: user, devices: [_a, b, _c], now: now} = context
+      {:ok, product} = NervesHub.HealthDetections.save_health_status(product, %{"outlier" => "warning"}, user)
+
+      Fixtures.flapping_detection_fixture(b, %{
+        kind: :outlier,
+        detector: "outliers",
+        key: "cpu_usage_percent",
+        started_at: DateTime.add(now, -1, :day)
+      })
+
+      assert %{outlier: %{opened: 1, made: %{unhealthy: 0, warning: 0}}} =
+               History.detections(product, [:outlier], 7, "Etc/UTC", now)
+    end
+
     test "leaves out the kinds not asked for", %{product: product, now: now} do
       assert Map.keys(History.detections(product, [:threshold], 7, "Etc/UTC", now)) == [:threshold]
     end

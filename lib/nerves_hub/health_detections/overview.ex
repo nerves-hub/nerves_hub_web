@@ -21,9 +21,9 @@ defmodule NervesHub.HealthDetections.Overview do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.Visibility
-  alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Products.Product
   alias NervesHub.Repo
 
@@ -163,7 +163,7 @@ defmodule NervesHub.HealthDetections.Overview do
   """
   @spec drivers(Scope.t(), Product.t(), [kind()]) :: [driver()]
   def drivers(%Scope{} = scope, %Product{} = product, kinds) do
-    settings = HealthDetections.health_status(product)
+    settings = Status.counting(product)
 
     counted =
       scope
@@ -201,15 +201,19 @@ defmodule NervesHub.HealthDetections.Overview do
         fragment("?->>'warning'", f.metadata),
         fragment("?->>'alert'", f.metadata)
       ])
-      |> select(
-        [_d, f],
-        {f.kind, f.key, f.direction, f.stage, fragment("?->>'warning'", f.metadata),
-         fragment("?->>'alert'", f.metadata), count(f.id)}
-      )
+      |> select([_d, f], %{
+        kind: f.kind,
+        key: f.key,
+        direction: f.direction,
+        stage: f.stage,
+        warning: fragment("?->>'warning'", f.metadata),
+        alert: fragment("?->>'alert'", f.metadata),
+        count: count(f.id)
+      })
       |> Repo.all()
 
     open
-    |> Enum.group_by(fn {kind, key, _direction, _stage, _warning, _alert, _count} -> {kind, key} end)
+    |> Enum.group_by(&{&1.kind, &1.key})
     |> Enum.map(fn {{kind, key}, rows} -> driver(kind, key, rows, counted, settings) end)
     |> Enum.sort_by(
       &{-(&1.unhealthy + &1.warning), -&1.not_counted, Enum.find_index(@kinds, fn kind -> kind == &1.kind end), &1.key}
@@ -217,14 +221,9 @@ defmodule NervesHub.HealthDetections.Overview do
   end
 
   defp driver(kind, key, rows, counted, settings) do
-    {_kind, _key, direction, _stage, _warning, _alert, _count} = hd(rows)
-    open = rows |> Enum.map(&elem(&1, 6)) |> Enum.sum()
-
-    suspected =
-      rows
-      |> Enum.filter(fn {_kind, _key, _direction, stage, _warning, _alert, _count} -> stage == :suspected end)
-      |> Enum.map(&elem(&1, 6))
-      |> Enum.sum()
+    %{direction: direction} = hd(rows)
+    open = Enum.sum_by(rows, & &1.count)
+    suspected = rows |> Enum.filter(&(&1.stage == :suspected)) |> Enum.sum_by(& &1.count)
 
     # A threshold counts as soon as it opens. Any other kind counts only
     # where the product counts it, and then only once it's confirmed.
@@ -253,7 +252,7 @@ defmodule NervesHub.HealthDetections.Overview do
   # judged by, or `:mixed` when they differ.
   defp thresholds(rows) do
     rows
-    |> Enum.map(fn {_kind, _key, _direction, _stage, warning, alert, _count} -> {warning, alert} end)
+    |> Enum.map(&{&1.warning, &1.alert})
     |> Enum.uniq()
     |> case do
       [{warning, alert}] -> {number(warning), number(alert)}

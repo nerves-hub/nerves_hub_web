@@ -21,6 +21,7 @@ defmodule NervesHub.HealthDetections.History do
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Overview
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.ManagedDeployments.DeploymentRelease
   alias NervesHub.Products.Product
   alias NervesHub.Repo
@@ -361,7 +362,7 @@ defmodule NervesHub.HealthDetections.History do
   # jsonpath's lax mode unwraps an array before a filter sees it, so the
   # level is picked out before it's compared.
   defp made(product, kinds, since, now) do
-    settings = HealthDetections.health_status(product)
+    settings = Status.counting(product)
 
     Detection
     |> where([f], f.product_id == ^product.id and f.kind in ^kinds)

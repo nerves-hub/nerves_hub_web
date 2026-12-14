@@ -156,7 +156,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
   defp subline(_status, _counts), do: nil
 
   attr(:drivers, :list, required: true, doc: "from `Overview.drivers/3`")
-  attr(:settings, :any, required: true, doc: "the product's `HealthStatusSettings`")
+  attr(:settings, :any, required: true, doc: "what each kind counts as, from `Status.counting/1`")
   attr(:labels, :map, default: %{}, doc: "the product's custom metric labels")
   attr(:settings_path, :string, required: true)
 
@@ -795,8 +795,8 @@ defmodule NervesHubWeb.Components.HealthOverview do
 
   defp dismissed_card(assigns) do
     stats = Enum.map(assigns.kinds, &{&1, Map.fetch!(assigns.detections, &1)})
-    dismissed = stats |> Enum.map(fn {_kind, stats} -> stats.dismissed end) |> Enum.sum()
-    expected = stats |> Enum.map(fn {_kind, stats} -> stats.expected end) |> Enum.sum()
+    dismissed = Enum.sum_by(stats, fn {_kind, stats} -> stats.dismissed end)
+    expected = Enum.sum_by(stats, fn {_kind, stats} -> stats.expected end)
 
     per_day =
       stats

@@ -411,10 +411,11 @@ when adding or removing one.
   Health signals page (`live/product/health_signals.ex`, at `/health`;
   the old `/anomalies` address redirects to its Anomalies tab) is on every
   product. It opens on an Overview tab, then a History tab, an Anomalies
-  tab, an Outliers tab, a Flapping connections tab and a Settings tab, each
-  of the last four shown only where its signal is (anomalies visible,
-  outliers on for a member who sees every device, analytics on for flapping
-  connections). Its Anomalies tab lists the open and the ended,
+  tab, an Outliers tab, a Flapping connections tab and a Settings tab. The
+  Anomalies, Outliers and Flapping connections tabs show only where their
+  signal is (anomalies visible, outliers on for a member who sees every
+  device, analytics on for flapping connections). Its Anomalies tab lists
+  the open and the ended,
   filtered by metric family, stage or ending, firmware and device, through
   `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
