@@ -409,11 +409,12 @@ when adding or removing one.
   that ended was useful (`rate/3`, its own `rating` columns, once, never for a
   dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
   Health signals page (`live/product/health_signals.ex`, at `/health`;
-  the old `/anomalies` address redirects there) has an Anomalies tab, an
-  Outliers tab, a Flapping connections tab and a Settings tab, each shown
-  only where its signal is: the page exists where anomalies are visible,
-  outliers are on for a member who sees every device, or analytics is on for
-  flapping connections. Its Anomalies tab lists the open and the ended,
+  the old `/anomalies` address redirects to its Anomalies tab) is on every
+  product. It opens on an Overview tab, then a History tab, an Anomalies
+  tab, an Outliers tab, a Flapping connections tab and a Settings tab, each
+  of the last four shown only where its signal is (anomalies visible,
+  outliers on for a member who sees every device, analytics on for flapping
+  connections). Its Anomalies tab lists the open and the ended,
   filtered by metric family, stage or ending, firmware and device, through
   `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
@@ -501,7 +502,17 @@ when adding or removing one.
   evaluation), and announces it once committed (`Status.announce/1`); a
   change to a whole product queues `Workers.RefreshHealthStatus`. The row
   keeps the detections that count (`causes`) and when the status began
-  (`status_since`). See
+  (`status_since`). The Health signals page's Overview tab
+  (`HealthDetections.Overview`, drawn by `Components.HealthOverview`) counts
+  the devices at each status, what drives them (each kind and metric open,
+  read from `causes`) and the five unhealthy longest, all from Postgres
+  through the member's scope; the change since yesterday under each count
+  is read from ClickHouse in a task, for a member who sees every device.
+  Its History tab (`HealthDetections.History`, 7, 30 or 90 days in its
+  `days` param) is only for a member who sees every device, with analytics
+  on: each day's worst statuses and the median time back to healthy from
+  ClickHouse's `device_health_history`, and what each detector opened,
+  ended and made worse from Postgres, read together in one task. See
   [docs/health_detections.md](docs/health_detections.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).

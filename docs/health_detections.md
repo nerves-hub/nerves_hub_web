@@ -80,6 +80,28 @@ that doesn't count in the product), then the device's confirmed anomalies
 that don't count. Thresholds and flapping connections can be dismissed
 there; anomalies from their callout.
 
+Every product's Health signals page opens on its Overview tab: how many
+devices are at each status, with what drives each count; each kind and
+metric open, with how many devices it makes Unhealthy and Warning and how
+many open ones don't count; and the five devices unhealthy longest, each
+with what else it has open. It reads Postgres alone, through the member's
+scope, so a member who sees only some devices sees only theirs. A member
+who sees every device also gets the change since yesterday under each
+count, read from `device_health_history` in ClickHouse.
+
+The History tab, for a member who sees every device where analytics is
+on, covers the last 7, 30 or 90 days in the member's time zone. From
+`device_health_history`: how many devices were Unhealthy and Warning at
+their worst each day and over the period, and the median time from a
+device leaving healthy to its being healthy again. A history row's status
+holds until the device's next row, so a device that went Warning before the
+period counts on each day it stayed so. From `device_health_detections`:
+what each detector opened (beside the same length of time before), how
+many are still open, ended and dismissed, and how many devices it made
+Unhealthy and Warning, by what it counts as in the product now. The chart
+marks the day a firmware version was first sent out by a deployment
+release.
+
 The Health signals page's Settings tab opens on Health status, where a
 member with `product:update` chooses what each kind counts as, beside how
 many of each are open now on the devices they see
