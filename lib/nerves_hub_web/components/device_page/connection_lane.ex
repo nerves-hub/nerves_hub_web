@@ -178,7 +178,10 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
   @spec reason(String.t() | nil) :: String.t() | nil
   def reason(nil), do: nil
   def reason(stale) when stale in ["Stale connection", "stale_connection"], do: "Stopped sending heartbeats"
-  def reason("Reconnected"), do: "Dropped without closing the connection"
+
+  def reason(duplicate) when duplicate in ["Reconnected", "duplicate_connection"],
+    do: "Dropped without closing the connection"
+
   def reason(""), do: "Closed the connection"
   def reason("light_sleep"), do: "Said it was going into light sleep"
   def reason("deep_sleep"), do: "Said it was going into deep sleep"
