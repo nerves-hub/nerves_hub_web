@@ -197,7 +197,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   @doc """
   The most device identifiers one run's list may hold.
   """
-  @spec max_identifiers() :: pos_integer()
+  @spec max_identifiers() :: 20_000
   def max_identifiers(), do: @max_identifiers
 
   @doc """
