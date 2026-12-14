@@ -111,9 +111,10 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
   defp pill_label(_unknown), do: "Unknown"
 
   @doc """
-  The answers for a detection, or one of `kind`, in the order the dialog
-  lists them. A threshold's say which way it's off and by what, when the
-  detection is given.
+  The answers for a detection, or one of `kind`, in the order the dialog lists them.
+
+  Given a threshold detection, they say which way it's off and name its
+  Warning value where it has one.
   """
   @spec options(Detection.t() | :flapping | :threshold) :: [{String.t(), String.t(), String.t()}, ...]
   def options(%Detection{kind: :threshold, direction: direction} = detection) do

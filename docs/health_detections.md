@@ -82,8 +82,9 @@ that don't count.
 Its History card draws the device's status over the span its charts show,
 from `device_health_history`, above its connection and a table of its
 detections over the same span (`HealthDetections.Timeline`). A device that
-is offline or asleep keeps its last status, so the band shows that status
-through the gap: hatched while offline, a pale tint of it while asleep.
+is offline or asleep keeps its last status. The band draws time asleep as
+a pale tint of it, and other time offline as a neutral hatch, and hovering
+either names the status it kept.
 Each stretch of the band names the detections that made it that status,
 and hovering one lights their rows. Each row says what the detection did
 toward the status (a threshold by level, with when it was Unhealthy; any

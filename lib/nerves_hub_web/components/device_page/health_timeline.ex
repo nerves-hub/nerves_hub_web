@@ -4,10 +4,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   row (`ConnectionLane`), their key, and a table of the device's detections,
   all on one time axis over the span the charts show.
 
-  The band is the device's status (`NervesHub.HealthDetections.Timeline.statuses/4`),
-  with time asleep or offline drawn over it, since the device keeps its last
-  status through both. It is left out without statuses, and the Connection
-  row without a connection. Hovering a stretch says why it was that status,
+  The band is the device's status (`NervesHub.HealthDetections.Timeline.statuses/4`).
+  The device keeps its last status while asleep or offline: time asleep is
+  drawn as a pale tint of it, and other time offline as a neutral hatch,
+  whose stretch still names the status it kept. It is left out without
+  statuses, and the Connection row without a connection. Hovering a stretch
+  says why it was that status,
   and the `HealthTimeline` hook lights the rows of the detections that made
   it so. On a phone, tapping it opens the same detail under the band. Each
   row says what its detection did toward the device's health
