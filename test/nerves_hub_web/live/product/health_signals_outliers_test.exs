@@ -154,6 +154,39 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#outlier-#{busy.id}")
     end
 
+    @tag :capture_log
+    test "a period that can't be searched goes back to the one shown, and says so", %{
+      conn: conn,
+      org: org,
+      product: product,
+      firmware: firmware,
+      busy: busy
+    } do
+      stub(Outliers, :find, fn
+        _product, "7d" -> raise "ClickHouse didn't answer"
+        product, period -> call_original(Outliers, :find, [product, period])
+      end)
+
+      conn
+      |> visit(outliers_path(org, product))
+      |> assert_has("#outlier-#{busy.id}", timeout: 2_000)
+      |> select("Period", option: "Last 7 days")
+      |> assert_has("#flash-error",
+        text: "The devices couldn't be compared over the last 7 days just now.",
+        timeout: 2_000
+      )
+      |> unwrap(fn view ->
+        # Back to the default 24 hours, which the URL leaves out.
+        path = assert_patch(view)
+        refute path =~ "period="
+        assert path =~ "firmware=#{firmware.uuid}"
+        render(view)
+      end)
+      |> assert_has("select[name=period] option[selected]", text: "Last 24 hours")
+      |> assert_has("#outlier-list [role=columnheader]", text: "Last 24 h")
+      |> assert_has("#outlier-#{busy.id}")
+    end
+
     test "the strips stay hidden once hidden", %{conn: conn, user: user, org: org, product: product} do
       conn
       |> visit(outliers_path(org, product))

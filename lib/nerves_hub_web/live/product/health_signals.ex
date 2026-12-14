@@ -396,11 +396,25 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   # Outliers that couldn't be found leave the last ones up, or say so if
-  # there were none.
-  def handle_async(:outliers, {:exit, reason}, socket) do
-    socket
-    |> assign(:found, AsyncResult.failed(socket.assigns.found, {:exit, reason}))
-    |> noreply()
+  # there were none. Last ones found over another period put the period back
+  # to theirs, in the select and the URL, and say the one picked couldn't be
+  # searched, so they're never shown under a period they weren't found over.
+  def handle_async(:outliers, {:exit, reason}, %{assigns: %{found: found} = assigns} = socket) do
+    socket = assign(socket, :found, AsyncResult.failed(found, {:exit, reason}))
+
+    case found.result do
+      %{period: period} when period != assigns.outliers_period ->
+        picked = assigns.outliers_period |> HealthSignalsView.period_label() |> String.downcase()
+
+        socket
+        |> assign(:outliers_period, period)
+        |> put_flash(:error, "The devices couldn't be compared over the #{picked} just now.")
+        |> patch_period()
+        |> noreply()
+
+      _same_or_none ->
+        noreply(socket)
+    end
   end
 
   # The strips and lines are for the group, period and metrics
@@ -734,6 +748,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp patch_to(%{assigns: assigns} = socket, overrides) do
     push_patch(socket, to: list_path(assigns, Map.merge(current_params(assigns), overrides)))
   end
+
+  # The URL of the Outliers tab, with the period it shows, when it's open.
+  defp patch_period(%{assigns: %{tab: :outliers}} = socket), do: patch_to(socket, %{})
+  defp patch_period(socket), do: socket
 
   @doc false
   def list_path(assigns, params) do
