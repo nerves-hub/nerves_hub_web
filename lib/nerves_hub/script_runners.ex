@@ -911,6 +911,29 @@ defmodule NervesHub.ScriptRunners do
     count
   end
 
+  @doc """
+  Record a batch of a run's claimed devices as `:offline`, in one statement.
+
+  For the dispatcher, which checks a whole claim's connections at once and
+  settles the offline ones itself rather than queueing a job per device only to
+  record that nothing was sent. Nothing was sent, so there is no output.
+
+  Only rows still `:running` are touched, which is what a claim leaves them at.
+  Returns how many rows were recorded.
+  """
+  @spec record_offline_devices(integer(), [integer()]) :: non_neg_integer()
+  def record_offline_devices(_runner_id, []), do: 0
+
+  def record_offline_devices(runner_id, device_ids) do
+    {count, nil} =
+      ScriptRunnerDevice
+      |> where([srd], srd.script_runner_id == ^runner_id and srd.device_id in ^device_ids)
+      |> where([srd], srd.status == :running)
+      |> Repo.update_all(set: [status: :offline, output: nil, finished_at: DateTime.utc_now(), updated_at: naive_now()])
+
+    count
+  end
+
   # Output is the device's to choose, and a msgpack client can send any bytes at
   # all. PostgreSQL refuses a `text` value holding invalid UTF-8 or a NUL byte,
   # and the write failing here crashes the device job -- which leaves the row at

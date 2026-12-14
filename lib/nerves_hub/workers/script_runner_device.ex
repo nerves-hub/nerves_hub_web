@@ -39,9 +39,10 @@ defmodule NervesHub.Workers.ScriptRunnerDevice do
     end
   end
 
-  # Checked here rather than when the run was created: a device that dropped off
-  # while the queue worked through the devices ahead of it should be recorded as
-  # offline, not sent a script nothing will answer.
+  # Checked again here, though the dispatcher only queues a job for a device that
+  # was connected when it was claimed: a device that dropped off while the queue
+  # worked through the devices ahead of it should be recorded as offline, not sent
+  # a script nothing will answer.
   defp run_if_connected(runner_id, device_id, text) do
     case ScriptRunners.connected_device_ids([device_id]) do
       [^device_id] -> run(runner_id, device_id, text)

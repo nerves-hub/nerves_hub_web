@@ -15,6 +15,9 @@ defmodule NervesHub.Workers.ScriptRunnerDispatch do
   any moment is bounded by the ceiling rather than by the size of the run, which
   is what keeps `oban_jobs` small when a run targets a whole fleet.
 
+  Devices in a pass that are not connected get no job at all: the pass records
+  them `:offline` itself, in one statement, since a job would send them nothing.
+
   Shares are recomputed every pass, so a run starting alongside three others picks
   up its quarter on the next tick without anything being cancelled: devices
   already dispatched are left to finish, since the device is going to answer
@@ -128,11 +131,36 @@ defmodule NervesHub.Workers.ScriptRunnerDispatch do
     # than about this node -- the per-node ceiling is the queue's own business.
     in_flight = ScriptRunners.unfinished_device_count(runner.id) - ScriptRunners.pending_device_count(runner.id)
 
-    runner.id
-    |> ScriptRunners.claim_pending_devices(share - in_flight)
-    |> insert_device_jobs(runner)
+    claimed = ScriptRunners.claim_pending_devices(runner.id, share - in_flight)
+    connected = MapSet.new(ScriptRunners.connected_device_ids(claimed))
+    {online, offline} = Enum.split_with(claimed, &MapSet.member?(connected, &1))
+
+    :ok = record_offline(runner, offline)
+    :ok = insert_device_jobs(online, runner)
 
     {:snooze, @snooze_seconds}
+  end
+
+  # Settled here, in one statement, rather than given a job each. A job for an
+  # offline device sends nothing and only records the outcome, but it still costs
+  # four round trips to the database, and a pass is up to a whole share of them
+  # at once: on a run of mostly offline devices that burst held the web node's
+  # small pool for over a second every pass. The device job keeps its own check,
+  # for a device that drops off while its job waits in the queue.
+  defp record_offline(_runner, []), do: :ok
+
+  defp record_offline(runner, device_ids) do
+    recorded = ScriptRunners.record_offline_devices(runner.id, device_ids)
+
+    # One event per device, like the device worker's own: the StatsD metric is a
+    # `counter`, which counts events rather than summing `count`.
+    for _device <- 1..recorded//1 do
+      :telemetry.execute([:nerves_hub, :script_runners, :device], %{count: 1}, %{status: :offline})
+    end
+
+    # One event for the lot: a watching page reloads its counts on any of them,
+    # rather than reading the payload.
+    :ok = ScriptRunners.broadcast_progress(runner.id, :device_finished, %{status: :offline})
   end
 
   defp insert_device_jobs([], _runner), do: :ok

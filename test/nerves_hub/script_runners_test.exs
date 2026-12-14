@@ -678,7 +678,8 @@ defmodule NervesHub.ScriptRunnersTest do
     # A device job left queued for a deleted run has nothing left to do, so it is
     # cancelled with the run rather than left to start and find the run gone.
     test "the run's queued device jobs are cancelled, and another run's are not", ctx do
-      for _ <- 1..2, do: device(ctx, %{tags: ["production"]})
+      # Connected, or the dispatch pass records them offline and queues nothing.
+      for _ <- 1..2, do: ctx |> device(%{tags: ["production"]}) |> Fixtures.device_connection_fixture()
 
       {:ok, doomed, []} = create(ctx, %{filter_type: :tags, filter: tag_filter()})
       {:ok, kept, []} = create(ctx, %{filter_type: :tags, filter: tag_filter()})

@@ -29,10 +29,18 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
   # limit in config is retuned.
   defp ceiling(), do: ScriptRunnerDispatch.ceiling()
 
+  # `device_count` connected devices, the ones a pass queues jobs for, plus
+  # `:offline` devices that never connected, which a pass settles itself.
   defp run_with(ctx, device_count, opts \\ []) do
     tag = "run-#{System.unique_integer([:positive])}"
 
-    for _ <- 1..device_count do
+    for _ <- 1..device_count//1 do
+      ctx.org
+      |> Fixtures.device_fixture(ctx.product, ctx.firmware, %{tags: [tag]})
+      |> Fixtures.device_connection_fixture()
+    end
+
+    for _ <- 1..Keyword.get(opts, :offline, 0)//1 do
       Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{tags: [tag]})
     end
 
@@ -259,6 +267,62 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       [result] = device_results(runner)
       assert result.status == :running
       assert result.started_at == long_ago, "the device was released and claimed a second time"
+    end
+  end
+
+  describe "offline devices" do
+    test "are recorded offline by the pass, with no job each", ctx do
+      runner = run_with(ctx, 0, offline: 3)
+      :ok = ScriptRunners.subscribe(runner)
+
+      assert {:snooze, _} = dispatch(runner)
+
+      assert device_jobs_for(runner) == [], "an offline device was queued a job that would send it nothing"
+      assert ScriptRunners.status_counts(runner) == %{offline: 3}
+
+      for result <- device_results(runner) do
+        assert result.finished_at
+        assert is_nil(result.sent_at), "nothing was sent to an offline device"
+      end
+
+      # One event for the batch, so a watching page recounts.
+      assert_receive {:script_runner, :device_finished, %{status: :offline}}
+    end
+
+    test "only the connected devices of a pass are queued", ctx do
+      runner = run_with(ctx, 2, offline: 2)
+
+      assert {:snooze, _} = dispatch(runner)
+
+      assert length(device_jobs_for(runner)) == 2
+      assert ScriptRunners.status_counts(runner) == %{running: 2, offline: 2}
+
+      queued = MapSet.new(device_jobs_for(runner), & &1.args["device_id"])
+
+      for result <- device_results(runner) do
+        assert MapSet.member?(queued, result.device_id) == (result.status == :running)
+      end
+    end
+
+    test "do not hold their place in the share", ctx do
+      runner = run_with(ctx, 0, offline: ceiling() + 25)
+
+      assert {:snooze, _} = dispatch(runner)
+      assert ScriptRunners.pending_device_count(runner.id) == 25
+
+      # Settled rather than in flight, so the next pass has the whole share again.
+      assert {:snooze, _} = dispatch(runner)
+      assert ScriptRunners.pending_device_count(runner.id) == 0
+      assert ScriptRunners.status_counts(runner) == %{offline: ceiling() + 25}
+    end
+
+    test "a run of only offline devices finishes on the following pass", ctx do
+      runner = run_with(ctx, 0, offline: 2)
+
+      assert {:snooze, _} = dispatch(runner)
+      assert :ok = dispatch(runner)
+
+      assert reload(runner).status == :completed
     end
   end
 
