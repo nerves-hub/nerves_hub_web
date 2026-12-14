@@ -41,7 +41,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
 
   attr(:id, :string, required: true)
   attr(:statuses, :list, default: nil, doc: "from `Timeline.statuses/4`, or nil when they couldn't be read")
-  attr(:connection, ConnectionTimeline, required: true)
+
+  attr(:connection, ConnectionTimeline,
+    default: nil,
+    doc: "nil where analytics is off, which leaves out the Connection row"
+  )
+
   attr(:detections, :list, required: true, doc: "from `Timeline.detections/4`")
   attr(:counting, :map, required: true, doc: "what each kind counts as in the product, `Status.counting/1`")
   attr(:from, DateTime, required: true)
@@ -63,7 +68,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
 
     ~H"""
     <div id={@id} phx-hook="HealthTimeline" class="@container">
-      <div class="flex flex-col gap-3 border-t border-line-subtle px-4 pt-4 pb-3">
+      <div :if={@band || @connection} class="flex flex-col gap-3 border-t border-line-subtle px-4 pt-4 pb-3">
         <div :if={@band} id={"#{@id}-band"} class={["relative grid grid-cols-1 gap-x-5 gap-y-1.5 @4xl:items-center", ConnectionLane.columns()]}>
           <div class="flex min-w-0 items-baseline gap-2.5">
             <h3 class="text-ui/5 font-medium text-content-strong max-sm:text-sm/4.5">Health</h3>
@@ -128,7 +133,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
           </div>
         </div>
 
-        <ConnectionLane.lane id={"#{@id}-connection"} timeline={@connection} from={@from} until={@until} now={@now} time_zone={@time_zone} />
+        <ConnectionLane.lane :if={@connection} id={"#{@id}-connection"} timeline={@connection} from={@from} until={@until} now={@now} time_zone={@time_zone} />
 
         <div class="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-2xs/4 text-content-muted" aria-hidden="true">
           <span :for={{label, swatch} <- key()} class="flex items-center gap-1.5">
@@ -229,20 +234,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   def name(%Detection{kind: :anomaly, key: key}, labels), do: "#{Names.metric(key, labels)} anomaly"
   def name(%Detection{kind: :outlier, key: key}, labels), do: "#{Names.metric(key, labels)} outlier"
 
-  @doc """
-  A metric's name inside a sentence: "memory" for Memory, but "CPU" stays
-  as it is.
-  """
-  @spec in_sentence(String.t()) :: String.t()
-  def in_sentence(name) do
-    {first, rest} = String.split_at(name, 1)
-    second = String.first(rest)
-
-    if second && second == String.upcase(second) && second != String.downcase(second),
-      do: name,
-      else: String.downcase(first) <> rest
-  end
-
   ## The band
 
   defp band(%{statuses: nil}, _counted), do: nil
@@ -339,21 +330,23 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
     level = if status == :unhealthy, do: "alert", else: "warning"
     value = detection.metadata[level]
     way = if detection.direction == :down, do: "under", else: "over"
-    named = "#{in_sentence(Names.metric(detection.key, labels))} was #{way} its #{String.capitalize(level)} threshold"
+    named = "#{Names.in_sentence(detection.key, labels)} was #{way} its #{String.capitalize(level)} threshold"
     if is_number(value), do: "#{named}, #{Names.value(detection.key, value)}", else: named
   end
 
   defp reason(%Detection{kind: :flapping}, _status, _labels), do: "its connection was flapping"
 
   defp reason(%Detection{kind: :anomaly, key: key}, _status, labels),
-    do: "#{in_sentence(Names.metric(key, labels))} left its usual range"
+    do: "#{Names.in_sentence(key, labels)} left its usual range"
 
   defp reason(%Detection{kind: :outlier, key: key}, _status, labels),
-    do: "it was unlike its peers on #{in_sentence(Names.metric(key, labels))}"
+    do: "it was unlike its peers on #{Names.in_sentence(key, labels)}"
 
   # Time asleep or offline, drawn over the band, which keeps its status
   # through both. Spans too close together to tell apart are drawn as one,
   # asleep only if every one of them was.
+  defp overlays(nil, _stretches, _from, _until), do: []
+
   defp overlays(%ConnectionTimeline{offline: offline}, stretches, from, until) do
     closest_ms = div(max(DateTime.diff(until, from, :millisecond), 1), 1000)
 
@@ -390,7 +383,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
     end)
   end
 
-  # "Warning now · Unhealthy for 5 hr · Warning for 28 hr", as `{lead, value}`
+  # "Warning now · Unhealthy for 5 hr · Warning for 1 day 4 hr", as `{lead, value}`
   # pairs, the value in bold.
   defp summary([], _assigns), do: [{"Nothing recorded over this period", ""}]
 
@@ -497,14 +490,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
     do: span_text(started_at, ended_at, time_zone)
 
   # What it did toward the device's health: "Unhealthy 6–11 AM today" over
-  # "Warning the rest", "Warning since 4 PM today" over "While confirmed",
+  # "Warning the rest", "Warning since 4 PM" over "While confirmed",
   # or "Doesn't count".
   defp toward(_detection, [], _now, _time_zone), do: %{text: "Doesn't count", full: nil, sub: nil, tone: :none}
 
   defp toward(detection, counted, now, time_zone) do
-    {unhealthy, warning} = Enum.split_with(counted, &(&1.level == :unhealthy))
-
-    case {unhealthy, warning} do
+    case Enum.split_with(counted, &(&1.level == :unhealthy)) do
       {[], warning} ->
         sub = if detection.kind != :threshold, do: "While confirmed"
 
@@ -623,7 +614,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   defp ending(%Detection{end_reason: :recovered, kind: :outlier}), do: "Back with its peers"
   defp ending(%Detection{end_reason: :recovered, kind: :flapping}), do: "Held its connection"
   defp ending(%Detection{end_reason: :reset}), do: "Reset by an update"
-  defp ending(%Detection{end_reason: :offline}), do: "Device went offline"
+  defp ending(%Detection{end_reason: :offline}), do: "Stopped reporting"
   defp ending(%Detection{end_reason: :switched_off}), do: "Switched off"
   defp ending(%Detection{end_reason: :moved}), do: "Moved to another product"
   defp ending(%Detection{}), do: nil

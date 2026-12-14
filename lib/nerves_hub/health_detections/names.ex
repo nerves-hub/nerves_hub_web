@@ -31,6 +31,26 @@ defmodule NervesHub.HealthDetections.Names do
   def metric(key, labels \\ %{}), do: Map.get(@metric_names, key) || Map.get(labels || %{}, key) || key
 
   @doc """
+  A metric's name inside a sentence: "memory" for Memory, but "CPU" and
+  "CPU temperature" as they are, and a product's own label or a key as
+  written.
+  """
+  @spec in_sentence(String.t(), %{optional(String.t()) => String.t()}) :: String.t()
+  def in_sentence(key, labels \\ %{}) do
+    case Map.get(@metric_names, key) do
+      nil -> metric(key, labels)
+      name -> if acronym?(name), do: name, else: lcfirst(name)
+    end
+  end
+
+  defp acronym?(name) do
+    [first_word | _rest] = String.split(name, " ")
+    first_word == String.upcase(first_word)
+  end
+
+  defp lcfirst(<<first::utf8, rest::binary>>), do: String.downcase(<<first::utf8>>) <> rest
+
+  @doc """
   A detection that counts toward a device's status, from the map
   `device_health.causes` keeps it as.
   """

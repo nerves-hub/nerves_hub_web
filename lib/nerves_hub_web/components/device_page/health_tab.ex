@@ -146,8 +146,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       :peers,
       :peer_bands,
       :peer_bands_reading,
-      :anomalies_shown?,
-      :anomalies,
       :open_anomalies,
       :anomaly_bands,
       :anomaly_updates,
@@ -200,10 +198,11 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> halt()
   end
 
-  # The charts are still worth showing without the offline spans.
+  # The charts are still worth showing without the timeline and its
+  # offline spans.
   def hooked_async("load_timeline", {:exit, reason}, socket) do
     _ =
-      Sentry.capture_message("Unexpected error when loading device offline periods",
+      Sentry.capture_message("Unexpected error when loading the device's health timeline",
         extra: %{device_id: socket.assigns.device.id, reason: reason},
         result: :none
       )
@@ -783,7 +782,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         id="health-detection-dismiss"
         title={"Dismiss #{HealthTimeline.name(@detection_dismiss.detection, @custom_health_labels)}?"}
         dismissing={@detection_dismiss}
-        options={DetectionDismissal.options(@detection_dismiss.detection, @custom_health_labels)}
+        options={DetectionDismissal.options(@detection_dismiss.detection)}
         effect={dismiss_effect(@detection_dismiss.detection, @device.latest_health, @custom_health_labels)}
       >
         {dismiss_description(@detection_dismiss.detection, @product, @device.latest_health, @custom_health_labels)}
@@ -932,7 +931,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         cond do
           Enum.any?(others, &(&1["level"] == "unhealthy")) -> :unhealthy
           others != [] -> :warning
-          Map.get(health, :metrics_judged) -> :healthy
+          health.metrics_judged -> :healthy
           true -> :unknown
         end
 
@@ -953,8 +952,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   # What dismissing it does, over the dialog's answers.
   defp dismiss_description(%Detection{kind: :anomaly, key: key}, _product, _health, labels),
-    do:
-      "It ends here, and the usual range of #{HealthTimeline.in_sentence(Names.metric(key, labels))} is relearned from where it is now."
+    do: "It ends here, and the usual range of #{Names.in_sentence(key, labels)} is relearned from where it is now."
 
   defp dismiss_description(%Detection{} = detection, product, health, labels) do
     lead =
@@ -966,7 +964,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   end
 
   defp until_text(%Detection{kind: :threshold} = detection, _product, labels) do
-    metric = HealthTimeline.in_sentence(Names.metric(detection.key, labels))
+    metric = Names.in_sentence(detection.key, labels)
     {back, again} = if detection.direction == :down, do: {"over", "under"}, else: {"under", "over"}
 
     back_to =
@@ -984,7 +982,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   defp until_text(%Detection{kind: :outlier, key: key}, _product, labels),
     do:
-      "until the device is back with its peers on #{HealthTimeline.in_sentence(Names.metric(key, labels))}. If it stands out again, that's a new detection"
+      "until the device is back with its peers on #{Names.in_sentence(key, labels)}, or runs other firmware. If it stands out again, that's a new detection"
 
   # Anomalies and outliers are dismissed as anomalies are, the others as the
   # platform's own detections.
@@ -1324,9 +1322,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   end
 
   # The device's anomalies over the span the charts show, reaching back to a
-  # zoom's start as the connection lane does, in one query: the lane draws
-  # them all, the callouts and the chip the open ones. Only while the
-  # product's mode lets the viewer see them (`Anomalies.visible?/2`).
+  # zoom's start as the timeline does, in one query: the charts draw the
+  # usual range of each, the callouts and the chip the open ones. The
+  # detections table reads its own. Only while the product's mode lets the
+  # viewer see them (`Anomalies.visible?/2`).
   defp load_anomalies(socket) do
     %{current_scope: scope, product: product, device: device} = socket.assigns
 
@@ -1352,8 +1351,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         end)
 
       socket
-      |> assign(:anomalies_shown?, true)
-      |> assign(:anomalies, anomalies)
       |> assign(:open_anomalies, open)
       |> assign(:anomaly_bands, bands)
       |> assign(:anomaly_updates, updates)
@@ -1361,8 +1358,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       |> push_event("anomaly-bands", %{bands: bands})
     else
       socket
-      |> assign(:anomalies_shown?, false)
-      |> assign(:anomalies, [])
       |> assign(:open_anomalies, [])
       |> assign(:anomaly_bands, %{})
       |> assign(:anomaly_updates, %{})
@@ -1542,10 +1537,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   # times it had no connection as `[[from, until]]` in unix milliseconds, for
   # the charts to shade. Connection and status history live in ClickHouse, so
   # there's nothing to draw without it.
-  defp load_timeline(%{assigns: %{analytics_enabled: false}} = socket), do: socket
-
   defp load_timeline(socket) do
-    %{device: device, product: product, current_scope: scope} = socket.assigns
+    %{device: device, product: product, current_scope: scope, analytics_enabled: analytics?} = socket.assigns
     %{charts_from_timestamp: from, charts_until_timestamp: until} = socket.assigns
 
     # The time frame moves on each tick while a zoom stays put, so the
@@ -1559,14 +1552,21 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     kinds = detection_kinds(scope, product)
 
     start_async(socket, "load_timeline", fn ->
-      timeline = ConnectionTimeline.load(device, from, until)
+      # The status band and the Connection row are read from ClickHouse, so
+      # without analytics only the detections, from PostgreSQL, are shown.
+      # The band is also left out when the history can't be read; the rest
+      # of the card stands without it.
+      {timeline, statuses} =
+        if analytics? do
+          statuses =
+            case Timeline.statuses(device, device.latest_health, from, until) do
+              {:ok, statuses} -> statuses
+              {:error, _reason} -> nil
+            end
 
-      # The band is left out when the history can't be read; the rest of the
-      # card stands without it.
-      statuses =
-        case Timeline.statuses(device, device.latest_health, from, until) do
-          {:ok, statuses} -> statuses
-          {:error, _reason} -> nil
+          {ConnectionTimeline.load(device, from, until), statuses}
+        else
+          {nil, nil}
         end
 
       {%{
@@ -1575,7 +1575,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
          detections: Timeline.detections(scope, device, kinds, {from, until}),
          counting: Status.counting(product),
          read_at: until
-       }, ConnectionTimeline.offline_periods(timeline, from, until)}
+       }, if(timeline, do: ConnectionTimeline.offline_periods(timeline, from, until), else: [])}
     end)
   end
 

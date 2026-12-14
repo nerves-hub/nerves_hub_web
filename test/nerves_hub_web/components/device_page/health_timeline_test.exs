@@ -189,10 +189,4 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimelineTest do
 
     assert html =~ "Nothing was detected over this period."
   end
-
-  test "names a metric inside a sentence without lowering an acronym" do
-    assert HealthTimeline.in_sentence("Memory") == "memory"
-    assert HealthTimeline.in_sentence("CPU temperature") == "CPU temperature"
-    assert HealthTimeline.in_sentence("Load (1 min)") == "load (1 min)"
-  end
 end

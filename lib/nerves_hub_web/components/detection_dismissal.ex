@@ -115,10 +115,8 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
   lists them. A threshold's say which way it's off and by what, when the
   detection is given.
   """
-  @spec options(Detection.t() | :flapping | :threshold, map()) :: [{String.t(), String.t(), String.t()}, ...]
-  def options(detection_or_kind, labels \\ %{})
-
-  def options(%Detection{kind: :threshold, direction: direction} = detection, _labels) do
+  @spec options(Detection.t() | :flapping | :threshold) :: [{String.t(), String.t(), String.t()}, ...]
+  def options(%Detection{kind: :threshold, direction: direction} = detection) do
     {way, other_way} = if direction == :down, do: {"low", "high"}, else: {"high", "low"}
 
     sign =
@@ -133,25 +131,25 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
     ]
   end
 
-  def options(%Detection{kind: :anomaly}, _labels), do: AnomalyDismissal.options()
+  def options(%Detection{kind: :anomaly}), do: AnomalyDismissal.options()
 
-  def options(%Detection{kind: :outlier}, _labels) do
+  def options(%Detection{kind: :outlier}) do
     [
       {"expected", "Expected change", "It's set up unlike its peers on purpose."},
       {"not_a_problem", "Not a problem", "Nothing was wrong. It counts as a false alarm."}
     ]
   end
 
-  def options(%Detection{kind: kind}, labels), do: options(kind, labels)
+  def options(%Detection{kind: kind}), do: options(kind)
 
-  def options(:flapping, _labels) do
+  def options(:flapping) do
     [
       {"expected", "Expected change", "It was meant to drop, as when someone worked on it or moved it."},
       {"not_a_problem", "Not a problem", "Nothing was wrong. It was a false alarm."}
     ]
   end
 
-  def options(:threshold, _labels) do
+  def options(:threshold) do
     [
       {"expected", "Expected change", "It's meant to read this way for now, as when someone is working on it."},
       {"not_a_problem", "Not a problem", "Nothing was wrong. It was a false alarm."}
