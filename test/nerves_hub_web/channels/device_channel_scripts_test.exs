@@ -4,6 +4,7 @@ defmodule NervesHubWeb.DeviceChannelScriptsTest do
 
   alias NervesHub.DeviceLink
   alias NervesHub.Fixtures
+  alias NervesHub.Scripts.Runner
   alias NervesHubWeb.DeviceChannel
   alias NervesHubWeb.DeviceSocket
 
@@ -142,6 +143,30 @@ defmodule NervesHubWeb.DeviceChannelScriptsTest do
   end
 
   describe "scripts/run — arbitrary ref" do
+    # A timeout past the VM's timer limit reached this connection's own timer for
+    # the script's reference and raised there, disconnecting the device. The runner
+    # caps it before it gets here.
+    test "a timeout past the VM's timer limit leaves the connection up", %{tmp_dir: tmp_dir} do
+      {device_channel, device} = join_device_channel(tmp_dir, "2.1.0")
+
+      task = Task.async(fn -> Runner.send(device, %{text: "echo hello"}, 2 ** 53) end)
+
+      assert_push("scripts/run", %{"text" => "echo hello", "ref" => ref})
+
+      push(device_channel, "scripts/run", %{
+        "ref" => ref,
+        "output" => "hello",
+        "return" => "0",
+        "result" => "ok"
+      })
+
+      assert {:ok, output} = Task.await(task, 5_000)
+      assert output =~ "hello"
+      assert Process.alive?(device_channel.channel_pid)
+
+      close_cleanly(device_channel)
+    end
+
     test "sends assembled output to waiting pid when ref matches", %{tmp_dir: tmp_dir} do
       {device_channel, _device} = join_device_channel(tmp_dir, "2.1.0")
 

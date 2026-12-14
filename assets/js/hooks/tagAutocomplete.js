@@ -119,6 +119,8 @@ export default {
     clearTimeout(this.searchTimer)
 
     if (token === "") {
+      // A reply still on its way for what was typed before is no longer wanted.
+      this.pendingToken = null
       this.hide()
       return
     }

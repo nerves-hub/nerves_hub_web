@@ -612,6 +612,40 @@ defmodule NervesHubWeb.API.ScriptControllerTest do
       |> response(200)
     end
 
+    test "accepts a timeout of exactly 60 seconds", %{conn: conn, device: device, product: product, user: user} do
+      script = Fixtures.support_script_fixture(product, user, %{name: "test-script"})
+      path = Routes.api_script_path(conn, :send, device, script.name)
+
+      expect(Runner, :send, fn _, _, 60_000 -> {:ok, "hello"} end)
+
+      conn
+      |> post(path, %{timeout: "60000"})
+      |> response(200)
+    end
+
+    # A timeout past the VM's timer limit once reached the device's connection and
+    # took it down. Nothing past 60 seconds is sent to the device at all.
+    for timeout <- [60_001, 2 ** 53, 0, -1] do
+      test "refuses a timeout of #{timeout} without contacting the device", %{
+        conn: conn,
+        device: device,
+        product: product,
+        user: user
+      } do
+        script = Fixtures.support_script_fixture(product, user, %{name: "test-script"})
+        path = Routes.api_script_path(conn, :send, device, script.name)
+
+        reject(Runner, :send, 3)
+
+        resp =
+          conn
+          |> post(path, %{timeout: to_string(unquote(timeout))})
+          |> json_response(422)
+
+        assert resp["errors"]["detail"] =~ "between 1 and 60000 milliseconds"
+      end
+    end
+
     test "returns error when timeout param is invalid string", %{
       conn: conn,
       device: device,

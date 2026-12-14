@@ -20,6 +20,11 @@ defmodule NervesHubWeb.API.ScriptController do
 
   @auth_error_responses SchemaHelpers.auth_error_responses()
 
+  # The request is held open until the device answers, so a wait past the HTTP
+  # layer's own idle timeout cannot succeed. Refused rather than clamped, so a
+  # caller asking for more is told instead of quietly given less.
+  @max_send_timeout to_timeout(minute: 1)
+
   # Each filter the scripts list takes, under the name a request gives it.
   @filters Map.new(ScriptFiltering.filters(), &{Atom.to_string(&1), &1})
 
@@ -181,6 +186,12 @@ defmodule NervesHubWeb.API.ScriptController do
         |> put_view(json: ErrorJSON)
         |> render(:"404")
 
+      {:error, reason} when is_binary(reason) ->
+        conn
+        |> put_status(:unprocessable_entity)
+        |> put_view(json: ErrorJSON)
+        |> render(:"422", reason: reason)
+
       {:runner, _} ->
         conn
         |> put_status(:forbidden)
@@ -231,16 +242,22 @@ defmodule NervesHubWeb.API.ScriptController do
     end
   end
 
-  defp get_timeout_param(%{"timeout" => timeout}) when is_integer(timeout), do: {:ok, timeout}
+  defp get_timeout_param(%{"timeout" => timeout}) when is_integer(timeout), do: validate_timeout(timeout)
 
   defp get_timeout_param(%{"timeout" => timeout}) when is_binary(timeout) do
     case Integer.parse(timeout) do
-      {value, ""} -> {:ok, value}
+      {value, ""} -> validate_timeout(value)
       _ -> {:error, "Invalid timeout value"}
     end
   end
 
   defp get_timeout_param(_params), do: {:ok, 30_000}
+
+  defp validate_timeout(timeout) when timeout > 0 and timeout <= @max_send_timeout, do: {:ok, timeout}
+
+  defp validate_timeout(_timeout) do
+    {:error, "timeout must be between 1 and #{@max_send_timeout} milliseconds"}
+  end
 
   defp get_and_render_scripts(conn, product, params) do
     with {:ok, filters} <- cast_filters(params["filters"]),

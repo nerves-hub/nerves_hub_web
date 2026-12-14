@@ -19,6 +19,11 @@ defmodule NervesHub.Scripts.Runner do
 
   @default_timeout to_timeout(second: 30)
 
+  # The longest any caller is given, whatever it asks for. The timeout is also
+  # armed as a timer in the device's own connection process, and one past the
+  # VM's timer limit raises there and takes the device's connection down.
+  @max_timeout to_timeout(minute: 5)
+
   # The runner outlives the caller's deadline by this much, so a caller that is
   # still waiting always ends the call on its own `GenServer.call` timeout. The
   # deadline below is a backstop for the runner itself, not the usual path.
@@ -35,6 +40,7 @@ defmodule NervesHub.Scripts.Runner do
 
     * `:timeout` — how long the device has to answer. Also what the connection
       holds its reference for, so the whole budget is honoured end to end.
+      Capped at five minutes.
     * `:console_fallback?` — whether a device too old to run scripts should have
       its console scraped for the output instead. Defaults to `true`, which is
       what the single-device callers have always done. Bulk callers pass `false`:
@@ -52,7 +58,7 @@ defmodule NervesHub.Scripts.Runner do
   end
 
   def send(device, command, opts) when is_list(opts) do
-    timeout = Keyword.get(opts, :timeout, @default_timeout)
+    timeout = timeout(opts)
 
     {:ok, pid} = start_link(device, opts)
 
@@ -64,7 +70,7 @@ defmodule NervesHub.Scripts.Runner do
     end
   catch
     :exit, _ ->
-      {:error, "device did not respond in #{Keyword.get(opts, :timeout, @default_timeout)} milliseconds"}
+      {:error, "device did not respond in #{timeout(opts)} milliseconds"}
   end
 
   def start_link(device, opts \\ [])
@@ -81,7 +87,7 @@ defmodule NervesHub.Scripts.Runner do
     state = %State{
       buffer: <<>>,
       from: nil,
-      timeout: Keyword.get(opts, :timeout, @default_timeout),
+      timeout: timeout(opts),
       console_fallback?: Keyword.get(opts, :console_fallback?, true),
       device_channel: "device:#{device_id}",
       device_id: device_id
@@ -158,4 +164,6 @@ defmodule NervesHub.Scripts.Runner do
   def handle_info(:deadline, state), do: {:stop, :normal, state}
 
   def handle_info(_, state), do: {:noreply, state}
+
+  defp timeout(opts), do: opts |> Keyword.get(:timeout, @default_timeout) |> min(@max_timeout)
 end
