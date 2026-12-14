@@ -107,11 +107,30 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
       |> assert_path(page_path(org, product), query_params: %{tab: "history"})
       |> assert_has("#history-not-healthy", text: "1", timeout: 2_000)
       |> assert_has("#history-not-healthy", text: "1 Unhealthy · 0 Warning at worst")
+      |> assert_has("#history-not-healthy", text: "50% of devices")
       |> assert_has("#history-opened", text: "2")
       |> assert_has("#history-chart title", text: "1 Unhealthy, 0 Warning")
       |> assert_has("#history-threshold", text: "Made 1 Unhealthy")
       |> assert_has("#history-flapping", text: "Made 1 Warning")
       |> assert_has("#history-policy", text: "Flapping connections")
+    end
+
+    test "gives no share of devices when the history counts more than the product has", context do
+      %{conn: conn, org: org, product: product, firmware: firmware, device: device} = context
+      at = DateTime.add(DateTime.utc_now(), -1, :day)
+
+      gone =
+        for name <- ~w(gone-1 gone-2) do
+          Fixtures.device_fixture(org, product, firmware, %{identifier: name})
+        end
+
+      Fixtures.health_history_fixture(for d <- [device | gone], do: {d, "unhealthy", at})
+      for d <- gone, do: d |> Ecto.Changeset.change(deleted_at: DateTime.utc_now(:second)) |> Repo.update!()
+
+      conn
+      |> visit(page_path(org, product, "?tab=history"))
+      |> assert_has("#history-not-healthy", text: "3 Unhealthy · 0 Warning at worst", timeout: 2_000)
+      |> refute_has("#history-not-healthy", text: "% of devices")
     end
 
     test "changes period", %{conn: conn, org: org, product: product} do

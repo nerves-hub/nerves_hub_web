@@ -515,7 +515,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
 
   defp history_figures(assigns) do
     detections = Map.values(assigns.history.detections)
-    sum = fn field -> detections |> Enum.map(&Map.fetch!(&1, field)) |> Enum.sum() end
+    sum = fn field -> Enum.sum_by(detections, &Map.fetch!(&1, field)) end
 
     assigns =
       assign(assigns,
@@ -530,8 +530,13 @@ defmodule NervesHubWeb.Components.HealthOverview do
 
     ~H"""
     <section id="history-figures" aria-label="Over the period" class="flex flex-wrap items-start gap-x-14 gap-y-5 max-sm:gap-x-8">
+      <%!-- A share of today's devices, as Insights' trends are. The history
+            keeps devices deleted or moved since, so a count above today's
+            gets no share. --%>
       <.history_figure id="history-not-healthy" label="Not healthy at some point" figure={delimited(@statuses.unhealthy + @statuses.warning)}>
-        <:note :if={@total > 0}>{percent(@statuses.unhealthy + @statuses.warning, @total)}% of devices</:note>
+        <:note :if={@total > 0 and @statuses.unhealthy + @statuses.warning <= @total}>
+          {percent(@statuses.unhealthy + @statuses.warning, @total)}% of devices
+        </:note>
         {delimited(@statuses.unhealthy)} Unhealthy · {delimited(@statuses.warning)} Warning at worst
       </.history_figure>
 
@@ -743,7 +748,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
   defp kind_extra(_kind, _stats), do: ""
 
   defp footer(:threshold), do: "Open on its own, by level"
-  defp footer(:flapping), do: "Counts once confirmed"
+  defp footer(:flapping), do: "Keeps dropping its connection"
   defp footer(:anomaly), do: "Unlike its own usual range"
   defp footer(:outlier), do: "Unlike its peers"
 
