@@ -408,7 +408,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
         socket
         |> assign(:outliers_period, period)
-        |> put_flash(:error, "The devices couldn't be compared over the #{picked} just now.")
+        |> put_flash(
+          :error,
+          "The devices couldn't be compared over the #{picked} just now. Pick it again to try once more."
+        )
         |> patch_period()
         |> noreply()
 

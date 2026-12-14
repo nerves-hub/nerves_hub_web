@@ -1,15 +1,13 @@
 defmodule NervesHub.HealthSignals do
   @moduledoc """
-  What a product's devices signal about their health besides their health
-  status, put together: anomalies, a device unlike its own usual range
-  (`NervesHub.Anomalies`), and outliers, a device unlike the others on its
-  firmware and memory size (`NervesHub.Insights.Outliers`).
+  A product's devices' anomalies and outliers, ranked together.
 
-  Neither makes a device unhealthy. A product's Health signals page lists
-  each on its own tab; this is for the lists that rank devices by both, such
-  as the Device health signals card on the Insights page.
-
-  Anomalies come from PostgreSQL, through the scope, so a member sees only
+  An anomaly is a device unlike its own usual range (`NervesHub.Anomalies`),
+  an outlier a device unlike the others on its firmware and memory size
+  (`NervesHub.Insights.Outliers`), and neither makes a device unhealthy. The
+  Health signals page lists each on its own tab; this is for lists that rank
+  devices by both, such as the Device health signals card on Insights.
+  Anomalies come from PostgreSQL through the scope, so a member sees only
   those on devices they can see, and only where the product's anomalies are
   visible to them. Outliers come from a result of `Outliers.find/3` the
   caller already has, since finding them reads ClickHouse; a caller with
