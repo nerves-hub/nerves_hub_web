@@ -166,6 +166,22 @@ defmodule NervesHub.HealthDetectionsTest do
     end
   end
 
+  describe "dismiss_permission/1 and dismiss_detection/4" do
+    test "an anomaly or outlier needs anomaly:dismiss, the others health_detection:dismiss" do
+      assert HealthDetections.dismiss_permission(%Detection{kind: :anomaly}) == :"anomaly:dismiss"
+      assert HealthDetections.dismiss_permission(%Detection{kind: :outlier}) == :"anomaly:dismiss"
+      assert HealthDetections.dismiss_permission(%Detection{kind: :threshold}) == :"health_detection:dismiss"
+      assert HealthDetections.dismiss_permission(%Detection{kind: :flapping}) == :"health_detection:dismiss"
+    end
+
+    test "dismisses one of the platform's own as dismiss/4 does", %{owner: owner, org: org, device: device} do
+      detection = Fixtures.flapping_detection_fixture(device)
+
+      assert {:ok, %Detection{end_reason: :dismissed, feedback: :not_a_problem}} =
+               HealthDetections.dismiss_detection(scope(owner, org), detection, :not_a_problem, nil)
+    end
+  end
+
   test "a device moving to another product ends its open ones", %{owner: owner, org: org, device: device} do
     detection = Fixtures.flapping_detection_fixture(device)
     other = Fixtures.product_fixture(owner, org, %{name: "other"})

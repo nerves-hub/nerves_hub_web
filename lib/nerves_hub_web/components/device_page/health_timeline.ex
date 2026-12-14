@@ -5,15 +5,16 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   all on one time axis over the span the charts show.
 
   The band is the device's status (`NervesHub.HealthDetections.Timeline.statuses/4`),
-  with the time it was asleep or offline drawn over it, since it keeps its
-  last status through both. Hovering a stretch says why it was that status,
+  with time asleep or offline drawn over it, since the device keeps its last
+  status through both. It is left out without statuses, and the Connection
+  row without a connection. Hovering a stretch says why it was that status,
   and the `HealthTimeline` hook lights the rows of the detections that made
-  it so; a phone taps it instead, which opens the same under the band.
-
-  Each row of the table says what its detection did toward the device's
-  health (`Timeline.counted/3`), where it is or how it ended, with Dismiss
-  for one still open, and draws it on the axis: suspected striped,
-  confirmed solid, and paler once it has ended.
+  it so. On a phone, tapping it opens the same detail under the band. Each
+  row says what its detection did toward the device's health
+  (`Timeline.counted/3`) and where it is or how it ended, with Dismiss for
+  one still open. Its bar shows when it was open: a threshold's coloured by
+  the level it counted at, any other kind striped while suspected and solid
+  once confirmed, and paler once ended.
   """
 
   use NervesHubWeb, :component
@@ -22,6 +23,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
 
   alias NervesHub.Accounts.Scope
   alias NervesHub.Devices.ConnectionTimeline
+  alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Names
   alias NervesHub.HealthDetections.Timeline
@@ -187,7 +189,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
               <span class="truncate text-xs/4 font-medium text-content-strong">{row.stage.text}</span>
               <span class="truncate text-2xs/4 text-content-faint">
                 {row.stage.sub}
-                <%= if row.open? && authorized?(dismiss_permission(row.detection), @current_scope) do %>
+                <%= if row.open? && authorized?(HealthDetections.dismiss_permission(row.detection), @current_scope) do %>
                   {if row.stage.sub, do: " · "}<button
                     type="button"
                     phx-click="health-detection-dismiss-open"
@@ -214,15 +216,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
     </div>
     """
   end
-
-  @doc """
-  The permission a person needs to dismiss `detection`: anomalies and
-  outliers are dismissed as anomalies are, the others as the platform's own
-  detections.
-  """
-  @spec dismiss_permission(Detection.t()) :: atom()
-  def dismiss_permission(%Detection{kind: kind}) when kind in [:anomaly, :outlier], do: :"anomaly:dismiss"
-  def dismiss_permission(%Detection{}), do: :"health_detection:dismiss"
 
   @doc """
   A detection as a dialog or a flash names it: "Memory over 85%", "Flapping

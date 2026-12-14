@@ -348,7 +348,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
     with {id, ""} <- Integer.parse(to_string(id)),
          {:ok, detection} <- Timeline.fetch_open(scope, device, detection_kinds(scope, product), id) do
-      authorized!(HealthTimeline.dismiss_permission(detection), scope)
+      authorized!(HealthDetections.dismiss_permission(detection), scope)
 
       feedback =
         if match?({:ok, _}, Anomalies.parse_feedback(params["feedback"])), do: params["feedback"], else: "expected"
@@ -389,8 +389,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     with {id, ""} <- Integer.parse(to_string(id)),
          {:ok, feedback} <- Anomalies.parse_feedback(feedback),
          {:ok, detection} <- Timeline.fetch_open(scope, device, detection_kinds(scope, product), id),
-         true <- authorized!(HealthTimeline.dismiss_permission(detection), scope),
-         {:ok, _dismissed} <- dismiss(scope, detection, feedback, params["note"]) do
+         true <- authorized!(HealthDetections.dismiss_permission(detection), scope),
+         {:ok, _dismissed} <- HealthDetections.dismiss_detection(scope, detection, feedback, params["note"]) do
       socket
       |> assign(:detection_dismiss, nil)
       |> after_dismissal()
@@ -812,7 +812,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         <span>
           {row.text}. <span class="text-content-muted">{row.note}</span>
           <button
-            :if={row.dismiss && authorized?(HealthTimeline.dismiss_permission(row.dismiss), @current_scope)}
+            :if={row.dismiss && authorized?(HealthDetections.dismiss_permission(row.dismiss), @current_scope)}
             type="button"
             phx-click="health-detection-dismiss-open"
             phx-value-id={row.dismiss.id}
@@ -983,13 +983,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp until_text(%Detection{kind: :outlier, key: key}, _product, labels),
     do:
       "until the device is back with its peers on #{Names.in_sentence(key, labels)}, or runs other firmware. If it stands out again, that's a new detection"
-
-  # Anomalies and outliers are dismissed as anomalies are, the others as the
-  # platform's own detections.
-  defp dismiss(scope, %Detection{kind: kind, id: id}, feedback, note) when kind in [:anomaly, :outlier],
-    do: Anomalies.dismiss(scope, id, feedback, note)
-
-  defp dismiss(scope, %Detection{id: id}, feedback, note), do: HealthDetections.dismiss(scope, id, feedback, note)
 
   defp after_dismissal(socket) do
     socket
@@ -1535,8 +1528,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   # What the History card draws over the time frame, read at the frame's end:
   # when the device was connected, its status, and its detections, with the
   # times it had no connection as `[[from, until]]` in unix milliseconds, for
-  # the charts to shade. Connection and status history live in ClickHouse, so
-  # there's nothing to draw without it.
+  # the charts to shade.
   defp load_timeline(socket) do
     %{device: device, product: product, current_scope: scope, analytics_enabled: analytics?} = socket.assigns
     %{charts_from_timestamp: from, charts_until_timestamp: until} = socket.assigns

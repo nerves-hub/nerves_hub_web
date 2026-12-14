@@ -604,7 +604,7 @@ when adding or removing one.
   a row of the table, the Now card or an anomaly's callout, opens one dialog
   (`Components.DetectionDismissal`), which says what the status becomes; the
   permission it needs depends on the kind
-  (`HealthTimeline.dismiss_permission/1`). The Health tab also sets the device
+  (`HealthDetections.dismiss_permission/1`). The Health tab also sets the device
   beside its peers (`Outliers.compare/3`, once as the tab opens): a peers
   line under each reading, a row naming what it's unlike them on, and the
   peers' band behind each chart (the `healthPeers` plugin in the `Chart`

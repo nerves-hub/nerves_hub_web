@@ -30,6 +30,8 @@ defmodule NervesHub.HealthDetections do
   alias NervesHub.Accounts.Org
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.DeviceTemplates
   alias NervesHub.AuditLogs.ProductTemplates
@@ -298,6 +300,28 @@ defmodule NervesHub.HealthDetections do
     end)
     |> Status.announced()
   end
+
+  @doc """
+  The permission a person needs to dismiss `detection`: anomalies and
+  outliers are dismissed as anomalies are (`anomaly:dismiss`), the others as
+  the platform's own detections (`health_detection:dismiss`).
+  """
+  @spec dismiss_permission(Detection.t()) :: :"anomaly:dismiss" | :"health_detection:dismiss"
+  def dismiss_permission(%Detection{kind: kind}) when kind in [:anomaly, :outlier], do: :"anomaly:dismiss"
+  def dismiss_permission(%Detection{}), do: :"health_detection:dismiss"
+
+  @doc """
+  Dismisses `detection`, of any kind, as `dismiss_permission/1` says it's
+  dismissed: an anomaly or outlier through `NervesHub.Anomalies.dismiss/4`,
+  the others through `dismiss/4`. Its caller checked that permission in the
+  scope's organization.
+  """
+  @spec dismiss_detection(Scope.t(), Detection.t(), :expected | :not_a_problem, String.t() | nil) ::
+          {:ok, Detection.t() | Anomaly.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def dismiss_detection(scope, %Detection{kind: kind, id: id}, feedback, note) when kind in [:anomaly, :outlier],
+    do: Anomalies.dismiss(scope, id, feedback, note)
+
+  def dismiss_detection(scope, %Detection{id: id}, feedback, note), do: dismiss(scope, id, feedback, note)
 
   defp audit_dismissed(user, device, %Detection{kind: :flapping} = detection),
     do: DeviceTemplates.audit_flapping_dismissed(user, device, detection)
