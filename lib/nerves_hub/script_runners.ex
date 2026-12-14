@@ -888,15 +888,18 @@ defmodule NervesHub.ScriptRunners do
   defp naive_now(), do: NaiveDateTime.truncate(NaiveDateTime.utc_now(), :second)
 
   @doc """
-  Which of `device_ids` are connected now, in one query. A device with no
-  connection row counts as offline.
+  Which of `device_ids` may be sent the run's script now, in one query: those
+  connected, not deleted, and still in the run's product. Targets are fixed at
+  creation, so a device moved to another product since must not run it. A
+  device with no connection row counts as offline.
   """
-  @spec connected_device_ids([integer()]) :: [integer()]
-  def connected_device_ids([]), do: []
+  @spec sendable_device_ids(integer(), [integer()]) :: [integer()]
+  def sendable_device_ids(_runner_id, []), do: []
 
-  def connected_device_ids(device_ids) do
+  def sendable_device_ids(runner_id, device_ids) do
     Device
-    |> where([d], d.id in ^device_ids)
+    |> where([d], d.id in ^device_ids and is_nil(d.deleted_at))
+    |> join(:inner, [d], sr in ScriptRunner, on: sr.id == ^runner_id and sr.product_id == d.product_id)
     |> join(:left, [d], dc in assoc(d, :latest_connection), as: :latest_connection)
     |> where([latest_connection: dc], dc.status == :connected)
     |> select([d], d.id)

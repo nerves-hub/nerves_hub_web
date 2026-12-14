@@ -21,7 +21,8 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
     * `:failed` - the runner returned an error other than a timeout (none does
       today)
     * `:timed_out` - no answer within 30 seconds
-    * `:offline` - not connected when its turn came; nothing was sent
+    * `:offline` - not connected when its turn came, or deleted or moved out of
+      the run's product since; nothing was sent
     * `:unsupported` - the client is too old to run scripts
     * `:abandoned` - sent, but the job died before recording an outcome. Never
       resent.

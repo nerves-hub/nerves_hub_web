@@ -297,6 +297,21 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       assert ScriptRunners.status_counts(runner) == %{offline: ceiling() + 25}
     end
 
+    test "a connected device moved to another org since creation is not queued", ctx do
+      runner = run_with(ctx, 2)
+      [moved, stayed] = Enum.map(device_results(runner), & &1.device)
+
+      other_org = Fixtures.org_fixture(ctx.user, %{name: "other-org"})
+      other_product = Fixtures.product_fixture(ctx.user, other_org)
+      {:ok, _moved} = NervesHub.Devices.move(moved, other_product, ctx.user)
+
+      assert {:snooze, _} = dispatch(runner)
+
+      assert [%{args: %{"device_id" => queued}}] = device_jobs_for(runner)
+      assert queued == stayed.id
+      assert ScriptRunners.status_counts(runner) == %{running: 1, offline: 1}
+    end
+
     test "a run of only offline devices finishes on the following pass", ctx do
       runner = run_with(ctx, 0, offline: 2)
 

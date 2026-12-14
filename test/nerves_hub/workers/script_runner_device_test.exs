@@ -176,6 +176,31 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
     assert result(runner).status == :offline
   end
 
+  test "a connected device moved to another org since creation is sent nothing", ctx do
+    %{device: device, runner: runner} = run_for(ctx, %{})
+    _ = Fixtures.device_connection_fixture(device)
+
+    other_org = Fixtures.org_fixture(ctx.user, %{name: "other-org"})
+    other_product = Fixtures.product_fixture(ctx.user, other_org)
+    {:ok, _moved} = NervesHub.Devices.move(device, other_product, ctx.user)
+
+    reject(&Runner.send/3)
+
+    assert :ok = perform(runner, device)
+    assert result(runner).status == :offline
+  end
+
+  test "a connected device deleted since creation is sent nothing", ctx do
+    %{device: device, runner: runner} = run_for(ctx, %{})
+    _ = Fixtures.device_connection_fixture(device)
+    {:ok, _deleted} = NervesHub.Devices.delete_device(device)
+
+    reject(&Runner.send/3)
+
+    assert :ok = perform(runner, device)
+    assert result(runner).status == :offline
+  end
+
   test "a device too old to run scripts is unsupported, with no console fallback", ctx do
     %{device: device, runner: runner} = run_for(ctx, %{})
     _ = Fixtures.device_connection_fixture(device)

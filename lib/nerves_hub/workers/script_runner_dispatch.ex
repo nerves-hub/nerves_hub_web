@@ -103,7 +103,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatch do
     in_flight = ScriptRunners.unfinished_device_count(runner.id) - ScriptRunners.pending_device_count(runner.id)
 
     claimed = ScriptRunners.claim_pending_devices(runner.id, share - in_flight)
-    connected = MapSet.new(ScriptRunners.connected_device_ids(claimed))
+    connected = MapSet.new(ScriptRunners.sendable_device_ids(runner.id, claimed))
     {online, offline} = Enum.split_with(claimed, &MapSet.member?(connected, &1))
 
     :ok = record_offline(runner, offline)

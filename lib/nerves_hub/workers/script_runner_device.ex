@@ -28,10 +28,10 @@ defmodule NervesHub.Workers.ScriptRunnerDevice do
     end
   end
 
-  # The dispatcher checked at claim time; the device may have dropped off while
-  # its job waited in the queue.
+  # The dispatcher checked at claim time; the device may have dropped off, or
+  # moved product, while its job waited in the queue.
   defp run_if_connected(runner_id, device_id, text) do
-    case ScriptRunners.connected_device_ids([device_id]) do
+    case ScriptRunners.sendable_device_ids(runner_id, [device_id]) do
       [^device_id] -> run(runner_id, device_id, text)
       [] -> record(runner_id, device_id, :offline, nil)
     end
