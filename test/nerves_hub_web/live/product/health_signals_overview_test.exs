@@ -105,11 +105,13 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
       |> visit(page_path(org, product))
       |> click_link("#signal-tab-history", "History")
       |> assert_path(page_path(org, product), query_params: %{tab: "history"})
-      |> assert_has("#history-not-healthy", text: "1", timeout: 2_000)
-      |> assert_has("#history-not-healthy", text: "1 Unhealthy · 0 Warning at worst")
-      |> assert_has("#history-not-healthy", text: "50% of devices")
+      # The flapping device has no history, so it counts as Warning, as it
+      # is now, all period.
+      |> assert_has("#history-not-healthy", text: "2", timeout: 2_000)
+      |> assert_has("#history-not-healthy", text: "1 Unhealthy · 1 Warning at worst")
+      |> assert_has("#history-not-healthy", text: "100% of devices")
       |> assert_has("#history-opened", text: "2")
-      |> assert_has("#history-chart title", text: "1 Unhealthy, 0 Warning")
+      |> assert_has("#history-chart title", text: "1 Unhealthy, 1 Warning")
       |> assert_has("#history-threshold", text: "Made 1 Unhealthy")
       |> assert_has("#history-flapping", text: "Made 1 Warning")
       |> assert_has("#history-policy", text: "Flapping connections")
@@ -129,7 +131,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
 
       conn
       |> visit(page_path(org, product, "?tab=history"))
-      |> assert_has("#history-not-healthy", text: "3 Unhealthy · 0 Warning at worst", timeout: 2_000)
+      |> assert_has("#history-not-healthy", text: "3 Unhealthy · 1 Warning at worst", timeout: 2_000)
       |> refute_has("#history-not-healthy", text: "% of devices")
     end
 

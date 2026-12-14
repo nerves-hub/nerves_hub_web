@@ -95,7 +95,9 @@ on, covers the last 7, 30 or 90 days in the member's time zone. From
 their worst each day and over the period, and the median time from a
 device leaving healthy to its being healthy again. A history row's status
 holds until the device's next row, so a device that went Warning before the
-period counts on each day it stayed so. From `device_health_detections`:
+period counts on each day it stayed so. The table keeps 90 days, so a device whose
+status hasn't changed for longer has no row left: one that's Unhealthy or
+Warning now counts at that status over the whole period. From `device_health_detections`:
 what each detector opened (beside the same length of time before), how
 many are still open, ended and dismissed, and how many devices it made
 Unhealthy and Warning, by what it counts as in the product now. The chart

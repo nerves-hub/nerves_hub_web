@@ -57,6 +57,26 @@ defmodule NervesHub.HealthDetections.HistoryTest do
       assert statuses.median_seconds == DateTime.diff(at(13, 6), at(10, 12))
     end
 
+    test "counts a device held Unhealthy or Warning since before the history's 90 days", context do
+      %{product: product, devices: [a, b, _c]} = context
+
+      # Nothing is left in the history for either.
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => a.id, "status" => :warning, "status_reasons" => %{}})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => b.id, "status" => :healthy, "status_reasons" => %{}})
+
+      assert {:ok, statuses} = History.statuses(product, 7, "Etc/UTC", @now)
+      assert Enum.map(statuses.days, &{&1.unhealthy, &1.warning}) == List.duplicate({0, 1}, 7)
+      assert %{unhealthy: 0, warning: 1} = statuses
+    end
+
+    test "goes by the history for a device that has any", %{product: product, devices: [a | _devices]} do
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => a.id, "status" => :unhealthy, "status_reasons" => %{}})
+      Fixtures.health_history_fixture([{a, "unhealthy", at(16, 10)}])
+
+      assert {:ok, statuses} = History.statuses(product, 7, "Etc/UTC", @now)
+      assert Enum.map(statuses.days, & &1.unhealthy) == [0, 0, 0, 0, 0, 1, 1]
+    end
+
     test "puts a day in the member's time zone", %{product: product, devices: [a | _devices]} do
       # 11pm on the 14th in UTC is 11am on the 15th in Auckland.
       Fixtures.health_history_fixture([{a, "unhealthy", at(14, 23)}, {a, "healthy", at(15, 1)}])
