@@ -51,9 +51,13 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
     perform_job(ScriptRunnerDevice, %{"script_runner_id" => runner.id, "device_id" => device.id})
   end
 
+  # The run's one device row, with its device. Named in full: `ScriptRunnerDevice`
+  # is the worker in this file.
   defp result(runner) do
-    [result] = ScriptRunners.device_results(runner)
-    result
+    NervesHub.ScriptRunners.ScriptRunnerDevice
+    |> where([srd], srd.script_runner_id == ^runner.id)
+    |> Repo.one!()
+    |> Repo.preload(:device)
   end
 
   test "records the device's output", ctx do

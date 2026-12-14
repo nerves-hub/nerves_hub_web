@@ -26,7 +26,7 @@ defmodule NervesHub.Workers.ExpireScriptRunnerOutputTest do
         filter: %{tags: ["expire"], tag_operator: :or}
       })
 
-    [old, recent] = ScriptRunners.device_results(runner)
+    [old, recent] = device_results(runner)
 
     1 = ScriptRunners.record_device_result(runner.id, old.device_id, :completed, "SECRET=old")
     1 = ScriptRunners.record_device_result(runner.id, recent.device_id, :completed, "SECRET=recent")
@@ -35,6 +35,15 @@ defmodule NervesHub.Workers.ExpireScriptRunnerOutputTest do
     finished_days_ago(recent, 2)
 
     %{runner: runner, old: old, recent: recent}
+  end
+
+  # Every device row of a run with its device, in identifier order.
+  defp device_results(runner) do
+    ScriptRunnerDevice
+    |> where([srd], srd.script_runner_id == ^runner.id)
+    |> Repo.all()
+    |> Repo.preload(:device)
+    |> Enum.sort_by(& &1.device.identifier)
   end
 
   defp finished_days_ago(result, days) do

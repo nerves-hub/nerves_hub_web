@@ -45,6 +45,21 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
   defp runs_path(ctx), do: "/org/#{ctx.org.name}/#{ctx.product.name}/scripts/runs"
 
+  # Every device row of a run with its device, in identifier order.
+  defp device_results(run) do
+    ScriptRunnerDevice
+    |> where([srd], srd.script_runner_id == ^run.id)
+    |> Repo.all()
+    |> Repo.preload(:device)
+    |> Enum.sort_by(& &1.device.identifier)
+  end
+
+  defp all_by_product(product) do
+    ScriptRunner
+    |> where([sr], sr.product_id == ^product.id)
+    |> Repo.all()
+  end
+
   describe "tabs" do
     test "the scripts page offers both tabs", ctx do
       ctx.conn
@@ -601,14 +616,14 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       session = visit(ctx.conn, run_path(ctx, run))
 
-      for result <- ScriptRunners.device_results(run) do
+      for result <- device_results(run) do
         assert_has(session, "td", text: result.device.identifier)
       end
     end
 
     test "searching narrows the devices to a matching identifier", ctx do
       run = create_run(ctx, tag: "searchable", devices: 2)
-      [first, second] = ScriptRunners.device_results(run)
+      [first, second] = device_results(run)
 
       {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
 
@@ -629,7 +644,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "the device count follows the filters", ctx do
       run = create_run(ctx, tag: "counted", devices: 3)
-      [first | _rest] = ScriptRunners.device_results(run)
+      [first | _rest] = device_results(run)
 
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
 
@@ -650,7 +665,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "the progress count shows what has an outcome over the total", ctx do
       run = create_run(ctx, tag: "progressing", devices: 3)
-      [first, second, _third] = ScriptRunners.device_results(run)
+      [first, second, _third] = device_results(run)
 
       {:ok, view, html} = live(ctx.conn, run_path(ctx, run))
 
@@ -670,7 +685,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     test "the progress count reaches the total when every device is done", ctx do
       run = create_run(ctx, tag: "all-done", devices: 2)
 
-      for result <- ScriptRunners.device_results(run) do
+      for result <- device_results(run) do
         1 = ScriptRunners.record_device_result(run.id, result.device_id, :completed, ":ok")
       end
 
@@ -682,7 +697,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     # A chip for a status no device has would only ever filter to nothing.
     test "the status chips offer only the statuses the run's devices have", ctx do
       run = create_run(ctx, tag: "chips", devices: 3)
-      [first, second, _third] = ScriptRunners.device_results(run)
+      [first, second, _third] = device_results(run)
 
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
       1 = ScriptRunners.record_device_result(run.id, second.device_id, :timed_out, nil)
@@ -700,7 +715,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "choosing a status chip narrows the devices to it", ctx do
       run = create_run(ctx, tag: "chip-filter", devices: 2)
-      [first, second] = ScriptRunners.device_results(run)
+      [first, second] = device_results(run)
 
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :timed_out, nil)
 
@@ -715,7 +730,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "filtering by status narrows the devices to that status", ctx do
       run = create_run(ctx, tag: "by-status", devices: 2)
-      [first, second] = ScriptRunners.device_results(run)
+      [first, second] = device_results(run)
 
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
       1 = ScriptRunners.record_device_result(run.id, second.device_id, :failed, "boom")
@@ -735,7 +750,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "the status filter combines with the identifier search", ctx do
       run = create_run(ctx, tag: "combined", devices: 2)
-      [first, second] = ScriptRunners.device_results(run)
+      [first, second] = device_results(run)
 
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
       1 = ScriptRunners.record_device_result(run.id, second.device_id, :failed, "boom")
@@ -781,7 +796,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     # A bookmarked URL outlives the statuses it was written against.
     test "an unrecognised status in the URL is ignored rather than raising", ctx do
       run = create_run(ctx, tag: "stale-bookmark")
-      [result] = ScriptRunners.device_results(run)
+      [result] = device_results(run)
 
       session = visit(ctx.conn, "#{run_path(ctx, run)}?status=not-a-status")
 
@@ -790,7 +805,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "the devices can be sorted by status", ctx do
       run = create_run(ctx, tag: "sortable", devices: 2)
-      [first, second] = ScriptRunners.device_results(run)
+      [first, second] = device_results(run)
 
       # One of each, so the two orderings differ.
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
@@ -811,7 +826,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     # anything; the rest waits for a click.
     test "a device's row previews its output's first line, and opens to the rest", ctx do
       run = create_run(ctx, tag: "with-output")
-      [result] = ScriptRunners.device_results(run)
+      [result] = device_results(run)
       1 = ScriptRunners.record_device_result(run.id, result.device_id, :completed, "uptime: 3 days\nload: 0.12")
 
       {:ok, view, html} = live(ctx.conn, run_path(ctx, run))
@@ -830,7 +845,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "a device opens in a new tab", ctx do
       run = create_run(ctx, tag: "linked")
-      [result] = ScriptRunners.device_results(run)
+      [result] = device_results(run)
 
       ctx.conn
       |> visit(run_path(ctx, run))
@@ -843,7 +858,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     # Each status says why there is nothing to show, in the row and once opened.
     test "a device with no output says why", ctx do
       run = create_run(ctx, tag: "no-output", devices: 5)
-      [completed, timed_out, offline, unsupported, pending] = ScriptRunners.device_results(run)
+      [completed, timed_out, offline, unsupported, pending] = device_results(run)
 
       1 = ScriptRunners.record_device_result(run.id, completed.device_id, :completed, nil)
       1 = ScriptRunners.record_device_result(run.id, timed_out.device_id, :timed_out, nil)
@@ -869,7 +884,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "a device with no output says so rather than showing an empty block", ctx do
       run = create_run(ctx, tag: "timed-out")
-      [result] = ScriptRunners.device_results(run)
+      [result] = device_results(run)
       1 = ScriptRunners.record_device_result(run.id, result.device_id, :timed_out, nil)
 
       {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
@@ -880,7 +895,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "a device whose output expired says it was removed", ctx do
       run = create_run(ctx, tag: "expired")
-      [result] = ScriptRunners.device_results(run)
+      [result] = device_results(run)
       1 = ScriptRunners.record_device_result(run.id, result.device_id, :completed, "password=hunter2")
 
       Repo.update_all(where(ScriptRunnerDevice, [srd], srd.id == ^result.id),
@@ -900,7 +915,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "the status counts follow a device reporting in", ctx do
       run = create_run(ctx, tag: "live-counts")
-      [result] = ScriptRunners.device_results(run)
+      [result] = device_results(run)
 
       {:ok, view, html} = live(ctx.conn, run_path(ctx, run))
 
@@ -923,7 +938,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     # folded into one recount at the end of the interval rather than one each.
     test "the status counts are recounted at most once an interval", ctx do
       run = create_run(ctx, tag: "throttled-counts", devices: 3)
-      [first, second, third] = ScriptRunners.device_results(run)
+      [first, second, third] = device_results(run)
 
       {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
 
@@ -972,7 +987,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
   describe "rerunning a run" do
     defp complete(run) do
-      for result <- ScriptRunners.device_results(run) do
+      for result <- device_results(run) do
         1 = ScriptRunners.record_device_result(run.id, result.device_id, :completed, ":ok")
       end
 
@@ -1004,7 +1019,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
 
       assert render_click(view, "rerun", %{}) =~ "A run can only be rerun once it has finished."
-      assert [_only_the_original] = ScriptRunners.all_by_product(ctx.product)
+      assert [_only_the_original] = all_by_product(ctx.product)
     end
 
     test "the modal says a rerun is an entirely new run", ctx do
@@ -1128,7 +1143,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       # Both runs exist, told apart by id: they are created within the same second,
       # which the listing's `inserted_at` ordering cannot separate.
-      runs = ScriptRunners.all_by_product(ctx.product)
+      runs = all_by_product(ctx.product)
 
       assert length(runs) == 2
 
@@ -1338,7 +1353,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "the CSV holds a row per device with its status, finished time and output", ctx do
       run = create_run(ctx, name: "Reboot the fleet", tag: "csv", devices: 2)
-      [first, second] = ScriptRunners.device_results(run)
+      [first, second] = device_results(run)
 
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, "uptime: 3 days")
       1 = ScriptRunners.record_device_result(run.id, second.device_id, :failed, "boom")
@@ -1361,7 +1376,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     # cell says that better than the word "nil".
     test "a device with no result exports empty cells rather than nil", ctx do
       run = create_run(ctx, tag: "pending-export")
-      [result] = ScriptRunners.device_results(run)
+      [result] = device_results(run)
 
       body = ctx.conn |> get("#{run_path(ctx, run)}/export") |> response(200)
 
@@ -1372,7 +1387,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     # The file is the record of the whole run, not of whatever the page was showing.
     test "the export ignores the page's filters", ctx do
       run = create_run(ctx, tag: "unfiltered-export", devices: 2)
-      [first, _second] = ScriptRunners.device_results(run)
+      [first, _second] = device_results(run)
 
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
 
@@ -1472,7 +1487,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     test "the device results paginate past 25 devices", ctx do
       run = create_run(ctx, tag: "many-devices", devices: 26)
 
-      results = ScriptRunners.device_results(run)
+      results = device_results(run)
       last = List.last(results)
 
       session =
@@ -1490,7 +1505,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     test "the device page size can be changed", ctx do
       run = create_run(ctx, tag: "resizable-devices", devices: 26)
 
-      last = run |> ScriptRunners.device_results() |> List.last()
+      last = run |> device_results() |> List.last()
 
       {:ok, view, html} = live(ctx.conn, run_path(ctx, run))
 
@@ -1506,7 +1521,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     test "filtering the device results returns to the first page", ctx do
       run = create_run(ctx, tag: "filtered-paging", devices: 26)
 
-      [first | _rest] = ScriptRunners.device_results(run)
+      [first | _rest] = device_results(run)
 
       {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
 
@@ -1546,7 +1561,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} = catch_exit(render_click(view, "rerun", %{}))
 
-      assert [_only_the_original] = ScriptRunners.all_by_product(ctx.product)
+      assert [_only_the_original] = all_by_product(ctx.product)
     end
 
     test "cannot change a run's description", ctx do
@@ -1571,7 +1586,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     test "a run still going shows how many devices have finished", ctx do
       run = create_run(ctx, tag: "going", devices: 3)
       {:ok, run} = ScriptRunners.mark_running(run)
-      [first | _rest] = ScriptRunners.device_results(run)
+      [first | _rest] = device_results(run)
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
 
       ctx.conn
@@ -1585,7 +1600,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     test "a run still going names its problems so far", ctx do
       run = create_run(ctx, tag: "going-badly", devices: 2)
       {:ok, run} = ScriptRunners.mark_running(run)
-      [first | _rest] = ScriptRunners.device_results(run)
+      [first | _rest] = device_results(run)
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :timed_out, nil)
 
       ctx.conn
@@ -1605,7 +1620,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "a finished run with problems counts them against the devices that were ok", ctx do
       run = create_run(ctx, tag: "rough", devices: 3)
-      [first, second, third] = ScriptRunners.device_results(run)
+      [first, second, third] = device_results(run)
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
       1 = ScriptRunners.record_device_result(run.id, second.device_id, :offline, nil)
       1 = ScriptRunners.record_device_result(run.id, third.device_id, :abandoned, nil)
@@ -1626,7 +1641,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       clean = ctx |> create_run(name: "Clean", tag: "chip-clean") |> complete()
 
       rough = create_run(ctx, name: "Rough", tag: "chip-rough")
-      [result] = ScriptRunners.device_results(rough)
+      [result] = device_results(rough)
       1 = ScriptRunners.record_device_result(rough.id, result.device_id, :timed_out, nil)
       {:ok, rough} = ScriptRunners.mark_finished(rough)
 
@@ -2108,7 +2123,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
     test "only the statuses the run has get a figure", ctx do
       run = create_run(ctx, tag: "figures", devices: 2)
-      [first, second] = ScriptRunners.device_results(run)
+      [first, second] = device_results(run)
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
       1 = ScriptRunners.record_device_result(run.id, second.device_id, :unsupported, nil)
 
@@ -2149,7 +2164,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       assert render_click(view, "preview-rerun", %{}) =~ ~s(id="rerun-modal")
       refute render_click(view, "cancel-rerun", %{}) =~ ~s(id="rerun-modal")
-      assert [_only_the_original] = ScriptRunners.all_by_product(ctx.product)
+      assert [_only_the_original] = all_by_product(ctx.product)
     end
 
     test "cannot be started when nothing matches", ctx do
@@ -2177,7 +2192,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
   describe "the delete dialog" do
     test "says what will go before anything does", ctx do
       run = create_run(ctx, name: "Doomed", tag: "doomed", devices: 2)
-      [first, _second] = ScriptRunners.device_results(run)
+      [first, _second] = device_results(run)
       1 = ScriptRunners.record_device_result(run.id, first.device_id, :completed, ":ok")
 
       ctx.conn

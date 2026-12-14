@@ -512,17 +512,6 @@ defmodule NervesHub.ScriptRunners do
   end
 
   @doc """
-  A product's runs, newest first.
-  """
-  @spec all_by_product(Product.t()) :: [ScriptRunner.t()]
-  def all_by_product(%Product{} = product) do
-    ScriptRunner
-    |> where([sr], sr.product_id == ^product.id)
-    |> order_by(desc: :inserted_at)
-    |> Repo.all()
-  end
-
-  @doc """
   Update a run's description.
 
   The only part of a run that can be changed after it is created: see
@@ -610,19 +599,6 @@ defmodule NervesHub.ScriptRunners do
     |> where([sr], sr.id == ^runner_id)
     |> select([sr], sr.text)
     |> Repo.one()
-  end
-
-  @doc """
-  What each of a run's devices did, ordered by device identifier.
-  """
-  @spec device_results(ScriptRunner.t()) :: [ScriptRunnerDevice.t()]
-  def device_results(%ScriptRunner{id: id}) do
-    ScriptRunnerDevice
-    |> where([srd], srd.script_runner_id == ^id)
-    |> join(:inner, [srd], d in assoc(srd, :device), as: :device)
-    |> order_by([device: d], asc: d.identifier)
-    |> preload([device: d], device: d)
-    |> Repo.all()
   end
 
   @doc """

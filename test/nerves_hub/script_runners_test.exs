@@ -34,9 +34,24 @@ defmodule NervesHub.ScriptRunnersTest do
 
   defp targeted_device_ids(runner) do
     runner
-    |> ScriptRunners.device_results()
+    |> device_results()
     |> Enum.map(& &1.device_id)
     |> Enum.sort()
+  end
+
+  # Every device row of a run with its device, in identifier order.
+  defp device_results(runner) do
+    ScriptRunnerDevice
+    |> where([srd], srd.script_runner_id == ^runner.id)
+    |> Repo.all()
+    |> Repo.preload(:device)
+    |> Enum.sort_by(& &1.device.identifier)
+  end
+
+  defp all_by_product(product) do
+    ScriptRunner
+    |> where([sr], sr.product_id == ^product.id)
+    |> Repo.all()
   end
 
   # The filter most of the tests below use, where the tags are not the point.
@@ -497,7 +512,7 @@ defmodule NervesHub.ScriptRunnersTest do
       assert {:error, :not_completed} = ScriptRunners.rerun(ctx.product, ctx.user, pending)
       assert {:error, :not_completed} = ScriptRunners.rerun(ctx.product, ctx.user, running)
 
-      assert [_only_the_original] = ScriptRunners.all_by_product(ctx.product)
+      assert [_only_the_original] = all_by_product(ctx.product)
     end
 
     test "the copy is named after the original, and says where it came from", ctx do

@@ -150,7 +150,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   @spec create_changeset(Product.t(), User.t(), map()) :: Ecto.Changeset.t()
   def create_changeset(product, created_by, params) do
     %__MODULE__{}
-    |> cast(params, [:name, :description, :text, :language, :filter_type, :device_count])
+    |> cast(params, [:name, :description, :text, :language, :filter_type])
     # The description is required so a run says why it was started. A run is
     # history, and "Reboot fleet" alone rarely explains itself a month later.
     |> validate_required([:name, :description, :text, :filter_type])

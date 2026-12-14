@@ -16,7 +16,9 @@ defmodule NervesHub.Repo.Migrations.CreateScriptRunners do
 
       # Operator commentary on the run -- why it was run, what to make of the
       # results. Unlike `text`, this is not a record of what happened and stays
-      # editable after the run is over. Nullable: runs are created without one.
+      # editable after the run is over. The column allows null, but
+      # `ScriptRunner.create_changeset/3` and `description_changeset/2` both
+      # require a description, so every run says why it was started.
       add(:description, :text)
 
       add(:text, :text, null: false)

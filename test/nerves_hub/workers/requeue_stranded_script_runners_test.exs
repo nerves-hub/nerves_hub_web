@@ -14,6 +14,7 @@ defmodule NervesHub.Workers.RequeueStrandedScriptRunnersTest do
   alias NervesHub.Fixtures
   alias NervesHub.ScriptRunners
   alias NervesHub.ScriptRunners.ScriptRunner
+  alias NervesHub.ScriptRunners.ScriptRunnerDevice
   alias NervesHub.Workers.RequeueStrandedScriptRunners
   alias NervesHub.Workers.ScriptRunnerDispatch
 
@@ -41,6 +42,15 @@ defmodule NervesHub.Workers.RequeueStrandedScriptRunnersTest do
       })
 
     runner
+  end
+
+  # Every device row of a run with its device, in identifier order.
+  defp device_results(runner) do
+    ScriptRunnerDevice
+    |> where([srd], srd.script_runner_id == ^runner.id)
+    |> Repo.all()
+    |> Repo.preload(:device)
+    |> Enum.sort_by(& &1.device.identifier)
   end
 
   defp dispatch_jobs_for(runner) do
@@ -92,7 +102,7 @@ defmodule NervesHub.Workers.RequeueStrandedScriptRunnersTest do
 
     assert {:snooze, _} = perform_job(ScriptRunnerDispatch, job.args)
 
-    for result <- ScriptRunners.device_results(runner) do
+    for result <- device_results(runner) do
       _ = ScriptRunners.record_device_result(runner.id, result.device_id, :completed, "done")
     end
 

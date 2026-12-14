@@ -655,8 +655,12 @@ defmodule NervesHubWeb.API.ScriptControllerTest do
       script = Fixtures.support_script_fixture(product, user, %{name: "test-script"})
       path = Routes.api_script_path(conn, :send, device, script.name)
 
-      resp = conn |> post(path, %{timeout: "not_a_number"})
-      assert resp.status in [422, 500]
+      resp =
+        conn
+        |> post(path, %{timeout: "not_a_number"})
+        |> json_response(422)
+
+      assert resp["errors"]["detail"] == "Invalid timeout value"
     end
   end
 end

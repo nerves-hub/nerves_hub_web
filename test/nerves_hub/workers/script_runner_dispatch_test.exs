@@ -60,6 +60,16 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
 
   defp reload(runner), do: Repo.get!(ScriptRunner, runner.id)
 
+  # Every device row of a run with its device, in identifier order. Named in full:
+  # `ScriptRunnerDevice` is the worker in this file.
+  defp device_results(runner) do
+    NervesHub.ScriptRunners.ScriptRunnerDevice
+    |> where([srd], srd.script_runner_id == ^runner.id)
+    |> Repo.all()
+    |> Repo.preload(:device)
+    |> Enum.sort_by(& &1.device.identifier)
+  end
+
   describe "pacing a single run" do
     test "a lone run gets the whole ceiling", ctx do
       runner = run_with(ctx, 3)
@@ -89,7 +99,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       assert length(device_jobs_for(runner)) == 4
 
       # Answer every device, as the device jobs would.
-      for result <- ScriptRunners.device_results(runner) do
+      for result <- device_results(runner) do
         ScriptRunners.record_device_result(runner.id, result.device_id, :completed, "done")
       end
 
@@ -173,7 +183,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       # The other run finishing hands its half back.
       {:ok, _second} = ScriptRunners.mark_finished(second)
 
-      for result <- ScriptRunners.device_results(first), result.status == :running do
+      for result <- device_results(first), result.status == :running do
         ScriptRunners.record_device_result(first.id, result.device_id, :completed, "done")
       end
 
@@ -246,7 +256,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
 
       assert {:snooze, _} = dispatch(runner)
 
-      [result] = ScriptRunners.device_results(runner)
+      [result] = device_results(runner)
       assert result.status == :running
       assert result.started_at == long_ago, "the device was released and claimed a second time"
     end

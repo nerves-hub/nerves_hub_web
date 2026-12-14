@@ -197,12 +197,6 @@ defmodule NervesHubWeb.API.ScriptController do
         |> put_status(:forbidden)
         |> put_view(json: ErrorJSON)
         |> render(:"403", message: "device not available or responding")
-
-      _ ->
-        conn
-        |> put_status(:internal_server_error)
-        |> put_view(json: ErrorJSON)
-        |> render(:"500")
     end
   end
 
