@@ -1851,10 +1851,11 @@ defmodule NervesHub.Anomalies do
   # records the change as an Activity entry when the product is on. A stage
   # change can change what counts toward the device's health status, which
   # is worked out again in the same transaction, so the device's health row
-  # is locked first (`Status.lock_all/1`).
+  # is locked first (`Status.lock_all/1`). A check (no `event`) changes no
+  # stage, so it takes neither.
   defp update_open(id, change, event) do
     Repo.transact(fn ->
-      with :ok <- Status.lock_all(device_of(id)),
+      with :ok <- if(event, do: Status.lock_all(device_of(id)), else: :ok),
            {:ok, anomaly} <- lock_open(id),
            %Ecto.Changeset{} = changeset <- change.(anomaly),
            {:ok, anomaly} <- Repo.update(changeset) do
