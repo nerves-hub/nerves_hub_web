@@ -683,7 +683,7 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   How far a product's usual ranges have got with the metrics it watches now
-  (its `anomaly_metrics_version`), for the line on its Anomalies page.
+  (its `anomaly_metrics_version`), for the line on its Health signals page.
 
   The detectors counted are the basic one, where analytics is on and it
   raises anomalies in the product (`BasicDetector.raises_in?/1`), and any
@@ -942,7 +942,7 @@ defmodule NervesHub.Anomalies do
     end)
   end
 
-  ## The product's Anomalies page
+  ## The Anomalies tab of the product's Health signals page
 
   # The metrics the page filters by, in its order, and the keys each covers.
   # A metric in none of them, from a detector in another application, is
@@ -957,21 +957,21 @@ defmodule NervesHub.Anomalies do
   @family_keys Enum.flat_map(@families, fn {_family, _label, keys} -> keys end)
 
   @doc """
-  The families of metrics the Anomalies page filters by, as `{family, label}`, in its order.
+  The families of metrics the Anomalies tab filters by, as `{family, label}`, in its order.
 
   `"other"` covers the rest and isn't listed.
   """
   @spec metric_families() :: [{String.t(), String.t()}, ...]
   def metric_families(), do: Enum.map(@families, fn {family, label, _keys} -> {family, label} end)
 
-  @doc "The family a metric is filtered under on the Anomalies page: one of `metric_families/0`, or `\"other\"`."
+  @doc "The family a metric is filtered under on the Anomalies tab: one of `metric_families/0`, or `\"other\"`."
   @spec metric_family(String.t()) :: String.t()
   def metric_family(key) do
     Enum.find_value(@families, "other", fn {family, _label, keys} -> key in keys && family end)
   end
 
   @doc """
-  What the Anomalies page counts, for `scope` in `product`: the open
+  What the Anomalies tab counts, for `scope` in `product`: the open
   anomalies, and those that ended since `since`.
 
   The peers detector's are left out (the devices list shows them), and so
@@ -996,7 +996,7 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  How many anomalies are open in `product` that `scope` can see, for the sidebar's link to the Anomalies page.
+  How many anomalies are open in `product` that `scope` can see, for the sidebar's link to the Health signals page.
 
   Counts the ones `page_counts/3` counts open.
   """
@@ -1103,7 +1103,7 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  What the Anomalies page's filters offer for `tab`.
+  What the Anomalies tab's filters offer for `tab`.
 
   `:metrics` counts the anomalies in each family of metrics with every other
   filter in `filters` applied, and `"all"` for them all. `:versions` are the
@@ -1248,7 +1248,7 @@ defmodule NervesHub.Anomalies do
   @doc """
   The last day of each anomaly's metric on its device, as 15-minute means, oldest first, keyed by `{device_id, key}`.
 
-  For the Anomalies page's sparklines, read from ClickHouse. Takes anomalies
+  For the Anomalies tab's sparklines, read from ClickHouse. Takes anomalies
   already read through a scope. `{:error, :analytics_off}` where analytics
   is off.
   """

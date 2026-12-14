@@ -33,6 +33,7 @@ defmodule NervesHubWeb.Live.Product.Insights do
   @decorate requires_membership()
   def mount(_params, _session, %{assigns: %{current_scope: scope}} = socket) do
     product = Products.load_shared_secret_auth(scope.product)
+    anomalies? = Anomalies.visible?(scope, product)
 
     socket
     |> assign(:product, product)
@@ -42,9 +43,11 @@ defmodule NervesHubWeb.Live.Product.Insights do
     |> assign(:adoption_view, :stacked)
     |> assign(:release_annotations, true)
     |> assign(:trends, nil)
-    |> assign(:signals?, Anomalies.visible?(scope, product) or Outliers.enabled?(product))
+    |> assign(:anomalies?, anomalies?)
+    |> assign(:signals?, anomalies? or Outliers.enabled?(product))
     |> assign(:signals, nil)
     |> assign(:signals_found, nil)
+    |> assign(:outliers_failed, false)
     |> update_information()
     |> maybe_find_outliers()
     |> assign_notifications()
@@ -121,7 +124,8 @@ defmodule NervesHubWeb.Live.Product.Insights do
 
   # The outliers are found once, as the page opens, and kept for the card,
   # whose anomalies are read again with every poll. Outliers that couldn't
-  # be found leave the card to the anomalies.
+  # be found leave the card to the anomalies, and with none open it says
+  # the devices couldn't be compared rather than that none stands out.
   def handle_async(:outliers, {:ok, found}, socket) do
     socket
     |> assign(:signals_found, found)
@@ -131,6 +135,7 @@ defmodule NervesHubWeb.Live.Product.Insights do
 
   def handle_async(:outliers, {:exit, _reason}, socket) do
     socket
+    |> assign(:outliers_failed, true)
     |> assign_signals()
     |> noreply()
   end

@@ -512,7 +512,7 @@ defmodule NervesHub.AnomaliesTest do
     end
   end
 
-  describe "the Anomalies page's reads" do
+  describe "the Anomalies tab's reads" do
     setup %{org: org, product: product, firmware: firmware, device: device} do
       product = set_mode(product, :on)
       now = DateTime.truncate(DateTime.utc_now(), :second)

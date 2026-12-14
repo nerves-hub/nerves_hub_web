@@ -1,7 +1,8 @@
 defmodule NervesHub.Anomalies.MetricStats do
   @moduledoc """
   How a product's metrics moved over the last week, read from ClickHouse, for
-  choosing the metrics anomalies watch on the Anomalies page's Settings tab.
+  choosing the metrics anomalies watch on the Settings tab of its Health
+  signals page.
 
   Every figure is drawn from all of the product's devices, so a page shows
   them only to a member who sees every device. `reported/2`, `widths/3` and

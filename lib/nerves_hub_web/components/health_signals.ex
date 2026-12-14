@@ -97,9 +97,11 @@ defmodule NervesHubWeb.Components.HealthSignals do
   @doc """
   The banner over the Outliers tab's list: the group picked, how its
   outliers compare with the rest, and a strip of its devices for each
-  metric. Hiding it keeps the header and the picker. Sends
-  `toggle-peer-strips`. Not drawn while outliers that couldn't be found
-  leave nothing to compare: the list under it says so.
+  metric.
+
+  Hiding it keeps the header and the picker. Sends `toggle-peer-strips`.
+  The caller leaves it out when outliers couldn't be found and none are left
+  from before, since the list under it says so.
   """
   def peers_banner(assigns) do
     result = assigns.found.result
@@ -487,6 +489,8 @@ defmodule NervesHubWeb.Components.HealthSignals do
   ## The Insights page's card
 
   attr(:signals, :any, required: true, doc: "`HealthSignals.leading/4`, or nil while it's worked out")
+  attr(:anomalies?, :boolean, required: true, doc: "whether the product's anomalies are visible to the member")
+  attr(:outliers_failed, :boolean, default: false, doc: "whether the outliers couldn't be found")
   attr(:path, :string, required: true, doc: "the Health signals page")
   attr(:now, DateTime, required: true)
   attr(:time_zone, :string, required: true)
@@ -495,7 +499,8 @@ defmodule NervesHubWeb.Components.HealthSignals do
   @doc """
   The devices to look at first: those with both signals, then the anomaly
   open longest, then the outliers, each with a chip for each signal and what
-  it read.
+  it read. With none to list after outliers couldn't be found, it says the
+  devices couldn't be compared rather than that none stands out.
   """
   def signals_card(assigns) do
     ~H"""
@@ -523,7 +528,7 @@ defmodule NervesHubWeb.Components.HealthSignals do
       </div>
 
       <p :if={@signals && @signals.entries == []} id="health-signals-none" class="px-5 py-6 text-xs text-content-muted max-sm:px-4">
-        No device has an anomaly open or stands out from its peers.
+        {none_text(@anomalies?, @outliers_failed)}
       </p>
 
       <.signal_row
@@ -585,6 +590,17 @@ defmodule NervesHubWeb.Components.HealthSignals do
     </div>
     """
   end
+
+  # The card with nothing to list. Outliers that couldn't be found say so,
+  # since nothing standing out would be a guess.
+  defp none_text(_anomalies?, false), do: "No device has an anomaly open or stands out from its peers."
+
+  defp none_text(true, true),
+    do:
+      "No device has an anomaly open, and the devices couldn't be compared with their peers just now. Open the page again to try once more."
+
+  defp none_text(false, true),
+    do: "The devices couldn't be compared with their peers just now. Open the page again to try once more."
 
   # "Anomaly · Memory · confirmed", or with more than one open, "Anomaly ·
   # Memory, Disk · confirmed", confirmed while any of them is.

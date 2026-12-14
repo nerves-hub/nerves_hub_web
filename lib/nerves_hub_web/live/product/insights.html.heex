@@ -49,6 +49,8 @@
     <HealthSignalsView.signals_card
       :if={@signals?}
       signals={@signals}
+      anomalies?={@anomalies?}
+      outliers_failed={@outliers_failed}
       path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/health"}
       now={@updated_at}
       time_zone={@time_zone}

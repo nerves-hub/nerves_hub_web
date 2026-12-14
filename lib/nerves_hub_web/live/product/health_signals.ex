@@ -23,8 +23,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   only when the tab's period changes. The tab opens on the group with the
   most outliers: strips of its devices (`Outliers.spread/5`) over a list of
   its outliers, each with its furthest metric over the period
-  (`Outliers.lines/5`), both read in one task when the group or period
-  changes.
+  (`Outliers.lines/5`), both read in one task as the tab opens and when its
+  group or period changes. Another tab reads neither.
 
   A product with neither shows no page. Filters live in the URL, and the
   anomalies, the status and the product are read again every minute.
@@ -278,18 +278,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   @decorate requires_membership()
   def handle_event("toggle-peer-strips", _params, %{assigns: %{current_scope: scope}} = socket) do
     shown = if socket.assigns.peer_strips == :shown, do: :hidden, else: :shown
+    socket = assign(socket, :peer_strips, shown)
 
     case Accounts.update_user_peer_strips(scope.user, shown) do
-      {:ok, user} ->
-        socket
-        |> assign(:current_scope, %{scope | user: user})
-        |> assign(:peer_strips, shown)
-        |> noreply()
-
-      {:error, _changeset} ->
-        socket
-        |> assign(:peer_strips, shown)
-        |> noreply()
+      {:ok, user} -> socket |> assign(:current_scope, %{scope | user: user}) |> noreply()
+      {:error, _changeset} -> noreply(socket)
     end
   end
 

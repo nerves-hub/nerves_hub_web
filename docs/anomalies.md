@@ -122,9 +122,9 @@ other open anomalies under "Also needs attention for".
 Where a product's anomalies are visible, its sidebar links to its Health
 signals page (`/org/:org_name/:product_name/health`,
 `NervesHubWeb.Live.Product.HealthSignals`) with the number open. The old
-`/anomalies` address redirects there. The page also links where only outliers
-are on, for a member who sees every device, with an Outliers tab alone. Its
-Anomalies tab lists every anomaly but the peers detector's,
+`/anomalies` address redirects there. Where only outliers are on, the sidebar
+links to it for a member who sees every device, and the page has an Outliers
+tab alone. Its Anomalies tab lists every anomaly but the peers detector's,
 whose devices the devices list already shows, and none of a deleted device. It
 reads through the person's scope like every other read, so a member limited to
 tagged devices sees only theirs, and the sidebar counts only those.

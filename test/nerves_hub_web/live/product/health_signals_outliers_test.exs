@@ -1,10 +1,12 @@
 defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
   # Not async: some describes turn analytics or outliers off for the whole node.
   use NervesHubWeb.ConnCase.Browser, async: false
+  use Mimic
 
   alias NervesHub.Accounts
   alias NervesHub.Anomalies
   alias NervesHub.Fixtures
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.Product
   alias NervesHub.Repo
@@ -271,6 +273,36 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#health-signal-#{busy.id}", text: "CPU 80% where others on #{firmware.version} · 2 GB read 11%")
       |> assert_has("#health-signal-#{busy.id}", text: "8 of 8 h")
       |> refute_has("#health-signal-#{busy.id}", text: "Anomaly")
+    end
+
+    @tag :capture_log
+    test "says the devices couldn't be compared when outliers can't be found", %{conn: conn, org: org, product: product} do
+      stub(Outliers, :find, fn _product, _period -> raise "ClickHouse didn't answer" end)
+
+      conn
+      |> visit(insights_path(org, product))
+      |> assert_has("#health-signals-none",
+        text: "The devices couldn't be compared with their peers just now. Open the page again to try once more.",
+        timeout: 2_000
+      )
+      |> refute_has("#health-signals-all")
+    end
+
+    @tag :capture_log
+    test "with anomalies on and none open, says that too when outliers can't be found", %{
+      conn: conn,
+      org: org,
+      product: product
+    } do
+      product = product |> Product.anomalies_changeset(:on) |> Repo.update!()
+      stub(Outliers, :find, fn _product, _period -> raise "ClickHouse didn't answer" end)
+
+      conn
+      |> visit(insights_path(org, product))
+      |> assert_has("#health-signals-none",
+        text: "No device has an anomaly open, and the devices couldn't be compared with their peers just now.",
+        timeout: 2_000
+      )
     end
 
     test "isn't there while anomalies and outliers are both off", %{conn: conn, org: org, product: product} do

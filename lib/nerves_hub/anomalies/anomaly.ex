@@ -21,8 +21,8 @@ defmodule NervesHub.Anomalies.Anomaly do
       own readings.
 
   Once it has ended, other than by a dismissal, which already says what it
-  was, a person can say whether it was useful (`rating`), from the product's
-  Anomalies page.
+  was, a person can say whether it was useful (`rating`), from the Anomalies
+  tab of the product's Health signals page.
 
   The range it left (`usual_low`, `typical`, `usual_high`) is copied when it's
   raised and never changes. A range worked out again later takes in the rise,
