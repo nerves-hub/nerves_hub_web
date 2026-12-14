@@ -10,11 +10,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   `NervesHub.Anomalies.visible?/2` allows, so in preview only to server
   admins. Every read of anomalies takes the member's scope, so a member who
   sees only some devices sees only theirs, and the peers detector's episodes
-  are left out: the Outliers tab shows those devices as they are now. Rows
-  come from PostgreSQL; each open one's last day comes from ClickHouse in a
-  task, and a sparkline shows a dash if it doesn't answer. Beside the tabs is
-  how far the usual ranges have got with the metrics watched now
-  (`Anomalies.ranges_status/2`).
+  are left out, since the devices list shows them. Rows come from PostgreSQL;
+  each open one's last day comes from ClickHouse in a task, and a sparkline
+  shows a dash if it doesn't answer. Beside the tabs is how far the usual
+  ranges have got with the metrics watched now (`Anomalies.ranges_status/2`).
 
   The Outliers tab, the devices unlike the others on their firmware and
   memory size, shows only where `Outliers.enabled?/1` allows, and only to a
