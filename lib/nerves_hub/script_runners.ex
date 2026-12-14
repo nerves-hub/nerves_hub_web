@@ -538,11 +538,8 @@ defmodule NervesHub.ScriptRunners do
   mid-export are read as they are when their page is reached.
 
   `callback` gets the accumulator and a row of `export_csv_header/0` columns, and
-  returns `{:ok, acc}` to continue or `{:error, term()}` to stop.
-
-  ## Options
-
-    * `:page_size` - rows read per query. Defaults to #{@export_page_size}.
+  returns `{:ok, acc}` to continue or `{:error, term()}` to stop. `:page_size`
+  sets the rows read per query (default #{@export_page_size}).
   """
   @spec export_reducer(ScriptRunner.t(), acc, (acc, [String.t()] -> {:ok, acc} | {:error, term()}), keyword()) ::
           {:ok, acc}
