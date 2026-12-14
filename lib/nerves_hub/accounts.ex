@@ -200,7 +200,7 @@ defmodule NervesHub.Accounts do
 
   @doc """
   Saves whether a user keeps the Health signals page's strips of a group's
-  devices open, one of `NervesHub.Accounts.User.DisplayPreferences.peer_strips/0`.
+  devices open (`:shown`) or hidden (`:hidden`).
   """
   @spec update_user_peer_strips(User.t(), atom() | String.t()) ::
           {:ok, User.t()} | {:error, Ecto.Changeset.t()}

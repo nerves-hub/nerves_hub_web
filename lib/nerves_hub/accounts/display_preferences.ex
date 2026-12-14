@@ -66,9 +66,9 @@ defmodule NervesHub.Accounts.User.DisplayPreferences do
 
   def component_views(), do: @all_component_views
 
+  # Whether the Outliers tab of a product's Health signals page shows the
+  # strips of the group's devices, or only the banner's header.
   @all_peer_strips [:shown, :hidden]
-
-  def peer_strips(), do: @all_peer_strips
 
   @type t() :: %__MODULE__{}
 

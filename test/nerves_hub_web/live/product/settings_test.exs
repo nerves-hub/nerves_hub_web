@@ -565,7 +565,7 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> assert_has("#outliers-on[checked]")
       |> refute_has("#outliers-on[disabled]")
       |> assert_has("#outliers-detail",
-        text: "Devices unlike their peers under Needs attention and on the Health signals page"
+        text: "Devices unlike their peers under Needs attention, on the Health signals page and on Insights"
       )
     end
 
