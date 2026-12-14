@@ -140,6 +140,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
       |> unwrap(&(&1 |> element("#history-days button", "7 days") |> render_click()))
       |> assert_path(page_path(org, product), query_params: %{tab: "history", days: "7"})
       |> assert_has("#history-days [aria-pressed=true]", text: "7 days")
+      |> click_link("#signal-tab-overview", "Overview")
+      |> click_link("#signal-tab-history", "History")
+      |> assert_path(page_path(org, product), query_params: %{tab: "history", days: "7"})
+      |> assert_has("#history-days [aria-pressed=true]", text: "7 days")
     end
 
     test "isn't there without analytics", %{conn: conn, org: org, product: product} do

@@ -149,6 +149,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:found_at, nil)
     |> assign(:outlier_ids, MapSet.new())
     |> assign(:outliers_period, period_param(params))
+    |> assign(:history_days, days_param(params))
     |> assign(:outlier_group, group_param(params))
     |> assign(:group_reads, AsyncResult.loading())
     |> assign(:group_reading, nil)
@@ -180,7 +181,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:outlier_filters, parse_outlier_filters(params, tab))
     |> assign(:interface, if(tab in @flapping_tabs, do: one_of(params["interface"], @interfaces)))
     |> assign(:settings_section, section_param(params, socket.assigns))
-    |> assign(:history_days, days_param(params))
+    |> assign(:history_days, if(tab == :history, do: days_param(params), else: socket.assigns.history_days))
     |> assign(:page_number, integer_param(params, "page", 1))
     |> assign(:page_size, page_size_param(params))
     |> follow_outlier_params(params, tab)
@@ -828,9 +829,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:flapping_count, flapping_count)
   end
 
-  # The kinds of detection the member may see on the Overview tab:
-  # thresholds and flapping connections always, anomalies where they're
-  # visible and outliers where they're shown.
+  # The kinds of detection the member may see on the Overview and History
+  # tabs: thresholds always, flapping connections where they're looked for,
+  # anomalies where they're visible and outliers where they're shown.
   defp overview_kinds(assigns) do
     Enum.concat([
       [:threshold],
@@ -1206,8 +1207,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     list_path(assigns, assigns |> current_params() |> Map.put("page", "1") |> Map.merge(overrides))
   end
 
-  # A tab's URL: its own filters don't carry over, but the Outliers tab
-  # keeps its period, so coming back to it doesn't search again.
+  # A tab's URL: its own filters don't carry over, but the Outliers and
+  # History tabs keep their period, so coming back to one doesn't read it
+  # again.
   defp tab_path(assigns, :settings), do: list_path(assigns, %{"tab" => "settings"})
   defp tab_path(assigns, :overview), do: list_path(assigns, %{"tab" => "overview"})
 

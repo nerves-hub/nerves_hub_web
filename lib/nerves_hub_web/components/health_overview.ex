@@ -546,7 +546,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
       </.history_figure>
 
       <.history_figure id="history-dismissed" label="Dismissed" figure={delimited(@dismissed)}>
-        <:note :if={@ended > 0}>{percent_or_zero(@dismissed, @ended)}% of those that ended</:note>
+        <:note :if={@ended > 0}>{percent(@dismissed, @ended)}% of those that ended</:note>
         {delimited(@expected)} expected change · {delimited(@dismissed - @expected)} not a problem
       </.history_figure>
 
@@ -561,9 +561,6 @@ defmodule NervesHubWeb.Components.HealthOverview do
     </section>
     """
   end
-
-  defp percent_or_zero(0, _total), do: 0
-  defp percent_or_zero(count, total), do: percent(count, total)
 
   # "+12%" or "−8%" on the period before.
   defp change(now, before) do
