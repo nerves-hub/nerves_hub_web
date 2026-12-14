@@ -94,6 +94,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       |> assign(:last_day, %{})
       |> assign(:last_day_for, nil)
       |> assign(:found, nil)
+      |> assign(:searching_period, nil)
       |> assign(:found_at, nil)
       |> assign(:outlier_ids, MapSet.new())
       |> assign(:outliers_period, period_param(params))
@@ -396,18 +397,26 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   # Outliers that couldn't be found leave the last ones up, or say so if
-  # there were none. Last ones found over another period put the period back
-  # to theirs, in the select and the URL, and say the one picked couldn't be
+  # there were none. A period picked while the search ran is searched now.
+  # Otherwise last ones found over another period put the period back to
+  # theirs, in the select and the URL, and say the one picked couldn't be
   # searched, so they're never shown under a period they weren't found over.
   def handle_async(:outliers, {:exit, reason}, %{assigns: %{found: found} = assigns} = socket) do
     socket = assign(socket, :found, AsyncResult.failed(found, {:exit, reason}))
+    shown = found.result && found.result.period
 
-    case found.result do
-      %{period: period} when period != assigns.outliers_period ->
+    cond do
+      shown == assigns.outliers_period ->
+        noreply(socket)
+
+      assigns.searching_period != assigns.outliers_period ->
+        socket |> find_outliers() |> noreply()
+
+      shown ->
         picked = assigns.outliers_period |> HealthSignalsView.period_label() |> String.downcase()
 
         socket
-        |> assign(:outliers_period, period)
+        |> assign(:outliers_period, shown)
         |> put_flash(
           :error,
           "The devices couldn't be compared over the #{picked} just now. Pick it again to try once more."
@@ -415,7 +424,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
         |> patch_period()
         |> noreply()
 
-      _same_or_none ->
+      true ->
         noreply(socket)
     end
   end
@@ -523,6 +532,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
         socket
         |> assign(:found, if(found, do: AsyncResult.loading(found), else: AsyncResult.loading()))
+        |> assign(:searching_period, period)
         |> start_async(:outliers, fn -> Outliers.find(product, period) end)
     end
   end

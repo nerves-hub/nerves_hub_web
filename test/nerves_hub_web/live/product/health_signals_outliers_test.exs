@@ -188,6 +188,41 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
     end
 
     @tag :capture_log
+    test "a period picked while the first search runs is searched once that one fails", %{
+      conn: conn,
+      org: org,
+      product: product,
+      busy: busy
+    } do
+      test = self()
+
+      stub(Outliers, :find, fn
+        _product, "24h" ->
+          send(test, {:searching, self()})
+
+          receive do
+            :fail -> raise "ClickHouse didn't answer"
+          after
+            5_000 -> raise "never told to fail"
+          end
+
+        product, period ->
+          call_original(Outliers, :find, [product, period])
+      end)
+
+      session = visit(conn, outliers_path(org, product))
+      assert_receive {:searching, search}, 2_000
+
+      session
+      |> select("Period", option: "Last 7 days")
+      |> tap(fn _session -> send(search, :fail) end)
+      |> assert_has("#outlier-list [role=columnheader]", text: "Last 7 days", timeout: 2_000)
+      |> assert_has("#outlier-#{busy.id}")
+      |> refute_has("#outliers-failed")
+      |> refute_has("#flash-error")
+    end
+
+    @tag :capture_log
     test "strips that can't be read over a new period say so, rather than show the last period's", %{
       conn: conn,
       org: org,

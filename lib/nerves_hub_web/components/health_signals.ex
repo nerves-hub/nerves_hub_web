@@ -7,13 +7,10 @@ defmodule NervesHubWeb.Components.HealthSignals do
   of strips, one per metric, with a picker for the group, which sets the
   list under it too, then the group's outliers, each with what it's unlike
   its peers on, how many hours it was, and a line of its furthest metric
-  over the group's band.
-
-  The card is the devices to look at first
+  over the group's band. The card is the devices to look at first
   (`NervesHub.HealthSignals.leading/4`): those with both signals, then the
-  anomaly open longest, then the outliers.
-
-  Anomalies are violet and outliers fuchsia: neither is a health status.
+  anomaly open longest, then the outliers. Anomalies are violet and
+  outliers fuchsia: neither is a health status.
   """
   use NervesHubWeb, :component
 
