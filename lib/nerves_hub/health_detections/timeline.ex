@@ -3,16 +3,13 @@ defmodule NervesHub.HealthDetections.Timeline do
   A device's health over a span of time, for the History card on its Health
   tab.
 
-    * `statuses/4` is its status over the span, from ClickHouse's
-      `device_health_history`. The history keeps 90 days, so a device whose
-      status hasn't changed for longer has no row left, and its status now
-      (`device_health`) stands for the whole span.
-    * `detections/4` is every detection it had over the span, from
-      PostgreSQL, through the viewer's scope.
-    * `counted/3` is when a detection counted toward the status, and as
-      what, by the product's settings now (`Status.counting/1`): a
-      threshold at each level it went through (`Detection.levels/1`), any
-      other kind from when it was confirmed.
+  Statuses come from ClickHouse's `device_health_history`, which keeps 90
+  days, so a device whose status hasn't changed for longer has no row left
+  and its `device_health` stands for the whole span. Detections come from
+  PostgreSQL through the viewer's scope. When a detection counted is judged
+  by the product's settings now (`Status.counting/1`): a threshold at each
+  level it went through (`Detection.levels/1`), any other kind from when it
+  was confirmed.
   """
 
   import Ecto.Query
@@ -138,12 +135,8 @@ defmodule NervesHub.HealthDetections.Timeline do
   """
   @spec detections(Scope.t(), Device.t(), [atom()], {DateTime.t(), DateTime.t()}) :: [Detection.t()]
   def detections(%Scope{} = scope, %Device{} = device, kinds, {%DateTime{} = from, %DateTime{} = until}) do
-    Device
-    |> where([d], d.id == ^device.id and is_nil(d.deleted_at))
-    |> Visibility.where_visible(scope)
-    |> join(:inner, [d], f in Detection,
-      on: f.device_id == d.id and f.org_id == d.org_id and f.product_id == d.product_id
-    )
+    scope
+    |> device_detections(device)
     |> where([_d, f], f.kind in ^kinds)
     |> where([_d, f], f.started_at <= ^until and (is_nil(f.ended_at) or f.ended_at >= ^from))
     |> order_by([_d, f], desc: is_nil(f.ended_at), desc: f.started_at, desc: f.id)
@@ -159,15 +152,21 @@ defmodule NervesHub.HealthDetections.Timeline do
   """
   @spec fetch_open(Scope.t(), Device.t(), [atom()], integer()) :: {:ok, Detection.t()} | {:error, :not_found}
   def fetch_open(%Scope{} = scope, %Device{} = device, kinds, id) when is_integer(id) do
+    scope
+    |> device_detections(device)
+    |> where([_d, f], f.id == ^id and f.kind in ^kinds and is_nil(f.ended_at))
+    |> select([_d, f], f)
+    |> Repo.fetch()
+  end
+
+  # The device's detections, bound as `[d, f]`, only if `scope` sees it.
+  defp device_detections(scope, device) do
     Device
     |> where([d], d.id == ^device.id and is_nil(d.deleted_at))
     |> Visibility.where_visible(scope)
     |> join(:inner, [d], f in Detection,
       on: f.device_id == d.id and f.org_id == d.org_id and f.product_id == d.product_id
     )
-    |> where([_d, f], f.id == ^id and f.kind in ^kinds and is_nil(f.ended_at))
-    |> select([_d, f], f)
-    |> Repo.fetch()
   end
 
   @doc """
