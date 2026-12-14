@@ -37,9 +37,9 @@ defmodule NervesHub.Scripts.Runner do
 
   ## Options
 
-    * `:timeout` — how long the device has to answer, capped at five minutes.
+    * `:timeout` - how long the device has to answer, capped at five minutes.
       Defaults to 30 seconds.
-    * `:console_fallback?` — for a client too old to run scripts, type the
+    * `:console_fallback?` - for a client too old to run scripts, type the
       script into its console and scrape the output. Defaults to `true`. When
       `false`, such a device returns `{:error, :unsupported}`.
   """
