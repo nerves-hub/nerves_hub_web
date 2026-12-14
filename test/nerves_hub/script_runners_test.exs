@@ -691,6 +691,24 @@ defmodule NervesHub.ScriptRunnersTest do
 
   # Paging across several queries; the CSV itself is covered in
   # `NervesHubWeb.Live.ScriptRunsTest`.
+  describe "filter/2" do
+    # An identifiers filter can be hundreds of kilobytes; a page of them adds up.
+    test "lists runs without their filter or script text", ctx do
+      device = device(ctx)
+
+      {:ok, run, []} =
+        create(ctx, %{name: "Listed", filter_type: :identifiers, filter: %{identifiers: [device.identifier]}})
+
+      assert {[listed], %Flop.Meta{total_count: 1}} = ScriptRunners.filter(ctx.product)
+
+      assert listed.id == run.id
+      assert listed.name == "Listed"
+      assert listed.filter_type == :identifiers
+      assert listed.filter == nil
+      assert listed.text == nil
+    end
+  end
+
   describe "export_reducer/4" do
     defp collect_rows(runner, opts) do
       {:ok, rows} = ScriptRunners.export_reducer(runner, [], fn acc, row -> {:ok, [row | acc]} end, opts)

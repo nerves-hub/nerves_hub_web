@@ -188,6 +188,13 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   end
 
   @doc """
+  Every field except `filter` and `text`, for listing runs cheaply. An
+  identifiers filter can hold #{@max_identifiers} identifiers.
+  """
+  @spec listing_fields() :: [atom(), ...]
+  def listing_fields(), do: __schema__(:fields) -- [:filter, :text]
+
+  @doc """
   The most device identifiers one run's list may hold.
   """
   @spec max_identifiers() :: pos_integer()

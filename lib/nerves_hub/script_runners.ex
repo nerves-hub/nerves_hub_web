@@ -388,7 +388,8 @@ defmodule NervesHub.ScriptRunners do
 
   @doc """
   A product's runs, paginated and filtered for the listing. Newest first by
-  default.
+  default. Rows leave out `filter` and `text`, which the listing doesn't show
+  and which can be large.
   """
   @spec filter(Scope.t() | Product.t(), map()) :: {[ScriptRunner.t()], Flop.Meta.t()}
   def filter(scope_or_product, opts \\ %{})
@@ -400,6 +401,7 @@ defmodule NervesHub.ScriptRunners do
 
     # Named for `ScriptRunnerFiltering.problem_devices/0`'s `parent_as`.
     from(sr in ScriptRunner, as: :script_runner)
+    |> select([sr], struct(sr, ^ScriptRunner.listing_fields()))
     |> CommonFiltering.filter(product, opts)
   end
 
