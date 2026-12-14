@@ -14,16 +14,16 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
   @type t :: %__MODULE__{}
 
   @typedoc """
-    * `:pending` — not yet claimed by the dispatcher
-    * `:running` — claimed; the job is queued or waiting on the device
-    * `:completed` — the device answered; `output` holds the answer, including
+    * `:pending` - not yet claimed by the dispatcher
+    * `:running` - claimed; the job is queued or waiting on the device
+    * `:completed` - the device answered; `output` holds the answer, including
       any error the script raised
-    * `:failed` — the runner returned an error other than a timeout (none does
+    * `:failed` - the runner returned an error other than a timeout (none does
       today)
-    * `:timed_out` — no answer within 30 seconds
-    * `:offline` — not connected when its turn came; nothing was sent
-    * `:unsupported` — the client is too old to run scripts
-    * `:abandoned` — sent, but the job died before recording an outcome. Never
+    * `:timed_out` - no answer within 30 seconds
+    * `:offline` - not connected when its turn came; nothing was sent
+    * `:unsupported` - the client is too old to run scripts
+    * `:abandoned` - sent, but the job died before recording an outcome. Never
       resent.
 
   See `NervesHub.ScriptRunners.release_stale_devices/2` for how stuck
