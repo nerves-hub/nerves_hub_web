@@ -1678,8 +1678,7 @@ defmodule NervesHub.Anomalies do
   @doc """
   Clears the dismissed outliers `ids` at `now`, once their devices are back
   with their peers or on other firmware, so standing out again raises a new
-  one. Gives how many it cleared. A product's are all cleared once its
-  outliers or its anomalies are switched off, since nothing checks them then.
+  one. Gives how many it cleared.
   """
   @spec clear_outliers([pos_integer()], DateTime.t()) :: non_neg_integer()
   def clear_outliers([], _now), do: 0

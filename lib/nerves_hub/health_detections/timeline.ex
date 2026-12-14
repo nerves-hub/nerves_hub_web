@@ -148,7 +148,7 @@ defmodule NervesHub.HealthDetections.Timeline do
   @doc """
   The device's open detection `id`, if it's of one of `kinds` and `scope`
   sees the device, for a person about to dismiss it. Whether they may is
-  for the dismissal to decide.
+  for the caller to check (`NervesHub.HealthDetections.dismiss_permission/1`).
   """
   @spec fetch_open(Scope.t(), Device.t(), [atom()], integer()) :: {:ok, Detection.t()} | {:error, :not_found}
   def fetch_open(%Scope{} = scope, %Device{} = device, kinds, id) when is_integer(id) do

@@ -26,7 +26,7 @@ defmodule NervesHub.Anomalies.PeersDetector do
       until a check that doesn't find it while the device is reporting, or
       finds it on other firmware than it was dismissed on, since its peers
       are then other devices. The dismissal is cleared
-      (`Anomalies.dismissed_outliers/1`), and a device found on other
+      (`Anomalies.clear_outliers/2`), and a device found on other
       firmware is judged afresh in the same check.
 
   An episode's range is its group's: `typical` is the group's median and

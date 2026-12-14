@@ -33,7 +33,8 @@ defmodule NervesHub.Anomalies.Anomaly do
 
   An outlier a person dismissed keeps its device and metric quiet: the peers
   detector raises nothing new for them until the device is back with its
-  peers or on other firmware, at `cleared_at`.
+  peers, is on other firmware, or its product's outliers or anomalies are
+  switched off, at `cleared_at`.
 
   Episodes are rows of `device_health_detections`, which is to keep other
   kinds of detection beside them. Each says which kind it is (`kind`): an
