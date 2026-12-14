@@ -499,8 +499,10 @@ defmodule NervesHubWeb.Components.HealthSignals do
   @doc """
   The devices to look at first: those with both signals, then the anomaly
   open longest, then the outliers, each with a chip for each signal and what
-  it read. With none to list after outliers couldn't be found, it says the
-  devices couldn't be compared rather than that none stands out.
+  it read.
+
+  With none to list after outliers couldn't be found, it says the devices
+  couldn't be compared rather than that none stands out.
   """
   def signals_card(assigns) do
     ~H"""
