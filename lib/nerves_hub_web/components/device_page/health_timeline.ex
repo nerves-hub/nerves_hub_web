@@ -44,11 +44,15 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   @rank %{unknown: 0, healthy: 1, warning: 2, unhealthy: 3}
 
   attr(:id, :string, required: true)
-  attr(:statuses, :list, default: nil, doc: "from `Timeline.statuses/4`, or nil when they couldn't be read")
+
+  attr(:statuses, :list,
+    default: nil,
+    doc: "from `Timeline.statuses/4`, or nil without analytics or when they couldn't be read"
+  )
 
   attr(:connection, ConnectionTimeline,
     default: nil,
-    doc: "nil where analytics is off, which leaves out the Connection row"
+    doc: "nil without analytics or when it couldn't be read, which leaves out the Connection row"
   )
 
   attr(:detections, :list, required: true, doc: "from `Timeline.detections/4`")
