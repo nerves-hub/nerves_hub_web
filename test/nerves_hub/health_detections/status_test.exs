@@ -222,16 +222,40 @@ defmodule NervesHub.HealthDetections.StatusTest do
 
   test "the webhook payload names what counts", %{device: device} do
     since = "2026-12-10T11:00:00Z"
-    cause = %{"id" => 1, "kind" => "flapping", "key" => "connection", "level" => "warning", "since" => since}
+
+    causes = [
+      %{"id" => 1, "kind" => "flapping", "key" => "connection", "level" => "warning", "since" => since},
+      %{
+        "id" => 2,
+        "kind" => "threshold",
+        "key" => "mem_used_percent",
+        "level" => "warning",
+        "since" => since,
+        "direction" => "up",
+        "threshold" => 85.0
+      }
+    ]
 
     assert %{
              device: %{identifier: identifier},
              status: "warning",
              previous_status: "healthy",
-             detections: [%{kind: "flapping", key: "connection", level: "warning", since: ^since}]
-           } = Payloads.health_status_changed(device, :healthy, %DeviceHealth{status: :warning, causes: [cause]})
+             detections: detections
+           } = Payloads.health_status_changed(device, :healthy, %DeviceHealth{status: :warning, causes: causes})
 
     assert identifier == device.identifier
+
+    assert detections == [
+             %{kind: "flapping", key: "connection", level: "warning", since: since},
+             %{
+               kind: "threshold",
+               key: "mem_used_percent",
+               level: "warning",
+               since: since,
+               direction: "up",
+               threshold: 85.0
+             }
+           ]
   end
 
   describe "save_health_status/3" do

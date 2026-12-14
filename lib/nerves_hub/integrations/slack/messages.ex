@@ -20,6 +20,7 @@ defmodule NervesHub.Integrations.Slack.Messages do
   """
 
   alias NervesHub.Branding
+  alias NervesHub.HealthDetections.Names
   alias NervesHub.Integrations.Links
 
   @listed 10
@@ -123,6 +124,12 @@ defmodule NervesHub.Integrations.Slack.Messages do
   defp was(previous), do: ", was #{previous}"
 
   defp status_icon(status), do: Map.get(@status_icons, status, ":white_circle:")
+
+  # Each detection that counts toward the status, or, for an event without
+  # them (a status worked out by a node on an earlier release), each metric
+  # over a threshold at the status.
+  defp reasons(%{"detections" => [_ | _] = detections}),
+    do: detections |> Enum.map_join(", ", &Names.cause/1) |> truncate() |> escape()
 
   defp reasons(%{"status" => status, "reasons" => %{} = reasons}) do
     case Map.get(reasons, status) do

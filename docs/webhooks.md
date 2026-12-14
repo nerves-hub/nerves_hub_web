@@ -282,7 +282,9 @@ report's `metrics` leave out the readings `device.health_reported` would.
       "kind": "threshold",
       "key": "cpu_usage_percent",
       "level": "unhealthy",
-      "since": "2026-12-09T03:10:00Z"
+      "since": "2026-12-09T03:10:00Z",
+      "direction": "up",
+      "threshold": 90.0
     },
     {
       "kind": "flapping",
@@ -304,7 +306,9 @@ them, anomalies and outliers. `detections` lists them, the one that has
 counted longest first. Each has its `kind` (`threshold`, `flapping`,
 `anomaly` or `outlier`), its `key` (the metric, or `connection` for a
 flapping connection), the `level` it counts as (`warning` or `unhealthy`),
-and `since`, when it began to count. It's empty when nothing counts, and
+and `since`, when it began to count. A threshold also has its `direction`
+(`up` when it went over, `down` when it went under) and the `threshold` it's
+past at its level, and an anomaly its `direction`. It's empty when nothing counts, and
 then the status is `healthy`, or `unknown` for a device not judged yet. See
 [health_detections.md](health_detections.md).
 

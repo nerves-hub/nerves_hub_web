@@ -44,6 +44,29 @@ defmodule NervesHub.Integrations.Slack.MessagesTest do
       assert section =~ "<#{NervesHubWeb.Endpoint.url()}/org/acme/thermostat/devices/nh-1|nh-1>"
     end
 
+    test "names what counts toward the status, rather than every metric over a threshold" do
+      message =
+        Messages.build("device.health_status_changed", [
+          device_event("nh-1", %{
+            "status" => "warning",
+            "previous_status" => "healthy",
+            "detections" => [
+              %{"kind" => "flapping", "key" => "connection", "level" => "warning"},
+              %{
+                "kind" => "threshold",
+                "key" => "mem_used_percent",
+                "level" => "warning",
+                "direction" => "up",
+                "threshold" => 85.0
+              }
+            ],
+            "reasons" => %{"warning" => %{"cpu_usage_percent" => %{"threshold" => 70.0}}}
+          })
+        ])
+
+      assert [_section, "thermostat", "Flapping connections, Memory over 85%"] = texts(message)
+    end
+
     test "a burst is summarized, listing each device once, as it ended" do
       events =
         [
