@@ -1,24 +1,25 @@
 defmodule NervesHubWeb.Live.Product.HealthSignals do
   @moduledoc """
-  A product's health signals, besides its devices' health status: on the
-  Anomalies tab, the open and ended anomalies (a device unlike its own usual
-  range), where a member says whether an ended one was useful; on the
-  Outliers tab, the devices unlike the others on their firmware and memory
-  size; and on the Settings tab, the metrics anomalies watch
-  (`NervesHubWeb.Components.AnomalySettings`).
+  A product's health signals besides its devices' health status: anomalies,
+  outliers, and the metrics anomalies watch, each on its own tab.
 
-  Anomalies show only where `NervesHub.Anomalies.visible?/2` allows, so in
-  preview only to server admins. Every read of them takes the member's
-  scope, so a member who sees only some devices sees only theirs, and the
-  peers detector's episodes are left out: the Outliers tab shows those
-  devices as they are now. Rows come from PostgreSQL; each open one's last
-  day comes from ClickHouse in a task, and a sparkline shows a dash if it
-  doesn't answer. Beside the tabs is how far the usual ranges have got with
-  the metrics watched now (`Anomalies.ranges_status/2`).
+  The Anomalies tab lists the open and ended anomalies (a device unlike its
+  own usual range), where a member says whether an ended one was useful, and
+  the Settings tab the metrics watched
+  (`NervesHubWeb.Components.AnomalySettings`). Both show only where
+  `NervesHub.Anomalies.visible?/2` allows, so in preview only to server
+  admins. Every read of anomalies takes the member's scope, so a member who
+  sees only some devices sees only theirs, and the peers detector's episodes
+  are left out: the Outliers tab shows those devices as they are now. Rows
+  come from PostgreSQL; each open one's last day comes from ClickHouse in a
+  task, and a sparkline shows a dash if it doesn't answer. Beside the tabs is
+  how far the usual ranges have got with the metrics watched now
+  (`Anomalies.ranges_status/2`).
 
-  Outliers show only where `Outliers.enabled?/1` allows, and only to a
+  The Outliers tab, the devices unlike the others on their firmware and
+  memory size, shows only where `Outliers.enabled?/1` allows, and only to a
   member who sees every device, since a device's peers are drawn from all
-  of them. They're found once as the page opens (`Outliers.find/3`, in a
+  of them. Outliers are found once as the page opens (`Outliers.find/3`, in a
   task), for the tab's count and the rows' "Also an outlier", and again
   only when the tab's period changes. The tab opens on the group with the
   most outliers: strips of its devices (`Outliers.spread/5`) over a list of
@@ -26,8 +27,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   (`Outliers.lines/5`), both read in one task as the tab opens and when its
   group or period changes. Another tab reads neither.
 
-  A product with neither shows no page. Filters live in the URL, and the
-  anomalies, the status and the product are read again every minute.
+  A product with neither signal shows no page. Filters live in the URL, and
+  the anomalies, the status and the product are read again every minute.
   """
 
   use NervesHubWeb, :live_view
