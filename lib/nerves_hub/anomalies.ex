@@ -887,8 +887,8 @@ defmodule NervesHub.Anomalies do
 
   Either way an anomaly's usual range is relearned from after the dismissal
   (`dismissed_since/2`), and an outlier keeps its device and metric quiet
-  until the device is back with its peers (`dismissed_outliers/1`). The
-  optional note is up to `Anomaly.note_max_length/0` characters. Finds it
+  until the device is back with its peers or on other firmware
+  (`dismissed_outliers/1`). The optional note is up to `Anomaly.note_max_length/0` characters. Finds it
   through `scope`, and only among the devices of the scope's organization,
   where its caller checked `anomaly:dismiss`: one the scope can't see, an
   outlier for a scope that sees only some devices, one in another of the
@@ -1656,9 +1656,9 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  Clears the dismissed outliers `ids` at `now`: their devices are back with
-  their peers, so standing out again raises a new one. Gives how many it
-  cleared.
+  Clears the dismissed outliers `ids` at `now`, once their devices are back
+  with their peers or on other firmware, so standing out again raises a new
+  one. Gives how many it cleared.
   """
   @spec clear_outliers([pos_integer()], DateTime.t()) :: non_neg_integer()
   def clear_outliers([], _now), do: 0
