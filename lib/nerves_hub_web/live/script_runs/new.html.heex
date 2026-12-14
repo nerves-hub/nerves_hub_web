@@ -47,8 +47,7 @@
           <div class="flex flex-col gap-2">
             <div class="flex items-baseline justify-between gap-4">
               <.core_label for={@form[:text].id}>Code</.core_label>
-              <%!-- Copying fills in the code to edit. The run keeps its own copy, so
-                    later edits to the script don't change it. --%>
+              <%!-- Copies the code in; later edits to the script don't affect the run. --%>
               <label :if={Enum.any?(@scripts)} for="copy-from-script" class="flex items-center gap-2 text-[13px] text-content-muted">
                 Start from a support script:
                 <select
@@ -110,8 +109,7 @@
           </fieldset>
 
           <.inputs_for :let={filter} field={@form[:filter]}>
-            <%!-- Only the chosen filter type's fields are shown; the changeset
-                  requires the values for that type and ignores the rest. --%>
+            <%!-- Only the chosen filter type's fields are shown and required. --%>
             <div :if={@filter_type == :tags} class="flex flex-col gap-5">
               <.tag_input field={filter[:tags]} label="Device tags" placeholder="production, cellular" search_event="search-device-tags" />
 
@@ -176,9 +174,8 @@
               />
 
               <div :if={@identifier_source == :csv} class="flex flex-col gap-2">
-                <%!-- Not wrapped in its own form: nested forms are invalid HTML, and
-                      the file input's change event reaches the form above, which is
-                      enough for an `auto_upload`. --%>
+                <%!-- Not its own form (nested forms are invalid); its change event reaches the
+                      form above, which is enough for `auto_upload`. --%>
                 <div
                   :if={@csv_identifiers == []}
                   phx-drop-target={@uploads.identifiers_csv.ref}
@@ -234,9 +231,7 @@
                 {@current_scope.product.name} has no deployment groups with a release yet.
               </div>
 
-              <%!-- Narrows the list without leaving the form: the query is sent with
-                    every change, and filtered-out rows are hidden rather than
-                    removed. --%>
+              <%!-- Filtering hides rows rather than removing them, so ticked groups stay. --%>
               <input
                 :if={length(@deployment_groups) > 1}
                 type="text"
@@ -251,8 +246,7 @@
               />
 
               <div :if={@deployment_groups != []} id="deployment-groups" class="flex flex-col rounded border border-line-default text-[13px]">
-                <%!-- An empty value, so unchecking every box still sends the field and
-                      clears the selection rather than leaving the last one. --%>
+                <%!-- Lets unchecking every box clear the selection. --%>
                 <input type="hidden" name={"#{filter[:deployment_group_ids].name}[]"} value="" />
                 <label
                   :for={group <- @deployment_groups}
@@ -288,8 +282,7 @@
             </div>
           </.inputs_for>
 
-          <%!-- Errors about the filter as a whole, which belong to no single field
-                inside it. --%>
+          <%!-- Errors on the filter as a whole. --%>
           <.error :for={message <- filter_errors(@form)}>{message}</.error>
         </section>
       </div>

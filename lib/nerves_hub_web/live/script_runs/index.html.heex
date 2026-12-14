@@ -16,14 +16,12 @@
     </.button>
   </:header>
 
-  <%!-- Separate LiveViews rather than actions of one, so these navigate. --%>
+  <%!-- Separate LiveViews, so the tabs navigate. --%>
   <:tabbed_nav path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts"} selected={@tab == :scripts} navigate={true} label="Support Scripts" />
   <:tabbed_nav path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs"} selected={@tab == :runs} navigate={true} label="Script Runs" />
 
   <div class="h-0 flex-1 overflow-y-auto">
-    <%!-- The chips and the search are one form, so a chip keeps the search and the
-          search keeps the chip. The chips are radio buttons styled as pills: each
-          change submits the form, the same way the search does. --%>
+    <%!-- Chips (styled radio buttons) and search are one form, so each keeps the other. --%>
     <form id="script-run-filters-form" class="flex flex-wrap items-center gap-2 px-6 py-4" phx-change="update-filters">
       <label
         :for={{value, label, count} <- outcome_chips(@outcome_counts)}

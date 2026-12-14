@@ -1,11 +1,7 @@
 defmodule NervesHubWeb.Live.ScriptRuns.New do
   @moduledoc """
-  The form for starting a bulk script run.
-
-  Shaped like the support script form, with a second section for choosing the
-  devices. The code itself can be typed here or copied from a support script;
-  either way what is submitted is a snapshot, so later edits to the script it
-  came from do not change what this run recorded.
+  The form for starting a script run. Code is typed or copied from a support
+  script; either way the run stores its own copy.
   """
 
   use NervesHubWeb, :live_view
@@ -19,10 +15,10 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   alias NervesHubWeb.Components.ScriptRuns
   alias NervesHubWeb.Mounts.RequireEveryDevice
 
-  # A run targets a product's devices by filter, not one device at a time.
+  # Runs target devices by filter, so this needs access to every device.
   on_mount(RequireEveryDevice)
 
-  # How many unmatched identifiers the flash names before falling back to a count.
+  # Unmatched identifiers named in the flash before falling back to a count.
   @unmatched_named_limit 10
 
   @impl Phoenix.LiveView
@@ -51,9 +47,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     |> noreply()
   end
 
-  # Typing and uploading are alternatives rather than two halves of one list, so
-  # switching drops whatever the other side held. Leaving it behind would mean
-  # submitting identifiers that are no longer on screen.
+  # Switching between typing and uploading clears the other side's identifiers.
   @decorate requires_membership()
   def handle_event("identifier-source", %{"identifier_source" => source}, socket) do
     params = put_in_filter(socket.assigns.params, "identifiers", "")
@@ -66,8 +60,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     |> noreply()
   end
 
-  # The tag input asks for matches as the operator types rather than being handed
-  # every tag up front: a big product has thousands of device tags.
+  # Server-side tag suggestions; big products have thousands of tags.
   @decorate requires_membership()
   def handle_event("search-device-tags", %{"query" => query}, %{assigns: %{current_scope: scope}} = socket) do
     {:reply, %{tags: Devices.search_tags_for_product(scope.product, query)}, socket}
@@ -82,8 +75,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     |> noreply()
   end
 
-  # Drops the typed identifiers the summary found no device for, so what is left
-  # is what the run would target.
+  # Removes the identifiers that matched no device.
   @decorate requires_membership()
   def handle_event("remove-unmatched", _params, %{assigns: %{target_summary: %{unmatched: unmatched}}} = socket) do
     remaining =
@@ -101,13 +93,9 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   @decorate requires_membership()
   def handle_event("remove-unmatched", _params, socket), do: noreply(socket)
 
-  # Copying a support script fills in the fields it can and leaves them editable;
-  # the name is only taken when the operator has not already given the run one of
-  # its own.
-  #
-  # `phx-change` on the picker sends that one input rather than the whole form, so
-  # the fields already filled in come from the last params the form sent, which
-  # `assign_form/2` keeps.
+  # Fills code, language and (if blank) name from a support script.
+  # `phx-change` on the picker sends only that input, so the rest comes from the
+  # params `assign_form/2` kept.
   @decorate requires_membership()
   def handle_event("copy-script", %{"script_id" => script_id}, socket) do
     case Enum.find(socket.assigns.scripts, &(to_string(&1.id) == script_id)) do
@@ -148,8 +136,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
         |> push_navigate(to: ~p"/org/#{scope.org}/#{scope.product}/scripts/runs")
         |> noreply()
 
-      # Not a changeset error -- the filter is valid, it just selected nothing --
-      # so there is no field to hang it on.
+      # Valid filter, no devices: not a field error.
       {:error, :no_devices} ->
         socket
         |> put_flash(:error, "No devices matched the filter, so there is nothing to run.")
@@ -195,9 +182,8 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   @decorate requires_membership()
   def handle_progress(:identifiers_csv, _entry, socket), do: noreply(socket)
 
-  # The upload cannot sit inside the main form -- nested forms are not valid HTML
-  # -- so the identifiers it read are held in the socket and put into the params on
-  # the way to the changeset.
+  # The upload can't be nested in the main form, so its identifiers are held in
+  # the socket and merged into the params here.
   defp merge_csv_identifiers(params, %{identifier_source: :csv, csv_identifiers: identifiers}) do
     put_in_filter(params, "identifiers", identifiers)
   end
@@ -218,20 +204,16 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     socket
     |> assign(:form, to_form(changeset, action: if(params != %{}, do: :validate)))
     |> assign(:filter_type, Ecto.Changeset.get_field(changeset, :filter_type))
-    # Read back from the changeset rather than the form, which holds the string
-    # the browser sent.
+    # From the changeset, not the form's raw string.
     |> assign(:language, Ecto.Changeset.get_field(changeset, :language))
     |> assign(:tags, (filter && filter.tags) || [])
     |> assign(:target_summary, target_summary(scope.product, changeset))
-    # Kept because `phx-change` on a single input sends only that input; the
-    # script picker needs the rest of the form to merge into.
+    # Kept for `copy-script`, whose `phx-change` sends only one input.
     |> assign(:params, params)
     |> assign_new(:copied_script_id, fn -> "" end)
   end
 
-  # What the chosen devices come to, recounted as the form changes. Only once the
-  # filter is complete -- a tags filter with no operator chosen selects nothing
-  # yet, rather than everything.
+  # Recounted on each change, once the filter is valid.
   defp target_summary(product, changeset) do
     filter_type = Ecto.Changeset.get_field(changeset, :filter_type)
 
@@ -240,9 +222,8 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     end
   end
 
-  # The group checklist sends an empty value alongside the boxes, so unchecking
-  # the last one still clears the field. It is not an id, so it goes before the
-  # changeset casts the list.
+  # The checklist's hidden empty value lets unchecking the last box clear the
+  # field; drop it before casting.
   defp drop_blank_group_ids(%{"filter" => %{"deployment_group_ids" => ids} = filter} = params) when is_list(ids) do
     Map.put(params, "filter", Map.put(filter, "deployment_group_ids", Enum.reject(ids, &(&1 == ""))))
   end
@@ -259,16 +240,14 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     end)
   end
 
-  # The group filter only hides rows: a ticked group that is filtered out keeps its
-  # checkbox in the form, so narrowing the list never drops it from the run.
+  # Filtering only hides rows; ticked groups stay in the form.
   defp group_shown?(_group, ""), do: true
 
   defp group_shown?(group, query) do
     String.contains?(String.downcase(group.name), String.downcase(String.trim(query)))
   end
 
-  # Under the checklist, once a group is ticked: how many, and the devices they
-  # hold between them.
+  # Shown under the checklist once a group is ticked.
   defp groups_chosen(deployment_groups, filter) do
     case selected_group_ids(filter) do
       [] ->
@@ -347,9 +326,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     end
   end
 
-  # Three devices, two that match and one that does not, built from the tags the
-  # operator typed, so each choice is shown with their own tags rather than
-  # described in the abstract.
+  # Two matching and one non-matching example device, from the typed tags.
   defp tag_examples(_operator, []), do: []
 
   defp tag_examples(:and, [only]), do: [{[only], true}, {[only, "other-tag"], true}, {["other-tag"], false}]
@@ -361,9 +338,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   attr(:operator, :atom, required: true)
   attr(:tags, :list, required: true)
 
-  # What a tag operator selects, named with the tags typed so far, so the choice
-  # reads as a sentence about this run. Before any tag is typed it falls back to
-  # the general description.
+  # A tag operator's meaning, phrased with the typed tags.
   defp tag_description(%{tags: []} = assigns) do
     ~H"{ScriptRunner.tag_operator_description(@operator)}"
   end
@@ -401,7 +376,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   attr(:tags, :list, required: true)
   attr(:joiner, :string, required: true)
 
-  # "a, b and c", with each tag set apart from the sentence around it.
+  # "a, b and c".
   defp tag_names(assigns) do
     {init, [last]} = Enum.split(assigns.tags, -1)
     assigns = assign(assigns, init: init, last: last)
@@ -420,11 +395,8 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     ~H|<span class="text-content-body">{@tag}</span>|
   end
 
-  # Which filter values are required is decided by `filter_type`, so the
-  # changeset hangs those errors on the embed as a whole rather than on one of its
-  # fields, and `inputs_for` has nowhere to render them. They are surfaced only
-  # once a run has actually been submitted -- while the form is still being filled
-  # in, "at least one tag is required" is not yet news.
+  # Filter errors attach to the embed as a whole, so `inputs_for` can't show
+  # them. Shown only after submit.
   defp filter_errors(%{source: %Ecto.Changeset{action: :insert} = changeset}) do
     for {:filter, {message, _opts}} <- changeset.errors, do: message
   end
@@ -433,14 +405,9 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
 
   defp maybe_warn_unmatched(socket, []), do: socket
 
-  # `:notice` rather than `:warning`: the flash group only renders `:notice`,
-  # `:info` and `:error`, and this sits alongside the success flash.
-  #
-  # Only the first few are named. A flash goes into the session cookie, which
-  # browsers cap at 4KB, and a CSV of mostly-unknown identifiers would otherwise
-  # put every one of them in there -- 8,000 of them measured 147KB. The rest are
-  # not shown anywhere: unmatched identifiers are not stored with the run, and its
-  # page only counts the identifiers it was given.
+  # `:notice`: the flash group renders only `:notice`, `:info` and `:error`.
+  # Names at most `@unmatched_named_limit`, since flashes live in the 4KB session
+  # cookie.
   defp maybe_warn_unmatched(socket, unmatched) do
     count = length(unmatched)
     named = Enum.take(unmatched, @unmatched_named_limit)
@@ -460,8 +427,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   defp identifiers(1), do: "identifier"
   defp identifiers(_many), do: "identifiers"
 
-  # The form posts the language as a string while it is being edited, and as an
-  # atom when it comes back from the struct.
+  # A string while editing, an atom from the struct.
   defp syntax_hint(language) when language in [:shell, "shell"] do
     "Make sure this is valid shell and will not crash the device"
   end

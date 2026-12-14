@@ -610,9 +610,8 @@ defmodule NervesHubWeb.Router do
       live("/org/:org_name/:product_name/scripts", Live.SupportScripts.Index)
       live("/org/:org_name/:product_name/scripts/new", Live.SupportScripts.New)
 
-      # Before the `:script_id` route, or "runs" is read as a script id.
       live("/org/:org_name/:product_name/scripts/runs", Live.ScriptRuns.Index)
-      # Before the `:script_run_id` route, or "new" is read as a run id.
+      # Before `:script_run_id`, or "new" matches it.
       live("/org/:org_name/:product_name/scripts/runs/new", Live.ScriptRuns.New)
       live("/org/:org_name/:product_name/scripts/runs/:script_run_id", Live.ScriptRuns.Show)
 

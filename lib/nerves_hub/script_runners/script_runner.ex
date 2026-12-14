@@ -1,17 +1,10 @@
 defmodule NervesHub.ScriptRunners.ScriptRunner do
   @moduledoc """
-  One bulk script execution: a script body, the filter that chose its devices,
-  and how far it got.
+  One bulk script run: the script, the filter that chose its devices, and its
+  status.
 
-  The row is history. `text` is a snapshot of the code taken when the run was
-  created, so a run still shows what ran after the script it was copied from is
-  edited or deleted — which is why there is no changeset here that writes `text`
-  a second time, and no `update/2` in `NervesHub.ScriptRunners`. The changesets
-  below otherwise only move the run through its statuses.
-
-  `description` is the one exception: it is the operator's commentary on the run
-  rather than a record of what the run did, so it stays editable afterwards
-  through `description_changeset/2`.
+  A run is history. `text` is a snapshot written once by `create_changeset/3`.
+  Only `description` can be edited afterwards (`description_changeset/2`).
   """
 
   use Ecto.Schema
@@ -27,15 +20,13 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   @type t :: %__MODULE__{}
 
   @typedoc """
-  How the devices for a run were chosen: device tags, a pasted list of device
-  identifiers, or membership of one or more deployment groups.
+  How a run chose its devices.
   """
   @type filter_type :: :tags | :identifiers | :deployment_groups
 
   @typedoc """
-  A run is `:pending` until its first devices are dispatched, `:running` while
-  they are being worked through, and `:completed` when every device reached a
-  terminal status.
+  `:pending` until first dispatched, `:running` while devices are worked through,
+  `:completed` once every device has a terminal status.
   """
   @type status :: :pending | :running | :completed
 
@@ -48,21 +39,15 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
     belongs_to(:product, Product)
     belongs_to(:created_by, User, where: [deleted_at: nil])
 
-    # The run this one is a rerun of, or `nil` for a run started from the form.
-    # Also `nil` once the original is deleted. Only `rerun_of_changeset/2` sets
-    # it, so a form submission cannot point a run at another product's.
+    # `nil` unless a rerun, or once the original is deleted. Set only by
+    # `rerun_of_changeset/2`, never from params.
     belongs_to(:rerun_of, __MODULE__)
 
     has_many(:script_runner_devices, ScriptRunnerDevice)
 
-    # What the listing shows. `text` is ad-hoc and often long, so it makes a poor
-    # label for the one column a person scans; the name is what the operator
-    # calls this run.
     field(:name, :string)
 
-    # Operator commentary: why this was run, what to make of what came back. The
-    # one field on a run that stays editable after it is created -- see
-    # `description_changeset/2` and the moduledoc.
+    # Why the run was started. The only field editable afterwards.
     field(:description, :string)
 
     field(:text, :string)
@@ -70,20 +55,12 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
 
     field(:filter_type, Ecto.Enum, values: @filter_types)
 
-    # The values the chosen `filter_type` needs. Every type's fields live here
-    # rather than in three columns that are null two thirds of the time; which
-    # ones matter is decided by `filter_type`, and validated as such below.
+    # Fields for every filter type; `filter_type` decides which are required.
     embeds_one :filter, __MODULE__.Filter, primary_key: false, on_replace: :update do
       field(:tags, Tag, default: [])
 
-      # Matches `DeploymentGroup.Conditions`:
-      #   :and - a device must carry all of the tags
-      #   :or  - a device must carry at least one of them
-      #
-      # No default, deliberately: the two select different fleets from the same
-      # tags, so guessing on the operator's behalf means running an operator's
-      # script somewhere they did not choose. Required whenever `filter_type` is
-      # `:tags` -- see `validate_filter_for_type/1`.
+      # `:and` -- every tag; `:or` -- at least one. No default: the two select
+      # different fleets, so the operator must choose.
       field(:tag_operator, Ecto.Enum, values: [:and, :or])
 
       field(:identifiers, {:array, :string}, default: [])
@@ -114,49 +91,37 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   def filter_type_label(:deployment_groups), do: "Deployment groups"
 
   @doc """
-  The ways multiple tags can be combined.
-
-  For the UI to offer: there is no default, so one of these has to be chosen
-  whenever a run filters by tags.
+  The tag operators a run can use. There is no default.
   """
   @spec tag_operators() :: [:and | :or, ...]
   def tag_operators(), do: @tag_operators
 
   @doc """
-  A human readable name for a tag operator.
-
-  Says which devices match rather than naming the operator: "Require all" read
-  as "these tags and no others" as easily as "at least these tags", and only the
-  second is what `:and` does.
+  A tag operator's label. Names which devices match, since "Require all" read as
+  "only these tags".
   """
   @spec tag_operator_label(:and | :or) :: String.t()
   def tag_operator_label(:and), do: "Devices with every tag"
   def tag_operator_label(:or), do: "Devices with any tag"
 
   @doc """
-  What a tag operator selects, in a sentence, for the form to explain each choice
-  with.
+  A sentence explaining a tag operator, for the form.
   """
   @spec tag_operator_description(:and | :or) :: String.t()
   def tag_operator_description(:and), do: "A device needs every tag listed. Other tags on the device don't matter."
   def tag_operator_description(:or), do: "A device needs at least one of the tags listed."
 
   @doc """
-  Build a run for a product.
-
-  The only changeset that writes `text`, and the reason the module has no update
-  path: see the moduledoc.
+  Build a new run for a product. The only changeset that writes `text`.
   """
   @spec create_changeset(Product.t(), User.t(), map()) :: Ecto.Changeset.t()
   def create_changeset(product, created_by, params) do
     %__MODULE__{}
     |> cast(params, [:name, :description, :text, :language, :filter_type])
-    # The description is required so a run says why it was started. A run is
-    # history, and "Reboot fleet" alone rarely explains itself a month later.
+    # A run should say why it was started.
     |> validate_required([:name, :description, :text, :filter_type])
     |> validate_length(:name, max: 255)
-    # Far more than a diagnostic script needs. The text is pushed to every device
-    # the run targets, so an unbounded one is that much traffic per device.
+    # Sent to every targeted device, so it is capped.
     |> validate_length(:text, max: @max_text_bytes, count: :bytes)
     |> cast_embed(:filter, required: true, with: &filter_changeset/2)
     |> validate_filter_for_type()
@@ -168,10 +133,8 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   end
 
   @doc """
-  Record that the run being built is a rerun of `original`.
-
-  Applied to a `create_changeset/3` by `NervesHub.ScriptRunners.rerun/3`, and
-  kept out of that changeset's `cast` so that no params can set it.
+  Mark a `create_changeset/3` as a rerun of `original`. Kept out of `cast` so
+  params can't set it.
   """
   @spec rerun_of_changeset(Ecto.Changeset.t(), t()) :: Ecto.Changeset.t()
   def rerun_of_changeset(changeset, %__MODULE__{id: original_id}) do
@@ -181,12 +144,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   end
 
   @doc """
-  Update a run's description.
-
-  The only changeset an operator can write to a run through after it exists, and
-  deliberately narrow: everything else about a run is a record of what happened.
-  The status changesets below are written by the dispatcher, not by people. See
-  the moduledoc.
+  Change a run's description, the only field editable after creation.
   """
   @spec description_changeset(t(), map()) :: Ecto.Changeset.t()
   def description_changeset(%__MODULE__{} = runner, params) do
@@ -196,10 +154,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   end
 
   @doc """
-  Hang a duplicate-name error on `:name` rather than on the index.
-
-  Exposed because a rerun builds its own name and needs the same error shape when
-  it loses a race for it.
+  Report a duplicate name as an error on `:name`.
   """
   @spec unique_name_constraint(Ecto.Changeset.t()) :: Ecto.Changeset.t()
   def unique_name_constraint(changeset) do
@@ -210,7 +165,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   end
 
   @doc """
-  Record that a run's devices have started being worked through.
+  Mark a run `:running`.
   """
   @spec running_changeset(t()) :: Ecto.Changeset.t()
   def running_changeset(%__MODULE__{} = runner) do
@@ -220,7 +175,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   end
 
   @doc """
-  Every device reached a terminal status.
+  Mark a run `:completed`.
   """
   @spec finished_changeset(t()) :: Ecto.Changeset.t()
   def finished_changeset(%__MODULE__{} = runner) do
@@ -230,10 +185,8 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   end
 
   @doc """
-  Split pasted device identifiers into a list.
-
-  Accepts what a person pastes: commas, newlines, surrounding whitespace, blank
-  entries and repeats.
+  Split pasted identifiers on commas and newlines, trimming them and dropping
+  blanks and repeats.
   """
   @spec parse_identifiers(String.t() | [String.t()] | nil) :: [String.t()]
   def parse_identifiers(nil), do: []
@@ -252,13 +205,8 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
     |> Enum.uniq()
   end
 
-  # The filter's own fields are always cast; which of them are required is a
-  # question about `filter_type`, so it is asked on the outer changeset where
-  # that field can be read.
-  #
-  # Identifiers arrive as a pasted blob as often as a list, so they are split
-  # before casting -- storing them parsed means every reader gets the same list
-  # rather than re-splitting the raw paste.
+  # Which fields are required depends on `filter_type`, so that is validated on
+  # the outer changeset. Identifiers are split here, so they are stored as a list.
   defp filter_changeset(filter, params) do
     params = normalise_identifiers(params)
 
@@ -303,9 +251,6 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
     end
   end
 
-  # "All of these tags" and "any of these tags" select different fleets from the
-  # same list, so which was meant is the operator's to say rather than ours to
-  # assume.
   defp validate_tag_operator_chosen(changeset) do
     case get_field(changeset, :filter) do
       %{tag_operator: operator} when operator in [:and, :or] ->

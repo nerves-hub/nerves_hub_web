@@ -1,13 +1,6 @@
 defmodule NervesHub.Workers.RequeueStrandedScriptRunnersTest do
   @moduledoc """
-  The cron job that rescues a run whose pacer was lost.
-
-  A run's pacer is inserted once, when the run is created. If that job is
-  discarded -- five failed attempts, or a `Lifeline` rescue of an
-  attempt-exhausted job -- nothing else would ever insert another, and the run
-  would never finish. Worse, it keeps counting towards
-  `NervesHub.ScriptRunners.active_run_count/0`, so every later run divides the
-  ceiling by a run that is never going to finish.
+  The cron job that gives a run a new dispatcher when its own was discarded.
   """
   use NervesHub.DataCase, async: false
 
@@ -44,7 +37,7 @@ defmodule NervesHub.Workers.RequeueStrandedScriptRunnersTest do
     runner
   end
 
-  # Every device row of a run with its device, in identifier order.
+  # A run's device rows in identifier order.
   defp device_results(runner) do
     ScriptRunnerDevice
     |> where([srd], srd.script_runner_id == ^runner.id)
@@ -58,14 +51,9 @@ defmodule NervesHub.Workers.RequeueStrandedScriptRunnersTest do
     |> Enum.filter(&(&1.args["script_runner_id"] == runner.id))
   end
 
-  # Stands in for a pacer that exhausted its attempts.
-  #
-  # `scheduled_at` is backdated along with the state. This repo carries a unique
-  # index on `oban_jobs (args, scheduled_at, worker)`, and Postgres freezes
-  # `now()` for the length of a transaction -- which, under the Ecto sandbox, is
-  # the whole test. Without this the replacement insert would collide with the
-  # discarded row on a timestamp that only matches because the test never
-  # committed.
+  # Stands in for a dispatcher that exhausted its attempts. `scheduled_at` is
+  # backdated too: the sandbox freezes `now()`, so the replacement would otherwise
+  # collide with this row on the `oban_jobs (args, scheduled_at, worker)` index.
   defp discard_pacer(runner) do
     Repo.update_all(
       from(j in "oban_jobs",
@@ -91,8 +79,7 @@ defmodule NervesHub.Workers.RequeueStrandedScriptRunnersTest do
     assert [_job] = dispatch_jobs_for(runner)
   end
 
-  # The new pacer is a working one: it dispatches the run's devices and, once
-  # they answer, finishes the run, which frees its slice of the ceiling.
+  # The replacement dispatcher works: it dispatches the devices and finishes the run.
   test "the new pacer works the run through to the end", ctx do
     runner = create_run(ctx)
     discard_pacer(runner)

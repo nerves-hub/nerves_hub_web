@@ -406,9 +406,7 @@ defmodule NervesHub.DeviceLink do
       {session,
        [
          {:push, "scripts/run", %{"text" => text, "ref" => ref}},
-         # The caller's own deadline, so the reference outlives the wait rather
-         # than expiring inside it -- a shorter timeout here silently discarded
-         # answers that arrived in time.
+         # The caller's own timeout, so a late-but-in-time answer isn't dropped.
          {:send_after, {:script_ref, ref}, {:clear_script_ref, ref}, timeout}
        ]}
     else

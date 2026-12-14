@@ -378,9 +378,7 @@ defmodule NervesHubWeb.CoreComponents do
 
   attr(:close_button_class, :string,
     default: "top-6 right-5",
-    doc:
-      "where the close button sits. The default clears a modal opening with its own header bar; " <>
-        "a modal whose first line is a plain title lines the button up with it instead."
+    doc: "position classes for the close button; override to align it with a plain title"
   )
 
   slot(:inner_block, required: true)
@@ -940,17 +938,13 @@ defmodule NervesHubWeb.CoreComponents do
   @doc """
   Renders a comma-separated tags text input with an autocomplete dropdown.
 
-  Suggestions match the token currently being typed after the last comma, and
-  exclude tags already present in the input. They come from one of two places,
-  both handled by the `TagAutocomplete` JS hook:
+  Suggests matches for the token after the last comma, excluding tags already
+  in the input, via the `TagAutocomplete` JS hook. Suggestions come from either:
 
-    * `available_tags` — every known tag, filtered in the browser. Right for the
-      small sets.
-    * `search_event` — the name of a LiveView event the hook pushes the typed
-      token to, which replies with `%{tags: [...]}`. Right for device tags, where
-      a big product has thousands: sending them all is hundreds of kilobytes of
-      markup and a dropdown nobody can read. Nothing is suggested until something
-      is typed. See `NervesHub.Devices.search_tags_for_product/3`.
+    * `available_tags` — every tag, filtered in the browser. For small sets.
+    * `search_event` — a LiveView event the hook pushes the typed token to,
+      replying `%{tags: [...]}`. For large sets such as device tags. Nothing is
+      suggested until something is typed.
 
   ## Examples
 
@@ -989,8 +983,7 @@ defmodule NervesHubWeb.CoreComponents do
     ~H"""
     <div>
       <.label for={@id}>{@label}</.label>
-      <%!-- Only one source of suggestions is sent: a `search_event` input has no
-            use for the full list, which is the point of it. --%>
+      <%!-- With `search_event`, the full list isn't sent. --%>
       <div
         id={"#{@id}-autocomplete"}
         class="relative mt-2"

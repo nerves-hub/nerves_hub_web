@@ -1,24 +1,15 @@
 defmodule NervesHub.Workers.ScriptRunnerDevice do
   @moduledoc """
-  Runs one script runner's script on one device and records what it said.
+  Runs a run's script on one device and records the outcome on its row.
 
-  Concurrency is decided before a job exists: `NervesHub.Workers.ScriptRunnerDispatch`
-  only inserts as many of these as each run's share of the `script_runners`
-  ceiling allows, so there is no budget to track here. A job spends nearly all its
-  life waiting on a device, which is why the limit is set so much higher than the
-  queues around it.
-
-  One device is one job so that a device which never answers, or takes its own
-  process down, costs exactly itself. Every outcome — including the ones where
-  nothing was sent — is written to the device's row, so the run is a complete
-  record either way.
+  `NervesHub.Workers.ScriptRunnerDispatch` decides how many of these exist, so
+  there is no budget to track here. One job per device means a device that never
+  answers costs only itself.
   """
 
   use Oban.Worker,
     queue: :script_runners,
-    # The script either ran or it did not; both are recorded as the device's
-    # outcome. Retrying would mean running an operator's script on a device a
-    # second time without being asked, which is not a safe thing to do quietly.
+    # Never resend a script without being asked; every outcome is recorded instead.
     max_attempts: 1
 
   alias NervesHub.ScriptRunners
@@ -30,19 +21,15 @@ defmodule NervesHub.Workers.ScriptRunnerDevice do
   def perform(%Oban.Job{args: %{"script_runner_id" => runner_id, "device_id" => device_id}}) do
     Logger.metadata(script_runner_id: runner_id, device_id: device_id)
 
-    # Read from the run rather than carried on the job (see
-    # `NervesHub.Workers.ScriptRunnerDispatch`). The text never changes once a run
-    # exists, so this is still exactly what the run recorded.
+    # Not in the job args; see `ScriptRunners.script_text/1`.
     case ScriptRunners.script_text(runner_id) do
       nil -> {:cancel, "script runner #{runner_id} no longer exists"}
       text -> run_if_connected(runner_id, device_id, text)
     end
   end
 
-  # Checked again here, though the dispatcher only queues a job for a device that
-  # was connected when it was claimed: a device that dropped off while the queue
-  # worked through the devices ahead of it should be recorded as offline, not sent
-  # a script nothing will answer.
+  # The dispatcher checked at claim time; the device may have dropped off while
+  # its job waited in the queue.
   defp run_if_connected(runner_id, device_id, text) do
     case ScriptRunners.connected_device_ids([device_id]) do
       [^device_id] -> run(runner_id, device_id, text)
@@ -50,12 +37,8 @@ defmodule NervesHub.Workers.ScriptRunnerDevice do
     end
   end
 
-  # Marked sent first, so if this job ends without recording an outcome the row
-  # is `:abandoned` rather than dispatched again -- the script may have run. See
-  # `NervesHub.ScriptRunners.release_stale_devices/2`.
-  #
-  # Nothing to mark means the row has gone with its run, deleted since the text
-  # was read, so nothing is sent.
+  # Marked sent first: if this job then dies, the row becomes `:abandoned`
+  # instead of being sent again. `0` means the run was deleted, so send nothing.
   defp run(runner_id, device_id, text) do
     case ScriptRunners.mark_sent(runner_id, device_id) do
       0 -> {:cancel, "script runner #{runner_id} no longer has device #{device_id}"}
@@ -64,7 +47,7 @@ defmodule NervesHub.Workers.ScriptRunnerDevice do
   end
 
   defp send_script(runner_id, device_id, text) do
-    # Only `id` is read off the device, and the connection was just checked.
+    # `Runner.send/3` only reads `id`.
     %{id: device_id}
     |> Runner.send(%{text: text}, timeout: @timeout, console_fallback?: false)
     |> classify()
@@ -83,23 +66,12 @@ defmodule NervesHub.Workers.ScriptRunnerDevice do
 
   defp classify({:ok, output}), do: {:completed, output}
 
-  # A device whose client is too old to run scripts at all. The single-device path
-  # falls back to typing the script into the device's console; a bulk run does not,
-  # since that would take over hundreds of consoles at once.
+  # A client too old to run scripts. No console fallback for bulk runs.
   defp classify({:error, :unsupported}), do: {:unsupported, nil}
 
-  # `Runner.send/3` turns its own call timeout into this message. The message is
-  # only how a timeout is recognised, not something worth keeping: it says the
-  # device did not respond in so many milliseconds, which is what `:timed_out`
-  # already records. Nothing came back from the device, so there is no output.
-  #
-  # The last clause over `Runner.send/3`'s three results, deliberately with
-  # nothing after it: anything else would mean that contract changed, and a
-  # catch-all would quietly record the new shape as a device failure. Failing here
-  # instead leaves the row to be marked `:abandoned` (see
-  # `NervesHub.ScriptRunners.release_stale_devices/2`) and says which device it
-  # was, rather than writing `inspect/1` output into a column an operator reads
-  # as their script's own.
+  # `Runner.send/3`'s only binary error today is its own timeout ("device did not
+  # respond in N milliseconds"), so the `:failed` branch is defensive. No
+  # catch-all: an unexpected result crashes, and the row ends `:abandoned`.
   defp classify({:error, message}) when is_binary(message) do
     if String.contains?(message, "did not respond") do
       {:timed_out, nil}

@@ -19,9 +19,8 @@ defmodule NervesHub.Scripts.Runner do
 
   @default_timeout to_timeout(second: 30)
 
-  # The longest any caller is given, whatever it asks for. The timeout is also
-  # armed as a timer in the device's own connection process, and one past the
-  # VM's timer limit raises there and takes the device's connection down.
+  # Cap on any caller's timeout. It is also armed as a timer in the device's
+  # connection process, where one past the VM's timer limit crashes it.
   @max_timeout to_timeout(minute: 5)
 
   # The runner outlives the caller's deadline by this much, so a caller that is
@@ -38,21 +37,17 @@ defmodule NervesHub.Scripts.Runner do
 
   ## Options
 
-    * `:timeout` — how long the device has to answer. Also what the connection
-      holds its reference for, so the whole budget is honoured end to end.
-      Capped at five minutes.
-    * `:console_fallback?` — whether a device too old to run scripts should have
-      its console scraped for the output instead. Defaults to `true`, which is
-      what the single-device callers have always done. Bulk callers pass `false`:
-      the fallback takes over a device's console for the length of the script,
-      and doing that to hundreds of devices at once is not something to do
-      quietly on their behalf.
+    * `:timeout` — how long the device has to answer, capped at five minutes.
+      Defaults to 30 seconds.
+    * `:console_fallback?` — for a client too old to run scripts, type the
+      script into its console and scrape the output. Defaults to `true`. When
+      `false`, such a device returns `{:error, :unsupported}`.
   """
   @spec send(map(), map(), timeout() | keyword()) ::
           {:ok, String.t()} | {:error, String.t() | :unsupported}
   def send(device, command, opts \\ [])
 
-  # Retains the original `send(device, command, timeout)` signature.
+  # The original `send(device, command, timeout)` form.
   def send(device, command, timeout) when is_integer(timeout) do
     send(device, command, timeout: timeout)
   end
@@ -62,8 +57,7 @@ defmodule NervesHub.Scripts.Runner do
 
     {:ok, pid} = start_link(device, opts)
 
-    # The output paths reply with a bare binary; only the no-fallback
-    # incompatible-version path replies with an error tuple of its own.
+    # Output replies are bare binaries; only `:unsupported` is a tuple.
     case GenServer.call(pid, {:send, command.text}, timeout) do
       {:error, reason} -> {:error, reason}
       output -> {:ok, output}
@@ -120,10 +114,7 @@ defmodule NervesHub.Scripts.Runner do
     {:stop, :normal, state}
   end
 
-  # A device too old to run scripts. Callers that asked for the console fallback
-  # get the script typed into the console instead; the rest are told plainly, so
-  # they can record the outcome rather than wait out the deadline for output that
-  # was never coming.
+  # A client too old to run scripts, and the caller declined the console fallback.
   def handle_info({:error, :incompatible_version}, %State{console_fallback?: false} = state) do
     GenServer.reply(state.from, {:error, :unsupported})
     {:stop, :normal, state}

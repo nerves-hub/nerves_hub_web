@@ -1508,24 +1508,13 @@ defmodule NervesHub.Devices do
   end
 
   @doc """
-  The device tags of a product that best match `query`, at most `limit` of them.
+  Up to `limit` of a product's device tags containing `query`, closest match
+  first by trigram similarity. A blank query returns `[]`.
 
-  For autocomplete on products with too many tags to send to the browser: the
-  biggest have thousands, which is hundreds of kilobytes of markup and a dropdown
-  nobody can read. This answers one token at a time instead.
-
-  Ranked by trigram similarity rather than returned alphabetically, so the closest
-  tag comes first and a typo or transposition still finds it — `pg_trgm` is
-  already enabled. A blank query matches nothing: a list of arbitrary tags is no
-  help before the person has said anything about what they want.
-
-  Devices are narrowed before their tags are unnested, using the same
-  `string_array_to_string` predicate the device tag filter uses. That is what
-  `devices_tags_index` is built on, so the match is served by the index; filtering
-  on the unnested value alone cannot use it, and unnests every device row in the
-  product on each keystroke. The unnested value is still matched afterwards,
-  because the indexed predicate tests the whole array joined into one string and
-  so admits devices whose other tags matched.
+  For autocomplete on products with thousands of tags. Devices are narrowed first
+  with the `string_array_to_string` predicate that `devices_tags_index` serves,
+  then the unnested tags are matched again, since that predicate also admits
+  devices whose *other* tags matched.
   """
   @spec search_tags_for_product(Product.t(), String.t(), pos_integer()) :: [String.t()]
   def search_tags_for_product(product, query, limit \\ 5)
@@ -1558,14 +1547,9 @@ defmodule NervesHub.Devices do
   @doc """
   Read device identifiers from an uploaded CSV.
 
-  One column, headed `identifier`. Values are trimmed, blanks dropped and repeats
-  collapsed, so callers get the list a person meant rather than the file's exact
-  rows. Anything else — a different header, more than one column — is
-  `{:error, :invalid_csv}`; a file with only a header is `{:ok, []}`, which is a
-  different problem and worth a different message.
-
-  Shared by the pages that accept such a file: importing devices into a
-  deployment group, and choosing the devices for a script run.
+  One column, headed `identifier`. Values are trimmed, and blanks and repeats
+  dropped. Any other header, or a row with more than one column, is
+  `{:error, :invalid_csv}`. A header-only file is `{:ok, []}`.
   """
   @spec parse_identifier_csv(Path.t()) :: {:ok, [String.t()]} | {:error, :invalid_csv}
   def parse_identifier_csv(path) do

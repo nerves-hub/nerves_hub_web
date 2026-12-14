@@ -4,15 +4,12 @@
 //   - an `<input data-tag-input>` holding the value
 //   - a `<ul data-tag-suggestions>` the hook populates with matches
 //
-// Suggestions come from one of two places:
+// Suggestions come from either:
 //
-//   - `data-available-tags` — a JSON array of every known tag, matched in the
-//     browser. Fine for the small sets (a product's script tags, say).
-//   - `data-tag-search="<event>"` — the name of a LiveView event the hook pushes
-//     the token to, which replies with the matches. For device tags, where the
-//     biggest products have thousands: sending them all is hundreds of kilobytes
-//     of markup and a dropdown nobody can read. Nothing is suggested until
-//     something is typed, since a list of arbitrary tags helps no one.
+//   - `data-available-tags` — a JSON array of every tag, matched in the browser.
+//   - `data-tag-search="<event>"` — a LiveView event the hook pushes the token
+//     to, replying with matches. For large tag sets. Nothing is suggested until
+//     something is typed.
 //
 // By default the input holds a comma-separated list of tags and the token
 // after the last comma is the one being matched/completed. Add `data-single`
@@ -31,8 +28,7 @@
 // the form around it, so adding a tag never saves a half-finished form. The
 // event goes to the LiveComponent the field is in, or the LiveView if none.
 
-// Long enough that typing a word is one request rather than one per letter,
-// short enough to feel like it is keeping up.
+// About one request per word typed, not per letter.
 const SEARCH_DEBOUNCE_MS = 150
 
 export default {
@@ -47,7 +43,7 @@ export default {
 
     this.activeIndex = -1
     this.searchTimer = null
-    // Replies can arrive out of order; only the newest token's matches are shown.
+    // The token awaiting a reply; replies for older tokens are ignored.
     this.pendingToken = null
 
     this.onInput = () => this.suggest()
@@ -112,14 +108,13 @@ export default {
     }
   },
 
-  // Debounced, so holding down a key is not one query per character.
   searchOnServer() {
     const token = this.currentToken()
 
     clearTimeout(this.searchTimer)
 
     if (token === "") {
-      // A reply still on its way for what was typed before is no longer wanted.
+      // Ignore any reply still in flight.
       this.pendingToken = null
       this.hide()
       return
@@ -129,8 +124,7 @@ export default {
       this.pendingToken = token
 
       this.pushEvent(this.searchEvent, { query: token }, (reply) => {
-        // A slower reply for an earlier token would otherwise overwrite the
-        // matches for what is in the field now.
+        // A stale reply for an earlier token.
         if (this.pendingToken !== token) return
 
         this.render(this.withoutTaken(reply?.tags || []))
@@ -149,8 +143,7 @@ export default {
     )
   },
 
-  // A tag already in the input is not worth offering again. Case-insensitive,
-  // since tags differing only in case are the same tag to a person.
+  // Drops tags already in the input, case-insensitively.
   withoutTaken(tags) {
     const taken = new Set(this.existingTokens().map((t) => t.toLowerCase()))
 

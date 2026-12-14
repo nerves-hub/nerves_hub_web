@@ -3,26 +3,16 @@
 #     mix run priv/repo/script_runner_seeds.exs
 #
 # Builds a "gateway" product in the NervesTeam org with 15,000 devices, five
-# deployment groups, three support scripts, and nine script runs between 500 and
-# 15,000 devices each, covering every state the run pages draw:
+# deployment groups, three support scripts, and ten script runs of 500 to 15,000
+# devices, covering every state the run pages show: every device outcome, empty
+# and expired output, runs in progress and not started, reruns, and each filter
+# type. Other NervesTeam products are left with no runs.
 #
-#   * completed runs with every device outcome, including output that was printed,
-#     output that was empty, and output removed after the retention period
-#   * a run in progress, a run not yet started, and a rerun of an earlier run
-#   * runs targeted by tags (every tag and any tag), identifiers (with unmatched
-#     ones) and deployment groups
+# Rerunning keeps the devices, groups and scripts and rebuilds the runs.
 #
-# The other NervesTeam products have no runs, which is the "no runs yet" page.
-#
-# Running it again keeps the devices, groups and scripts and rebuilds the runs,
-# so it also puts the in-progress runs back where they started.
-#
-# The in-progress and not-started runs are held still on purpose. Each gets a
-# dispatcher job scheduled a year out, so `RequeueStrandedScriptRunners` sees a
-# live pacer and leaves them alone. Without it the dispatcher would work through
-# them within minutes, and since none of these devices is really connected, every
-# one would come back offline or timed out. Delete those `oban_jobs` rows to let a
-# run move.
+# The three unfinished runs get a dispatcher job scheduled a year out, so they
+# stay put (and `RequeueStrandedScriptRunners` leaves them alone). Delete those
+# `oban_jobs` rows to let a run move.
 #
 # Logs in as nerveshub@nerves-hub.org / nerveshubweb, created by seeds.exs.
 
@@ -116,8 +106,8 @@ defmodule NervesHub.ScriptRunnerSeeds do
     |> Enum.each(&Repo.insert_all("devices", &1))
   end
 
-  # About 94% connected. Two in a hundred run a client too old for scripts, which
-  # is what the run pages call unsupported.
+  # Inserted about 94% connected, though with no real devices they soon read as
+  # disconnected. Two in a hundred get an older client version (2.2.0).
   def insert_connections(org, product) do
     now = NaiveDateTime.utc_now(:second)
 
@@ -192,9 +182,8 @@ defmodule NervesHub.ScriptRunnerSeeds do
     now = NaiveDateTime.utc_now(:second)
     at = DateTime.add(started, rem(index * 37, span), :second)
     expired? = attrs[:expired?] == true
-    # `kind` is a status, or one of two variants the seed tells apart: a running
-    # device the script has already been sent to, and a completed device that
-    # printed nothing.
+    # `kind` is a status, or `:running_sent` (running, already sent) or a completed
+    # variant with no output.
     {status, sent_at} =
       case kind do
         :running_sent -> {:running, at}
@@ -239,8 +228,7 @@ defmodule NervesHub.ScriptRunnerSeeds do
     )
   end
 
-  # The statuses for `count` devices in the given proportions, shuffled so the
-  # list does not read as blocks.
+  # `count` statuses in the given proportions, shuffled.
   defp weighted(mix, count) do
     total = mix |> Enum.map(&elem(&1, 1)) |> Enum.sum()
 
@@ -250,7 +238,7 @@ defmodule NervesHub.ScriptRunnerSeeds do
         {List.duplicate(status, n), assigned + n}
       end)
 
-    # Rounding leaves a few over; they go to the largest share.
+    # Rounding leftovers go to the largest share.
     {largest, _weight} = Enum.max_by(mix, &elem(&1, 1))
 
     Enum.shuffle(statuses ++ List.duplicate(largest, count - assigned))
@@ -347,7 +335,7 @@ for params <- scripts, is_nil(Repo.get_by(Script, product_id: product.id, name: 
   {:ok, _script} = Scripts.create(product, user, params)
 end
 
-# Rebuild the runs from scratch, along with any pacer jobs left from last time.
+# Rebuild the runs, and remove dispatcher jobs left from last time.
 old_ids = Repo.all(from(sr in ScriptRunner, where: sr.product_id == ^product.id, select: sr.id))
 
 Repo.delete_all(
@@ -419,7 +407,7 @@ full_mix = [
   abandoned: 4
 ]
 
-# 1. A finished run with every outcome. Rerun twice below.
+# 1. A finished run with every outcome. Rerun below.
 apn_tags = ["production", "cellular"]
 apn = script_text.("Rotate APN")
 
@@ -489,7 +477,7 @@ Seeds.insert_run(
   modem_output
 )
 
-# 4. Typed identifiers, two of which matched nothing, on mostly offline bench units.
+# 4. Typed identifiers, two matching nothing, on bench units; a third offline.
 bench = pick.(fn d -> "bench" in d.tags end) |> Enum.take(500)
 
 Seeds.insert_run(

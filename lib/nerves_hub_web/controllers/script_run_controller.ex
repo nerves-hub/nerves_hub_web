@@ -1,10 +1,6 @@
 defmodule NervesHubWeb.ScriptRunController do
   @moduledoc """
-  Downloads for a bulk script run.
-
-  A controller rather than the run's LiveView: a download is a plain GET returning a
-  file, and the results are streamed straight to the socket rather than held in
-  memory — a run can be tens of thousands of devices wide, each with its own output.
+  Script run downloads, streamed in chunks rather than built in memory.
   """
 
   use NervesHubWeb, :controller
@@ -16,10 +12,8 @@ defmodule NervesHubWeb.ScriptRunController do
   plug(:require_every_device)
 
   @doc """
-  A run's device results as a CSV.
-
-  The file is named for the moment it was taken, because a run in progress exports
-  differently a minute later and the operator ends up with several of these.
+  A run's device results as a CSV, named with the export time since a running
+  run's export changes.
   """
   def export(%{assigns: %{current_scope: scope}} = conn, %{"script_run_id" => id}) do
     run = ScriptRunners.get_by_id!(scope, id)
@@ -40,8 +34,7 @@ defmodule NervesHubWeb.ScriptRunController do
     conn
   end
 
-  # The run's name plus the timestamp of the export. UTC, and punctuation a file
-  # system is happy with.
+  # "<run-name-slug>-<UTC timestamp>.csv".
   defp export_filename(run) do
     taken_at =
       DateTime.utc_now()
@@ -51,7 +44,7 @@ defmodule NervesHubWeb.ScriptRunController do
     "#{slug(run.name)}-#{taken_at}.csv"
   end
 
-  # A run's name is whatever the operator typed, which can hold anything.
+  # Run names are free text.
   defp slug(name) do
     name
     |> String.replace(~r/[^A-Za-z0-9]+/, "-")

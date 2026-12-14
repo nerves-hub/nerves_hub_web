@@ -97,8 +97,7 @@ defmodule NervesHub.Scripts.RunnerTest do
 
       send(runner_pid, {:error, :incompatible_version})
 
-      # Answered rather than waited out: the bulk caller records `:unsupported`
-      # for this device instead of holding a slot open for the full deadline.
+      # Answered at once, not after the full timeout.
       assert {:error, :unsupported} = Task.await(task, 1_000)
     end
 

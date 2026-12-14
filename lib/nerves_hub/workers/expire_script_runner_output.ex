@@ -1,15 +1,8 @@
 defmodule NervesHub.Workers.ExpireScriptRunnerOutput do
   @moduledoc """
-  Clears script run output that has outlived its retention period.
-
-  Output is whatever a script printed on a device, which can include
-  credentials, so it is kept for a few days rather than for as long as the run
-  is. The period is `SCRIPT_RUNNER_OUTPUT_DAYS_TO_RETAIN`; see
-  `NervesHub.ScriptRunners.expire_output/2` for what is cleared and what stays.
-
-  Each pass clears at most `SCRIPT_RUNNER_OUTPUT_EXPIRE_ROW_LIMIT` rows, so one pass
-  after a large run is a bounded statement. A backlog is worked down over the
-  passes that follow.
+  Cron: clears script run output older than `SCRIPT_RUNNER_OUTPUT_DAYS_TO_RETAIN`
+  days, at most `SCRIPT_RUNNER_OUTPUT_EXPIRE_ROW_LIMIT` rows per pass. See
+  `NervesHub.ScriptRunners.expire_output/2`.
   """
 
   use Oban.Worker,

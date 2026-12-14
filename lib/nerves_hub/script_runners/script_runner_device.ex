@@ -1,10 +1,7 @@
 defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
   @moduledoc """
-  What one device did with a run's script.
-
-  Every device the run targeted gets a row up front, so the target set is a
-  matter of record even for devices nothing was sent to — `:offline` and
-  `:unsupported` are outcomes, not failures to record one.
+  One targeted device's outcome in a run. Every targeted device gets a row up
+  front, including those nothing is ever sent to.
   """
 
   use Ecto.Schema
@@ -15,39 +12,30 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
   @type t :: %__MODULE__{}
 
   @typedoc """
-  Where one device got to:
+    * `:pending` — not yet claimed by the dispatcher
+    * `:running` — claimed; the job is queued or waiting on the device
+    * `:completed` — the device answered; `output` holds the answer, including
+      any error the script raised
+    * `:failed` — the runner returned an error other than a timeout (none does
+      today)
+    * `:timed_out` — no answer within 30 seconds
+    * `:offline` — not connected when its turn came; nothing was sent
+    * `:unsupported` — the client is too old to run scripts
+    * `:abandoned` — sent, but the job died before recording an outcome. Never
+      resent.
 
-    * `:pending` — not yet dispatched
-    * `:running` — the script is on its way, or being run
-    * `:completed` — the device answered, and `output` holds what it said
-    * `:failed` — the attempt errored
-    * `:timed_out` — nothing came back inside the run's per-script timeout
-    * `:offline` — the device was not connected when its turn came, so nothing
-      was sent
-    * `:unsupported` — the device's client is too old to run scripts
-    * `:abandoned` — the script was sent, but the job ended without recording
-      what happened, so whether it ran is unknown. It is not sent again.
-
-  A device is `:running` from the moment the dispatcher claims it, which is just
-  before its job is inserted, until that job records an outcome. If the job ends without
-  recording an outcome, the row is released back to `:pending` when the script
-  was never sent, and marked `:abandoned` when it was — see
-  `NervesHub.ScriptRunners.release_stale_devices/2`.
+  See `NervesHub.ScriptRunners.release_stale_devices/2` for how stuck
+  `:running` rows are settled.
   """
   @type status :: :pending | :running | terminal_status()
 
   @typedoc """
-  A status a device row stops on.
-
-  Split out from `t:status/0` because the two statuses missing here, `:pending` and
-  `:running`, are exactly the ones a device can still move off — which is what
-  makes "finished" countable. See `terminal_statuses/0`.
+  Every status except `:pending` and `:running`.
   """
   @type terminal_status :: :completed | :failed | :timed_out | :offline | :unsupported | :abandoned
 
   @typedoc """
-  A terminal status other than `:completed`: the device stopped without an answer
-  to show. See `problem_statuses/0`.
+  Every terminal status except `:completed`.
   """
   @type problem_status :: :failed | :timed_out | :offline | :unsupported | :abandoned
 
@@ -64,8 +52,6 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
 
   @terminal_statuses [:completed, :failed, :timed_out, :offline, :unsupported, :abandoned]
 
-  # Every terminal status but `:completed`: the device finished without an answer
-  # to show for it.
   @problem_statuses @terminal_statuses -- [:completed]
 
   schema "script_runner_devices" do
@@ -75,30 +61,24 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
     field(:status, Ecto.Enum, values: @statuses, default: :pending)
     field(:output, :string)
 
-    # The start of `output`'s first line, read by `ScriptRunners.filter_devices/2`
-    # so a page of results can show each device's answer without loading the
-    # whole of every one.
+    # First line of `output`, capped. Set by `ScriptRunners.filter_devices/2`.
     field(:output_preview, :string, virtual: true)
 
     field(:started_at, :utc_datetime_usec)
 
-    # When the script was handed to the device. See
-    # `NervesHub.ScriptRunners.mark_sent/2`.
+    # See `NervesHub.ScriptRunners.mark_sent/2`.
     field(:sent_at, :utc_datetime_usec)
 
     field(:finished_at, :utc_datetime_usec)
 
-    # Set when `output` was cleared for outliving its retention period. See
-    # `NervesHub.ScriptRunners.expire_output/2`.
+    # When retention cleared `output`. See `NervesHub.ScriptRunners.expire_output/2`.
     field(:output_expired_at, :utc_datetime_usec)
 
     timestamps()
   end
 
   @doc """
-  Every field except `output`, for listings that show a page of rows without
-  their output. Output is uncapped by row count and can be large, so it is only
-  read for the one row someone opens.
+  Every field except `output`, for listing pages of rows cheaply.
   """
   @spec fields_without_output() :: [atom(), ...]
   def fields_without_output(), do: __schema__(:fields) -- [:output]
@@ -110,8 +90,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
   def terminal_statuses(), do: @terminal_statuses
 
   @doc """
-  The terminal statuses that are not `:completed`, which the run pages count as
-  problems.
+  The terminal statuses the run pages count as problems: all but `:completed`.
   """
   @spec problem_statuses() :: [problem_status(), ...]
   def problem_statuses(), do: @problem_statuses

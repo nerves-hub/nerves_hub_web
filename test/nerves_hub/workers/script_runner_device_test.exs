@@ -1,9 +1,7 @@
 defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
   @moduledoc """
-  Running one device's script. The device is stood in for by this test process:
-  the script is broadcast on `device:<id>`, so subscribing makes the dispatch
-  visible, and replying to the runner pid that arrives with it is what a device
-  answering looks like from the platform's side.
+  Running one device's script. The test process stands in for the device: it
+  subscribes to `device:<id>` and replies to the runner pid it receives.
   """
 
   use NervesHub.DataCase, async: false
@@ -40,8 +38,7 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
         filter: %{tags: ["run"], tag_operator: :or}
       })
 
-    # What dispatch does before inserting the job: a device job only ever runs for
-    # a row it holds at `:running`.
+    # As dispatch does: a device job only runs for a row it holds at `:running`.
     [_device_id] = ScriptRunners.claim_pending_devices(runner.id, 1)
 
     %{device: device, runner: runner}
@@ -51,8 +48,8 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
     perform_job(ScriptRunnerDevice, %{"script_runner_id" => runner.id, "device_id" => device.id})
   end
 
-  # The run's one device row, with its device. Named in full: `ScriptRunnerDevice`
-  # is the worker in this file.
+  # The run's one device row. Full module name: `ScriptRunnerDevice` here is the
+  # worker.
   defp result(runner) do
     NervesHub.ScriptRunners.ScriptRunnerDevice
     |> where([srd], srd.script_runner_id == ^runner.id)
@@ -81,9 +78,7 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
     assert result.finished_at
   end
 
-  # PostgreSQL rejects both in a `text` column. A failed write would crash the
-  # job after the script was sent, and the row would end up `:abandoned`, losing
-  # an answer the device did send.
+  # Postgres `text` rejects both; a failed write would lose the answer.
   test "output with a NUL byte or invalid UTF-8 is stored scrubbed", ctx do
     %{device: device, runner: runner} = run_for(ctx, %{})
     _ = Fixtures.device_connection_fixture(device)
@@ -156,7 +151,7 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
     assert result(runner).status == :offline
   end
 
-  # Still in its handshake, so nothing would answer a script yet.
+  # Still in its handshake.
   test "a device still connecting is offline", ctx do
     %{device: device, runner: runner} = run_for(ctx, %{})
     _ = Fixtures.device_connection_fixture(device, %{status: :connecting})
@@ -171,7 +166,7 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
     %{device: device, runner: runner} = run_for(ctx, %{})
     connection = Fixtures.device_connection_fixture(device)
 
-    # Online when the run was created, gone by the time its turn came.
+    # Online at creation, gone by its turn.
     Repo.update_all(
       from(dc in DeviceConnection, where: dc.id == ^connection.id),
       set: [status: :disconnected]
@@ -191,7 +186,7 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
 
     assert_receive {:run_script, runner_pid, _text, _timeout}, 2_000
 
-    # What `DeviceLink` sends back for a device below api 2.1.0.
+    # What `DeviceLink` sends for a device below API 2.1.0.
     send(runner_pid, {:error, :incompatible_version})
 
     assert :ok = Task.await(task, 5_000)
@@ -213,8 +208,7 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
 
     result = result(runner)
     assert result.status == :timed_out
-    # Nothing came back from the device, so there is nothing to record. The status
-    # already says the device did not respond.
+    # No output: nothing came back.
     assert result.output == nil
   end
 
@@ -255,14 +249,13 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
     assert {:cancel, _reason} = perform(runner, device)
   end
 
-  # A job that crashes after the script was sent used to have
-  # its row released and the script sent again on every dispatch pass, forever.
+  # Previously such a row was released and resent on every pass.
   test "a job that crashes after sending is abandoned, not sent again", ctx do
     %{device: device, runner: runner} = run_for(ctx, %{})
     _ = Fixtures.device_connection_fixture(device)
     test_pid = self()
 
-    # A shape `classify/1` has no clause for: the job raises after the send.
+    # An unexpected result: the job raises after sending.
     stub(Runner, :send, fn _device, _command, _opts ->
       send(test_pid, :sent)
       {:error, :something_new}
@@ -271,8 +264,8 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
     assert_raise FunctionClauseError, fn -> perform(runner, device) end
     assert_received :sent
 
-    # The five minutes `release_stale_devices/2` waits before touching a row.
-    # `perform_job/2` inserts no job row, so nothing counts as live.
+    # `release_stale_devices/2`'s default age. `perform_job/2` inserts no job row,
+    # so nothing counts as live.
     Repo.update_all(
       from(srd in NervesHub.ScriptRunners.ScriptRunnerDevice, where: srd.script_runner_id == ^runner.id),
       set: [started_at: DateTime.add(DateTime.utc_now(), -6, :minute)]
@@ -280,8 +273,7 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
 
     :ok = ScriptRunners.subscribe(runner)
 
-    # Abandoning the device leaves nothing unfinished, so the same pass completes
-    # the run rather than snoozing.
+    # Nothing left unfinished, so the same pass completes the run.
     assert :ok = perform_job(ScriptRunnerDispatch, %{"script_runner_id" => runner.id})
 
     assert result(runner).status == :abandoned
@@ -306,8 +298,6 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
   end
 
   test "is never retried, so a script is not re-run on a device unasked", _ctx do
-    # An operator's script running twice on a device because a job was retried is
-    # not something to do quietly.
     assert ScriptRunnerDevice.__opts__()[:max_attempts] == 1
   end
 end

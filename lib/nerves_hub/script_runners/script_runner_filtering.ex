@@ -1,6 +1,6 @@
 defmodule NervesHub.ScriptRunners.ScriptRunnerFiltering do
   @moduledoc """
-  Encapsulates all script runner filtering and sorting logic
+  Filtering and sorting for the script runs listing.
   """
   import Ecto.Query
 
@@ -29,10 +29,8 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerFiltering do
     where(query, [sr], ilike(sr.name, ^search_term))
   end
 
-  # The listing's outcome chips. "problems" cuts across the other two: a run
-  # still going can already have devices that timed out, and that is worth
-  # finding before it finishes. "completed" is the runs that finished with no
-  # problems at all.
+  # Outcome chips. "problems" includes running runs; "completed" means finished
+  # with no problems.
   def filter(query, _filters, :outcome, "running") do
     where(query, [sr], sr.status in [:pending, :running])
   end
@@ -52,12 +50,9 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerFiltering do
   end
 
   @doc """
-  A correlated subquery for the devices of the run in the outer query, aliased
-  `:script_runner`, that finished at one of
-  `NervesHub.ScriptRunners.ScriptRunnerDevice.problem_statuses/0`.
-
-  Served by the `(script_runner_id, status, id)` index on
-  `script_runner_devices`.
+  Correlated subquery: devices of the outer `:script_runner` with a
+  `ScriptRunnerDevice.problem_statuses/0` status. Uses the
+  `(script_runner_id, status, id)` index.
   """
   @spec problem_devices() :: Ecto.Query.t()
   def problem_devices() do

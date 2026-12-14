@@ -1,11 +1,8 @@
 defmodule NervesHubWeb.Components.ScriptRuns do
   @moduledoc """
-  What the script run pages share: a run's and a device's status as a badge,
-  the bar that splits a run's devices by outcome, and the words for both.
-
-  Every page reads the same `%{status => count}` map, from
-  `NervesHub.ScriptRunners.status_counts/1` or `status_counts_by_run/1`, so the
-  listing, a run's own page and a rerun's preview agree on what each colour means.
+  Shared pieces of the script run pages: status badges, the outcome bar, and
+  count helpers over the `%{status => count}` map from
+  `NervesHub.ScriptRunners.status_counts/1`.
   """
   use NervesHubWeb, :component
 
@@ -17,9 +14,7 @@ defmodule NervesHubWeb.Components.ScriptRuns do
   @typedoc "How many of a run's devices are at each status."
   @type counts() :: %{ScriptRunnerDevice.status() => non_neg_integer()}
 
-  # The bar's segments, left to right: the good outcome first, then the problems
-  # from most to least worth a look. Each is its own colour so the bar reads
-  # without its legend.
+  # Left to right: success, then problems by how much they need attention.
   @segments [
     completed: "bg-success",
     timed_out: "bg-warning",
@@ -94,8 +89,7 @@ defmodule NervesHubWeb.Components.ScriptRuns do
   @doc """
   The bar that splits a run's devices by outcome.
 
-  Devices still pending or running are the empty track at the right, so the bar
-  fills as the run goes. A status with no devices draws nothing.
+  Pending and running devices are the empty track at the right.
   """
   attr(:counts, :map, required: true)
   attr(:class, :any, default: "h-1")
@@ -117,8 +111,7 @@ defmodule NervesHubWeb.Components.ScriptRuns do
   end
 
   @doc """
-  The statuses a run has devices at, in the bar's order: the figures and filter
-  chips offer only these, so a clean run is not a row of zeroes.
+  The terminal statuses with at least one device, in bar order.
   """
   @spec present_statuses(counts()) :: [ScriptRunnerDevice.status()]
   def present_statuses(counts) do
@@ -129,13 +122,11 @@ defmodule NervesHubWeb.Components.ScriptRuns do
   Every device a run has a row for.
   """
   @spec total_count(counts()) :: non_neg_integer()
-  # Summed by hand rather than with `Enum.sum/1`, whose result is any number:
-  # these are counts, and an integer in gives an integer out.
+  # Not `Enum.sum/1`, so Dialyzer sees an integer result.
   def total_count(counts), do: Enum.reduce(counts, 0, fn {_status, count}, total -> total + count end)
 
   @doc """
-  Devices that reached an outcome, of any kind. Only `:pending` and `:running`
-  are not counted, so this reaches `total_count/1` exactly when the run is done.
+  Devices with a terminal status.
   """
   @spec finished_count(counts()) :: non_neg_integer()
   def finished_count(counts) do
@@ -145,8 +136,7 @@ defmodule NervesHubWeb.Components.ScriptRuns do
   end
 
   @doc """
-  Devices that finished without an answer: every terminal status but
-  `:completed`.
+  Devices with a problem status (terminal, but not `:completed`).
   """
   @spec problem_count(counts()) :: non_neg_integer()
   def problem_count(counts) do
@@ -158,7 +148,7 @@ defmodule NervesHubWeb.Components.ScriptRuns do
   defp unfinished_count(counts), do: Map.get(counts, :pending, 0) + Map.get(counts, :running, 0)
 
   @doc """
-  A count with thousands separated, as every figure on these pages is shown.
+  A count with thousands separators.
   """
   @spec number(integer()) :: String.t()
   def number(count) when is_integer(count) do

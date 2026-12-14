@@ -48,20 +48,10 @@ defmodule NervesHub.Support.Fwup do
   def gen_key_pair(key_name, dir \\ System.tmp_dir()) do
     key_path_no_extension = Path.join([dir, key_name])
 
-    # `fwup -g` refuses to overwrite and exits non-zero, leaving whichever of the
-    # two files already existed. The default `dir` is the shared system temp
-    # directory, which fills up with keys from every previous run, and
-    # `counter/0` restarts from zero each time the VM does -- so a name generated
-    # now can collide with one left behind weeks ago. Cleared first, so a
-    # collision regenerates rather than half-failing.
-    #
-    # Without this the failure surfaces much later and somewhere else: the `.pub`
-    # is readable, so the org key is created, and it is only when a firmware is
-    # signed with the missing `.priv` that anything complains -- as either
-    # "Error opening private key file" or, if both files survived from different
-    # pairs, `:invalid_signature`.
-    # Either outcome is the state this wants: the file is gone, or it was never
-    # there.
+    # `fwup -g` won't overwrite, and names can collide with keys left in the shared
+    # temp dir by earlier runs (`counter/0` restarts per VM). A leftover `.pub` would
+    # let the org key be created and fail later at signing. The `File.rm` results are
+    # ignored: gone or never there are both fine.
     _ = File.rm(key_path_no_extension <> ".pub")
     _ = File.rm(key_path_no_extension <> ".priv")
 

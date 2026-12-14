@@ -623,8 +623,8 @@ defmodule NervesHubWeb.API.ScriptControllerTest do
       |> response(200)
     end
 
-    # A timeout past the VM's timer limit once reached the device's connection and
-    # took it down. Nothing past 60 seconds is sent to the device at all.
+    # Past 60s is refused before reaching the device (a timeout past the VM timer
+    # limit once crashed its connection).
     for timeout <- [60_001, 2 ** 53, 0, -1] do
       test "refuses a timeout of #{timeout} without contacting the device", %{
         conn: conn,

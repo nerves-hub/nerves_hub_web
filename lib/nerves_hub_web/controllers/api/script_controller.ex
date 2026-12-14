@@ -20,9 +20,8 @@ defmodule NervesHubWeb.API.ScriptController do
 
   @auth_error_responses SchemaHelpers.auth_error_responses()
 
-  # The request is held open until the device answers, so a wait past the HTTP
-  # layer's own idle timeout cannot succeed. Refused rather than clamped, so a
-  # caller asking for more is told instead of quietly given less.
+  # The request is held open while waiting, so longer waits would hit the HTTP
+  # idle timeout. Refused rather than clamped, so callers know.
   @max_send_timeout to_timeout(minute: 1)
 
   # Each filter the scripts list takes, under the name a request gives it.

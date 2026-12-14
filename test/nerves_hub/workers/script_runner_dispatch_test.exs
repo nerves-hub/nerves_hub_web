@@ -1,10 +1,6 @@
 defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
   @moduledoc """
-  Pacing a run.
-
-  The `script_runners` queue limit caps how many scripts one node runs at once;
-  this worker splits that same number between the active runs, cluster-wide. What is asserted here is how many
-  device jobs a pass inserts, since that is the whole fair-share mechanism.
+  Pacing a run: mostly, how many device jobs each pass inserts.
   """
 
   use NervesHub.DataCase, async: false
@@ -25,12 +21,10 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
     %{user: user, org: org, product: product, firmware: firmware}
   end
 
-  # Read from the worker rather than restated, so these stay true if the queue
-  # limit in config is retuned.
+  # From the worker, so these follow config changes.
   defp ceiling(), do: ScriptRunnerDispatch.ceiling()
 
-  # `device_count` connected devices, the ones a pass queues jobs for, plus
-  # `:offline` devices that never connected, which a pass settles itself.
+  # `device_count` connected devices, plus `:offline` never-connected ones.
   defp run_with(ctx, device_count, opts \\ []) do
     tag = "run-#{System.unique_integer([:positive])}"
 
@@ -44,7 +38,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{tags: [tag]})
     end
 
-    # These tests run several runs at once, and a name is unique within a product.
+    # Names are unique per product.
     {:ok, runner, []} =
       ScriptRunners.create(ctx.product, ctx.user, %{
         description: "A test run",
@@ -68,8 +62,8 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
 
   defp reload(runner), do: Repo.get!(ScriptRunner, runner.id)
 
-  # Every device row of a run with its device, in identifier order. Named in full:
-  # `ScriptRunnerDevice` is the worker in this file.
+  # A run's device rows in identifier order. Full module name: `ScriptRunnerDevice`
+  # here is the worker.
   defp device_results(runner) do
     NervesHub.ScriptRunners.ScriptRunnerDevice
     |> where([srd], srd.script_runner_id == ^runner.id)
@@ -84,7 +78,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
 
       assert {:snooze, _} = dispatch(runner)
 
-      # Fewer devices than the ceiling, so all of them go at once.
+      # Fewer devices than the ceiling, so all go at once.
       assert length(device_jobs_for(runner)) == 3
       assert ScriptRunners.status_counts(runner) == %{running: 3}
     end
@@ -106,7 +100,6 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       assert {:snooze, _} = dispatch(runner)
       assert length(device_jobs_for(runner)) == 4
 
-      # Answer every device, as the device jobs would.
       for result <- device_results(runner) do
         ScriptRunners.record_device_result(runner.id, result.device_id, :completed, "done")
       end
@@ -133,7 +126,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       assert {:snooze, _} = dispatch(runner)
       assert length(device_jobs_for(runner)) == 3
 
-      # Nothing has answered yet, so a second pass has no room and nothing to claim.
+      # Nothing has answered, so there's no room and nothing to claim.
       assert {:snooze, _} = dispatch(runner)
 
       assert length(device_jobs_for(runner)) == 3,
@@ -174,9 +167,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       assert {:snooze, _} = dispatch(huge)
       assert {:snooze, _} = dispatch(small)
 
-      # This is the whole reason the dispatcher exists: with a single queue and no
-      # pacing, the huge run would hold every slot and the small one would wait for
-      # all of it.
+      # Without pacing, the huge run would hold every slot.
       assert length(device_jobs_for(small)) == 5
       assert length(device_jobs_for(huge)) == div(ceiling(), 2)
     end
@@ -188,7 +179,6 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       assert {:snooze, _} = dispatch(first)
       assert length(device_jobs_for(first)) == div(ceiling(), 2)
 
-      # The other run finishing hands its half back.
       {:ok, _second} = ScriptRunners.mark_finished(second)
 
       for result <- device_results(first), result.status == :running do
@@ -204,13 +194,11 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
     test "devices already out count against a shrinking share", ctx do
       runner = run_with(ctx, ceiling())
 
-      # Alone at first: takes the whole ceiling.
       assert {:snooze, _} = dispatch(runner)
       assert length(device_jobs_for(runner)) == ceiling()
 
-      # Three more runs appear, so the share drops to a quarter. The devices
-      # already on their way are not recalled -- they will answer either way -- so
-      # this pass must simply add nothing.
+      # Three more runs shrink the share to a quarter. Devices already out aren't
+      # recalled, so this pass adds nothing.
       for _ <- 1..3, do: run_with(ctx, 10)
 
       assert {:snooze, _} = dispatch(runner)
@@ -226,7 +214,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
 
       claimed = ScriptRunners.claim_pending_devices(runner.id, 2)
 
-      # Backdate the claim, standing in for a node that died holding these rows.
+      # Backdated, as if a node died holding these rows.
       Repo.update_all(
         from(srd in NervesHub.ScriptRunners.ScriptRunnerDevice, where: srd.script_runner_id == ^runner.id),
         set: [started_at: DateTime.add(DateTime.utc_now(), -10, :minute)]
@@ -234,21 +222,15 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
 
       assert {:snooze, _} = dispatch(runner)
 
-      # Picked back up rather than stranded: this is what replaces abandoning a
-      # run when its node dies.
       assert Enum.sort(Enum.map(device_jobs_for(runner), & &1.args["device_id"])) == Enum.sort(claimed)
     end
 
-    # A device whose job is still in the queue is waiting its turn, not stuck,
-    # however long a saturated or paused `script_runners` queue keeps it there.
-    # Releasing it would queue a second job, and run the operator's script on the
-    # device twice.
+    # A device whose job is still queued isn't stuck, however long it waits;
+    # releasing it would run the script twice.
     #
-    # Asserted on the row's `started_at` rather than on the number of jobs: a
-    # second job for the same device would collide with the first on the
-    # `oban_jobs (args, scheduled_at, worker)` index under the sandbox's frozen
-    # `now()`, and be dropped, so the job count reads 1 either way. A released row
-    # is claimed again with a fresh `started_at`.
+    # Asserted on `started_at`, not job count: under the sandbox's frozen `now()` a
+    # duplicate job would collide on the `oban_jobs (args, scheduled_at, worker)`
+    # index and be dropped anyway.
     test "a device whose job is still queued is left alone, however old", ctx do
       runner = run_with(ctx, 1)
 
@@ -285,7 +267,6 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
         assert is_nil(result.sent_at), "nothing was sent to an offline device"
       end
 
-      # One event for the batch, so a watching page recounts.
       assert_receive {:script_runner, :device_finished, %{status: :offline}}
     end
 
@@ -310,7 +291,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       assert {:snooze, _} = dispatch(runner)
       assert ScriptRunners.pending_device_count(runner.id) == 25
 
-      # Settled rather than in flight, so the next pass has the whole share again.
+      # Settled, not in flight, so the next pass gets the whole share.
       assert {:snooze, _} = dispatch(runner)
       assert ScriptRunners.pending_device_count(runner.id) == 0
       assert ScriptRunners.status_counts(runner) == %{offline: ceiling() + 25}
@@ -341,11 +322,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
     end
   end
 
-  # Each of these is asked about a config it is handed, rather than one written to
-  # the application environment: `Application.put_env/3` is global, so retuning
-  # the real limit would have to be undone after every test, and a test that
-  # failed before undoing it would change the ceiling the share tests above
-  # measure against.
+  # Pass config directly; `Application.put_env/3` is global.
   describe "ceiling/1" do
     test "is the configured queue limit" do
       configured =
@@ -372,10 +349,8 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
     end
   end
 
-  # `oban_jobs` carries a unique btree index over `args`, and a btree row is
-  # capped at 2704 bytes. A script in the args put any run past a few KB over
-  # that, so its device jobs could never be inserted. The device worker reads the
-  # text from the run instead.
+  # `oban_jobs` args are capped at 2704 bytes by a btree index, so the script
+  # must not be in them.
   test "leaves the script out of the device jobs, so a long one can be dispatched", ctx do
     runner = run_with(ctx, 1, text: "# " <> Base.encode64(:crypto.strong_rand_bytes(6_000)))
 

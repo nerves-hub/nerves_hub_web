@@ -60,8 +60,7 @@ defmodule NervesHubWeb.Live.TagRestrictedRolesTest do
     end
   end
 
-  # A run's page and its export carry every targeted device's output, including
-  # devices the role cannot see, so both stay closed even with the run's id in hand.
+  # A run's page and export include devices the role can't see, so both stay closed.
   describe "a script run" do
     setup %{product: product, user: user} do
       {:ok, run, []} =

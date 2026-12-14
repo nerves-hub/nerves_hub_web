@@ -114,11 +114,8 @@ defmodule NervesHub.ManagedDeployments do
   end
 
   @doc """
-  The deployment groups for a product with the given ids, sorted by name.
-
-  Scoped to the product so an id from elsewhere resolves to nothing, and tolerant
-  of ids that no longer exist: a caller holding stored ids (a script run's
-  filter, say) can have outlived the groups it named.
+  A product's deployment groups with the given ids, sorted by name. Ids from
+  another product, or of deleted groups, are skipped.
   """
   @spec get_deployment_groups_by_ids(Product.t(), [integer()]) :: [DeploymentGroup.t()]
   def get_deployment_groups_by_ids(_product, []), do: []

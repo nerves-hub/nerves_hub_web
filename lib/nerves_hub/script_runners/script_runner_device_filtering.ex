@@ -1,11 +1,7 @@
 defmodule NervesHub.ScriptRunners.ScriptRunnerDeviceFiltering do
   @moduledoc """
-  Filtering and sorting for one run's device results.
-
-  Separate from `NervesHub.ScriptRunners.ScriptRunnerFiltering`, which filters the
-  runs themselves. These queries are always scoped to a single run and join
-  `devices`, because the only thing worth searching by is the device's identifier
-  — the result row has no name of its own.
+  Filtering and sorting for one run's device results. Queries join `devices`
+  as `:device`, for the identifier.
   """
   import Ecto.Query
 
@@ -30,9 +26,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDeviceFiltering do
     where(query, [device: d], ilike(d.identifier, ^"%#{value}%"))
   end
 
-  # The value arrives from a query string, so it is matched against the known
-  # statuses rather than converted: an unrecognised one is ignored, the same as any
-  # other unusable filter value, instead of raising on a stale bookmarked URL.
+  # From the query string: matched against known statuses, unknown ones ignored.
   def filter(query, _filters, :status, value) do
     case Enum.find(ScriptRunnerDevice.statuses(), &(to_string(&1) == value)) do
       nil -> query
@@ -46,13 +40,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDeviceFiltering do
   end
 
   @doc """
-  Sort a run's device results.
-
-  Identifier lives on the joined device rather than the result row, so it is
-  ordered through the named binding. Status is ordered by its string value, which
-  is not the lifecycle order — `completed` before `failed` before `pending` — but
-  is what a person clicking the column twice expects: the same statuses grouped
-  together, one way or the other.
+  Sort a run's device results. Status sorts alphabetically, not by lifecycle.
   """
   @spec sort(Ecto.Query.t(), {atom(), atom()}) :: Ecto.Query.t()
   def sort(query, {direction, :identifier}) do
@@ -60,7 +48,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDeviceFiltering do
   end
 
   def sort(query, {direction, field}) do
-    # A tiebreak, so paging through rows that share a status is stable.
+    # Tiebreak, for stable paging.
     query
     |> order_by([srd], [{^direction, field(srd, ^field)}])
     |> order_by([device: d], asc: d.identifier)

@@ -120,14 +120,10 @@ config :nerves_hub, Oban,
   repo: {NervesHub.Repo, log: false},
   notifier: Oban.Notifiers.PG,
   pruner: [max_age: {1, :week}, interval: {3, :minutes}],
-  # Moves any job that has been `executing` longer than `rescue_after` back to
-  # `available` if it has attempts left, otherwise `discarded`. Meant for jobs
-  # orphaned by a node that died or was shut down mid-job, but the rescue is
-  # purely time-based: it does not check whether the node is still alive, so a
-  # job genuinely running longer than this, in any queue, is run a second time.
-  #
-  # Firmware delta builds are given 16 minutes (`NervesHub.Workers.FirmwareDeltaTimeout`);
-  # anything shorter than that would start a second build of a delta still being built.
+  # Rescues jobs `executing` longer than `rescue_after` (back to `available` if
+  # attempts remain, else `discarded`), for jobs orphaned by a dead node. Purely
+  # time-based, in every queue: a job really running longer than this runs twice.
+  # Must exceed the 16 min firmware delta builds get (`FirmwareDeltaTimeout`).
   lifeline: [rescue_after: {30, :minutes}],
   cron: [
     crontab: [
@@ -159,19 +155,11 @@ config :nerves_hub, Oban,
     device: 1,
     firmware_delta_builder: 2,
     firmware_delta_timeout: 1,
-    # The ceiling on scripts in flight at once, across the whole cluster rather
-    # than per node. Oban's queue limit is per node, but
-    # `NervesHub.Workers.ScriptRunnerDispatch.ceiling/0` reads this number back and
-    # splits it between the active runs, counting each run's in-flight devices in
-    # the database. So the cluster as a whole has about this many device jobs
-    # queued or running however many web nodes there are, and extra nodes only add
-    # headroom. Changing it here changes both how many scripts run and how many
-    # are queued. Each job spends nearly all its time waiting on
-    # a device rather than on CPU, which is why it is so much larger than the
-    # queues around it.
+    # Also the cluster-wide ceiling on device scripts in flight: see
+    # `NervesHub.Workers.ScriptRunnerDispatch.ceiling/0`. Large because jobs
+    # mostly wait on devices.
     script_runners: 500,
-    # Paces the queue above. One short-lived job per active run, so this only
-    # needs enough room for runs happening at once, not devices.
+    # One short job per active run.
     script_runner_dispatch: 10,
     truncate: 1,
     truncation: 1,

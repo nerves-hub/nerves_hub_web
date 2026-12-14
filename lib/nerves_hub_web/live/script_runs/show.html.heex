@@ -9,13 +9,11 @@
     <h1 class="text-xl leading-[30px] font-semibold text-base-50">{@script_run.name}</h1>
     <ScriptRuns.run_status_badge id="run-status" status={@script_run.status} class="mr-auto" />
 
-    <%!-- A rerun is a new run, so it is only offered once this one has nothing left
-          to do. --%>
+    <%!-- Only for completed runs. --%>
     <.button :if={@script_run.status == :completed && authorized?(:"script_runner:create", @current_scope)} id="rerun-button" phx-click="preview-rerun">
       <.icon name="undo" /> Rerun
     </.button>
 
-    <%!-- Removes the run and every device's output with it, so it asks first. --%>
     <.button :if={authorized?(:"script_runner:delete", @current_scope)} id="delete-button" style="danger" phx-click="confirm-delete">
       <.icon name="trash" /> Delete
     </.button>
@@ -33,8 +31,7 @@
           </span>
         </div>
 
-        <%!-- Only the statuses this run actually has, so a clean run is not a row of
-              zeroes. --%>
+        <%!-- Only statuses this run has. --%>
         <div :for={status <- ScriptRuns.present_statuses(@status_counts)} id={"figure-#{status}"} class="flex flex-col gap-1.5">
           <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">{ScriptRunnerDevice.status_label(status)}</span>
           <span class={["text-[28px]/8 font-semibold tracking-tight", ScriptRuns.status_text(status)]}>
@@ -115,13 +112,11 @@
               </tr>
             </thead>
             <tbody>
-              <%!-- Each result is two rows: the result itself, and its output when
-                    the row is open. --%>
+              <%!-- Two rows per result: the result, and its output when open. --%>
               <%= for result <- @device_results do %>
                 <tr id={"device-result-#{result.id}"} class={["border-b border-base-800", @expanded_device_id == result.id && "bg-primary/6"]}>
                   <td class="h-[52px]">
-                    <%!-- A new tab, so the run's page and its filters stay where they
-                          were. --%>
+                    <%!-- New tab, so this page keeps its filters. --%>
                     <.link
                       href={~p"/org/#{@current_scope.org}/#{@current_scope.product}/devices/#{result.device.identifier}"}
                       target="_blank"
@@ -185,8 +180,7 @@
 
         <div class="flex h-[52px] items-center justify-between px-6 text-[13px] text-content-muted">
           <span id="device-results-count">{results_summary(@pager_meta, @current_filters, @status_counts)}</span>
-          <%!-- Every device in the run rather than the filtered page, since the file
-                is the record of the whole run. --%>
+          <%!-- Exports the whole run, not the filtered page. --%>
           <.link
             href={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/#{@script_run.id}/export"}
             aria-label="Export the device results as a CSV"
@@ -199,8 +193,7 @@
       </section>
 
       <aside id="run-details" class="flex w-[360px] shrink-0 flex-col gap-7 p-6">
-        <%!-- Only on a rerun whose original still exists: deleting the original
-              clears the link, and the description still says where it came from. --%>
+        <%!-- Only while the original still exists. --%>
         <div :if={@script_run.rerun_of} id="rerun-of" class="flex flex-col gap-1.5 rounded border border-line-default px-3.5 py-3">
           <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">Rerun of</span>
           <div class="flex items-baseline justify-between gap-3 text-[13px]">
@@ -214,8 +207,6 @@
           </div>
         </div>
 
-        <%!-- The one editable thing on a run: the operator's own notes, which often
-              only make sense once the results are in. --%>
         <div id="run-description" class="flex flex-col gap-2">
           <div class="flex items-center justify-between">
             <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">Description</span>
@@ -245,17 +236,13 @@
             </div>
           </.form>
 
-          <%!-- The value sits tight against its tags: `whitespace-pre-wrap` keeps the
-                operator's own line breaks, and would keep this template's
-                indentation too if it were wrapped onto its own line. --%>
+          <%!-- Kept on one line: `whitespace-pre-wrap` would keep template indentation. --%>
           <p :if={!@editing_description? && present?(@script_run.description)} class="text-sm leading-[22px] whitespace-pre-wrap text-content-body">{@script_run.description}</p>
           <p :if={!@editing_description? && !present?(@script_run.description)} class="text-sm text-content-faint">None</p>
         </div>
 
         <dl id="run-facts" class="flex flex-col gap-3 text-[13px]/5">
-          <%!-- Each filter type stores different values, so each is shown on its own
-                terms rather than as a dump of the embed. A tags run names its tags
-                in place of the filter type, which they already say. --%>
+          <%!-- Each filter type shows its own values. --%>
           <div class="flex justify-between gap-3">
             <dt class="shrink-0 text-content-muted">Targeted by</dt>
             <dd :if={@script_run.filter_type == :tags} id="targeted-tags" class="flex flex-wrap justify-end gap-1">
@@ -276,9 +263,7 @@
             <dd class="text-right text-content-body">{ScriptRuns.number(length(@script_run.filter.identifiers))} named</dd>
           </div>
 
-          <%!-- Named rather than counted, each linking out to the group. A group
-                deleted since the run does not resolve, so the count is shown when
-                none of them do. --%>
+          <%!-- Links to each group; falls back to a count if none still exist. --%>
           <div :if={@script_run.filter_type == :deployment_groups} class="flex justify-between gap-3">
             <dt class="shrink-0 text-content-muted">Groups</dt>
             <dd :if={Enum.any?(@targeted_deployment_groups)} class="flex flex-wrap justify-end gap-1">
@@ -317,8 +302,7 @@
             </dd>
           </div>
 
-          <%!-- A user who has since been deleted no longer loads, so the run says so
-                rather than naming nobody. --%>
+          <%!-- A deleted user no longer loads. --%>
           <div id="created-by" class="flex justify-between gap-3">
             <dt class="shrink-0 text-content-muted">Created by</dt>
             <dd :if={@script_run.created_by} class="flex items-center gap-2 text-content-body">
@@ -351,8 +335,7 @@
     </div>
   </div>
 
-  <%!-- Only rendered once a preview has been resolved, so the numbers in it are
-        always the ones a rerun would actually target. --%>
+  <%!-- Rendered only once the preview is resolved. --%>
   <NervesHubWeb.CoreComponents.modal :if={@rerun_preview} id="rerun-modal" show={true} on_cancel={JS.push("cancel-rerun")} close_button_class="top-5 right-5">
     <div class="flex flex-col gap-5">
       <div class="flex flex-col gap-1.5 pr-8">
@@ -390,8 +373,7 @@
           </dd>
         </div>
 
-        <%!-- Named with their own counts, so the difference in the total can be read
-              back to the group it came from. --%>
+        <%!-- Per-group counts, so the total's change can be traced. --%>
         <div :if={@rerun_preview.filter_type == :deployment_groups} class="flex flex-col gap-1.5">
           <dt class="text-content-muted">Deployment groups</dt>
           <dd :for={group <- @rerun_preview.deployment_groups} class="flex justify-between gap-3 pl-4">

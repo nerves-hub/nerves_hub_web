@@ -1332,7 +1332,6 @@ defmodule NervesHub.DevicesTest do
       assert Devices.search_tags_for_product(product, "duct") == ["production"]
     end
 
-    # A list of arbitrary tags is no help before the person has said anything.
     test "returns nothing for a blank query", %{search_product: product} do
       assert Devices.search_tags_for_product(product, "") == []
       assert Devices.search_tags_for_product(product, "   ") == []
@@ -1350,16 +1349,13 @@ defmodule NervesHub.DevicesTest do
       assert Devices.search_tags_for_product(other, "sensor") == ["sensor-elsewhere"]
     end
 
-    # The query reaches this straight from a JS hook's payload.
+    # Comes straight from a JS hook's payload.
     test "tolerates a query that is not a string", %{search_product: product} do
       assert Devices.search_tags_for_product(product, nil) == []
     end
 
-    # Devices are narrowed by an indexed predicate over the whole tag array joined
-    # into one string, which admits a device because *some* tag matched. The tag
-    # actually returned still has to be one that matches, or a device carrying
-    # both "cellular" and "production" would offer "production" for a search of
-    # "cell".
+    # The indexed predicate admits a device if *some* tag matched; each returned
+    # tag must itself match, or "cell" would also offer "production".
     test "returns only the tags that match, not every tag on a matching device", %{
       org: org,
       user: user,
@@ -1371,8 +1367,8 @@ defmodule NervesHub.DevicesTest do
       assert Devices.search_tags_for_product(product, "cell") == ["cellular"]
     end
 
-    # The indexed predicate joins tags with a space, so a query spanning that
-    # separator would match the joined string while matching no single tag.
+    # Tags are joined with a space for the indexed predicate, so a query spanning
+    # two tags matches no single tag.
     test "does not match across the boundary between two tags", %{org: org, user: user, firmware: firmware} do
       product = Fixtures.product_fixture(user, org, %{name: "Boundary Tag Product"})
       Fixtures.device_fixture(org, product, firmware, %{tags: ["alpha", "beta"]})

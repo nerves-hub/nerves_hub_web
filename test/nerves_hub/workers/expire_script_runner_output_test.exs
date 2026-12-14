@@ -1,6 +1,5 @@
 defmodule NervesHub.Workers.ExpireScriptRunnerOutputTest do
-  # Not async: the retention period and the row limit are read from the
-  # application environment, and tests change them.
+  # Not async: tests change the application env.
   use NervesHub.DataCase, async: false
 
   alias NervesHub.Fixtures
@@ -37,7 +36,7 @@ defmodule NervesHub.Workers.ExpireScriptRunnerOutputTest do
     %{runner: runner, old: old, recent: recent}
   end
 
-  # Every device row of a run with its device, in identifier order.
+  # A run's device rows in identifier order.
   defp device_results(runner) do
     ScriptRunnerDevice
     |> where([srd], srd.script_runner_id == ^runner.id)
@@ -60,7 +59,6 @@ defmodule NervesHub.Workers.ExpireScriptRunnerOutputTest do
     old = reload(ctx.old)
     assert old.output == nil
     assert old.output_expired_at
-    # The record of what ran stays.
     assert old.status == :completed
     assert old.finished_at
 
@@ -86,12 +84,10 @@ defmodule NervesHub.Workers.ExpireScriptRunnerOutputTest do
 
     assert :ok = perform_job(ExpireScriptRunnerOutput, %{})
 
-    # No output was ever there, so it was not removed either.
+    # No output to remove.
     assert reload(ctx.old).output_expired_at == nil
   end
 
-  # The limit is set through the application environment, the way the retention
-  # period is in the test above.
   test "clears at most the limit in one pass, and the rest on the next", ctx do
     finished_days_ago(ctx.recent, 4)
 

@@ -143,9 +143,8 @@ defmodule NervesHubWeb.DeviceChannelScriptsTest do
   end
 
   describe "scripts/run — arbitrary ref" do
-    # A timeout past the VM's timer limit reached this connection's own timer for
-    # the script's reference and raised there, disconnecting the device. The runner
-    # caps it before it gets here.
+    # A timeout past the VM timer limit used to crash this connection. The runner
+    # now caps it first.
     test "a timeout past the VM's timer limit leaves the connection up", %{tmp_dir: tmp_dir} do
       {device_channel, device} = join_device_channel(tmp_dir, "2.1.0")
 

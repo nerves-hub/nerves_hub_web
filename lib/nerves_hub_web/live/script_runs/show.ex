@@ -1,12 +1,9 @@
 defmodule NervesHubWeb.Live.ScriptRuns.Show do
   @moduledoc """
-  One run: what it ran, which devices it chose, and what each of them said.
+  One run: its script, its targets, and each device's result.
 
-  The device results are paginated, searchable by identifier and sortable, the
-  same way the listings are. A run can be tens of thousands of devices wide, so
-  nothing here loads the whole result set — including the live updates, which
-  refresh the status counts (one grouped query) and leave the visible page of rows
-  where the operator put it.
+  Device results are paginated, filterable and sortable. Live updates refresh
+  only the status counts, never the visible rows.
   """
 
   use NervesHubWeb, :live_view
@@ -20,11 +17,10 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   alias NervesHubWeb.Components.Sorting
   alias NervesHubWeb.Mounts.RequireEveryDevice
 
-  # A run targets a product's devices by filter, not one device at a time.
+  # Runs target devices by filter, so this needs access to every device.
   on_mount(RequireEveryDevice)
 
-  # The most often the status counts are recounted while devices report. See the
-  # `:device_finished` handlers.
+  # Minimum time between status recounts. See the `:device_finished` handlers.
   @status_counts_interval to_timeout(second: 1)
 
   @default_page 1
@@ -44,8 +40,6 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     total_pages: :integer
   }
 
-  # Identifier ascending: the one column a person scans, and the order they would
-  # look a device up in.
   @default_sorting %{sort_direction: "asc", sort: "identifier"}
   @sort_types %{sort_direction: :string, sort: :string}
 
@@ -63,7 +57,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
 
     socket
     |> page_title("#{run.name} - #{scope.product.name}")
-    # Shares the sidebar entry with the scripts listing, like the runs index.
+    # Same sidebar entry as the scripts listing.
     |> sidebar_tab(:support_scripts)
     |> assign(:script_run, run)
     |> assign(:targeted_deployment_groups, targeted_deployment_groups(scope.product, run))
@@ -126,7 +120,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> noreply()
   end
 
-  # Clicking the column already sorted reverses it.
+  # Clicking the sorted column reverses it.
   @decorate requires_membership()
   def handle_event("sort", %{"sort" => value}, %{assigns: %{current_sort: value}} = socket) do
     sort_direction = if socket.assigns.sort_direction == "desc", do: "asc", else: "desc"
@@ -143,17 +137,14 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> noreply()
   end
 
-  # Output is often long and sometimes many lines, so it is revealed a row at a
-  # time rather than given a column. Clicking the open row closes it.
+  # Clicking a row shows its output; clicking it again hides it.
   @decorate requires_membership()
   def handle_event("toggle-output", %{"id" => id}, socket) do
-    # The browser sends the value as a string; a test pushing the event directly
-    # sends whatever it was given.
+    # A string from the browser; tests may push an integer.
     id = if is_binary(id), do: String.to_integer(id), else: id
     expanded = if socket.assigns.expanded_device_id != id, do: id
 
-    # The page's rows carry no output (see `ScriptRunners.filter_devices/2`), so
-    # the opened row's is read on its own.
+    # Rows are listed without output, so the opened row's is read here.
     output = if expanded, do: ScriptRunners.device_output(socket.assigns.script_run, expanded)
 
     socket
@@ -162,8 +153,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> noreply()
   end
 
-  # A rerun is a new run with the same settings, and the fleet moves between runs,
-  # so what it would target is resolved and shown before anything is created.
+  # Shows what a rerun would target now, before creating anything.
   @decorate requires_permission(:"script_runner:create")
   def handle_event("preview-rerun", _params, %{assigns: %{current_scope: scope}} = socket) do
     run = socket.assigns.script_run
@@ -197,8 +187,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
         |> put_flash(:error, "No devices match the filter any more, so there is nothing to run.")
         |> noreply()
 
-      # The button is only shown once the run is done, so this is an event sent by
-      # hand.
+      # The button only shows for completed runs, so this is a hand-sent event.
       {:error, :not_completed} ->
         socket
         |> assign(:rerun_preview, nil)
@@ -213,9 +202,6 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     end
   end
 
-  # The description is operator commentary rather than a record of the run, so it
-  # stays editable. Edited in place in the Details card rather than on a page of its
-  # own: it is one field, and the rest of what it annotates is right there.
   @decorate requires_permission(:"script_runner:update")
   def handle_event("edit-description", _params, socket) do
     socket
@@ -241,8 +227,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
         |> put_flash(:info, "Description saved.")
         |> noreply()
 
-      # A run's description is required, so clearing it is refused and the form
-      # stays open to say why.
+      # Description is required; keep the form open with the error.
       {:error, changeset} ->
         socket
         |> assign(:description_form, to_form(changeset, action: :update))
@@ -264,8 +249,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> noreply()
   end
 
-  # Deleting a run takes its devices' output with it, which is the whole record of
-  # what the fleet said, so it is confirmed in a dialog before it gets here.
+  # Confirmed in a dialog first.
   @decorate requires_permission(:"script_runner:delete")
   def handle_event("delete-run", _params, %{assigns: %{current_scope: scope}} = socket) do
     case ScriptRunners.delete(socket.assigns.script_run, scope.user, scope.product) do
@@ -282,18 +266,10 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     end
   end
 
-  # Only the counts are refreshed as devices report. Reloading the visible page of
-  # rows on every device would re-query a paginated table once per device, and a
-  # run can be tens of thousands of devices wide.
-  #
-  # Even the counts are recounted at most once per `@status_counts_interval`. Each
-  # recount reads every row in the run, and offline devices finish a dispatch pass
-  # (up to 500 of them) within about a second. Recounting per event, a 50k-device
-  # run's page managed only about 85 events a second, fell behind each pass, and
-  # kept a database connection about 90% busy for every person watching. The
-  # first event in a quiet spell recounts straight away, so a small run updates as
-  # fast as it did before; the rest of a burst is folded into one recount when the
-  # interval ends.
+  # Only the counts refresh as devices report; the visible rows stay put.
+  # Recounts happen at most once per `@status_counts_interval`, since each reads
+  # every row in the run. The first event after a quiet spell recounts at once;
+  # later ones in the interval are folded into one recount when it ends.
   @impl Phoenix.LiveView
   def handle_info({:script_runner, :device_finished, _payload}, %{assigns: %{status_counts_throttled?: true}} = socket) do
     socket
@@ -307,8 +283,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> noreply()
   end
 
-  # The interval is over. Recount if anything reported during it, which starts
-  # another interval; otherwise the next event recounts straight away.
+  # Interval over: recount if anything arrived during it.
   def handle_info(:refresh_status_counts, %{assigns: %{status_counts_stale?: true}} = socket) do
     socket
     |> refresh_status_counts()
@@ -321,7 +296,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> noreply()
   end
 
-  # The run's own status changed, which the header shows.
+  # The run's own status changed.
   def handle_info({:script_runner, event, _payload}, socket) when event in [:started, :finished] do
     run = ScriptRunners.get_by_id!(socket.assigns.current_scope, socket.assigns.script_run.id)
 
@@ -333,8 +308,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
 
   def handle_info(_message, socket), do: noreply(socket)
 
-  # Recounts now and opens an interval during which further device events only
-  # mark the counts stale. See the `:device_finished` handlers.
+  # Recount now, and treat device events as stale-markers until the interval ends.
   defp refresh_status_counts(socket) do
     _ = Process.send_after(self(), :refresh_status_counts, @status_counts_interval)
 
@@ -344,11 +318,8 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> assign(:status_counts_stale?, false)
   end
 
-  # The groups a `:deployment_groups` run targeted, so the page can name them
-  # rather than only count them. The run stores ids, and a group can be renamed or
-  # deleted after the run, so this is a lookup rather than a snapshot: a group that
-  # no longer exists simply drops out, and the stored count still tells the
-  # operator how many were chosen.
+  # Looked up by stored id, so deleted groups drop out and renamed ones show
+  # their current name.
   defp targeted_deployment_groups(product, %ScriptRunner{filter_type: :deployment_groups} = run) do
     ManagedDeployments.get_deployment_groups_by_ids(product, run.filter.deployment_group_ids)
   end
@@ -417,8 +388,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> to_form()
   end
 
-  # The device filter chips: every device, then each status the run has devices
-  # at, with the count each would show.
+  # "All", then a chip per status present, with counts.
   defp status_chips(counts) do
     [{"", "All", ScriptRuns.total_count(counts)}] ++
       for status <- ScriptRuns.present_statuses(counts) ++ unfinished_statuses(counts) do
@@ -430,8 +400,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     for status <- [:running, :pending], Map.get(counts, status, 0) > 0, do: status
   end
 
-  # The line a row shows in its Output column: what the device said, or why it
-  # said nothing.
+  # The Output column: the first line, or why there is none.
   defp output_line(%{output_preview: preview}) when preview not in [nil, ""], do: preview
   defp output_line(%{output_expired_at: %DateTime{}}), do: "Output removed after the retention period"
   defp output_line(%{status: status}), do: no_output_explanation(status)
@@ -445,8 +414,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   defp no_output_explanation(:abandoned), do: "Sent, but whether it ran is unknown"
   defp no_output_explanation(:failed), do: "The attempt errored"
 
-  # Under the table: how much of the run the rows on screen are, so a filtered
-  # page says what it was filtered to.
+  # The count under the table, worded for the current filter.
   defp results_summary(pager, %{status: "", identifier: ""}, counts) do
     "#{ScriptRuns.number(pager.total_count)} of #{ScriptRuns.devices(ScriptRuns.total_count(counts))}"
   end
@@ -455,9 +423,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     "#{ScriptRuns.number(pager.total_count)} of #{ScriptRuns.devices(ScriptRuns.total_count(counts))} match"
   end
 
-  # The status comes from the URL, so it is matched against the known statuses
-  # rather than turned into an atom: an unknown one is ignored by the filter, and
-  # is summed up the same way as no status at all.
+  # Unknown statuses from the URL are treated as no status.
   defp results_summary(pager, %{status: status} = filters, counts) do
     case Enum.find(ScriptRunnerDevice.statuses(), &(to_string(&1) == status)) do
       nil ->
@@ -469,7 +435,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     end
   end
 
-  # The outcome of every device, for the delete dialog to say what is about to go.
+  # Every outcome, for the delete dialog.
   defp delete_summary(counts) do
     case ScriptRuns.present_statuses(counts) ++ unfinished_statuses(counts) do
       [] ->
@@ -482,7 +448,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     end
   end
 
-  # Finishes "Matches devices with", beside the tags themselves.
+  # Completes "Matches devices with ...".
   defp tag_operator_short(:and), do: "every tag"
   defp tag_operator_short(:or), do: "any tag"
 
@@ -505,8 +471,6 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   defp devices(1), do: "device"
   defp devices(_many), do: "devices"
 
-  # A description the operator cleared comes back as "" rather than nil, and both
-  # mean the same thing on the page.
   defp present?(nil), do: false
   defp present?(""), do: false
   defp present?(_value), do: true
@@ -514,8 +478,6 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   defp identifiers(1), do: "identifier"
   defp identifiers(_many), do: "identifiers"
 
-  # How the rerun's target set compares with the original's, since the two counts
-  # on their own leave the reader to subtract.
   defp target_difference(%{previous_device_count: same, new_device_count: same}), do: "(unchanged)"
 
   defp target_difference(%{previous_device_count: previous, new_device_count: new}) when new > previous do

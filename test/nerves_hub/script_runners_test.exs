@@ -24,8 +24,7 @@ defmodule NervesHub.ScriptRunnersTest do
     Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, params)
   end
 
-  # A run's name is unique within its product, so the default is unique per call.
-  # A test that cares about the name passes its own.
+  # Unique default name per call; tests that care pass their own.
   defp create(ctx, params) do
     defaults = %{name: "Say hi #{System.unique_integer([:positive])}", description: "A test run", text: "IO.puts(:hi)"}
 
@@ -39,7 +38,7 @@ defmodule NervesHub.ScriptRunnersTest do
     |> Enum.sort()
   end
 
-  # Every device row of a run with its device, in identifier order.
+  # A run's device rows in identifier order.
   defp device_results(runner) do
     ScriptRunnerDevice
     |> where([srd], srd.script_runner_id == ^runner.id)
@@ -54,11 +53,10 @@ defmodule NervesHub.ScriptRunnersTest do
     |> Repo.all()
   end
 
-  # The filter most of the tests below use, where the tags are not the point.
+  # For tests where the tags don't matter.
   defp tag_filter(), do: %{tags: ["production"], tag_operator: :or}
 
-  # Counted straight from the table rather than through the context: these tests
-  # are about rows surviving or not surviving a delete.
+  # Straight from the table: these tests are about rows surviving a delete.
   defp device_row_count(runner_id) do
     ScriptRunnerDevice
     |> where([srd], srd.script_runner_id == ^runner_id)
@@ -106,9 +104,7 @@ defmodule NervesHub.ScriptRunnersTest do
              "substring matching would target devices the operator did not ask for"
     end
 
-    # Deliberate, and worth stating: targeting is exact, so `production` does not
-    # reach a device tagged `Production`. Matching loosely would send a script to
-    # devices the operator did not name.
+    # Targeting is exact: `production` doesn't match `Production`.
     test "a tag is matched exactly, including its case", ctx do
       _upper = device(ctx, %{tags: ["Production"]})
 
@@ -176,11 +172,8 @@ defmodule NervesHub.ScriptRunnersTest do
     end
   end
 
-  # Both guarantees below hold for every filter type because `targetable_devices/1`
-  # applies them to all three. Each is asserted per filter rather than once: the
-  # filters are separate `resolve_targets/3` clauses, and one rewritten without the
-  # base query would run an operator's script on a fleet they cannot see — with the
-  # suite still green if only the tags path were covered.
+  # Asserted per filter type: each is a separate `resolve_targets/3` clause, and
+  # one that skipped `targetable_devices/1` would leak across products.
   describe "create/3 scoping" do
     test "tags never target another product's devices", ctx do
       other_product = Fixtures.product_fixture(ctx.user, ctx.org, %{name: "other"})
@@ -210,8 +203,7 @@ defmodule NervesHub.ScriptRunnersTest do
       assert targeted_device_ids(runner) == [kept.id]
     end
 
-    # Naming a device outright is the filter most likely to reach across a product
-    # boundary, since an operator can paste any identifier at all.
+    # Identifiers are pasted freely, so most likely to cross products.
     test "identifiers never target another product's device, even when named", ctx do
       other_product = Fixtures.product_fixture(ctx.user, ctx.org, %{name: "other-by-identifier"})
       other_key = Fixtures.org_key_fixture(ctx.org, ctx.user)
@@ -270,8 +262,7 @@ defmodule NervesHub.ScriptRunnersTest do
       their_group = Fixtures.deployment_group_fixture(other_firmware, %{name: "theirs", user: ctx.user})
       _theirs = Fixtures.device_fixture(ctx.org, other_product, other_firmware, %{deployment_id: their_group.id})
 
-      # A device of our own, so the run failing is about the group rather than the
-      # product having nothing in it.
+      # A device of our own, so the failure is about the group.
       _mine = device(ctx)
 
       assert {:error, :no_devices} =
@@ -313,8 +304,7 @@ defmodule NervesHub.ScriptRunnersTest do
     test "requires a tag operator to be chosen when filtering by tags", ctx do
       _device = device(ctx, %{tags: ["production"]})
 
-      # "All of these tags" and "any of these tags" target different fleets, so
-      # leaving it out must not quietly pick one.
+      # No default operator: the two target different fleets.
       assert {:error, changeset} = create(ctx, %{filter_type: :tags, filter: %{tags: ["production"]}})
       assert "choose whether devices need every tag or any tag" in errors_on(changeset).filter
 
@@ -426,8 +416,7 @@ defmodule NervesHub.ScriptRunnersTest do
       assert runner.text == "System.cmd(\"uptime\", [])"
       assert runner.language == :shell
 
-      # These rows are history: nothing in the context updates `text`, which is
-      # what lets a run still show what ran after its source script is edited.
+      # Nothing in the context updates `text`.
       refute function_exported?(ScriptRunners, :update, 3)
       refute function_exported?(ScriptRunner, :update_changeset, 3)
     end
@@ -450,8 +439,7 @@ defmodule NervesHub.ScriptRunnersTest do
       {:ok, runner, []} =
         create(ctx, %{filter_type: :tags, filter: %{tags: ["production"], tag_operator: :or}})
 
-      # Inserted in the same transaction as the device rows: a run whose devices
-      # were recorded with no job to work through them would never start.
+      # Same transaction as the device rows.
       assert_enqueued(worker: ScriptRunnerDispatch, args: %{script_runner_id: runner.id})
     end
 
@@ -480,8 +468,7 @@ defmodule NervesHub.ScriptRunnersTest do
       assert "has already been used by another run in this product" in errors_on(changeset).name
     end
 
-    # Names are scoped to the product, the way deployment group and support script
-    # names are.
+    # Names are scoped to the product.
     test "two products can each have a run with the same name", ctx do
       _device = device(ctx, %{tags: ["production"]})
 
@@ -535,8 +522,7 @@ defmodule NervesHub.ScriptRunnersTest do
       assert "can't be blank" in errors_on(changeset).description
     end
 
-    # The original's description is as relevant to the copy as its code is, so the
-    # note goes below it rather than over it.
+    # The note goes below the original description, not over it.
     test "an existing description is kept above the copied-from note", ctx do
       _device = device(ctx, %{tags: ["production"]})
 
@@ -562,7 +548,7 @@ defmodule NervesHub.ScriptRunnersTest do
       assert third.name == "Reboot copy 3"
     end
 
-    # Otherwise rerunning a rerun would read "Reboot copy 1 copy 1".
+    # Not "Reboot copy 1 copy 1".
     test "rerunning a copy keeps the base name rather than nesting suffixes", ctx do
       _device = device(ctx, %{tags: ["production"]})
 
@@ -572,7 +558,7 @@ defmodule NervesHub.ScriptRunnersTest do
       {:ok, second, []} = ScriptRunners.rerun(ctx.product, ctx.user, finished(first))
 
       assert second.name == "Reboot copy 2"
-      # The note names the run it was actually copied from, which was the copy.
+      # Names the copy it was copied from.
       assert second.description =~ "copied from Reboot copy 1"
     end
 
@@ -581,7 +567,7 @@ defmodule NervesHub.ScriptRunnersTest do
 
       {:ok, original, []} = create(ctx, %{name: "Reboot", filter_type: :tags, filter: tag_filter()})
 
-      # Someone named a run by hand exactly what the first copy would have been.
+      # A hand-named run already has the first copy's name.
       {:ok, _squatter, []} = create(ctx, %{name: "Reboot copy 1", filter_type: :tags, filter: tag_filter()})
 
       {:ok, copy, []} = ScriptRunners.rerun(ctx.product, ctx.user, finished(original))
@@ -589,14 +575,13 @@ defmodule NervesHub.ScriptRunnersTest do
       assert copy.name == "Reboot copy 2"
     end
 
-    # `%` and `_` are LIKE wildcards, and the name is operator-supplied.
+    # `%` and `_` are LIKE wildcards in operator input.
     test "a name holding LIKE wildcards is matched literally", ctx do
       _device = device(ctx, %{tags: ["production"]})
 
       {:ok, original, []} = create(ctx, %{name: "100% _done", filter_type: :tags, filter: tag_filter()})
 
-      # Would be matched by an unescaped "100% _done copy %" pattern, and would
-      # push the real copy to number 2.
+      # Would match an unescaped pattern and push the real copy to number 2.
       {:ok, _decoy, []} = create(ctx, %{name: "100XX Ydone copy 1", filter_type: :tags, filter: tag_filter()})
 
       {:ok, copy, []} = ScriptRunners.rerun(ctx.product, ctx.user, finished(original))
@@ -604,10 +589,9 @@ defmodule NervesHub.ScriptRunnersTest do
       assert copy.name == "100% _done copy 1"
     end
 
-    # Two reruns of one run can both pick the same free `copy N`. A concurrent
-    # rerun cannot be interleaved inside one sandbox transaction, so the rival is
-    # inserted from inside the rerun's own changeset build: after the free name is
-    # chosen, before the insert that needs it.
+    # Two concurrent reruns can pick the same `copy N`. The sandbox can't
+    # interleave them, so the rival is inserted after the name is chosen and before
+    # the insert.
     test "a rerun that loses the race for its name takes the next one", ctx do
       _device = device(ctx, %{tags: ["production"]})
       {:ok, original, []} = create(ctx, %{name: "Reboot", filter_type: :tags, filter: tag_filter()})
@@ -630,7 +614,6 @@ defmodule NervesHub.ScriptRunnersTest do
     end
   end
 
-  # Only a finished run can be rerun.
   defp finished(%ScriptRunner{status: :completed} = run), do: run
 
   defp finished(run) do
@@ -638,7 +621,7 @@ defmodule NervesHub.ScriptRunnersTest do
     run
   end
 
-  # For the next `count` runs built, a rival run takes the chosen name first.
+  # For the next `count` runs built, a rival takes the chosen name first.
   defp win_races(count) do
     Process.put(:races_left, count)
 
@@ -675,8 +658,6 @@ defmodule NervesHub.ScriptRunnersTest do
       assert device_row_count(kept.id) == 2
     end
 
-    # A device job left queued for a deleted run has nothing left to do, so it is
-    # cancelled with the run rather than left to start and find the run gone.
     test "the run's queued device jobs are cancelled, and another run's are not", ctx do
       # Connected, or the dispatch pass records them offline and queues nothing.
       for _ <- 1..2, do: ctx |> device(%{tags: ["production"]}) |> Fixtures.device_connection_fixture()
@@ -708,8 +689,7 @@ defmodule NervesHub.ScriptRunnersTest do
     end
   end
 
-  # The controller cannot choose the page size, so paging across several queries
-  # is exercised here; the CSV itself is covered by the export tests in
+  # Paging across several queries; the CSV itself is covered in
   # `NervesHubWeb.Live.ScriptRunsTest`.
   describe "export_reducer/4" do
     defp collect_rows(runner, opts) do
@@ -728,8 +708,7 @@ defmodule NervesHub.ScriptRunnersTest do
       assert identifiers == devices |> Enum.map(& &1.identifier) |> Enum.sort()
     end
 
-    # A run whose size is an exact multiple of the page size ends on a full page,
-    # and the empty page after it must end the export rather than loop.
+    # An exact multiple of the page size must end on the empty page, not loop.
     test "ends cleanly when the last page is full", ctx do
       for _i <- 1..4, do: device(ctx, %{tags: ["production"]})
 
@@ -738,8 +717,7 @@ defmodule NervesHub.ScriptRunnersTest do
       assert length(collect_rows(runner, page_size: 2)) == 4
     end
 
-    # A client that went away mid-download stops the export, rather than the rest
-    # of the run's pages being read for nobody.
+    # A client that went away stops the export.
     test "stops reading once the callback returns an error", ctx do
       for _i <- 1..5, do: device(ctx, %{tags: ["production"]})
 
@@ -759,8 +737,7 @@ defmodule NervesHub.ScriptRunnersTest do
       assert seen == 2
     end
 
-    # Each page is its own query, not one long-held transaction: a slow client
-    # must not keep a connection checked out for the whole download.
+    # Each page is its own query, not one long-held transaction.
     test "does not wrap the export in a transaction", ctx do
       _device = device(ctx, %{tags: ["production"]})
 

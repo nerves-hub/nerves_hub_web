@@ -8,7 +8,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
   alias NervesHubWeb.Components.Sorting
   alias NervesHubWeb.Mounts.RequireEveryDevice
 
-  # A run targets a product's devices by filter, not one device at a time.
+  # Runs target devices by filter, so this needs access to every device.
   on_mount(RequireEveryDevice)
 
   @default_page 1
@@ -28,13 +28,12 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
     total_pages: :integer
   }
 
-  # Newest first: the most recent run is nearly always what someone came to look
-  # at.
+  # Newest first.
   @default_sorting %{sort_direction: "desc", sort: "inserted_at"}
   @sort_types %{sort_direction: :string, sort: :string}
 
-  # `outcome` is one of the chips: "" for every run, or "running", "problems" or
-  # "completed". See `NervesHub.ScriptRunners.ScriptRunnerFiltering`.
+  # `outcome`: "", "running", "problems" or "completed". See
+  # `NervesHub.ScriptRunners.ScriptRunnerFiltering`.
   @default_filters %{
     search: "",
     outcome: ""
@@ -55,8 +54,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
     |> assign(:current_sort, @default_sorting.sort)
     |> assign(:current_filters, @default_filters)
     |> assign(:currently_filtering, false)
-    # Shares the sidebar entry with the scripts listing -- the two are tabs of
-    # one page, so the sidebar should not move when switching between them.
+    # Same sidebar entry as the scripts listing; the two are tabs.
     |> sidebar_tab(:support_scripts)
     |> assign(:tab, :runs)
     |> ok()
@@ -110,8 +108,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
     |> noreply()
   end
 
-  # Handles event of user clicking the same field that is already sorted
-  # For this case, we switch the sorting direction of same field
+  # Clicking the sorted column reverses it.
   @impl Phoenix.LiveView
   @decorate requires_membership()
   def handle_event("sort", %{"sort" => value}, %{assigns: %{current_sort: current_sort}} = socket)
@@ -126,7 +123,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
     |> noreply()
   end
 
-  # User has clicked a new column to sort
+  # A new column sorts ascending.
   @impl Phoenix.LiveView
   @decorate requires_membership()
   def handle_event("sort", %{"sort" => value}, socket) do
@@ -159,15 +156,13 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
     socket
     |> assign(:script_runs, entries)
     |> assign(:pager_meta, pager_meta)
-    # Every row's outcome bar from one grouped query for the page, rather than a
-    # count per row.
+    # Outcome bars for the whole page in one query.
     |> assign(:status_counts, ScriptRunners.status_counts_by_run(Enum.map(entries, & &1.id)))
-    # Counted under the same search, so a chip says how many runs choosing it
-    # would show.
+    # Chip counts under the current search.
     |> assign(:outcome_counts, ScriptRunners.outcome_counts(scope, current_filters.search))
   end
 
-  # The chips: the value each submits, its label, and how many runs it would show.
+  # Each chip: its value, label and count.
   defp outcome_chips(counts) do
     [
       {"", "All", counts.all},
@@ -180,8 +175,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
   attr(:run, ScriptRunner, required: true)
   attr(:counts, :map, required: true)
 
-  # How a run went, in a line and a bar: the run's state, or its problems once it
-  # has some, against how many devices finished or completed.
+  # A run's outcome line and bar.
   defp outcome(assigns) do
     counts = assigns.counts
 
