@@ -99,7 +99,9 @@ defmodule NervesHub.HealthSignals do
 
   @doc """
   `ids`' devices in `product` that `scope` can see, with their latest
-  connection, by ID. Deleted devices are left out.
+  connection, by ID.
+
+  Deleted devices are left out.
   """
   @spec devices(Scope.t(), Product.t(), [pos_integer()]) :: %{pos_integer() => Device.t()}
   def devices(_scope, _product, []), do: %{}
