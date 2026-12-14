@@ -5,8 +5,19 @@ defmodule NervesHubWeb.ScriptRunController do
 
   use NervesHubWeb, :controller
 
+  alias __MODULE__.CSV
   alias NervesHub.ScriptRunners
-  alias NimbleCSV.RFC4180, as: CSV
+
+  # Output and identifiers come from devices, so a cell starting with a formula
+  # character gets a `'` prefix rather than running when the file is opened in
+  # a spreadsheet. See https://owasp.org/www-community/attacks/CSV_Injection.
+  NimbleCSV.define(
+    __MODULE__.CSV,
+    Keyword.merge(NimbleCSV.RFC4180.options(),
+      escape_formula: %{["@", "+", "-", "=", "\t", "\r"] => "'"},
+      moduledoc: false
+    )
+  )
 
   plug(:require_membership)
   plug(:require_every_device)

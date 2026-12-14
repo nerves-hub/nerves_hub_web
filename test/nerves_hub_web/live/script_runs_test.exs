@@ -1357,6 +1357,22 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       assert Enum.any?(rows, &(&1 =~ second.device.identifier && &1 =~ "failed" && &1 =~ "boom"))
     end
 
+    # A device answering with a formula must not have it run when the export is
+    # opened in a spreadsheet.
+    test "output starting with a formula character is escaped", ctx do
+      run = create_run(ctx, tag: "formula-export")
+      [result] = device_results(run)
+
+      formula = ~s|=HYPERLINK("https://example.com","click")|
+      1 = ScriptRunners.record_device_result(run.id, result.device_id, :completed, formula)
+
+      body = ctx.conn |> get("#{run_path(ctx, run)}/export") |> response(200)
+      [_header, row] = body |> String.trim() |> String.split("\r\n")
+
+      assert [_identifier, "completed", _finished_at, "'" <> ^formula] =
+               NimbleCSV.RFC4180.parse_string(row, skip_headers: false) |> hd()
+    end
+
     # No finished time or output: empty cells, not "nil".
     test "a device with no result exports empty cells rather than nil", ctx do
       run = create_run(ctx, tag: "pending-export")
