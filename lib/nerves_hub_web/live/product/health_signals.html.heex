@@ -174,8 +174,8 @@
                   Clear filters
                 </.link>
               </div>
-              <%!-- The banner says no group was compared. --%>
             <% !Enum.any?(@found.result.groups, & &1.compared?) -> %>
+              <%!-- The banner says no group was compared. --%>
             <% @found.result.devices == [] -> %>
               <div id="outliers-none" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
                 <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
