@@ -956,7 +956,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   defp dismiss_description(%Detection{} = detection, product, health, labels) do
     lead =
-      if StatusBadge.causes(health) |> Enum.any?(&cause_of?(&1, detection)),
+      if health |> StatusBadge.causes() |> Enum.any?(&cause_of?(&1, detection)),
         do: "It stops counting toward this device's health",
         else: "Nothing new is raised for it"
 

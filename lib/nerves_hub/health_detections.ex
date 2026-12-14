@@ -311,10 +311,10 @@ defmodule NervesHub.HealthDetections do
   def dismiss_permission(%Detection{}), do: :"health_detection:dismiss"
 
   @doc """
-  Dismisses `detection`, of any kind, as `dismiss_permission/1` says it's
-  dismissed: an anomaly or outlier through `NervesHub.Anomalies.dismiss/4`,
-  the others through `dismiss/4`. Its caller checked that permission in the
-  scope's organization.
+  Dismisses `detection` of any kind: an anomaly or outlier through
+  `NervesHub.Anomalies.dismiss/4`, the others through `dismiss/4`.
+
+  Its caller checked `dismiss_permission/1` in the scope's organization.
   """
   @spec dismiss_detection(Scope.t(), Detection.t(), :expected | :not_a_problem, String.t() | nil) ::
           {:ok, Detection.t() | Anomaly.t()} | {:error, :not_found | Ecto.Changeset.t()}
