@@ -34,6 +34,9 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   @statuses [:pending, :running, :completed]
   @tag_operators [:and, :or]
   @max_text_bytes 65_536
+  # The list is stored on the run and loaded with it; bigger fleets use tags or
+  # deployment groups.
+  @max_identifiers 20_000
 
   schema "script_runners" do
     belongs_to(:product, Product)
@@ -185,6 +188,12 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   end
 
   @doc """
+  The most device identifiers one run's list may hold.
+  """
+  @spec max_identifiers() :: pos_integer()
+  def max_identifiers(), do: @max_identifiers
+
+  @doc """
   Split pasted identifiers on commas and newlines, trimming them and dropping
   blanks and repeats.
   """
@@ -234,12 +243,28 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
         |> validate_tag_operator_chosen()
 
       :identifiers ->
-        validate_filter_present(changeset, :identifiers, "at least one device identifier is required")
+        changeset
+        |> validate_filter_present(:identifiers, "at least one device identifier is required")
+        |> validate_identifier_count()
 
       :deployment_groups ->
         validate_filter_present(changeset, :deployment_group_ids, "at least one deployment group is required")
 
       nil ->
+        changeset
+    end
+  end
+
+  defp validate_identifier_count(changeset) do
+    case get_field(changeset, :filter) do
+      %{identifiers: identifiers} when length(identifiers) > @max_identifiers ->
+        add_error(
+          changeset,
+          :filter,
+          "at most #{@max_identifiers} device identifiers; use tags or deployment groups for more"
+        )
+
+      _within ->
         changeset
     end
   end

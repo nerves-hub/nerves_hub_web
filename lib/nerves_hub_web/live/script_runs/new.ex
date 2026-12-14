@@ -18,6 +18,10 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   # Runs target devices by filter, so this needs access to every device.
   on_mount(RequireEveryDevice)
 
+  # Matches `ScriptRunner.max_identifiers/0` at about 100 bytes an identifier.
+  @max_csv_bytes 2_000_000
+  @max_identifiers ScriptRunner.max_identifiers()
+
   # Unmatched identifiers named in the flash before falling back to a count.
   @unmatched_named_limit 10
 
@@ -33,7 +37,13 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     |> assign(:group_query, "")
     |> assign(:csv_identifiers, [])
     |> assign(:csv_filename, nil)
-    |> allow_upload(:identifiers_csv, accept: ~w(.csv), max_entries: 1, auto_upload: true, progress: &handle_progress/3)
+    |> allow_upload(:identifiers_csv,
+      accept: ~w(.csv),
+      max_entries: 1,
+      max_file_size: @max_csv_bytes,
+      auto_upload: true,
+      progress: &handle_progress/3
+    )
     |> assign_form(%{})
     |> ok()
   end
@@ -43,6 +53,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   def handle_event("validate", %{"script_runner" => params} = form_params, socket) do
     socket
     |> assign(:group_query, Map.get(form_params, "group_query", socket.assigns.group_query))
+    |> drop_rejected_csv()
     |> assign_form(params)
     |> noreply()
   end
@@ -170,6 +181,15 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
         |> put_flash(:error, "CSV contained no identifier values")
         |> noreply()
 
+      # Refused before it is held in the socket and queried on every change.
+      {:ok, identifiers} when length(identifiers) > @max_identifiers ->
+        socket
+        |> put_flash(
+          :error,
+          "CSV has more than #{ScriptRuns.number(@max_identifiers)} identifiers; use tags or deployment groups for more"
+        )
+        |> noreply()
+
       {:ok, identifiers} ->
         socket
         |> assign(:csv_identifiers, identifiers)
@@ -181,6 +201,26 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
 
   @decorate requires_membership()
   def handle_progress(:identifiers_csv, _entry, socket), do: noreply(socket)
+
+  # A file LiveView refused (too big, or not a CSV) would otherwise sit in the
+  # upload silently, blocking another.
+  defp drop_rejected_csv(socket) do
+    upload = socket.assigns.uploads.identifiers_csv
+
+    case Enum.find(upload.entries, &(!&1.valid?)) do
+      nil ->
+        socket
+
+      entry ->
+        socket
+        |> put_flash(:error, csv_upload_error(upload_errors(upload, entry)))
+        |> cancel_upload(:identifiers_csv, entry.ref)
+    end
+  end
+
+  defp csv_upload_error([:too_large | _]), do: "CSV must be under #{div(@max_csv_bytes, 1_000_000)} MB"
+  defp csv_upload_error([:not_accepted | _]), do: "Only .csv files can be uploaded"
+  defp csv_upload_error(_other), do: "The CSV couldn't be uploaded"
 
   # The upload can't be nested in the main form, so its identifiers are held in
   # the socket and merged into the params here.

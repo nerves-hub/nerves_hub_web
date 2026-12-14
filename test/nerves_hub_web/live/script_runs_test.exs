@@ -481,6 +481,56 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       |> assert_has("div", text: "CSV contained no identifier values")
     end
 
+    test "a CSV with more identifiers than a run allows is rejected", %{tmp_dir: tmp_dir} = ctx do
+      ids = Enum.map_join(1..(ScriptRunner.max_identifiers() + 1), "\n", &"d-#{&1}")
+      path = csv(tmp_dir, "too_many.csv", "identifier\n#{ids}\n")
+
+      ctx.conn
+      |> visit(new_path(ctx))
+      |> choose_identifiers()
+      |> choose_csv()
+      |> upload("Choose a CSV file", path)
+      |> assert_has("div", text: "CSV has more than 20,000 identifiers")
+      |> refute_has("#csv-summary")
+    end
+
+    # PhoenixTest's `upload/3` raises on a too-large file before the LiveView sees
+    # it, so this uploads with `Phoenix.LiveViewTest` directly.
+    test "a CSV over the size limit is rejected and can be replaced", %{tmp_dir: tmp_dir} = ctx do
+      device = Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware)
+      small = csv(tmp_dir, "small.csv", "identifier\n#{device.identifier}\n")
+
+      ctx.conn
+      |> visit(new_path(ctx))
+      |> choose_identifiers()
+      |> choose_csv()
+      |> unwrap(fn view ->
+        big =
+          file_input(view, "#new-script-run-form", :identifiers_csv, [
+            %{name: "big.csv", content: String.duplicate("x", 2_000_001), type: "text/csv"}
+          ])
+
+        assert {:error, [[_ref, :too_large]]} = render_upload(big, "big.csv")
+        view |> form("#new-script-run-form") |> render_change()
+      end)
+      |> assert_has("div", text: "CSV must be under 2 MB")
+      |> upload("Choose a CSV file", small)
+      |> assert_has("#csv-summary", text: "small.csv")
+    end
+
+    test "typed identifiers over the limit are an error on the filter", ctx do
+      ids = Enum.map_join(1..(ScriptRunner.max_identifiers() + 1), "\n", &"d-#{&1}")
+
+      ctx.conn
+      |> visit(new_path(ctx))
+      |> fill_in_script("Too many", "IO.puts(:hi)")
+      |> choose_identifiers()
+      |> fill_in("textarea#script_runner_filter_0_identifiers", "Device identifiers", with: ids)
+      |> submit()
+      |> assert_has("p", text: "at most 20000 device identifiers")
+      |> assert_path(new_path(ctx))
+    end
+
     # Flashes live in the 4KB session cookie, so not every identifier is listed.
     test "a few unmatched identifiers are each named", ctx do
       device = Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware)
