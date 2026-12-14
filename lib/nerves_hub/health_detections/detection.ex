@@ -51,9 +51,9 @@ defmodule NervesHub.HealthDetections.Detection do
       thresholds when it last changed.
 
   It ends `:recovered` when the metric is back within its warning
-  threshold, `:offline` when the
-  device reports none of it in its window, `:switched_off` when the metric
-  leaves the device's health profile, or `:moved`.
+  threshold, `:offline` when the device reports none of it in its window,
+  `:switched_off` when the metric leaves the device's health profile, or
+  `:moved`.
   """
   use Ecto.Schema
 

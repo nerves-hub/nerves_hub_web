@@ -4,10 +4,11 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
   was, one of two answers, and a note.
 
   The Health signals page asks it for a flapping connection, and the
-  device's Health tab for either. The answers are those `NervesHub.Anomalies.parse_feedback/1` takes, in the
-  words of what's dismissed, and `AnomalyDismissal.change/2` keeps them as
-  they're changed. Its events are named for its `id`: `<id>-change` as it
-  changes, `<id>` when it's sent and `<id>-cancel`.
+  device's Health tab for either. The answers are those
+  `NervesHub.Anomalies.parse_feedback/1` takes, in the words of what's
+  dismissed, and `AnomalyDismissal.change/2` keeps them as they're changed.
+  Its events are named for its `id`: `<id>-change` as it changes, `<id>`
+  when it's sent and `<id>-cancel`.
   """
 
   use NervesHubWeb, :component

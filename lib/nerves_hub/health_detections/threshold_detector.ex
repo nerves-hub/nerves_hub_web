@@ -7,9 +7,8 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
   one open detection here (`kind: :threshold`, one per metric, `key` the
   metric's), whose `level` moves between `:warning` and `:unhealthy` on the
   same row. When the metric is back within its warning threshold, or the
-  device reports none of it,
-  or it leaves the profile, the detection ends. See
-  `NervesHub.HealthDetections.Detection` for what each row keeps.
+  device reports none of it, or it leaves the profile, the detection ends.
+  See `NervesHub.HealthDetections.Detection` for what each row keeps.
 
   `changes/3` says what an evaluation changes about the device's
   detections, and the evaluation writes them with `write/3` in the
