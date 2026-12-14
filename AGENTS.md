@@ -368,9 +368,9 @@ when adding or removing one.
   detector keeps (`anomalies/` below), which runs `find/3` once an hour;
   otherwise `find/3` runs when Insights opens (its Device health signals
   card) and when the Health signals page opens, again when the Outliers
-  tab's period changes, `spread/5` and `lines/5` when that tab picks a group,
-  and `compare/3` when a device's Health tab or a peek in the devices list
-  opens.
+  tab's period changes, `spread/5` and `lines/5` as that tab opens and when
+  its group or period changes, and `compare/3` when a device's Health tab or
+  a peek in the devices list opens.
   All of it needs analytics on, and none of it is shown to a member who sees
   only some devices, since every group is drawn from all of them. The
   platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`,

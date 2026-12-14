@@ -383,18 +383,16 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
         HealthSignals.devices(assigns.current_scope, assigns.product, Enum.map(found.devices, & &1.id))
       )
 
-    if found.period == assigns.outliers_period do
-      socket
-      |> settle_group()
-      |> load_group_reads()
-      |> assign_outlier_list()
-      |> noreply()
-    else
-      socket
-      |> find_outliers()
-      |> assign_outlier_list()
-      |> noreply()
-    end
+    socket =
+      if found.period == assigns.outliers_period do
+        socket |> settle_group() |> load_group_reads()
+      else
+        find_outliers(socket)
+      end
+
+    socket
+    |> assign_outlier_list()
+    |> noreply()
   end
 
   # Outliers that couldn't be found leave the last ones up, or say so if
