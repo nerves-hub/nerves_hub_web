@@ -28,8 +28,7 @@ connections are kept in the same table by `NervesHub.HealthDetections`; see
 Until December 2026 the table was `device_anomalies`. The migration that
 renamed it left a view by that name, of the anomalies and outliers only, for
 nodes still on the previous release, and a trigger that made a peers episode
-they raised through it an outlier. Both were dropped in the same release
-(`DropDeviceAnomaliesView`).
+they raised through it an outlier. `DropDeviceAnomaliesView` dropped both.
 
 An anomaly is **suspected** when the detector first sees it, and **confirmed**
 once it has held long enough: 12 hours for the basic detector, a day for the
