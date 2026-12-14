@@ -6,7 +6,9 @@ defmodule NervesHub.HealthDetections.History do
   Statuses come from ClickHouse's `device_health_history`, which keeps a row
   each time a device's `device_health` changes, for 90 days. A row's status
   holds until the device's next row, so a device's worst status on a day is
-  the worst of the rows that held for any of it. Detections come from
+  the worst of the rows that held for any of it; a device that's Unhealthy
+  or Warning with no row left is read from PostgreSQL's `device_health` and
+  counted at that status over the whole period. Detections come from
   PostgreSQL's `device_health_detections`.
 
   Every figure here is drawn from all of a product's devices, so it's shown
@@ -171,17 +173,19 @@ defmodule NervesHub.HealthDetections.History do
       |> Repo.all()
 
     with {:ok, recorded} <- recorded(product_id, now, statuses) do
+      recorded = MapSet.new(recorded)
+
       counts =
         statuses
-        |> Enum.reject(fn {device_id, _status} -> Map.has_key?(recorded, device_id) end)
+        |> Enum.reject(fn {device_id, _status} -> MapSet.member?(recorded, device_id) end)
         |> Enum.frequencies_by(fn {_device_id, status} -> status end)
 
       {:ok, %{unhealthy: Map.get(counts, :unhealthy, 0), warning: Map.get(counts, :warning, 0)}}
     end
   end
 
-  # The devices with a row in the history before now, as map keys.
-  defp recorded(_product_id, _now, []), do: {:ok, %{}}
+  # The devices with a row in the history before now.
+  defp recorded(_product_id, _now, []), do: {:ok, []}
 
   defp recorded(product_id, now, _statuses) do
     sql = """
@@ -191,7 +195,7 @@ defmodule NervesHub.HealthDetections.History do
     """
 
     with {:ok, %{rows: rows}} <- AnalyticsRepo.query(sql, [product_id, now], timeout: @query_timeout) do
-      {:ok, Map.new(rows, fn [device_id] -> {device_id, true} end)}
+      {:ok, Enum.map(rows, fn [device_id] -> device_id end)}
     end
   end
 

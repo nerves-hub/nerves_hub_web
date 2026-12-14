@@ -38,7 +38,7 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
     } do
       {:ok, product} = Anomalies.switch(product, :on)
       turn_off()
-      # Flapping connections would show a section of its Settings tab.
+      # Flapping connections would show a section of the Settings tab.
       stub(NervesHub.HealthDetections, :available?, fn -> false end)
 
       conn

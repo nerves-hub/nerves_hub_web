@@ -861,7 +861,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp start_changes(socket, _now), do: socket
 
   # The History tab's figures for its period, read in one task. A period
-  # picked while one is read is read once that one ends.
+  # picked while one is read is read once that one ends, and until then the
+  # tab shows it loading rather than the other period's figures.
   defp start_history(%{assigns: assigns} = socket, now) do
     wanted = {assigns.history_days, assigns.time_zone}
 
@@ -870,7 +871,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
         assign(socket, :history, AsyncResult.loading())
 
       loading?(assigns.history) ->
-        socket
+        if assigns.history_for == wanted, do: socket, else: assign(socket, :history, AsyncResult.loading())
 
       assigns.history_for == wanted and fresh?(assigns.history_at, now) ->
         socket

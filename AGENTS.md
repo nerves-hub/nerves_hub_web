@@ -407,10 +407,10 @@ when adding or removing one.
   connections and thresholds are dismissed through one dialog,
   `Components.DetectionDismissal`. Saying whether an anomaly
   that ended was useful (`rate/3`, its own `rating` columns, once, never for a
-  dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
-  Health signals page (`live/product/health_signals.ex`, at `/health`;
-  the old `/anomalies` address redirects to its Anomalies tab) is on every
-  product. It opens on an Overview tab, then a History tab, an Anomalies
+  dismissed one or the peers detector's) needs `anomaly:feedback`. Every
+  product has a Health signals page (`live/product/health_signals.ex`, at
+  `/health`; the old `/anomalies` address redirects to its Anomalies tab).
+  It opens on an Overview tab, then a History tab, an Anomalies
   tab, an Outliers tab, a Flapping connections tab and a Settings tab. The
   Anomalies, Outliers and Flapping connections tabs show only where their
   signal is (anomalies visible, outliers on for a member who sees every
