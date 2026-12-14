@@ -79,7 +79,9 @@ relearns nothing. Instead the peers detector raises nothing new for that
 device and metric until a check doesn't find it while the device is
 reporting, when it's back with its peers, or finds it on other firmware
 than it was dismissed on, when its peers are other devices. Either way the
-dismissal is cleared (`cleared_at`). Dismissing one needs `anomaly:dismiss` and a member who sees
+dismissal is cleared (`cleared_at`). Switching outliers or the product's
+anomalies off clears every dismissal too, since nothing checks them while
+they're off. Dismissing one needs `anomaly:dismiss` and a member who sees
 every device, since its peers are drawn from all of them.
 
 ## Who sees them

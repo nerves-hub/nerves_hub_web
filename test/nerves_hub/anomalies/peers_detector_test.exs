@@ -151,6 +151,30 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert [%{id: ^id}] = Anomalies.dismissed_outliers(product.id)
     end
 
+    test "clears its dismissed outliers once outliers are switched off for the product", context do
+      %{owner: owner, org: org, product: product, now: now} = context
+      {:ok, %{raised: 1}} = PeersDetector.check(product.id, now)
+      [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
+      {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :not_a_problem, nil)
+
+      {:ok, product} = Anomalies.switch_outliers(product, false)
+
+      assert %Anomaly{cleared_at: %DateTime{}} = Repo.get!(Anomaly, id)
+      assert Anomalies.dismissed_outliers(product.id) == []
+    end
+
+    test "clears its dismissed outliers once the product's anomalies are switched off", context do
+      %{owner: owner, org: org, product: product, now: now} = context
+      {:ok, %{raised: 1}} = PeersDetector.check(product.id, now)
+      [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
+      {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :not_a_problem, nil)
+
+      {:ok, _product} = Anomalies.switch(product, :off)
+
+      assert %Anomaly{cleared_at: %DateTime{}} = Repo.get!(Anomaly, id)
+      assert Anomalies.dismissed_outliers(product.id) == []
+    end
+
     test "ends an episode as reset when the device's readings are on other firmware", context do
       %{product: product, firmware: firmware, now: now} = context
       [moved] = devices(context, 1)
