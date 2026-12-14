@@ -852,7 +852,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   defp detection_for(_cause, _detections), do: nil
 
-  defp counting_rows(causes, %{labels: labels, time_zone: time_zone}) do
+  defp counting_rows(causes, %{labels: labels, time_zone: time_zone, current_scope: scope}) do
     for {cause, detection} <- causes do
       unhealthy? = cause["level"] == "unhealthy"
 
@@ -861,10 +861,22 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         text: cause_text(cause, detection, labels, time_zone),
         note: "Counts as #{if unhealthy?, do: "Unhealthy", else: "Warning"}.",
         tone: if(unhealthy?, do: "bg-alert", else: "bg-warning"),
-        dismiss: detection
+        dismiss: detection || episode_dismissal(cause, scope)
       }
     end
   end
+
+  # `detections` holds only thresholds and flapping connections, so an
+  # anomaly or outlier that counts is dismissed by the id its cause names.
+  # An outlier's peers are drawn from every device, so a member who sees
+  # only some can't dismiss one.
+  defp episode_dismissal(%{"kind" => "anomaly", "id" => id}, _scope) when is_integer(id),
+    do: %Detection{id: id, kind: :anomaly}
+
+  defp episode_dismissal(%{"kind" => "outlier", "id" => id}, scope) when is_integer(id),
+    do: if(!Scope.devices_limited?(scope), do: %Detection{id: id, kind: :outlier})
+
+  defp episode_dismissal(_cause, _scope), do: nil
 
   defp open_rows(detections, counted, %{labels: labels, time_zone: time_zone}) do
     for %Detection{} = detection <- detections, !MapSet.member?(counted, detection.id) do

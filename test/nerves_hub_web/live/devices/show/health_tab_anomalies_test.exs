@@ -11,6 +11,8 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.Metrics
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias Phoenix.Socket.Broadcast
@@ -137,6 +139,20 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
                Repo.get!(Anomaly, id)
 
       assert Repo.exists?(where(AuditLog, resource_id: ^device.id, kind: :anomaly_dismissed))
+    end
+
+    test "one that counts toward the status has Dismiss on the Now card", context do
+      %{conn: conn, org: org, product: product, device: device, user: user} = context
+      product = set_mode(product, :on)
+      {:ok, product} = HealthDetections.save_health_status(product, %{"anomaly" => "warning"}, user)
+      id = memory_anomaly(product, device)
+      Status.refresh([device.id])
+
+      conn
+      |> visit(health_path(org, product, device))
+      |> assert_has("#health-why-cause-#{id}", text: "Counts as Warning.")
+      |> within("#health-why-cause-#{id}", &click_button(&1, "Dismiss"))
+      |> assert_has("#health-detection-dismiss h2", text: "Dismiss Memory anomaly?")
     end
 
     test "a metric watched for a fall is written as falling below its range", context do
