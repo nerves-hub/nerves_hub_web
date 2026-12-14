@@ -23,9 +23,11 @@ defmodule NervesHub.Anomalies.PeersDetector do
       2 hours, and nothing is raised for a device that quiet. `find/3` looks
       back a day, so it goes on finding a device for hours after it stops;
     * one a person dismissed raises nothing new for its device and metric
-      until a check that doesn't find it while the device is reporting: the
-      device is back with its peers, and the dismissal is cleared
-      (`Anomalies.dismissed_outliers/1`).
+      until a check that doesn't find it while the device is reporting, or
+      finds it on other firmware than it was dismissed on, since its peers
+      are then other devices. The dismissal is cleared
+      (`Anomalies.dismissed_outliers/1`), and a device found on other
+      firmware is judged afresh in the same check.
 
   An episode's range is its group's: `typical` is the group's median and
   `usual_low` to `usual_high` how far from it a device can sit before it
@@ -114,18 +116,22 @@ defmodule NervesHub.Anomalies.PeersDetector do
       )
 
     with {:ok, last} <- last_readings(product, device_ids, now) do
-      counts = judge_all(product, found, open, dismissed, last, now)
-      {:ok, Map.put(counts, :cleared, clear_dismissed(dismissed, found, last, now))}
+      {back, still_dismissed} = Enum.split_with(dismissed, &back_with_peers?(&1, found, last, now))
+      cleared = back |> Enum.map(& &1.id) |> Anomalies.clear_outliers(now)
+      counts = judge_all(product, found, open, still_dismissed, last, now)
+      {:ok, Map.put(counts, :cleared, cleared)}
     end
   end
 
   # A dismissed outlier no longer found, on a device still reporting, is
-  # back with its peers.
-  defp clear_dismissed(dismissed, found, last, now) do
-    dismissed
-    |> Enum.reject(&(Map.has_key?(found, {&1.device_id, &1.key}) or silent?(Map.get(last, &1.device_id), now)))
-    |> Enum.map(& &1.id)
-    |> Anomalies.clear_outliers(now)
+  # back with its peers. One found on other firmware than it was dismissed
+  # on has new peers, so the dismissal no longer stands, as an open
+  # episode ends `:reset` there.
+  defp back_with_peers?(dismissed, found, last, now) do
+    case Map.get(found, {dismissed.device_id, dismissed.key}) do
+      nil -> not silent?(Map.get(last, dismissed.device_id), now)
+      entry -> entry.firmware_uuid != dismissed.firmware_uuid
+    end
   end
 
   # Each device and metric `Outliers.find/3` finds, with what an episode

@@ -1639,16 +1639,19 @@ defmodule NervesHub.Anomalies do
 
   @doc """
   The outliers people dismissed in a product whose device hasn't been back
-  with its peers on that metric since, as `%{id, device_id, key}`. The peers
-  detector raises nothing new for these, and clears each once its device
-  is back (`clear_outliers/2`).
+  with its peers on that metric since, as `%{id, device_id, key,
+  firmware_uuid}`, the last being the firmware it was dismissed on. The
+  peers detector raises nothing new for these, and clears each once its
+  device is back, or on other firmware (`clear_outliers/2`).
   """
-  @spec dismissed_outliers(pos_integer()) :: [%{id: pos_integer(), device_id: pos_integer(), key: String.t()}]
+  @spec dismissed_outliers(pos_integer()) :: [
+          %{id: pos_integer(), device_id: pos_integer(), key: String.t(), firmware_uuid: Ecto.UUID.t() | nil}
+        ]
   def dismissed_outliers(product_id) do
     episodes()
     |> where(product_id: ^product_id, detector: ^@peers, end_reason: :dismissed)
     |> where([a], is_nil(a.cleared_at))
-    |> select([a], %{id: a.id, device_id: a.device_id, key: a.key})
+    |> select([a], %{id: a.id, device_id: a.device_id, key: a.key, firmware_uuid: a.firmware_uuid})
     |> Repo.all()
   end
 
@@ -1957,11 +1960,10 @@ defmodule NervesHub.Anomalies do
   end
 
   # Activity entries only when the product is on: in preview they'd show its
-  # members what preview hides from them. The peers detector's write none: a
-  # device's peers change every hour, and its Activity would fill with them.
+  # members what preview hides from them. The peers detector's episodes come
+  # and go without one, since a device's peers change every hour and its
+  # Activity would fill with them, but a person dismissing one writes one.
   defp audit(nil, _anomaly, _user), do: :ok
-  # The peers detector's episodes come and go without an entry; a person
-  # dismissing one writes one.
   defp audit(event, %Anomaly{detector: @peers}, _user) when event != :dismissed, do: :ok
 
   defp audit(event, anomaly, user) do

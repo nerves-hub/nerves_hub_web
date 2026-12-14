@@ -130,6 +130,17 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert Anomalies.dismissed_outliers(product.id) == []
     end
 
+    test "clears a dismissed outlier found on other firmware, and judges it afresh", context do
+      %{owner: owner, org: org, product: product, busy: busy, other_firmware: other_firmware, now: now} = context
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(busy, other_firmware, now))
+      {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :expected, nil)
+
+      assert {:ok, %{cleared: 1, raised: 1}} = PeersDetector.check(product.id, now)
+      assert %Anomaly{cleared_at: %DateTime{}} = Repo.get!(Anomaly, id)
+      assert [%{device_id: device_id}] = Anomalies.open_for_product(product.id, "peers")
+      assert device_id == busy.id
+    end
+
     test "keeps a dismissed outlier quiet while its device isn't reporting", context do
       %{owner: owner, org: org, product: product, firmware: firmware, now: now} = context
       [quiet] = devices(context, 1, %{tags: ["fleet"]})
