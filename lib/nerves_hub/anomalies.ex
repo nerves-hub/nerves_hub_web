@@ -1658,11 +1658,12 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  The outliers people dismissed in a product whose device hasn't been back
-  with its peers on that metric since, as `%{id, device_id, key,
-  firmware_uuid}`, the last being the firmware it was dismissed on. The
-  peers detector raises nothing new for these, and clears each once its
-  device is back, or on other firmware (`clear_outliers/2`).
+  The outliers people dismissed in a product that haven't been cleared, as `%{id, device_id, key, firmware_uuid}`.
+
+  `firmware_uuid` is the firmware it was dismissed on. The peers detector
+  raises nothing new for these, and clears each once its device is back
+  with its peers on that metric or on other firmware (`clear_outliers/2`).
+  Switching the product's outliers or anomalies off clears them all.
   """
   @spec dismissed_outliers(pos_integer()) :: [
           %{id: pos_integer(), device_id: pos_integer(), key: String.t(), firmware_uuid: Ecto.UUID.t() | nil}
