@@ -51,8 +51,9 @@ before the device's own row. Anything that locks a product and then a
 health row locks the product `FOR NO KEY UPDATE`, which leaves the key
 share lock a detection's insert takes on its product free.
 
-A change to a whole product (what counts in it, or its anomalies or
-outliers turned on or off) queues `Workers.RefreshHealthStatus`, which
+A change to a whole product (what counts in it, its anomalies or outliers
+turned on or off, or the hourly peers check ending its outliers because
+they're off for the platform) queues `Workers.RefreshHealthStatus`, which
 works out again only the devices with a detection open or one counting.
 
 Once the transaction commits, a change is recorded in ClickHouse's health

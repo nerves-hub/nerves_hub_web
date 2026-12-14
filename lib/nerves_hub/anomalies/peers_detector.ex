@@ -90,8 +90,10 @@ defmodule NervesHub.Anomalies.PeersDetector do
 
   # With outliers switched off for the product or the platform, nothing is
   # compared, and the episodes still open end.
-  defp check_product(product, false = _outliers?, _now),
-    do: {:ok, %{raised: 0, confirmed: 0, ended: Anomalies.end_peers(product), checked: 0}}
+  defp check_product(product, false = _outliers?, _now) do
+    with {:ok, ended} <- Anomalies.end_peers(product),
+         do: {:ok, %{raised: 0, confirmed: 0, ended: ended, checked: 0}}
+  end
 
   defp check_product(product, true = _outliers?, now) do
     with {:ok, found} <- find(product, now) do

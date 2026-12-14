@@ -438,8 +438,8 @@ defmodule NervesHub.Anomalies do
   def switch_outliers(%Product{} = product, enabled) when is_boolean(enabled) do
     Repo.transact(fn ->
       with {:ok, saved} <- product |> Product.changeset(%{outliers_enabled: enabled}) |> Repo.update(),
-           :ok <- RefreshHealthStatus.enqueue_if(saved.id, saved.outliers_enabled != product.outliers_enabled) do
-        _ended = if not enabled, do: end_peers(saved)
+           :ok <- RefreshHealthStatus.enqueue_if(saved.id, saved.outliers_enabled != product.outliers_enabled),
+           {:ok, _ended} <- if(enabled, do: {:ok, 0}, else: end_peers(saved)) do
         {:ok, saved}
       end
     end)
@@ -456,19 +456,24 @@ defmodule NervesHub.Anomalies do
   the hourly check (`Workers.CheckPeers`, `PeersDetector.check/2`) once
   outliers are off for the product or the platform (`Outliers.enabled?/1`):
   nothing compares its devices then, so an episode left open would never
-  end, and would come back from before once they were on again. Writes no Activity entries and announces nothing, as no
-  peers episode does.
+  end, and would come back from before once they were on again. An outlier
+  can count toward health status, so ending any queues the status of the
+  product's devices to be worked out again (`Workers.RefreshHealthStatus`).
+  Writes no Activity entries and announces nothing, as no peers episode
+  does.
   """
-  @spec end_peers(Product.t()) :: non_neg_integer()
+  @spec end_peers(Product.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def end_peers(%Product{} = product) do
     now = DateTime.utc_now(:second)
 
-    {count, _ended} =
-      episodes()
-      |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
-      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+    Repo.transact(fn ->
+      {count, _ended} =
+        episodes()
+        |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
+        |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
 
-    count
+      with :ok <- RefreshHealthStatus.enqueue_if(product.id, count > 0), do: {:ok, count}
+    end)
   end
 
   @doc """

@@ -4,8 +4,9 @@ defmodule NervesHub.Workers.RefreshHealthStatus do
   changed what counts in it (`NervesHub.HealthDetections.Status`).
 
   Queued when its health status settings are saved, its anomalies or
-  outliers are switched on or off, or saving its anomaly metrics ends
-  anomalies on metrics it no longer watches. Only the devices whose status
+  outliers are switched on or off, saving its anomaly metrics ends
+  anomalies on metrics it no longer watches, or the hourly peers check ends
+  its outliers because outliers are off for the platform. Only the devices whose status
   could change are read: those with a detection open, or one counting
   toward their status. They're done 500 at a time, each batch in a
   transaction of its own. A product has at most one job waiting, and one
@@ -21,17 +22,14 @@ defmodule NervesHub.Workers.RefreshHealthStatus do
 
   @chunk 500
 
-  @doc "Queues a refresh of `product_id`'s devices, unless one is already waiting."
-  @spec enqueue(pos_integer()) :: {:ok, Oban.Job.t()} | {:error, term()}
-  def enqueue(product_id), do: %{product_id: product_id} |> new() |> Oban.insert()
-
   @doc """
   Queues a refresh of `product_id`'s devices when what counts in it
-  `changed?`, for a `with` chain in the transaction that changed it.
+  `changed?`, unless one is already waiting, for a `with` chain in the
+  transaction that changed it.
   """
   @spec enqueue_if(pos_integer(), boolean()) :: :ok | {:error, term()}
   def enqueue_if(product_id, true) do
-    with {:ok, _job} <- enqueue(product_id), do: :ok
+    with {:ok, _job} <- %{product_id: product_id} |> new() |> Oban.insert(), do: :ok
   end
 
   def enqueue_if(_product_id, false), do: :ok
