@@ -1,30 +1,37 @@
-defmodule NervesHubWeb.Live.Product.HealthProfiles do
+defmodule NervesHubWeb.Components.ThresholdSettings do
   @moduledoc """
-  A product's Device health settings: its health profiles, one at a time.
+  The Health signals page's Thresholds settings: one health profile, edited
+  as a whole and saved with one button.
 
-  A profile is edited as a whole and saved with one button. Every change
-  (thresholds, periods, the operator, featuring, adding and removing
-  metrics) stays on the page as a draft until then, and the page counts the
-  unsaved changes. While there are some, the impact card shows what saving
-  would do to the profile's devices: today's health from `device_health`,
-  moved by the difference between previews of the saved and edited metrics
+  The page lists the profiles under Thresholds and picks which one this
+  shows (`:profile`); adding a platform profile is the page's too. Every
+  change here (thresholds, periods, the operator, featuring, adding and
+  removing metrics) stays a draft until saved, and the page is told how
+  many unsaved changes there are, so its links to other profiles ask first.
+  While there are some, the impact card shows what saving would do to the
+  profile's devices: today's health from `device_health`, moved by the
+  difference between previews of the saved and edited metrics
   (`HealthProfiles.preview_counts/5`), so stale health rows don't show up
   as changes.
+
+  Any member who sees every device reads it; saving, deleting a platform
+  profile and the preview need `product:update`. Messages to the page:
+  `{__MODULE__, :unsaved, count}`, `{__MODULE__, :saved, message}`,
+  `{__MODULE__, :deleted, kind, message}` when the profile is gone, and
+  `{__MODULE__, :flash, kind, message}`.
   """
-  use NervesHubWeb, :live_view
+
+  use NervesHubWeb, :live_component
 
   import Number.Delimit, only: [number_to_delimited: 2]
 
   alias NervesHub.Devices.Metrics
-  alias NervesHub.Firmwares
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Products
-  alias NervesHub.Products.ApiKeys
+  alias NervesHub.Products.HealthProfile
   alias NervesHub.Products.HealthProfileMetric
   alias NervesHub.Products.HealthProfiles
   alias NervesHubWeb.Components.Utils
-  alias NervesHubWeb.Mounts.RequireEveryDevice
-
-  on_mount(RequireEveryDevice)
 
   @default_period_seconds 3600
 
@@ -43,46 +50,41 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
   # A kind of preview with none running or waiting. See `request_preview/3`.
   @idle_preview %{running: nil, next: nil, current?: false}
 
-  @decorate requires_membership()
-  def mount(_params, _session, socket) do
-    product = socket.assigns.current_scope.product
+  @impl Phoenix.LiveComponent
+  def update(assigns, socket) do
+    socket =
+      socket
+      |> assign(Map.take(assigns, [:id, :current_scope, :product, :profiles, :device_count, :health_status_path]))
+      |> init()
 
-    socket
-    |> assign(:page_title, "#{product.name} Health Profiles")
-    |> sidebar_tab(:settings)
-    |> assign(:product, product)
-    |> assign(:custom_labels, Products.custom_health_metrics_labels(product))
-    |> assign(:api_key_count, ApiKeys.active_count(product))
-    |> assign(:analytics?, Application.get_env(:nerves_hub, :analytics_enabled, false))
-    |> assign(:select_resets, 0)
-    |> assign(:previews, %{saved_preview: @idle_preview, edited_preview: @idle_preview})
-    |> assign_observed(product)
-    |> assign_profiles()
-    |> ok()
-  end
-
-  @decorate requires_membership()
-  def handle_params(params, _uri, socket) do
-    profiles = socket.assigns.profiles
-
-    profile =
-      Enum.find(profiles, &(to_string(&1.id) == params["profile"])) ||
-        Enum.find(profiles, &is_nil(&1.platform)) ||
-        hd(profiles)
-
-    # The current profile's own link doesn't ask first, as the others do,
-    # so it keeps the draft rather than reloading the profile under it.
-    if socket.assigns[:profile] && socket.assigns.profile.id == profile.id do
-      noreply(socket)
+    # The page passes the profile it picked on every render. Only a
+    # different one replaces the draft.
+    if socket.assigns[:profile] && socket.assigns.profile.id == assigns.profile.id do
+      ok(socket)
     else
       socket
-      |> load_profile(profile)
-      |> noreply()
+      |> load_profile(assigns.profile)
+      |> ok()
     end
   end
 
-  # Every input on the page: thresholds and periods, and the metric picker,
+  defp init(%{assigns: %{loaded?: true}} = socket), do: socket
+
+  defp init(socket) do
+    product = socket.assigns.product
+
+    socket
+    |> assign(:loaded?, true)
+    |> assign(:custom_labels, Products.custom_health_metrics_labels(product))
+    |> assign(:analytics?, Application.get_env(:nerves_hub, :analytics_enabled, false))
+    |> assign(:previews, %{saved_preview: @idle_preview, edited_preview: @idle_preview})
+    |> assign(:reported_unsaved, nil)
+    |> assign_observed(product)
+  end
+
+  # Every input on the form: thresholds and periods, and the metric picker,
   # which adds a row.
+  @impl Phoenix.LiveComponent
   @decorate requires_membership()
   def handle_event("edit", params, socket) do
     socket
@@ -144,23 +146,6 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
     |> noreply()
   end
 
-  # On a phone the profiles are a select rather than a column of links. A
-  # select can't ask first as the links do, so with unsaved changes it
-  # doesn't switch, and is put back by giving it a new id.
-  @decorate requires_membership()
-  def handle_event("select-profile", %{"profile" => profile_id}, socket) do
-    if socket.assigns.unsaved > 0 and profile_id != to_string(socket.assigns.profile.id) do
-      socket
-      |> update(:select_resets, &(&1 + 1))
-      |> put_flash(:error, "Save or discard your changes before switching profiles.")
-      |> noreply()
-    else
-      socket
-      |> push_patch(to: profile_path(socket, profile_id))
-      |> noreply()
-    end
-  end
-
   @decorate requires_permission(:"product:update")
   def handle_event("save", params, socket) do
     draft = merge_inputs(socket.assigns.draft, params["metrics"] || %{})
@@ -168,83 +153,53 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
 
     case HealthProfiles.save_metrics(profile, Enum.map(draft, &row_attrs/1)) do
       {:ok, saved} ->
+        send(self(), {__MODULE__, :saved, "The #{profile_name(saved)} profile was saved."})
+
         socket
-        |> assign_profiles()
         |> load_profile(saved)
-        |> put_flash(:info, "The #{profile_name(saved)} profile was saved.")
         |> noreply()
 
       {:error, index, changeset} ->
+        flash(:error, "The profile wasn't saved. Check #{Enum.at(draft, index).key}.")
+
         socket
         |> assign(:draft, draft)
         |> assign(:errors, %{index => error_messages(changeset)})
-        |> put_flash(:error, "The profile wasn't saved. Check #{row_name(Enum.at(draft, index))}.")
         |> noreply()
 
       {:error, :profile_not_found} ->
-        socket
-        |> assign_profiles()
-        |> put_flash(
-          :error,
-          "The #{profile_name(profile)} profile was deleted by someone else, so your changes weren't saved."
+        send(
+          self(),
+          {__MODULE__, :deleted, :error,
+           "The #{profile_name(profile)} profile was deleted by someone else, so your changes weren't saved."}
         )
-        |> push_patch(to: profile_path(socket, nil))
-        |> noreply()
-    end
-  end
 
-  # Creating a profile opens it, which would drop the draft, so with unsaved
-  # changes it doesn't, and its select is put back as the profile select is.
-  @decorate requires_permission(:"product:update")
-  def handle_event("create-platform-profile", %{"platform" => platform}, socket)
-      when platform != "" and socket.assigns.unsaved > 0 do
-    socket
-    |> update(:select_resets, &(&1 + 1))
-    |> put_flash(:error, "Save or discard your changes before adding a profile.")
-    |> noreply()
-  end
-
-  @decorate requires_permission(:"product:update")
-  def handle_event("create-platform-profile", %{"platform" => platform}, socket) when platform != "" do
-    case HealthProfiles.create_platform_profile(socket.assigns.product, platform) do
-      {:ok, profile} ->
-        socket
-        |> assign_profiles()
-        |> put_flash(:info, "A health profile for #{profile.platform} was created, starting as a copy of Default.")
-        |> push_patch(to: profile_path(socket, profile.id))
-        |> noreply()
-
-      {:error, changeset} ->
-        socket
-        |> put_flash(:error, "The profile wasn't created: #{changeset |> error_messages() |> Enum.join(" ")}")
-        |> noreply()
+        noreply(socket)
     end
   end
 
   @decorate requires_permission(:"product:update")
-  def handle_event("create-platform-profile", _no_platform, socket), do: {:noreply, socket}
-
-  @decorate requires_permission(:"product:update")
-  def handle_event("delete-profile", %{"profile_id" => profile_id}, socket) do
-    profile = HealthProfiles.get_profile!(socket.assigns.product, profile_id)
+  def handle_event("delete-profile", _params, socket) do
+    profile = socket.assigns.profile
 
     case HealthProfiles.delete_profile(profile) do
       {:ok, _} ->
-        socket
-        |> assign_profiles()
-        |> put_flash(:info, "The #{profile.platform} profile was deleted. Its devices use Default again.")
-        |> push_patch(to: profile_path(socket, nil))
-        |> noreply()
+        send(
+          self(),
+          {__MODULE__, :deleted, :info, "The #{profile.platform} profile was deleted. Its devices use Default again."}
+        )
+
+        noreply(socket)
 
       {:error, :cannot_delete_default} ->
-        socket
-        |> put_flash(:error, "The Default profile can't be deleted.")
-        |> noreply()
+        flash(:error, "The Default profile can't be deleted.")
+        noreply(socket)
     end
   end
 
   # The running preview of `kind` has ended. Its result is shown unless a
   # newer preview was asked for since, and the one waiting, if any, starts.
+  @impl Phoenix.LiveComponent
   def handle_async({kind, ref}, result, socket) do
     %{running: ^ref, current?: current?, next: next} = socket.assigns.previews[kind]
     socket = if current?, do: show_preview(socket, kind, result), else: socket
@@ -256,6 +211,8 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
       noreply(socket)
     end
   end
+
+  defp flash(kind, message), do: send(self(), {__MODULE__, :flash, kind, message})
 
   defp show_preview(socket, :saved_preview, result) do
     socket
@@ -300,23 +257,6 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
 
   defp put_preview(socket, kind, preview), do: update(socket, :previews, &Map.put(&1, kind, preview))
 
-  defp assign_profiles(socket) do
-    %{product: product, current_scope: scope} = socket.assigns
-    profiles = HealthProfiles.all_for_product(product)
-    taken = profiles |> Enum.map(& &1.platform) |> Enum.reject(&is_nil/1)
-
-    platforms =
-      product
-      |> Firmwares.get_unique_platforms()
-      |> Enum.reject(&(is_nil(&1) or &1 in taken))
-      |> Enum.sort()
-
-    socket
-    |> assign(:profiles, profiles)
-    |> assign(:device_counts, HealthProfiles.device_counts(product, scope.user, profiles))
-    |> assign(:available_platforms, platforms)
-  end
-
   # Shows `profile` as saved, with no draft changes, and starts working out
   # what its saved metrics make of its devices, to compare edits against.
   defp load_profile(socket, profile) do
@@ -333,6 +273,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
       |> assign(:errors, %{})
       |> assign(:unsaved, 0)
       |> assign(:health_counts, HealthProfiles.health_counts(product, scope.user, profile, profiles))
+      |> assign(:open_counts, HealthProfiles.open_threshold_counts(product, scope.user, profile, profiles))
       |> assign(:saved_preview, nil)
       |> assign(:edited_preview, nil)
       |> assign(:previewing?, false)
@@ -340,6 +281,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
       |> drop_preview(:edited_preview)
       |> assign_impact()
       |> assign_add_options()
+      |> report_unsaved()
 
     # Only for someone who could save: there's nothing to compare it with
     # otherwise, and it runs across the product's whole fleet.
@@ -364,6 +306,16 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
     |> assign_add_options()
     |> preview_draft()
     |> assign_impact()
+    |> report_unsaved()
+  end
+
+  # The page's links to other profiles ask first while there are unsaved
+  # changes, so it hears whenever their number changes.
+  defp report_unsaved(%{assigns: %{unsaved: unsaved, reported_unsaved: unsaved}} = socket), do: socket
+
+  defp report_unsaved(socket) do
+    send(self(), {__MODULE__, :unsaved, socket.assigns.unsaved})
+    assign(socket, :reported_unsaved, socket.assigns.unsaved)
   end
 
   # Only for someone who could save it: the preview runs across the
@@ -491,20 +443,19 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
 
   # Each metric added, removed or changed is one change.
   defp unsaved_changes(saved, draft) do
-    saved_by_id = Map.new(saved, &{&1.id, &1})
     draft_ids = draft |> Enum.map(& &1.id) |> Enum.reject(&is_nil/1) |> MapSet.new()
-
-    changed =
-      Enum.count(draft, fn row ->
-        case saved_by_id[row.id] do
-          nil -> true
-          saved_row -> comparable(saved_row) != comparable(row)
-        end
-      end)
-
+    changed = Enum.count(draft, &row_changed?(saved, &1))
     removed = Enum.count(saved, &(not MapSet.member?(draft_ids, &1.id)))
 
     changed + removed
+  end
+
+  # A row added, or one whose saved metric it no longer matches.
+  defp row_changed?(saved, row) do
+    case Enum.find(saved, &(&1.id == row.id)) do
+      nil -> true
+      saved_row -> comparable(saved_row) != comparable(row)
+    end
   end
 
   # "80" and "80.0" are the same threshold.
@@ -619,31 +570,20 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
       else: @period_options ++ [{Utils.format_period(seconds), seconds}]
   end
 
-  defp profile_path(socket, nil) do
-    %{org: org, product: product} = socket.assigns.current_scope
-    ~p"/org/#{org}/#{product}/settings/health"
-  end
-
-  defp profile_path(socket, profile_id) do
-    %{org: org, product: product} = socket.assigns.current_scope
-    ~p"/org/#{org}/#{product}/settings/health?#{[profile: profile_id]}"
-  end
-
-  defp profile_name(%{platform: nil}), do: "Default"
-  defp profile_name(%{platform: platform}), do: platform
-
-  defp row_name(%{key: key}), do: key
+  @doc "A profile's name: its platform, or Default."
+  @spec profile_name(HealthProfile.t()) :: String.t()
+  def profile_name(%{platform: nil}), do: "Default"
+  def profile_name(%{platform: platform}), do: platform
 
   defp devices(1), do: "1 device"
   defp devices(count), do: "#{delimit(count)} devices"
 
-  defp metrics(1), do: "1 metric"
-  defp metrics(count), do: "#{count} metrics"
-
   defp delimit(count), do: number_to_delimited(count, precision: 0)
 
-  defp changes(1), do: "1 unsaved change"
-  defp changes(count), do: "#{count} unsaved changes"
+  @doc ~s("1 unsaved change", "2 unsaved changes".)
+  @spec changes(pos_integer()) :: String.t()
+  def changes(1), do: "1 unsaved change"
+  def changes(count), do: "#{count} unsaved changes"
 
   # The counts the impact card shows: today's, moved by what the edits would
   # change, once the preview has worked it out. Kept in assigns rather than
@@ -693,55 +633,270 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
     |> Enum.flat_map(fn {field, messages} -> Enum.map(messages, &"#{field_name(field)} #{&1}.") end)
   end
 
-  defp field_name(:warning_threshold), do: "Warning"
-  defp field_name(:alert_threshold), do: "Unhealthy"
+  defp field_name(:warning_threshold), do: "The warning level"
+  defp field_name(:alert_threshold), do: "The alert level"
   defp field_name(:warning_period_seconds), do: "The warning period"
-  defp field_name(:alert_period_seconds), do: "The unhealthy period"
+  defp field_name(:alert_period_seconds), do: "The alert period"
   defp field_name(:key), do: "This metric"
   defp field_name(field), do: field |> to_string() |> String.replace("_", " ") |> String.capitalize()
 
-  attr(:id, :string, required: true)
-  attr(:class, :any, default: nil)
-  attr(:platforms, :list, required: true)
-  attr(:profiles, :list, required: true)
-  attr(:resets, :integer, required: true)
+  @impl Phoenix.LiveComponent
+  def render(assigns) do
+    assigns =
+      assigns
+      |> assign(:editable?, authorized?(:"product:update", assigns.current_scope))
+      |> assign(:counting, Status.counting(assigns.product))
 
-  # A profile is for a platform the product's firmware reports, picked from
-  # those without one. With none left the button stays, disabled, saying why.
-  defp add_platform_profile(assigns) do
     ~H"""
-    <form id={@id} phx-change="create-platform-profile" class={["flex flex-col gap-2", @class]}>
-      <%= if @platforms != [] do %>
-        <.button type="label" class="relative w-full">
-          <span class="lucide-plus" aria-hidden="true"></span>
-          Add a platform profile <%!-- A new id puts the select back when the server refuses a pick. --%>
-          <select
-            id={"#{@id}-platform-#{@resets}"}
-            name="platform"
-            aria-label="Add a platform profile"
-            class="absolute inset-0 cursor-pointer opacity-0"
+    <div id={@id} class="@container flex flex-col gap-5 px-6 pt-5 pb-8 max-sm:gap-4 max-sm:px-4 max-sm:pt-3">
+      <p
+        :if={!@editable?}
+        id="read-only-notice"
+        class="flex items-center gap-2 rounded-card border border-line-default bg-surface-muted px-4 py-3 text-ui/4.5 text-content-body"
+      >
+        <span class="lucide-eye size-4 text-content-muted" aria-hidden="true"></span>
+        <span>You can see these profiles, but your role in {@current_scope.org.name} can't change them.</span>
+      </p>
+
+      <div class="flex items-end justify-between gap-6">
+        <div class="flex max-w-160 min-w-0 flex-col gap-1">
+          <h2 id="profile-name" class={["text-section-title text-content-strong", @profile.platform && "font-mono"]}>
+            {profile_name(@profile)}
+          </h2>
+          <p class="text-xs/4.5 text-content-body">
+            <%= if @profile.platform do %>
+              For the {devices(@device_count)} whose firmware reports the <span class="font-mono">{@profile.platform}</span> platform.
+            <% else %>
+              For the {devices(@device_count)} whose platform has no profile of its own.
+            <% end %>
+            A level is reached when a metric's median over its period gets to it.
+            <span :if={@editable? && @unsaved > 0} id="unsaved-changes" class="font-medium text-warning-content">{changes(@unsaved)}</span>
+          </p>
+        </div>
+        <div :if={@editable?} class="flex shrink-0 items-center gap-2 max-sm:hidden">
+          <.button
+            :if={@unsaved == 0 && @profile.platform}
+            id="delete-profile"
+            size="sm"
+            phx-click="delete-profile"
+            phx-target={@myself}
+            data-confirm={"Delete the #{@profile.platform} profile? Its devices will use Default."}
           >
-            <option value="">Choose a platform</option>
-            {Phoenix.HTML.Form.options_for_select(@platforms, nil)}
-          </select>
-        </.button>
-      <% else %>
-        <%!-- A disabled button swallows the hover, so it lets the hover through
-             to its wrapper, which carries the reason. --%>
-        <span
-          title={
-            if length(@profiles) > 1,
-              do: "Every platform in this product's firmware has a profile.",
-              else: "No firmware uploaded to this product reports a platform yet."
-          }
-          class="flex cursor-not-allowed"
-        >
-          <.button class="pointer-events-none w-full" disabled>
-            <span class="lucide-plus" aria-hidden="true"></span> Add a platform profile
+            <span class="lucide-trash size-3.5" aria-hidden="true"></span> Delete profile
           </.button>
-        </span>
-      <% end %>
-    </form>
+          <.button :if={@unsaved > 0} id="discard" size="sm" phx-click="discard" phx-target={@myself}>Discard</.button>
+          <.button id="save-profile" style="primary" size="sm" type="submit" form="profile-metrics">Save</.button>
+        </div>
+      </div>
+
+      <section id="profile-impact" class="flex flex-col gap-2.5 rounded-card border border-line-default bg-surface-raised px-4 py-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+          <h3 class="flex items-center gap-2 text-ui/4.5 font-semibold text-content-strong">
+            {if @unsaved > 0, do: "If you save", else: "Right now"}
+            <span
+              :if={@unsaved > 0 && is_nil(@deltas) && (@previewing? || @saved_previewing?)}
+              class="lucide-loader-circle size-3.5 animate-spin text-content-faint"
+              title="Working out what the changes would do"
+              aria-hidden="true"
+            ></span>
+          </h3>
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-content-body">
+            <.impact_legend id_prefix="impact" shown={@shown_counts} deltas={@deltas} />
+          </div>
+        </div>
+        <div :if={@shown_total > 0} class="flex h-1.5 gap-0.5 overflow-hidden rounded-full">
+          <div :if={@shown_counts.healthy > 0} class="bg-success" style={share(@shown_counts.healthy, @shown_total)}></div>
+          <div :if={@shown_counts.warning > 0} class="bg-warning" style={share(@shown_counts.warning, @shown_total)}></div>
+          <div :if={@shown_counts.unhealthy > 0} class="bg-alert" style={share(@shown_counts.unhealthy, @shown_total)}></div>
+          <div :if={@shown_counts.unknown > 0} class="bg-line-strong" style={share(@shown_counts.unknown, @shown_total)}></div>
+        </div>
+        <p :if={@shown_total == 0} class="text-ui text-content-muted">No devices use this profile yet.</p>
+      </section>
+
+      <form
+        id="profile-metrics"
+        phx-change="edit"
+        phx-submit="save"
+        phx-target={@myself}
+        class="@container flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised"
+      >
+        <div class="flex items-center justify-between border-b border-line-default px-4 py-3 @3xl:hidden">
+          <h3 class="text-ui/4.5 font-semibold text-content-strong">Metrics</h3>
+          <span class="text-xs text-content-muted">{length(@draft)} · {Enum.count(@draft, & &1.featured)} featured</span>
+        </div>
+
+        <div class="grid h-9 grid-cols-[minmax(0,1fr)_11.25rem_11.25rem_4rem_1.5rem] items-center gap-x-4 border-b border-line-default bg-surface-muted/40 px-4 text-label text-content-muted uppercase @max-3xl:hidden">
+          <span>Metric</span>
+          <span class="flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-warning"></span>Warning level</span>
+          <span class="flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-alert"></span>Alert level</span>
+          <span class="text-center">Featured</span>
+          <span class="sr-only">Remove</span>
+        </div>
+
+        <p :if={@draft == []} class="border-b border-line-subtle px-4 py-6 text-ui text-content-muted">
+          This profile has no metrics, so its devices' health is always unknown.
+        </p>
+
+        <div
+          :for={{row, index} <- Enum.with_index(@draft)}
+          id={"metric-#{row.key}"}
+          class={[
+            "grid grid-cols-[minmax(0,1fr)_11.25rem_11.25rem_4rem_1.5rem] items-center gap-x-4 gap-y-2.5 border-b border-line-subtle px-4 py-2.5",
+            "@max-3xl:grid-cols-[minmax(0,1fr)_2rem_2rem] @max-3xl:gap-x-2 @max-3xl:py-3.5",
+            cond do
+              @errors[index] -> "bg-alert-soft"
+              row_changed?(@saved, row) -> "bg-warning-soft/40"
+              true -> nil
+            end
+          ]}
+        >
+          <div class="flex min-w-0 flex-col gap-0.5">
+            <div class="flex items-center gap-2">
+              <%= cond do %>
+                <% label = @custom_labels[row.key] -> %>
+                  <span class="truncate text-ui/4.5 font-medium text-content-strong">{label}</span>
+                  <span class="truncate font-mono text-xs/4 text-content-muted">{row.key}</span>
+                <% true -> %>
+                  <span class="truncate font-mono text-ui/4.5 text-content-strong">{row.key}</span>
+              <% end %>
+              <span :if={is_nil(row.id)} class="rounded bg-primary/10 px-1.5 py-0.5 text-xs/4 text-primary">new</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-x-1 text-xs/4 text-content-muted">
+              <%= cond do %>
+                <% summary = fleet_summary(@observed_stats, row.key) -> %>
+                  <span>{summary}</span>
+                <% @analytics? -> %>
+                  <span>No readings yet</span>
+                <% true -> %>
+              <% end %>
+              <%= if open = row.id && @open_counts[row.key] do %>
+                <span :if={fleet_summary(@observed_stats, row.key) || @analytics?} aria-hidden="true">·</span>
+                <span id={"metric-#{row.key}-open"} class="text-content-body">{delimit(open)} open</span>
+              <% end %>
+              <%= if suggestion = @editable? && suggestion_to_offer(@observed_stats, row) do %>
+                <span :if={fleet_summary(@observed_stats, row.key)} aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  phx-click="use-suggested"
+                  phx-value-index={index}
+                  phx-target={@myself}
+                  title="Unusual for this fleet: Tukey's fences over at least a week of its readings"
+                  class="cursor-pointer font-medium text-primary hover:text-primary-hover @max-3xl:basis-full @max-3xl:text-left"
+                >
+                  Use suggested {Utils.format_number(suggestion.warning)} / {Utils.format_number(suggestion.alert)}
+                </button>
+              <% end %>
+            </div>
+            <p :for={message <- @errors[index] || []} class="text-xs/4.5 text-alert-content">{message}</p>
+          </div>
+
+          <div class="@max-3xl:col-span-3 @max-3xl:row-start-2">
+            <.level_fields index={index} level="warning" row={row} disabled={!@editable?} target={@myself} />
+          </div>
+          <div class="@max-3xl:col-span-3 @max-3xl:row-start-3">
+            <.level_fields index={index} level="alert" row={row} disabled={!@editable?} target={@myself} />
+          </div>
+
+          <div class="flex justify-center @max-3xl:col-start-2 @max-3xl:row-start-1 @max-3xl:self-start">
+            <button
+              type="button"
+              phx-click="toggle-featured"
+              phx-value-index={index}
+              phx-target={@myself}
+              disabled={!@editable?}
+              aria-pressed={to_string(row.featured)}
+              aria-label={"Feature #{row.key}"}
+              title={
+                if row.featured,
+                  do: "Featured: it has a tile at the top of the device page",
+                  else: "Feature it: give it a tile at the top of the device page"
+              }
+              class="flex size-8 cursor-pointer items-center justify-center rounded hover:bg-surface-muted disabled:cursor-default disabled:hover:bg-transparent"
+            >
+              <span
+                class={[
+                  "size-4",
+                  if(row.featured, do: "lucide-star--fill text-primary", else: "lucide-star text-content-faint")
+                ]}
+                aria-hidden="true"
+              ></span>
+            </button>
+          </div>
+
+          <div class="flex justify-center @max-3xl:col-start-3 @max-3xl:row-start-1 @max-3xl:self-start">
+            <button
+              :if={@editable?}
+              type="button"
+              phx-click="remove-metric"
+              phx-value-index={index}
+              phx-target={@myself}
+              aria-label={"Remove #{row.key}"}
+              title="Remove it from this profile"
+              class="flex size-6 cursor-pointer items-center justify-center rounded text-content-faint hover:bg-surface-muted hover:text-content-strong @max-3xl:size-8"
+            >
+              <span class="lucide-x size-3.5" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+
+        <div :if={@editable? && @add_options != []} class="flex items-center gap-2 px-4 py-2.5 @max-3xl:flex-col @max-3xl:items-stretch">
+          <label class="relative flex h-7.5 w-70 items-center gap-1.5 rounded border border-dashed border-line-dashed px-2.5 text-ui text-content-muted hover:border-line-strong hover:text-content-strong @max-3xl:h-9 @max-3xl:w-full @max-3xl:justify-center">
+            <span class="lucide-plus size-3.5" aria-hidden="true"></span>
+            <span>Add a metric…</span>
+            <select name="add_key" aria-label="Add a metric" class="absolute inset-0 cursor-pointer opacity-0">
+              <option value="">Add a metric…</option>
+              {Phoenix.HTML.Form.options_for_select(@add_options, nil)}
+            </select>
+          </label>
+          <span class="text-xs text-content-faint @max-3xl:hidden">Any metric your devices report</span>
+        </div>
+      </form>
+
+      <div class="grid grid-cols-2 gap-4 @max-3xl:grid-cols-1">
+        <section id="counts-toward-health" class="flex flex-col gap-2 rounded-card border border-line-default bg-surface-raised px-4 py-3.5">
+          <h3 class="text-ui/4.5 font-semibold text-content-strong">Counts toward health</h3>
+          <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui/4.5 text-content-body">
+            <.level_chip level={@counting.threshold_warning} /> at its warning level, <.level_chip level={@counting.threshold_alert} /> at its alert level
+          </p>
+          <.link patch={@health_status_path} class="self-start text-xs font-medium text-primary hover:text-primary-hover">
+            Change in Health status →
+          </.link>
+        </section>
+        <section class="flex flex-col gap-2 rounded-card border border-line-default bg-surface-raised px-4 py-3.5">
+          <h3 class="flex items-center gap-1.5 text-ui/4.5 font-semibold text-content-strong">
+            <span class="lucide-star--fill size-3.5 text-primary" aria-hidden="true"></span> Featured metrics
+          </h3>
+          <p class="text-ui/4.5 text-content-body">
+            Get a tile at the top of the device page. A device uses its platform's profile if there is one, and Default otherwise.
+          </p>
+        </section>
+      </div>
+
+      <div :if={@profile.platform && @editable?} class="sm:hidden">
+        <.button
+          id="delete-profile-phone"
+          class="w-full"
+          phx-click="delete-profile"
+          phx-target={@myself}
+          data-confirm={"Delete the #{@profile.platform} profile? Its devices will use Default."}
+        >
+          <span class="lucide-trash size-4" aria-hidden="true"></span> Delete the {@profile.platform} profile
+        </.button>
+      </div>
+
+      <%!-- On a phone the save buttons stay in reach at the bottom while there's something to save. --%>
+      <div
+        :if={@unsaved > 0 && @editable?}
+        id="save-bar"
+        class="sticky bottom-0 -mx-4 -mb-8 flex items-center justify-between gap-3 border-t border-line-default bg-surface-raised px-4 py-3 sm:hidden"
+      >
+        <span class="text-ui text-warning-content">{changes(@unsaved)}</span>
+        <div class="flex gap-2">
+          <.button phx-click="discard" phx-target={@myself}>Discard</.button>
+          <.button style="primary" type="submit" form="profile-metrics">Save</.button>
+        </div>
+      </div>
+    </div>
     """
   end
 
@@ -770,33 +925,50 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
     |> Enum.reject(fn {status, _label, _dot} -> status == :unknown and shown.unknown == 0 end)
   end
 
+  attr(:level, :atom, required: true, values: [:warning, :unhealthy])
+
+  # What a level counts as toward health, as the status badges name it.
+  defp level_chip(assigns) do
+    ~H"""
+    <span class={[
+      "inline-flex items-center gap-1.25 rounded-full px-1.75 py-px text-xs/4 font-medium",
+      if(@level == :unhealthy, do: "bg-alert-soft text-alert-content", else: "bg-warning-soft text-warning-content")
+    ]}>
+      <span class={["size-1.5 rounded-full", if(@level == :unhealthy, do: "bg-alert", else: "bg-warning")]}></span>
+      {if @level == :unhealthy, do: "Unhealthy", else: "Warning"}
+    </span>
+    """
+  end
+
   attr(:index, :integer, required: true)
   attr(:level, :string, required: true, values: ["warning", "alert"])
   attr(:row, :map, required: true)
   attr(:disabled, :boolean, required: true)
+  attr(:target, :any, required: true)
 
   # One level's threshold and period. The operator sits inside the threshold
-  # field and flips on click: `≥` when high is unhealthy, `≤` when low is (a
-  # frame rate goes bad low).
+  # field and flips on click: `≥` when a high reading is the problem, `≤`
+  # when a low one is (a frame rate goes bad low).
   defp level_fields(assigns) do
     ~H"""
-    <div class="flex min-w-0 items-center gap-2">
-      <span class="flex w-24 shrink-0 items-center gap-2 text-sm text-content-body @3xl:hidden">
+    <div class="flex min-w-0 items-center gap-1.5">
+      <span class="flex w-24 shrink-0 items-center gap-2 text-ui text-content-body @3xl:hidden">
         <span class={["size-1.5 rounded-full", if(@level == "warning", do: "bg-warning", else: "bg-alert")]}></span>
-        {if @level == "warning", do: "Warning", else: "Unhealthy"}
+        {if @level == "warning", do: "Warning", else: "Alert"}
       </span>
-      <div class="flex h-8 w-20 shrink-0 items-center rounded border border-line-control bg-surface-raised focus-within:border-primary @max-3xl:h-9">
+      <div class="flex h-7 w-18 shrink-0 items-center gap-1 rounded border border-line-control bg-surface-raised px-2 focus-within:border-primary focus-within:ring-2 focus-within:ring-notice-soft @max-3xl:h-9 @max-3xl:w-24">
         <button
           type="button"
           phx-click="flip-operator"
           phx-value-index={@index}
+          phx-target={@target}
           disabled={@disabled}
           title={
             if @row.operator == :lte,
-              do: "Unhealthy at or below the thresholds. Click to flip.",
-              else: "Unhealthy at or above the thresholds. Click to flip."
+              do: "Reached at or below these levels. Click to flip.",
+              else: "Reached at or above these levels. Click to flip."
           }
-          class="flex h-full shrink-0 cursor-pointer items-center pl-2 font-mono text-xs text-content-faint hover:text-content-strong disabled:cursor-default disabled:hover:text-content-faint"
+          class="flex h-full shrink-0 cursor-pointer items-center font-mono text-xs text-content-faint hover:text-content-strong disabled:cursor-default disabled:hover:text-content-faint"
         >
           {if @row.operator == :lte, do: "≤", else: "≥"}
         </button>
@@ -807,16 +979,16 @@ defmodule NervesHubWeb.Live.Product.HealthProfiles do
           value={Map.fetch!(@row, :"#{@level}_threshold")}
           disabled={@disabled}
           phx-debounce="300"
-          aria-label={"#{row_name(@row)} #{if @level == "warning", do: "warning", else: "unhealthy"} threshold"}
-          class="size-full min-w-0 border-0 bg-transparent py-0 pr-2 pl-1.5 font-mono text-sm text-content-strong focus:ring-0 disabled:text-content-muted"
+          aria-label={"#{@row.key} #{@level} level"}
+          class="size-full min-w-0 border-0 bg-transparent p-0 font-mono text-xs text-content-strong focus:ring-0 disabled:text-content-muted"
         />
       </div>
-      <span class="shrink-0 text-ui text-content-faint">for</span>
+      <span class="shrink-0 text-xs text-content-faint">for</span>
       <select
         name={"metrics[#{@index}][#{@level}_period_seconds]"}
         disabled={@disabled}
-        aria-label={"#{row_name(@row)} #{if @level == "warning", do: "warning", else: "unhealthy"} period"}
-        class="h-8 w-20 shrink-0 rounded border border-line-control bg-surface-raised py-0 pr-7 pl-2 font-mono text-sm text-content-strong focus:border-primary focus:ring-0 disabled:text-content-muted @max-3xl:h-9 @max-3xl:w-auto @max-3xl:flex-1"
+        aria-label={"#{@row.key} #{@level} period"}
+        class="h-7 w-18 shrink-0 rounded border border-line-control bg-surface-raised py-0 pr-6 pl-2 font-mono text-xs text-content-strong focus:border-primary focus:ring-0 disabled:text-content-muted @max-3xl:h-9 @max-3xl:w-auto @max-3xl:flex-1"
       >
         {Phoenix.HTML.Form.options_for_select(period_options(Map.fetch!(@row, :"#{@level}_period_seconds")), Map.fetch!(@row, :"#{@level}_period_seconds"))}
       </select>

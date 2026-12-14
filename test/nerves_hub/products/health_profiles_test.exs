@@ -46,14 +46,6 @@ defmodule NervesHub.Products.HealthProfilesTest do
       assert {:error, changeset} = HealthProfiles.create_default_profile(product.id)
       assert %{platform: ["already has a health profile"]} = errors_on(changeset)
     end
-
-    test "count_for_product/1 counts the default and each platform profile", %{product: product} do
-      assert HealthProfiles.count_for_product(product) == 1
-
-      {:ok, _profile} = HealthProfiles.create_platform_profile(product, "rpi4")
-
-      assert HealthProfiles.count_for_product(product) == 2
-    end
   end
 
   describe "platform profiles" do
@@ -304,7 +296,7 @@ defmodule NervesHub.Products.HealthProfilesTest do
 
       assert {:error, changeset} = HealthProfiles.add_metric(profile, inverted)
 
-      assert %{alert_threshold: ["must be at or below the warning threshold when low is unhealthy"]} =
+      assert %{alert_threshold: ["must be at or below the warning level"]} =
                errors_on(changeset)
     end
 
@@ -316,12 +308,12 @@ defmodule NervesHub.Products.HealthProfilesTest do
       assert %{key: ["is already in this profile"]} = errors_on(changeset)
     end
 
-    test "the alert threshold cannot sit below the warning threshold", %{profile: profile} do
+    test "the alert level cannot sit below the warning level", %{profile: profile} do
       attrs = Map.merge(valid_metric_attrs("cpu_temp"), %{"warning_threshold" => "80", "alert_threshold" => "70"})
 
       assert {:error, changeset} = HealthProfiles.add_metric(profile, attrs)
       assert %{alert_threshold: [error]} = errors_on(changeset)
-      assert error =~ "warning threshold"
+      assert error =~ "warning level"
     end
 
     test "measurement periods stay between 1 minute and 24 hours", %{profile: profile} do

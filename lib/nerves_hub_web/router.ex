@@ -23,7 +23,6 @@ defmodule NervesHubWeb.Router do
   alias Live.Product.Components
   alias Live.Product.ErrorGroup
   alias Live.Product.Errors
-  alias Live.Product.HealthProfiles
   alias Live.Product.HealthSignals
   alias Live.Product.Insights
   alias Live.Product.Notifications
@@ -615,7 +614,8 @@ defmodule NervesHubWeb.Router do
       live("/org/:org_name/:product_name/notifications", Notifications)
 
       live("/org/:org_name/:product_name/settings", Live.Product.Settings)
-      live("/org/:org_name/:product_name/settings/health", HealthProfiles)
+      # Thresholds were here, as the Device health tab, before Health signals had them.
+      live("/org/:org_name/:product_name/settings/health", HealthSignals, :thresholds)
       live("/org/:org_name/:product_name/settings/api_keys", ApiKeys)
     end
   end

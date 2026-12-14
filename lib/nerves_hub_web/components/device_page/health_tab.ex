@@ -519,7 +519,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
             <span :if={@health_profile} class="text-content-muted max-sm:hidden">
               Thresholds from
               <.link
-                navigate={~p"/org/#{@org}/#{@product}/settings/health"}
+                navigate={~p"/org/#{@org}/#{@product}/health?#{[tab: "settings", section: "thresholds", profile: @health_profile.id]}"}
                 class="font-medium text-content-strong underline decoration-1 underline-offset-3 hover:decoration-content-muted"
               >
                 {profile_name(@health_profile)}
@@ -593,7 +593,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         >
           Thresholds from
           <.link
-            navigate={~p"/org/#{@org}/#{@product}/settings/health"}
+            navigate={~p"/org/#{@org}/#{@product}/health?#{[tab: "settings", section: "thresholds", profile: @health_profile.id]}"}
             class="font-medium text-content-strong underline decoration-1 underline-offset-3 hover:decoration-content-muted"
           >
             {profile_name(@health_profile)}

@@ -20,7 +20,8 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> visit("/org/#{org.name}/#{product.name}/settings")
       |> assert_has("h1", text: "Product settings")
       |> assert_has("nav a[aria-current='page']", text: "General")
-      |> assert_has("nav a", text: "Device health")
+      |> assert_has("nav a", text: "API keys")
+      |> refute_has("nav a", text: "Device health")
       |> refute_has("#read-only-notice")
     end
 
