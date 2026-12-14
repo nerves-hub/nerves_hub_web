@@ -941,8 +941,8 @@ defmodule NervesHubWeb.CoreComponents do
   Suggests matches for the token after the last comma, excluding tags already
   in the input, via the `TagAutocomplete` JS hook. Suggestions come from either:
 
-    * `available_tags` — every tag, filtered in the browser. For small sets.
-    * `search_event` — a LiveView event the hook pushes the typed token to,
+    * `available_tags` - every tag, filtered in the browser. For small sets.
+    * `search_event` - a LiveView event the hook pushes the typed token to,
       replying `%{tags: [...]}`. For large sets such as device tags. Nothing is
       suggested until something is typed.
 
