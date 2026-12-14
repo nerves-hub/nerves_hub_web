@@ -6,8 +6,8 @@
 //
 // Suggestions come from either:
 //
-//   - `data-available-tags` — a JSON array of every tag, matched in the browser.
-//   - `data-tag-search="<event>"` — a LiveView event the hook pushes the token
+//   - `data-available-tags` - a JSON array of every tag, matched in the browser.
+//   - `data-tag-search="<event>"` - a LiveView event the hook pushes the token
 //     to, replying with matches. For large tag sets. Nothing is suggested until
 //     something is typed.
 //
