@@ -741,7 +741,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
   defp kind_extra(:flapping, %{top: top}) when is_binary(top), do: " · most on #{top}"
   defp kind_extra(_kind, _stats), do: ""
 
-  defp footer(:threshold), do: "Open on its own, by level"
+  defp footer(:threshold), do: "Past a metric's warning or alert level"
   defp footer(:flapping), do: "Keeps dropping its connection"
   defp footer(:anomaly), do: "Unlike its own usual range"
   defp footer(:outlier), do: "Unlike its peers"
