@@ -99,7 +99,7 @@ defmodule NervesHubWeb.Components.HealthSignals do
   outliers compare with the rest, and a strip of its devices for each
   metric.
 
-  Hiding it keeps the header and the picker. Sends `toggle-peer-strips`.
+  Hiding the strips keeps the header and the picker. Sends `toggle-peer-strips`.
   The caller leaves it out when outliers couldn't be found and none are left
   from before, since the list under it says so.
   """
@@ -107,13 +107,17 @@ defmodule NervesHubWeb.Components.HealthSignals do
     result = assigns.found.result
     ranked = if result, do: OutliersView.ranked_groups(result), else: []
     picked = Enum.find(ranked, fn {group, _count} -> OutliersView.group_key(group) == assigns.group end)
+    reads = assigns.reads
 
     assigns =
       assign(assigns,
         result: result,
         ranked: ranked,
         picked: picked,
-        total: if(result, do: length(result.devices), else: 0)
+        total: if(result, do: length(result.devices), else: 0),
+        # Strips kept from before a change of period aren't drawn under the
+        # outliers found over the new one, as the rows' lines aren't.
+        current_reads?: reads.ok? and not is_nil(result) and reads.result.period == result.period
       )
 
     ~H"""
@@ -153,11 +157,11 @@ defmodule NervesHubWeb.Components.HealthSignals do
         </p>
 
         <%= if @picked && @shown do %>
-          <.strips_skeleton :if={!@reads.ok? && !@reads.failed} />
-          <p :if={@reads.failed && !@reads.ok?} class="text-xs text-content-muted">
+          <.strips_skeleton :if={!@current_reads? && !@reads.failed} />
+          <p :if={@reads.failed && !@current_reads?} id="peers-reads-failed" class="text-xs text-content-muted">
             This group’s devices couldn’t be read just now. Open the page again to try once more.
           </p>
-          <.strips :if={@reads.ok?} result={@result} group={@group} spread={@reads.result.spread} loading={@reads.loading} />
+          <.strips :if={@current_reads?} result={@result} group={@group} spread={@reads.result.spread} loading={@reads.loading} />
         <% end %>
       </div>
     </section>

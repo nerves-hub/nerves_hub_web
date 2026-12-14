@@ -187,6 +187,28 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#outlier-#{busy.id}")
     end
 
+    @tag :capture_log
+    test "strips that can't be read over a new period say so, rather than show the last period's", %{
+      conn: conn,
+      org: org,
+      product: product,
+      busy: busy
+    } do
+      stub(Outliers, :spread, fn
+        _product, _group, "7d", _keys -> raise "ClickHouse didn't answer"
+        product, group, period, keys -> call_original(Outliers, :spread, [product, group, period, keys])
+      end)
+
+      conn
+      |> visit(outliers_path(org, product))
+      |> assert_has("#peer-strips", timeout: 2_000)
+      |> select("Period", option: "Last 7 days")
+      |> assert_has("#peers-reads-failed", text: "Open the page again to try once more.", timeout: 2_000)
+      |> refute_has("#peer-strips")
+      |> assert_has("#outlier-list [role=columnheader]", text: "Last 7 days")
+      |> assert_has("#outlier-#{busy.id}")
+    end
+
     test "the strips stay hidden once hidden", %{conn: conn, user: user, org: org, product: product} do
       conn
       |> visit(outliers_path(org, product))

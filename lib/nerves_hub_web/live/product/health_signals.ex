@@ -631,10 +631,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # outliers with the metric its row draws: its furthest. Nil until outliers
   # have been found.
   defp group_wanted(%{found: %AsyncResult{result: %{} = found}, outlier_group: group}) when not is_nil(group) do
-    pairs =
-      for device <- found.devices, OutliersView.group_key(device) == group do
-        {device.id, hd(OutliersView.per_family(device.metrics)).key}
-      end
+    pairs = for device <- HealthSignalsView.group_outliers(found, group), do: {device.id, hd(device.metrics).key}
 
     {group, found.period, OutliersView.strip_keys(found, group), pairs}
   end

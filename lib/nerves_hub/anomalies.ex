@@ -1038,11 +1038,12 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  The open anomalies of each of `device_ids` that `scope` can see, against
-  each device's own history, the longest running first, keyed by device ID.
+  The open anomalies of each of `device_ids` that `scope` can see, the
+  longest running first, keyed by device ID.
 
   The peers detector's are left out, as `page/6` leaves them out. A device
-  with none isn't a key. Each comes with its device, with its latest
+  with none isn't a key, and the map is empty where the scope can't see the
+  product's anomalies. Each comes with its device, with its latest
   connection.
   """
   @spec open_on_devices(Scope.t(), Product.t(), [pos_integer()]) :: %{pos_integer() => [Anomaly.t()]}
