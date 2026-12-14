@@ -168,6 +168,41 @@ defmodule NervesHub.HealthDetections.TimelineTest do
     end
   end
 
+  describe "fetch_open/4" do
+    test "finds an open one of the kinds asked for, and nothing else", context do
+      %{user: user, org: org, device: device} = context
+      scope = scope(user, org)
+
+      open = Fixtures.flapping_detection_fixture(device, %{started_at: at(14, 0)})
+
+      ended =
+        Fixtures.flapping_detection_fixture(device, %{
+          started_at: at(12, 0),
+          ended_at: at(12, 6),
+          end_reason: :recovered
+        })
+
+      assert {:ok, %{id: id}} = Timeline.fetch_open(scope, device, [:flapping], open.id)
+      assert id == open.id
+      assert Timeline.fetch_open(scope, device, [:threshold], open.id) == {:error, :not_found}
+      assert Timeline.fetch_open(scope, device, [:flapping], ended.id) == {:error, :not_found}
+    end
+
+    test "finds nothing on another device, or one the member doesn't see", context do
+      %{user: user, org: org, product: product, firmware: firmware, device: device} = context
+      hidden = Fixtures.device_fixture(org, product, firmware, %{tags: ["lab"]})
+      open = Fixtures.flapping_detection_fixture(hidden, %{started_at: at(14, 0)})
+
+      assert Timeline.fetch_open(scope(user, org), device, [:flapping], open.id) == {:error, :not_found}
+
+      member = Fixtures.user_fixture()
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["fleet"]})
+      {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
+
+      assert Timeline.fetch_open(scope(member, org, role), hidden, [:flapping], open.id) == {:error, :not_found}
+    end
+  end
+
   defp scope(user, org, role \\ :admin),
     do: user |> Repo.reload!() |> Scope.for_user() |> Scope.put_org(org) |> Scope.put_role(role)
 end

@@ -26,6 +26,9 @@ defmodule NervesHub.HealthDetections.Timeline do
   alias NervesHub.HealthDetections.Status
   alias NervesHub.Repo
 
+  @typedoc "A change of status in the history: when, and to what."
+  @type change() :: {DateTime.t(), String.t()}
+
   @typedoc "A stretch of one status, `until` exclusive."
   @type span() :: %{from: DateTime.t(), until: DateTime.t(), status: Status.status()}
 
@@ -82,8 +85,7 @@ defmodule NervesHub.HealthDetections.Timeline do
   (nil if none), and `changes`, those after it up to `until` in time order,
   each `{timestamp, status}`. Without either, `health` stands.
   """
-  @spec build({DateTime.t(), String.t()} | nil, [{DateTime.t(), String.t()}], map() | nil, DateTime.t(), DateTime.t()) ::
-          [span()]
+  @spec build(change() | nil, [change()], map() | nil, DateTime.t(), DateTime.t()) :: [span()]
   def build(nil, [], health, from, until) do
     case health do
       %{status: status} when not is_nil(status) ->
@@ -148,6 +150,24 @@ defmodule NervesHub.HealthDetections.Timeline do
     |> limit(@most_detections)
     |> select([_d, f], f)
     |> Repo.all()
+  end
+
+  @doc """
+  The device's open detection `id`, if it's of one of `kinds` and `scope`
+  sees the device, for a person about to dismiss it. Whether they may is
+  for the dismissal to decide.
+  """
+  @spec fetch_open(Scope.t(), Device.t(), [atom()], integer()) :: {:ok, Detection.t()} | {:error, :not_found}
+  def fetch_open(%Scope{} = scope, %Device{} = device, kinds, id) when is_integer(id) do
+    Device
+    |> where([d], d.id == ^device.id and is_nil(d.deleted_at))
+    |> Visibility.where_visible(scope)
+    |> join(:inner, [d], f in Detection,
+      on: f.device_id == d.id and f.org_id == d.org_id and f.product_id == d.product_id
+    )
+    |> where([_d, f], f.id == ^id and f.kind in ^kinds and is_nil(f.ended_at))
+    |> select([_d, f], f)
+    |> Repo.fetch()
   end
 
   @doc """

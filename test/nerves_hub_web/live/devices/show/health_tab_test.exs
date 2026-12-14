@@ -517,10 +517,13 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       |> assert_has("#health-why-detection-#{flapping.id}", text: "Flapping connections")
       |> assert_has("#health-why-detection-#{flapping.id}", text: "Not confirmed yet.")
       |> click_button("#health-why-cause-#{detection.id} button", "Dismiss")
-      |> assert_has("#health-detection-dismiss", text: "Memory over 70%")
+      |> assert_has("#health-detection-dismiss", text: "Dismiss Memory over 70%?")
       |> assert_has("#health-detection-dismiss",
-        text: "Not raised again until Memory is back under its Warning threshold."
+        text: "It stops counting toward this device's health until memory is back under 70%."
       )
+      |> assert_has("#health-detection-dismiss-effect", text: "Warning")
+      |> assert_has("#health-detection-dismiss-effect", text: "Nothing else on this device counts")
+      |> assert_has("#health-detection-dismiss-form", text: "a sign 70% may be too low")
       |> within("#health-detection-dismiss-form", &choose(&1, "Not a problem", exact: false))
       |> click_button("#health-detection-dismiss button[type=submit]", "Dismiss")
       |> assert_has("div", text: "Memory over 70% dismissed.")
@@ -739,13 +742,13 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
-      |> assert_has("#health-connection-lane", text: "Online 92% of this period", timeout: 2000)
-      |> assert_has("#health-connection-lane", text: "1 disconnect")
-      |> assert_has("#health-connection-lane", text: "1 reconnect")
-      |> assert_has("#health-connection-lane [role=tooltip]", text: "Offline for 14 min")
-      |> assert_has("#health-connection-lane [role=tooltip]", text: "Stopped sending heartbeats")
-      |> assert_has("#health-connection-lane [role=tooltip]", text: "Came back on Wi-Fi · 10.0.4.17")
-      |> assert_has("#health-connection-lane [data-offline-detail]",
+      |> assert_has("#health-timeline-connection", text: "Online 92%", timeout: 2000)
+      |> assert_has("#health-timeline-connection", text: "1 disconnect")
+      |> assert_has("#health-timeline-connection", text: "1 reconnect")
+      |> assert_has("#health-timeline-connection [role=tooltip]", text: "Offline for 14 min")
+      |> assert_has("#health-timeline-connection [role=tooltip]", text: "Stopped sending heartbeats")
+      |> assert_has("#health-timeline-connection [role=tooltip]", text: "Came back on Wi-Fi · 10.0.4.17")
+      |> assert_has("#health-timeline-connection [data-offline-detail]",
         text: "Stopped sending heartbeats · came back on Wi-Fi"
       )
     end
@@ -762,9 +765,9 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
-      |> assert_has("#health-connection-lane [role=tooltip]", text: "Came back", timeout: 2000)
-      |> refute_has("#health-connection-lane", text: "Closed the connection")
-      |> assert_has("#health-connection-lane [data-offline-detail]", text: "Came back")
+      |> assert_has("#health-timeline-connection [role=tooltip]", text: "Came back", timeout: 2000)
+      |> refute_has("#health-timeline-connection", text: "Closed the connection")
+      |> assert_has("#health-timeline-connection [data-offline-detail]", text: "Came back")
     end
 
     test "follows the zoom", %{conn: conn, org: org, product: product, device: device} do
@@ -778,16 +781,16 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
-      |> assert_has("#health-connection-lane", text: "1 disconnect", timeout: 2000)
+      |> assert_has("#health-timeline-connection", text: "1 disconnect", timeout: 2000)
       |> unwrap(fn view ->
         render_hook(view, "charts-zoomed", %{
           "from" => DateTime.to_unix(ago.(40), :millisecond),
           "until" => DateTime.to_unix(ago.(10), :millisecond)
         })
       end)
-      |> assert_has("#health-connection-lane", text: "Online 100% of this period")
-      |> assert_has("#health-connection-lane", text: "0 disconnects")
-      |> refute_has("#health-connection-lane [data-offline-span]")
+      |> assert_has("#health-timeline-connection", text: "Online 100%")
+      |> assert_has("#health-timeline-connection", text: "0 disconnects")
+      |> refute_has("#health-timeline-connection [data-offline-span]")
     end
   end
 

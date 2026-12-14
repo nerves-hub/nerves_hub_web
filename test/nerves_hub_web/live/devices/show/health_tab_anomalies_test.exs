@@ -62,7 +62,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
   end
 
   describe "with the product on" do
-    test "shows the callout, the chip, the usual line, the lane and the chart's mark", context do
+    test "shows the callout, the chip, the usual line, its row and the chart's mark", context do
       %{conn: conn, org: org, product: product, device: device} = context
       product = set_mode(product, :on)
       id = memory_anomaly(product, device)
@@ -76,19 +76,21 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
       |> assert_has("#anomaly-#{id} button", text: "Expected change")
       |> assert_has("#health-anomaly-chip", text: "Anomaly · Memory")
       |> assert_has("#health-tile-memory", text: "Usual 59–62%")
-      |> assert_has("#health-anomaly-lane", text: "1 open · 0 ended this period")
-      |> assert_has("#health-anomaly-lane [role=tooltip]", text: "Memory 1,302 MB, usually 1,180–1,240 MB")
+      |> assert_has("#health-detection-#{id}", text: "Memory climbing", timeout: 2000)
+      |> assert_has("#health-detection-#{id}", text: "Anomaly · since")
+      |> assert_has("#health-detection-#{id}", text: "Confirmed")
+      |> assert_has("#health-detection-#{id}", text: "Doesn't count")
       |> assert_has("#health-chart-mem_used_percent", text: "Anomaly")
       |> assert_has("#health-chart-legend", text: "Usual range")
     end
 
-    test "with nothing found, the lane says so and nothing else shows", context do
+    test "with nothing found, the table says so and nothing else shows", context do
       %{conn: conn, org: org, product: product, device: device} = context
       product = set_mode(product, :on)
 
       conn
       |> visit(health_path(org, product, device))
-      |> assert_has("#health-anomaly-lane", text: "None in this period")
+      |> assert_has("#health-timeline-detections", text: "Nothing was detected over this period.", timeout: 2000)
       |> refute_has("#health-anomaly-chip")
       |> refute_has("section[id^=anomaly-]")
     end
@@ -121,16 +123,15 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
       conn
       |> visit(health_path(org, product, device))
       |> within("#anomaly-#{id}", &click_button(&1, "Expected change"))
-      |> assert_has("#anomaly-dismiss-#{id}", text: "What was it?")
-      |> assert_has("#anomaly-dismiss-#{id} input[value=expected][checked]")
-      |> within("#anomaly-dismiss-#{id}", fn session ->
-        session
-        |> fill_in("Note", with: "Bigger cache in 2.4.1")
-        |> click_button("Dismiss")
-      end)
+      |> assert_has("#health-detection-dismiss h2", text: "Dismiss Memory anomaly?")
+      |> assert_has("#health-detection-dismiss", text: "the usual range of memory is relearned")
+      |> assert_has("#health-detection-dismiss input[value=expected][checked]")
+      |> within("#health-detection-dismiss-form", &fill_in(&1, "Note", with: "Bigger cache in 2.4.1", exact: false))
+      |> click_button("#health-detection-dismiss button[type=submit]", "Dismiss")
+      |> assert_has("div", text: "Memory anomaly dismissed.")
       |> refute_has("#anomaly-#{id}")
-      |> assert_has("#health-anomaly-lane", text: "0 open · 1 ended this period")
-      |> assert_has("#health-anomaly-lane [role=tooltip]", text: "Dismissed as an expected change")
+      |> assert_has("#health-detection-#{id}", text: "Dismissed", timeout: 2000)
+      |> assert_has("#health-detection-#{id}", text: "Expected change")
 
       assert %Anomaly{end_reason: :dismissed, feedback: :expected, note: "Bigger cache in 2.4.1"} =
                Repo.get!(Anomaly, id)
@@ -170,11 +171,11 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
       |> assert_has("#anomaly-#{id} h2", text: "wifi_rssi has been falling for 2 h")
       |> assert_has("#anomaly-#{id}", text: "-74 now, down from a usual -62–-55.")
       |> assert_has("#anomaly-#{id} .lucide-trending-down")
-      |> assert_has("#health-anomaly-lane button", text: "wifi_rssi · falling since")
-      |> assert_has("#health-anomaly-lane [role=tooltip]", text: "Suspected, and still below its usual range")
+      |> assert_has("#health-detection-#{id}", text: "wifi_rssi falling", timeout: 2000)
+      |> assert_has("#health-detection-#{id}", text: "Suspected")
     end
 
-    test "the dismiss popover keeps its answer and note when the anomaly changes", context do
+    test "the dismiss dialog keeps its answer and note when the anomaly changes", context do
       %{conn: conn, org: org, product: product, device: device} = context
       product = set_mode(product, :on)
       id = memory_anomaly(product, device)
@@ -184,7 +185,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
       |> within("#anomaly-#{id}", &click_button(&1, "Expected change"))
       |> unwrap(fn view ->
         view
-        |> form("#anomaly-dismiss-#{id}", %{"feedback" => "not_a_problem", "note" => "Load test"})
+        |> form("#health-detection-dismiss-form", %{"feedback" => "not_a_problem", "note" => "Load test"})
         |> render_change()
 
         # A check records a new reading, and the tab reads its anomalies again.
@@ -193,9 +194,9 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
         render(view)
       end)
       |> assert_has("#anomaly-#{id}", text: "1,340 MB now")
-      |> assert_has("#anomaly-dismiss-#{id} input[value=not_a_problem][checked]")
-      |> refute_has("#anomaly-dismiss-#{id} input[value=expected][checked]")
-      |> assert_has("#anomaly-dismiss-#{id} textarea", text: "Load test")
+      |> assert_has("#health-detection-dismiss input[value=not_a_problem][checked]")
+      |> refute_has("#health-detection-dismiss input[value=expected][checked]")
+      |> assert_has("#health-detection-dismiss textarea", text: "Load test")
     end
 
     test "a member without anomaly:dismiss sees no buttons, and the event is refused", context do
@@ -215,7 +216,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
       assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
                catch_exit(
                  unwrap(session, fn view ->
-                   render_click(view, "anomaly-dismiss", %{"anomaly_id" => "#{id}", "feedback" => "expected"})
+                   render_click(view, "health-detection-dismiss", %{"detection_id" => "#{id}", "feedback" => "expected"})
                  end)
                )
 
@@ -231,10 +232,10 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
 
       conn
       |> visit(health_path(org, product, device))
-      |> assert_has("#health-history")
+      |> assert_has("#health-timeline-detections", timeout: 2000)
       |> refute_has("#anomaly-#{id}")
       |> refute_has("#health-anomaly-chip")
-      |> refute_has("#health-anomaly-lane")
+      |> refute_has("#health-detection-#{id}")
 
       user |> Ecto.Changeset.change(server_role: :admin) |> Repo.update!()
 
@@ -243,7 +244,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
       |> visit(health_path(org, product, device))
       |> assert_has("#anomaly-#{id}")
       |> assert_has("#health-anomaly-chip", text: "Anomaly · Memory")
-      |> assert_has("#health-anomaly-lane", text: "1 open")
+      |> assert_has("#health-detection-#{id}", text: "Memory climbing", timeout: 2000)
     end
   end
 
@@ -254,8 +255,8 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
 
     conn
     |> visit(health_path(org, product, device))
-    |> assert_has("#health-history")
+    |> assert_has("#health-timeline-detections", timeout: 2000)
     |> refute_has("#anomaly-#{id}")
-    |> refute_has("#health-anomaly-lane")
+    |> refute_has("#health-detection-#{id}")
   end
 end

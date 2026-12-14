@@ -12,6 +12,7 @@ import AttentionList from "./hooks/attentionList.js"
 import AdvancedQueryEditor from "./hooks/advancedQueryEditor.js"
 import Chart from "./hooks/chart.js"
 import ConnectionLane from "./hooks/connectionLane.js"
+import HealthTimeline from "./hooks/healthTimeline.js"
 import CommandPalette from "./hooks/commandPalette.js"
 import Console from "./hooks/console.js"
 import CopyToClipboard from "./hooks/copyToClipboard.js"
@@ -73,6 +74,7 @@ let liveSocket = new LiveSocket("/live", Socket, {
     Chart,
     CommandPalette,
     ConnectionLane,
+    HealthTimeline,
     Console,
     CopyToClipboard,
     CrossFadeOnUpdate,
