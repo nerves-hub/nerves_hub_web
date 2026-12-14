@@ -135,14 +135,13 @@ defmodule NervesHub.HealthDetections.History do
   @spec statuses(Product.t(), pos_integer(), String.t(), DateTime.t()) :: {:ok, statuses()} | {:error, term()}
   def statuses(%Product{id: product_id}, days, time_zone, now \\ DateTime.utc_now()) do
     {dates, since} = days(days, time_zone, now)
+    params = [product_id, since, now]
 
     with :ok <- analytics(),
-         {ids, levels} = held(product_id),
-         params = [product_id, since, now, ids, levels],
          {:ok, %{rows: day_rows}} <- AnalyticsRepo.query(days_sql(), params ++ [time_zone], timeout: @query_timeout),
          {:ok, %{rows: [[unhealthy, warning]]}} <- AnalyticsRepo.query(worst_sql(), params, timeout: @query_timeout),
-         {:ok, %{rows: [[median, returns]]}} <-
-           AnalyticsRepo.query(median_sql(), [product_id, since, now], timeout: @query_timeout) do
+         {:ok, %{rows: [[median, returns]]}} <- AnalyticsRepo.query(median_sql(), params, timeout: @query_timeout),
+         {:ok, held} <- held(product_id, now) do
       by_day = Map.new(day_rows, fn [day, unhealthy, warning] -> {to_date(day), {unhealthy, warning}} end)
 
       {:ok,
@@ -150,25 +149,50 @@ defmodule NervesHub.HealthDetections.History do
          days:
            Enum.map(dates, fn date ->
              {unhealthy, warning} = Map.get(by_day, date, {0, 0})
-             %{date: date, unhealthy: unhealthy, warning: warning}
+             %{date: date, unhealthy: unhealthy + held.unhealthy, warning: warning + held.warning}
            end),
-         unhealthy: unhealthy,
-         warning: warning,
+         unhealthy: unhealthy + held.unhealthy,
+         warning: warning + held.warning,
          median_seconds: if(returns > 0, do: round(median))
        }}
     end
   end
 
-  # The product's devices that are Unhealthy or Warning now, by level, for
-  # the spans their expired history no longer holds.
-  defp held(product_id) do
-    DeviceHealth
-    |> join(:inner, [h], d in Device, on: d.id == h.device_id)
-    |> where([h, d], d.product_id == ^product_id and is_nil(d.deleted_at) and h.status in [:unhealthy, :warning])
-    |> select([h], {h.device_id, h.status})
-    |> Repo.all()
-    |> Enum.map(fn {device_id, status} -> {device_id, if(status == :unhealthy, do: 2, else: 1)} end)
-    |> Enum.unzip()
+  # How many of the product's devices are Unhealthy and Warning now with no
+  # row in the history, whose status has held over the whole period. Which
+  # devices have rows is read rather than the statuses sent: a product's ids
+  # can outgrow what ClickHouse takes in a parameter.
+  defp held(product_id, now) do
+    statuses =
+      DeviceHealth
+      |> join(:inner, [h], d in Device, on: d.id == h.device_id)
+      |> where([h, d], d.product_id == ^product_id and is_nil(d.deleted_at) and h.status in [:unhealthy, :warning])
+      |> select([h], {h.device_id, h.status})
+      |> Repo.all()
+
+    with {:ok, recorded} <- recorded(product_id, now, statuses) do
+      counts =
+        statuses
+        |> Enum.reject(fn {device_id, _status} -> Map.has_key?(recorded, device_id) end)
+        |> Enum.frequencies_by(fn {_device_id, status} -> status end)
+
+      {:ok, %{unhealthy: Map.get(counts, :unhealthy, 0), warning: Map.get(counts, :warning, 0)}}
+    end
+  end
+
+  # The devices with a row in the history before now, as map keys.
+  defp recorded(_product_id, _now, []), do: {:ok, %{}}
+
+  defp recorded(product_id, now, _statuses) do
+    sql = """
+    SELECT DISTINCT device_id
+    FROM device_health_history
+    WHERE product_id = {$0:UInt64} AND timestamp < {$1:DateTime64(6, 'UTC')}
+    """
+
+    with {:ok, %{rows: rows}} <- AnalyticsRepo.query(sql, [product_id, now], timeout: @query_timeout) do
+      {:ok, Map.new(rows, fn [device_id] -> {device_id, true} end)}
+    end
   end
 
   defp to_date(%Date{} = date), do: date
@@ -176,17 +200,9 @@ defmodule NervesHub.HealthDetections.History do
 
   # Each row as a span: its status holds from its timestamp until the
   # device's next row, or until now. Only the spans that weren't healthy and
-  # reach into the period matter. A device held Unhealthy or Warning now
-  # ($3, $4) that has no row left spans the whole period. The rows are named
-  # once: ClickHouse (25.4) fails to parse the same filter written out on
-  # both sides of the UNION ALL.
+  # reach into the period matter.
   defp spans_sql() do
     """
-    WITH rows AS (
-      SELECT device_id, timestamp, status
-      FROM device_health_history
-      WHERE product_id = {$0:UInt64} AND timestamp < {$2:DateTime64(6, 'UTC')}
-    )
     SELECT device_id, level, from_at, to_at
     FROM (
       SELECT
@@ -196,17 +212,10 @@ defmodule NervesHub.HealthDetections.History do
         leadInFrame(timestamp, 1, {$2:DateTime64(6, 'UTC')}) OVER (
           PARTITION BY device_id ORDER BY timestamp ASC ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING
         ) AS to_at
-      FROM rows
+      FROM device_health_history
+      WHERE product_id = {$0:UInt64} AND timestamp < {$2:DateTime64(6, 'UTC')}
     )
     WHERE level > 0 AND to_at > {$1:DateTime64(6, 'UTC')}
-    UNION ALL
-    SELECT
-      tupleElement(held, 1) AS device_id,
-      tupleElement(held, 2) AS level,
-      {$1:DateTime64(6, 'UTC')} AS from_at,
-      {$2:DateTime64(6, 'UTC')} AS to_at
-    FROM (SELECT arrayJoin(arrayZip({$3:Array(UInt64)}, {$4:Array(UInt8)})) AS held)
-    WHERE tupleElement(held, 1) NOT IN (SELECT device_id FROM rows)
     """
   end
 
@@ -218,8 +227,8 @@ defmodule NervesHub.HealthDetections.History do
       SELECT device_id, day, max(level) AS worst
       FROM (#{spans_sql()})
       ARRAY JOIN range(
-        toUInt32(toDate(greatest(from_at, {$1:DateTime64(6, 'UTC')}), {$5:String})),
-        toUInt32(toDate(subtractMicroseconds(to_at, 1), {$5:String})) + 1
+        toUInt32(toDate(greatest(from_at, {$1:DateTime64(6, 'UTC')}), {$3:String})),
+        toUInt32(toDate(subtractMicroseconds(to_at, 1), {$3:String})) + 1
       ) AS day
       GROUP BY device_id, day
     )

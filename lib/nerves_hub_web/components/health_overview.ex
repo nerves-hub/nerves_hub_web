@@ -226,7 +226,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
             <% end %>
           </div>
 
-          <%!-- Under lg there's no column header, so the cell says what it counts, and shows nothing when nothing is open. --%>
+          <%!-- Under lg there's no column header, so the cell says what it counts, and is hidden when every open one counts. --%>
           <div
             role="cell"
             class={[
