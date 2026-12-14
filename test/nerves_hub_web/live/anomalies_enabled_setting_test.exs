@@ -38,7 +38,7 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
     } do
       {:ok, product} = Anomalies.switch(product, :on)
       turn_off()
-      # Flapping connections would still show the page and a section of its Settings tab.
+      # Flapping connections would show a section of its Settings tab.
       stub(NervesHub.HealthDetections, :available?, fn -> false end)
 
       conn
@@ -53,11 +53,12 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
 
       product |> Ecto.Changeset.change(outliers_enabled: false) |> Repo.update!()
 
-      assert_raise NervesHubWeb.NotFoundError, fn -> visit(conn, "/org/#{org.name}/#{product.name}/health") end
-
       conn
+      |> visit("/org/#{org.name}/#{product.name}/health?tab=open")
+      |> assert_has("#signal-tab-overview[aria-current=page]")
+      |> refute_has("#signal-tab-anomalies")
       |> visit("/org/#{org.name}/#{product.name}/devices")
-      |> refute_has("#nav-health-signals")
+      |> refute_has("#nav-health-signals", text: "open")
     end
   end
 

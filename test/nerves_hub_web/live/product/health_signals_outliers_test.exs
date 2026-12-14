@@ -42,9 +42,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       busy: busy
     } do
       conn
-      |> visit(page_path(org, product))
+      |> visit(outliers_path(org, product))
       |> assert_has("#signal-tab-outliers[aria-current=page]", text: "1", timeout: 2_000)
-      |> assert_has("#health-signals-summary", text: "1 open on 1 device")
       |> assert_has("#peer-group-picker", text: "#{firmware.version} · 2 GB")
       |> assert_has("#peer-group-picker", text: "12 devices")
       |> assert_has("#peer-group-menu a", text: "#{firmware.version} · 4 GB")
@@ -270,7 +269,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       product = product |> Product.anomalies_changeset(:on) |> Repo.update!()
 
       conn
-      |> visit(page_path(org, product))
+      |> visit(page_path(org, product) <> "?tab=open")
       |> assert_has("#anomaly-tab-open[aria-current]")
       |> assert_has("#signal-tab-outliers", text: "1", timeout: 2_000)
       |> unwrap(fn view ->
@@ -293,9 +292,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       anomaly = anomaly(product, busy)
 
       conn
-      |> visit(page_path(org, product))
-      |> assert_has("#health-signals-summary", text: "2 open on 1 device", timeout: 2_000)
-      |> assert_has("#anomaly-#{anomaly.id}", text: "Also an outlier")
+      |> visit(page_path(org, product) <> "?tab=open")
+      |> assert_has("#anomaly-#{anomaly.id}", text: "Also an outlier", timeout: 2_000)
       |> click_link("#signal-tab-outliers", "Outliers")
       |> assert_has("#outlier-#{busy.id}", text: "Also an anomaly", timeout: 2_000)
     end
@@ -309,15 +307,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       limited
       |> signed_in_conn()
       |> visit(outliers_path(org, product))
-      |> assert_has("#signal-tab-anomalies[aria-current=page]")
+      |> assert_has("#signal-tab-overview[aria-current=page]")
+      |> assert_has("#signal-tab-anomalies")
       |> refute_has("#signal-tab-outliers")
+      |> refute_has("#signal-tab-history")
       |> refute_has("#peers-banner")
-
-      product |> Product.anomalies_changeset(:off) |> Repo.update!()
-
-      # Flapping connections would still show the page.
-      stub(NervesHub.HealthDetections, :available?, fn -> false end)
-      assert_raise NervesHubWeb.NotFoundError, fn -> limited |> signed_in_conn() |> visit(page_path(org, product)) end
     end
   end
 
@@ -414,14 +408,17 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       on_exit(fn -> Application.put_env(:nerves_hub, :analytics_enabled, true) end)
     end
 
-    test "there's no Outliers tab, no page and no card", %{conn: conn, org: org, product: product} do
-      assert_raise NervesHubWeb.NotFoundError, fn -> visit(conn, page_path(org, product)) end
-
+    test "there's no Outliers or History tab and no card", %{conn: conn, org: org, product: product} do
       conn
+      |> visit(page_path(org, product))
+      |> assert_has("#signal-tab-overview[aria-current=page]")
+      |> refute_has("#signal-tab-outliers")
+      |> refute_has("#signal-tab-history")
+      |> refute_has("#signal-tab-flapping")
       |> visit(insights_path(org, product))
       |> assert_has("#insights-lists")
       |> refute_has("#health-signals")
-      |> refute_has("#nav-health-signals")
+      |> assert_has("#nav-health-signals")
     end
   end
 
@@ -442,7 +439,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       conn
       |> visit(outliers_path(org, product) <> "&firmware=#{firmware.uuid}&ram=2048")
       |> unwrap(&render_async/1)
-      |> assert_has("#signal-tab-anomalies[aria-current=page]")
+      |> assert_has("#signal-tab-overview[aria-current=page]")
       |> refute_has("#signal-tab-outliers")
       |> refute_has("#peers-banner")
     end
@@ -465,9 +462,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       on_exit(fn -> Application.put_env(:nerves_hub, :outliers_enabled, true) end)
     end
 
-    test "there's no page while anomalies and flapping connections are off", %{conn: conn, org: org, product: product} do
-      stub(NervesHub.HealthDetections, :available?, fn -> false end)
-      assert_raise NervesHubWeb.NotFoundError, fn -> visit(conn, page_path(org, product)) end
+    test "the page has no Outliers tab", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit(page_path(org, product))
+      |> assert_has("#signal-tab-overview[aria-current=page]")
+      |> refute_has("#signal-tab-outliers")
     end
   end
 

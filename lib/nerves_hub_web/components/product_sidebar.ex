@@ -18,12 +18,11 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   product in the organization are counted only when it opens. A member who sees only
   some devices gets none of the product-wide pages or figures, except the online
   count and the Health signals link, which cover only the devices they can see.
-  The Health signals link shows where the product's anomalies are visible
-  (`Anomalies.visible?/2`, so in preview only to server admins), where its
-  outliers are on (`Outliers.enabled?/1`) for a member who sees every device,
-  or where flapping connections are looked for (`HealthDetections.available?/0`).
-  Its count is the open anomalies and flapping connections: counting outliers
-  would read ClickHouse on every page. The root carries
+  Every product has the Health signals link, since every device has a
+  health status. Its count is the open anomalies, where they're visible
+  (`Anomalies.visible?/2`, so in preview only to server admins), and flapping
+  connections, where they're looked for (`HealthDetections.available?/0`):
+  counting outliers would read ClickHouse on every page. The root carries
   `data-attention` with the most severe status, which the phone top bar's menu
   button shows as a dot (see `app.css`).
   """
@@ -37,7 +36,6 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   alias NervesHub.Devices.Health
   alias NervesHub.ErrorReports
   alias NervesHub.HealthDetections
-  alias NervesHub.Insights.Outliers
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.Workflows
   alias NervesHub.ProductNotifications
@@ -162,8 +160,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         components: nil,
         notifications: nil,
         anomalies: anomalies,
-        flapping: flapping,
-        health_signals?: not is_nil(anomalies) or not is_nil(flapping)
+        flapping: flapping
       }
     else
       %{
@@ -177,8 +174,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         components: if(product.extensions.components, do: Components.product_missing_count(product)),
         notifications: ProductNotifications.count(product),
         anomalies: anomalies,
-        flapping: flapping,
-        health_signals?: not is_nil(anomalies) or not is_nil(flapping) or Outliers.enabled?(product)
+        flapping: flapping
       }
     end
   end
@@ -386,7 +382,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             selected_icon="lucide-file-code-corner--bold"
           />
 
-          <.divider :if={@status.every_device? || @status.health_signals?} />
+          <.divider />
 
           <%= if @status.every_device? do %>
             <.nav_link
@@ -402,12 +398,9 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             />
           <% end %>
 
-          <%!-- Where the product's anomalies are visible (`Anomalies.visible?/2`),
-                to a member who sees only some devices too, since the page
-                lists only theirs, or where its outliers are on for a member
-                who sees every device. --%>
+          <%!-- Every product's, to a member who sees only some devices too,
+                since the page lists only theirs. --%>
           <.nav_link
-            :if={@status.health_signals?}
             id="nav-health-signals"
             label="Health signals"
             path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/health"}
