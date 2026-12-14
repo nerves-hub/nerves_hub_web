@@ -2,46 +2,15 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
   # Not async: the History tab and the change since yesterday read the
   # AnalyticsRepo (ClickHouse).
   use NervesHubWeb.ConnCase.Browser, async: false
-  use AssertEventually, timeout: 2000, interval: 50
-
-  import Ecto.Query, only: [where: 2]
 
   alias NervesHub.Accounts
-  alias NervesHub.Analytics.Buffer
-  alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices.Device
-  alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Status
   alias NervesHub.Repo
 
   defp page_path(org, product, query \\ ""), do: "/org/#{org.name}/#{product.name}/health#{query}"
-
-  # Writes each `{device, status, at}` to the health history and waits until
-  # ClickHouse returns them all.
-  defp history(rows) do
-    for {device, status, at} <- rows do
-      Buffer.insert(
-        DeviceHealthHistory,
-        DeviceHealthHistory.changeset(%{
-          timestamp: at,
-          org_id: device.org_id,
-          product_id: device.product_id,
-          device_id: device.id,
-          status: status,
-          status_reasons: ""
-        })
-      )
-    end
-
-    :ok = Buffer.flush(DeviceHealthHistory)
-    [{device, _status, _at} | _rows] = rows
-
-    assert_eventually(
-      AnalyticsRepo.aggregate(where(DeviceHealthHistory, product_id: ^device.product_id), :count) == length(rows)
-    )
-  end
 
   # The fixture's device Unhealthy over its CPU threshold, and a second
   # device Warning from a flapping connection.
@@ -93,7 +62,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
   end
 
   test "shows the change since yesterday", %{conn: conn, org: org, product: product, device: device} do
-    history([{device, "unhealthy", DateTime.add(DateTime.utc_now(), -1, :hour)}])
+    Fixtures.health_history_fixture([{device, "unhealthy", DateTime.add(DateTime.utc_now(), -1, :hour)}])
 
     conn
     |> visit(page_path(org, product))
@@ -127,7 +96,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
       product: product,
       device: device
     } do
-      history([
+      Fixtures.health_history_fixture([
         {device, "warning", DateTime.add(DateTime.utc_now(), -3, :day)},
         {device, "unhealthy", DateTime.add(DateTime.utc_now(), -1, :day)}
       ])

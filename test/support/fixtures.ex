@@ -5,6 +5,7 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Accounts.Org
   alias NervesHub.Accounts.OrgKey
   alias NervesHub.Accounts.TwoFactor
+  alias NervesHub.Analytics.Buffer
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Archives
   alias NervesHub.AuditLogs.AuditLog
@@ -18,6 +19,7 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.NetworkIdentity
@@ -808,6 +810,45 @@ defmodule NervesHub.Fixtures do
       )
     )
     |> Repo.insert!()
+  end
+
+  @doc """
+  Each `{device, status, at}` in the health history in ClickHouse, written
+  through the analytics buffer as health evaluation writes it. Waits until
+  ClickHouse returns them all, so the product's history must start empty.
+  """
+  def health_history_fixture([{first, _status, _at} | _rest] = rows) do
+    for {device, status, at} <- rows do
+      Buffer.insert(
+        DeviceHealthHistory,
+        DeviceHealthHistory.changeset(%{
+          timestamp: at,
+          org_id: device.org_id,
+          product_id: device.product_id,
+          device_id: device.id,
+          status: status,
+          status_reasons: ""
+        })
+      )
+    end
+
+    :ok = Buffer.flush(DeviceHealthHistory)
+    query = Ecto.Query.where(DeviceHealthHistory, product_id: ^first.product_id)
+    await(fn -> AnalyticsRepo.aggregate(query, :count) == length(rows) end, 40)
+  end
+
+  defp await(written?, tries) do
+    cond do
+      written?.() ->
+        :ok
+
+      tries > 1 ->
+        Process.sleep(50)
+        await(written?, tries - 1)
+
+      true ->
+        raise "the health history wasn't readable from ClickHouse in time"
+    end
   end
 
   @doc """

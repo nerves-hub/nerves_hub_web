@@ -1,13 +1,9 @@
 defmodule NervesHub.HealthDetections.HistoryTest do
   # Not async: statuses are read from the AnalyticsRepo (ClickHouse).
   use NervesHub.DataCase, async: false
-  use AssertEventually, timeout: 2000, interval: 50
 
-  import Ecto.Query
+  import Ecto.Query, only: [where: 2]
 
-  alias NervesHub.Analytics.Buffer
-  alias NervesHub.AnalyticsRepo
-  alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections.History
   alias NervesHub.ManagedDeployments.DeploymentRelease
@@ -32,34 +28,9 @@ defmodule NervesHub.HealthDetections.HistoryTest do
 
   defp at(day, hour), do: DateTime.new!(Date.new!(2026, 11, day), Time.new!(hour, 0, 0, {0, 6}), "Etc/UTC")
 
-  # Writes each `{device, status, at}` to the health history and waits until
-  # ClickHouse returns them all.
-  defp history(rows) do
-    for {device, status, at} <- rows do
-      Buffer.insert(
-        DeviceHealthHistory,
-        DeviceHealthHistory.changeset(%{
-          timestamp: at,
-          org_id: device.org_id,
-          product_id: device.product_id,
-          device_id: device.id,
-          status: status,
-          status_reasons: ""
-        })
-      )
-    end
-
-    :ok = Buffer.flush(DeviceHealthHistory)
-    [{device, _status, _at} | _rows] = rows
-
-    assert_eventually(
-      AnalyticsRepo.aggregate(where(DeviceHealthHistory, product_id: ^device.product_id), :count) == length(rows)
-    )
-  end
-
   describe "statuses/4" do
     test "counts each device at its worst each day, and over the period", %{product: product, devices: [a, b, _c]} do
-      history([
+      Fixtures.health_history_fixture([
         # Warning from before the period, Unhealthy for a day, then healthy again.
         {a, "warning", at(10, 12)},
         {a, "unhealthy", at(12, 6)},
@@ -88,7 +59,7 @@ defmodule NervesHub.HealthDetections.HistoryTest do
 
     test "puts a day in the member's time zone", %{product: product, devices: [a | _devices]} do
       # 11pm on the 14th in UTC is 11am on the 15th in Auckland.
-      history([{a, "unhealthy", at(14, 23)}, {a, "healthy", at(15, 1)}])
+      Fixtures.health_history_fixture([{a, "unhealthy", at(14, 23)}, {a, "healthy", at(15, 1)}])
 
       assert {:ok, %{days: days}} = History.statuses(product, 7, "Pacific/Auckland", @now)
 
@@ -96,7 +67,7 @@ defmodule NervesHub.HealthDetections.HistoryTest do
     end
 
     test "has no median without a device back to healthy", %{product: product, devices: [a | _devices]} do
-      history([{a, "warning", at(16, 10)}])
+      Fixtures.health_history_fixture([{a, "warning", at(16, 10)}])
 
       assert {:ok, %{median_seconds: nil}} = History.statuses(product, 7, "Etc/UTC", @now)
     end
@@ -112,7 +83,7 @@ defmodule NervesHub.HealthDetections.HistoryTest do
 
   describe "changes/3" do
     test "is how many became each status, less those that stopped", %{product: product, devices: [a, b, c]} do
-      history([
+      Fixtures.health_history_fixture([
         {a, "unhealthy", at(17, 8)},
         {b, "warning", at(15, 0)},
         {b, "healthy", at(17, 9)},

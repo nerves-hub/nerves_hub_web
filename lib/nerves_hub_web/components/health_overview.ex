@@ -68,7 +68,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
           ></span>
         </div>
         <p class="text-xs text-content-muted">
-          Each device counts once, under what drives its status. A device that's offline keeps the status it last had.
+          Each device counts once, under its status. A device that's offline keeps the status it last had.
         </p>
       </div>
     </section>

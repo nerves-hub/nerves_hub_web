@@ -226,11 +226,15 @@ defmodule NervesHub.HealthDetections.Overview do
       |> Enum.map(&elem(&1, 6))
       |> Enum.sum()
 
+    # A threshold counts as soon as it opens. Any other kind counts only
+    # where the product counts it, and then only once it's confirmed.
+    counts_once_confirmed? = kind != :threshold and Map.fetch!(settings, kind) != :none
+
     not_counted =
       cond do
         kind == :threshold -> 0
-        Map.fetch!(settings, kind) == :none -> open
-        true -> suspected
+        counts_once_confirmed? -> suspected
+        true -> open
       end
 
     %{
@@ -240,7 +244,7 @@ defmodule NervesHub.HealthDetections.Overview do
       thresholds: if(kind == :threshold, do: thresholds(rows)),
       unhealthy: Map.get(counted, {kind, key, "unhealthy"}, 0),
       warning: Map.get(counted, {kind, key, "warning"}, 0),
-      suspected: if(kind == :threshold or Map.fetch!(settings, kind) == :none, do: 0, else: suspected),
+      suspected: if(counts_once_confirmed?, do: suspected, else: 0),
       not_counted: not_counted
     }
   end

@@ -541,7 +541,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
-  # A period since left is dropped, and the one wanted now is read.
+  # A period since left is dropped, and the one wanted now is read, if the
+  # History tab is still open.
   def handle_async(:history, {:ok, {read_for, result}}, %{assigns: assigns} = socket) do
     if read_for == {assigns.history_days, assigns.time_zone} do
       history =
@@ -554,10 +555,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       |> assign(:history, history)
       |> noreply()
     else
-      socket
-      |> assign(:history, nil)
-      |> start_history(DateTime.truncate(DateTime.utc_now(), :second))
-      |> noreply()
+      socket = assign(socket, history: nil, history_for: nil)
+
+      if assigns.tab == :history,
+        do: socket |> start_history(DateTime.truncate(DateTime.utc_now(), :second)) |> noreply(),
+        else: noreply(socket)
     end
   end
 
@@ -806,26 +808,23 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
-  # The devices by status, for the summary over every tab, and the anomalies
-  # and flapping connections counted on the tabs.
+  # The devices by status, for the summary over every tab, the anomalies
+  # and flapping connections counted on the tabs, and which devices have an
+  # anomaly open, which the Outliers tab marks.
   defp assign_signals(%{assigns: %{current_scope: scope, product: product}} = socket) do
     since = DateTime.add(DateTime.truncate(DateTime.utc_now(), :second), -@recent_days, :day)
 
-    {flapping_count, flapping_ids} =
-      if socket.assigns.flapping? do
-        # A device has at most one open, so the count is the set's size.
-        ids = HealthDetections.open_device_ids(scope, product)
-        {MapSet.size(ids), ids}
-      else
-        {0, MapSet.new()}
-      end
+    # A device has at most one open, so the count is the set's size.
+    flapping_count =
+      if socket.assigns.flapping?,
+        do: MapSet.size(HealthDetections.open_device_ids(scope, product)),
+        else: 0
 
     socket
     |> assign(:status_counts, Overview.counts(scope, product, overview_kinds(socket.assigns)))
     |> assign(:counts, Anomalies.page_counts(scope, product, since))
     |> assign(:anomaly_since, Anomalies.open_since_by_device(scope, product))
     |> assign(:flapping_count, flapping_count)
-    |> assign(:flapping_ids, flapping_ids)
   end
 
   # The kinds of detection the member may see on the Overview tab:

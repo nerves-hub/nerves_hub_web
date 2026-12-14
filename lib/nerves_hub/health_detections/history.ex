@@ -239,7 +239,7 @@ defmodule NervesHub.HealthDetections.History do
   end
 
   defp analytics() do
-    if Application.get_env(:nerves_hub, :analytics_enabled), do: :ok, else: {:error, :analytics_off}
+    if HealthDetections.available?(), do: :ok, else: {:error, :analytics_off}
   end
 
   @doc """
@@ -352,8 +352,7 @@ defmodule NervesHub.HealthDetections.History do
     })
     |> group_by([f], [f.kind, selected_as(:day)])
     |> Repo.all()
-    |> Enum.map(&{&1.kind, &1.day, &1.count})
-    |> Map.new(fn {kind, date, count} -> {{kind, date}, count} end)
+    |> Map.new(&{{&1.kind, &1.day}, &1.count})
   end
 
   # The devices each kind counted toward over the period, at worst, by what
