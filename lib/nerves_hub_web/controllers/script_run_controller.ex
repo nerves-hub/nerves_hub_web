@@ -10,6 +10,8 @@ defmodule NervesHubWeb.ScriptRunController do
 
   plug(:require_membership)
   plug(:require_every_device)
+  # Device output can hold credentials; as for running a script on one device.
+  plug(:require_permission, :"support_script:run")
 
   @doc """
   A run's device results as a CSV, named with the export time since a running

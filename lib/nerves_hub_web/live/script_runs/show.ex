@@ -4,6 +4,8 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
 
   Device results are paginated, filterable and sortable. Live updates refresh
   only the status counts, never the visible rows.
+
+  Needs `support_script:run`, since it shows device output.
   """
 
   use NervesHubWeb, :live_view
@@ -47,7 +49,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   @filter_types %{identifier: :string, status: :string}
 
   @impl Phoenix.LiveView
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def mount(%{"script_run_id" => id}, _session, %{assigns: %{current_scope: scope}} = socket) do
     run = ScriptRunners.get_by_id!(scope, id)
 
@@ -80,7 +82,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   end
 
   @impl Phoenix.LiveView
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def handle_params(params, _uri, socket) do
     pagination_opts = Map.merge(@default_pagination, pagination_changes(params))
     filters = Map.merge(@default_filters, filter_changes(params))
@@ -97,21 +99,21 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   end
 
   @impl Phoenix.LiveView
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def handle_event("paginate", %{"page" => page_num}, socket) do
     socket
     |> push_patch(to: self_path(socket, %{"page_number" => page_num}))
     |> noreply()
   end
 
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def handle_event("set-paginate-opts", %{"page-size" => page_size}, socket) do
     socket
     |> push_patch(to: self_path(socket, %{"page_size" => page_size, "page_number" => 1}))
     |> noreply()
   end
 
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def handle_event("update-filters", params, %{assigns: %{paginate_opts: paginate_opts}} = socket) do
     page_params = %{"page_number" => @default_page, "page_size" => paginate_opts.page_size}
 
@@ -121,7 +123,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   end
 
   # Clicking the sorted column reverses it.
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def handle_event("sort", %{"sort" => value}, %{assigns: %{current_sort: value}} = socket) do
     sort_direction = if socket.assigns.sort_direction == "desc", do: "asc", else: "desc"
 
@@ -130,7 +132,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> noreply()
   end
 
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def handle_event("sort", %{"sort" => value}, socket) do
     socket
     |> push_patch(to: self_path(socket, %{sort_direction: "asc", sort: value}))
@@ -138,7 +140,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   end
 
   # Clicking a row shows its output; clicking it again hides it.
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def handle_event("toggle-output", %{"id" => id}, socket) do
     # A string from the browser; tests may push an integer.
     id = if is_binary(id), do: String.to_integer(id), else: id
@@ -164,7 +166,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> noreply()
   end
 
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def handle_event("cancel-rerun", _params, socket) do
     socket
     |> assign(:rerun_preview, nil)
@@ -210,7 +212,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> noreply()
   end
 
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def handle_event("cancel-description", _params, socket) do
     socket
     |> assign(:editing_description?, false)
@@ -242,7 +244,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     |> noreply()
   end
 
-  @decorate requires_membership()
+  @decorate requires_permission(:"support_script:run")
   def handle_event("cancel-delete", _params, socket) do
     socket
     |> assign(:confirming_delete?, false)

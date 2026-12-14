@@ -1415,6 +1415,32 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     end
   end
 
+  # Device output can hold credentials, so reading it takes the same permission
+  # as running a script on one device.
+  describe "a custom role without support_script:run" do
+    setup ctx do
+      run = create_run(ctx, tag: "no-script-run")
+
+      role = Fixtures.org_role_fixture(ctx.org, %{permissions: ["device:update"]})
+      {:ok, org_user} = NervesHub.Accounts.get_org_user(ctx.org, ctx.user)
+      {:ok, _} = NervesHub.Accounts.change_org_user_role(org_user, role)
+
+      %{run: run}
+    end
+
+    test "is refused the run's page", ctx do
+      assert_raise NervesHubWeb.UnauthorizedError, fn ->
+        visit(ctx.conn, run_path(ctx, ctx.run))
+      end
+    end
+
+    test "is refused the export", ctx do
+      assert_raise NervesHubWeb.UnauthorizedError, fn ->
+        get(ctx.conn, "#{run_path(ctx, ctx.run)}/export")
+      end
+    end
+  end
+
   describe "pagination" do
     # Sorted by name: these runs share an `inserted_at` second, so the default
     # ordering is undefined.
