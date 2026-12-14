@@ -274,6 +274,23 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsThresholdsTest do
       refute has_element?(view, "#metric-cpu_usage_percent")
     end
 
+    test "the Thresholds link keeps the open profile and its unsaved changes", %{
+      conn: conn,
+      path: path,
+      product: product,
+      firmware: firmware
+    } do
+      {:ok, profile} = HealthProfiles.create_platform_profile(product, firmware.platform)
+      {:ok, view, _html} = live(conn, profile_path(path, profile.id))
+
+      render_click(editor(view), "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
+      view |> element("#settings-section-thresholds") |> render_click()
+
+      assert_patch(view, profile_path(path, profile.id))
+      assert has_element?(view, "#profile-name", firmware.platform)
+      assert has_element?(view, "#unsaved-changes", "1 unsaved change")
+    end
+
     test "adds only a metric the picker offers", %{conn: conn, path: path} do
       {:ok, view, _html} = live(conn, path)
 
@@ -411,6 +428,16 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsThresholdsTest do
       assert_patch(view, path)
       assert has_element?(view, "#profile-name", "Default")
       assert HealthProfiles.resolve(product.id, firmware.platform).platform == nil
+    end
+
+    test "say why one wasn't created", %{conn: conn, path: path, product: product, firmware: firmware} do
+      {:ok, view, _html} = live(conn, path)
+      {:ok, _profile} = HealthProfiles.create_platform_profile(product, firmware.platform)
+
+      html = render_change(view, "create-platform-profile", %{"platform" => firmware.platform})
+
+      assert html =~ "The profile wasn&#39;t created: Platform already has a health profile."
+      assert has_element?(view, "#add-platform-profile-platform-1")
     end
 
     test "aren't added over unsaved changes", %{conn: conn, path: path, product: product, firmware: firmware} do

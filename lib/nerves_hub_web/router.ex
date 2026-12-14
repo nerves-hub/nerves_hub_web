@@ -614,7 +614,7 @@ defmodule NervesHubWeb.Router do
       live("/org/:org_name/:product_name/notifications", Notifications)
 
       live("/org/:org_name/:product_name/settings", Live.Product.Settings)
-      # Thresholds were here, as the Device health tab, before Health signals had them.
+      # The old Device health address; old links land on Health signals' Thresholds.
       live("/org/:org_name/:product_name/settings/health", HealthSignals, :thresholds)
       live("/org/:org_name/:product_name/settings/api_keys", ApiKeys)
     end

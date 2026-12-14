@@ -156,7 +156,7 @@
                      page; narrower, they're a select over the editor. --%>
                 <.link
                   id="settings-section-thresholds"
-                  patch={settings_path(assigns, :thresholds)}
+                  patch={threshold_path(assigns, @threshold_profile_id)}
                   aria-current={if @settings_section == :thresholds, do: "true"}
                   class="flex items-center gap-2 rounded px-2.5 py-1.75 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong aria-current:font-semibold aria-current:text-content-strong @max-4xl:aria-current:bg-surface-muted"
                 >

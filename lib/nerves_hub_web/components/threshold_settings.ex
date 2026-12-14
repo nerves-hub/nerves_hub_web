@@ -625,7 +625,9 @@ defmodule NervesHubWeb.Components.ThresholdSettings do
   defp share(count, total) when total > 0, do: "width: #{count / total * 100}%"
   defp share(_count, _total), do: "width: 0%"
 
-  defp error_messages(changeset) do
+  @doc "A health profile or metric changeset's errors, as sentences naming each field."
+  @spec error_messages(Ecto.Changeset.t()) :: [String.t()]
+  def error_messages(changeset) do
     changeset
     |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
       Enum.reduce(opts, msg, fn {key, value}, acc -> String.replace(acc, "%{#{key}}", to_string(value)) end)

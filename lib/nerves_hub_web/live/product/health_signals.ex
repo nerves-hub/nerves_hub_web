@@ -134,7 +134,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   @decorate requires_membership()
   def mount(params, _session, %{assigns: %{current_scope: scope, live_action: :thresholds}} = socket) do
-    # Thresholds were the product settings' Device health tab.
+    # The old Device health address; its links land on Thresholds.
     query = compact(%{"tab" => "settings", "section" => "thresholds", "profile" => params["profile"]})
 
     socket
@@ -329,20 +329,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
         |> push_patch(to: threshold_path(socket.assigns, profile.id))
 
       {:error, changeset} ->
-        message = changeset |> errors_on() |> Enum.join(" ")
+        message = changeset |> ThresholdSettings.error_messages() |> Enum.join(" ")
 
         socket
         |> update(:threshold_select_resets, &(&1 + 1))
         |> put_flash(:error, "The profile wasn't created: #{message}")
     end
-  end
-
-  defp errors_on(changeset) do
-    changeset
-    |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
-      Enum.reduce(opts, msg, fn {key, value}, acc -> String.replace(acc, "%{#{key}}", to_string(value)) end)
-    end)
-    |> Enum.flat_map(fn {field, messages} -> Enum.map(messages, &"#{field} #{&1}.") end)
   end
 
   # Narrower than the Settings list's column, the profiles are a select. A
