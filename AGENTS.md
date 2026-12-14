@@ -453,10 +453,11 @@ when adding or removing one.
   hour (`Workers.CheckPeers`) and confirmed once it has lasted a day. It
   follows the same mode, and also needs outliers on for
   the product and the platform (`Outliers.enabled?/1`), ending its open
-  episodes as switched off when they're turned off. It writes no Activity entry and announces
-  nothing. A person can dismiss one (`anomaly:dismiss`), which keeps that
-  device and metric quiet until the device is back with its peers
-  (`Anomalies.dismissed_outliers/1`). On the Health tab it's a row of the
+  episodes as switched off when they're turned off. It announces nothing
+  and writes no Activity entry, except when a person dismisses one
+  (`anomaly:dismiss`, `outlier_dismissed`), which keeps that device and
+  metric quiet until the device is back with its peers or on other
+  firmware (`Anomalies.dismissed_outliers/1`). On the Health tab it's a row of the
   History card's detections, with no callout, chip or Usual line, since the
   tab compares the device with its peers itself. A detector writes through
   `suspect/2`, `record_check/2` (or `record_checks/1`, which both detectors
@@ -597,7 +598,8 @@ when adding or removing one.
   thresholds and flapping connections, anomalies where they're visible, and
   outliers where they're on too, for a member who sees every device. Each
   row says what it did toward the status and where it is, with a bar for
-  when it counted. Its Now card lists why the device is Warning or
+  when it was open (a threshold's, when it counted at each level). Its Now
+  card lists why the device is Warning or
   Unhealthy, then what's open that doesn't count. Dismissing any kind, from
   a row of the table, the Now card or an anomaly's callout, opens one dialog
   (`Components.DetectionDismissal`), which says what the status becomes; the

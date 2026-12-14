@@ -88,7 +88,8 @@ Each stretch of the band names the detections that made it that status,
 and hovering one lights their rows. Each row says what the detection did
 toward the status (a threshold by level, with when it was Unhealthy; any
 other kind while confirmed, if it counts in the product) and where it is
-now, with a bar for when it counted. The table lists thresholds and
+now, with a bar for when it was open: striped while suspected, or for a
+threshold, coloured by the level it counted at. The table lists thresholds and
 flapping connections, anomalies where they're visible, and outliers where
 they're on too, for a member who sees every device. If the history can't
 be read, the band is left out and the rest stands.
