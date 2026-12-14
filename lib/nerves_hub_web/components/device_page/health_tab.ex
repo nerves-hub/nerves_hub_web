@@ -1546,8 +1546,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     start_async(socket, "load_timeline", fn ->
       # The status band and the Connection row are read from ClickHouse, so
       # without analytics only the detections, from PostgreSQL, are shown.
-      # The band is also left out when the history can't be read; the rest
-      # of the card stands without it.
+      # Each is also left out when ClickHouse can't be read; the detections
+      # still draw.
       {timeline, statuses} =
         if analytics? do
           statuses =
@@ -1556,7 +1556,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
               {:error, _reason} -> nil
             end
 
-          {ConnectionTimeline.load(device, from, until), statuses}
+          {load_connection(device, from, until), statuses}
         else
           {nil, nil}
         end
@@ -1569,6 +1569,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
          read_at: until
        }, if(timeline, do: ConnectionTimeline.offline_periods(timeline, from, until), else: [])}
     end)
+  end
+
+  defp load_connection(device, from, until) do
+    ConnectionTimeline.load(device, from, until)
+  rescue
+    _error in [Ch.Error, DBConnection.ConnectionError] -> nil
   end
 
   defp async_assign_charts(socket) do
