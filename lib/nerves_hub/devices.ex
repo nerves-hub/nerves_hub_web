@@ -1509,13 +1509,13 @@ defmodule NervesHub.Devices do
 
   @doc """
   Up to `limit` of a product's device tags containing `query`, closest match
-  first by trigram similarity. A blank query returns `[]`.
+  first by trigram similarity.
 
-  For autocomplete on products with thousands of tags. Devices are narrowed first
-  with the `string_array_to_string` predicate that `devices_tags_index` serves,
-  then the unnested tags are matched again, since that predicate also admits
-  devices whose *other* tags matched.
+  A blank query returns `[]`. For autocomplete on products with thousands of tags.
   """
+  # Devices are narrowed first with the `string_array_to_string` predicate that
+  # `devices_tags_index` serves, then the unnested tags are matched again, since
+  # that predicate also admits devices whose *other* tags matched.
   @spec search_tags_for_product(Product.t(), String.t(), pos_integer()) :: [String.t()]
   def search_tags_for_product(product, query, limit \\ 5)
 
