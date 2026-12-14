@@ -193,7 +193,7 @@
                 <div :if={@csv_identifiers != []} id="csv-summary" class="flex items-center justify-between gap-2 rounded border border-line-default bg-surface-raised px-3 py-2">
                   <span class="flex items-center gap-2 text-sm text-content-body">
                     <span class="lucide-file-spreadsheet size-4 text-content-muted" aria-hidden="true"></span>
-                    {@csv_filename} — {ScriptRuns.number(length(@csv_identifiers))} {identifiers(length(@csv_identifiers))}
+                    {@csv_filename} - {ScriptRuns.number(length(@csv_identifiers))} {identifiers(length(@csv_identifiers))}
                   </span>
                   <.button type="button" phx-click="remove-csv" aria-label="Remove the uploaded CSV">Remove</.button>
                 </div>
