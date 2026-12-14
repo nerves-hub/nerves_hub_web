@@ -87,6 +87,21 @@ defmodule NervesHub.HealthDetections.Names do
     if is_number(threshold), do: "#{named}, #{value(key, threshold)}", else: named
   end
 
+  @doc """
+  A flapping connection as a person reads it, by its drops: "14 drops in
+  7 h", every drop since it began over the time from the first to the
+  last.
+  """
+  @spec flapping(Detection.t()) :: String.t()
+  def flapping(%Detection{kind: :flapping, latest: latest, started_at: started_at, last_outside_at: last}) do
+    drops = round(latest || 0)
+    "#{drops} #{if drops == 1, do: "drop", else: "drops"} in #{span(DateTime.diff(last || started_at, started_at))}"
+  end
+
+  # "40 m" under an hour, "7 h" from one on.
+  defp span(seconds) when seconds < 3_600, do: "#{max(round(seconds / 60), 1)} m"
+  defp span(seconds), do: "#{round(seconds / 3_600)} h"
+
   @doc ~s(A reading of `key` with its unit, such as "85%", "1,240 MB" or "72 °C".)
   @spec value(String.t(), number()) :: String.t()
   def value("cpu_temp", value), do: Anomalies.format_value("cpu_temp", value) <> " °C"
