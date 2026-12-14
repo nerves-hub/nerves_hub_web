@@ -1,7 +1,9 @@
 defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
   @moduledoc """
-  One targeted device's outcome in a run. Every targeted device gets a row up
-  front, including those nothing is ever sent to.
+  One targeted device's outcome in a run.
+
+  Every targeted device gets a row up front, including those nothing is ever
+  sent to.
   """
 
   use Ecto.Schema
