@@ -453,8 +453,10 @@ when adding or removing one.
   hour (`Workers.CheckPeers`) and confirmed once it has lasted a day. It
   follows the same mode, and also needs outliers on for
   the product and the platform (`Outliers.enabled?/1`), ending its open
-  episodes as switched off when they're turned off. It writes no Activity entry, announces
-  nothing, can't be dismissed, and is left out of the Health tab, which
+  episodes as switched off when they're turned off. It writes no Activity entry and announces
+  nothing. A person can dismiss one (`anomaly:dismiss`), which keeps that
+  device and metric quiet until the device is back with its peers
+  (`Anomalies.dismissed_outliers/1`). It's left out of the Health tab, which
   compares the device with its peers itself. A detector writes through
   `suspect/2`, `record_check/2` (or `record_checks/1`, which both detectors
   use to record a run's checks in one read and one write per 1,000),

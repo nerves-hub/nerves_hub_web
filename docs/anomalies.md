@@ -72,8 +72,13 @@ While the product is on, every stage, ending, dismissal and rating of any
 detector but the peers detector is written to the device's Activity. In any
 mode, each but a rating is announced on the device's topic as
 `anomalies:updated` so an open Health tab reloads. The peers detector's
-anomalies do neither, and can't be dismissed: the device's peers decide when
-one ends.
+anomalies do neither, but a person can dismiss one, which writes an Activity
+entry (`outlier_dismissed`) while the product is on. A dismissed outlier
+relearns nothing. Instead the peers detector raises nothing new for that
+device and metric until a check doesn't find it while the device is
+reporting, when it's back with its peers and the dismissal is cleared
+(`cleared_at`). Dismissing one needs `anomaly:dismiss` and a member who sees
+every device, since its peers are drawn from all of them.
 
 ## Who sees them
 

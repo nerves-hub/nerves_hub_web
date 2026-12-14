@@ -21,7 +21,11 @@ defmodule NervesHub.Anomalies.PeersDetector do
       firmware, and `:recovered` otherwise;
     * found or not, it ends `:offline` once the device has sent no reading in
       2 hours, and nothing is raised for a device that quiet. `find/3` looks
-      back a day, so it goes on finding a device for hours after it stops.
+      back a day, so it goes on finding a device for hours after it stops;
+    * one a person dismissed raises nothing new for its device and metric
+      until a check that doesn't find it while the device is reporting: the
+      device is back with its peers, and the dismissal is cleared
+      (`Anomalies.dismissed_outliers/1`).
 
   An episode's range is its group's: `typical` is the group's median and
   `usual_low` to `usual_high` how far from it a device can sit before it
@@ -73,7 +77,8 @@ defmodule NervesHub.Anomalies.PeersDetector do
   Compares a product's devices with their peers as of `now`, and raises,
   confirms and ends its episodes to match.
 
-  Returns how many it raised, confirmed, ended and checked. Returns
+  Returns how many it raised, confirmed, ended and checked, and how many
+  dismissals it cleared. Returns
   `{:error, :not_found}` for a missing or deleted product, or else the error
   ClickHouse gave. Where outliers are off for the product or the platform,
   analytics included (`Outliers.enabled?/1`), it reads nothing and ends the
@@ -92,21 +97,35 @@ defmodule NervesHub.Anomalies.PeersDetector do
   # compared, and the episodes still open end.
   defp check_product(product, false = _outliers?, _now) do
     with {:ok, ended} <- Anomalies.end_peers(product),
-         do: {:ok, %{raised: 0, confirmed: 0, ended: ended, checked: 0}}
+         do: {:ok, %{raised: 0, confirmed: 0, ended: ended, checked: 0, cleared: 0}}
   end
 
   defp check_product(product, true = _outliers?, now) do
     with {:ok, found} <- find(product, now) do
-      judge(product, found, Anomalies.open_for_product(product.id, @detector), now)
+      open = Anomalies.open_for_product(product.id, @detector)
+      judge(product, found, open, Anomalies.dismissed_outliers(product.id), now)
     end
   end
 
-  defp judge(product, found, open, now) do
-    device_ids = Enum.uniq(Enum.map(open, & &1.device_id) ++ Enum.map(Map.keys(found), &elem(&1, 0)))
+  defp judge(product, found, open, dismissed, now) do
+    device_ids =
+      Enum.uniq(
+        Enum.map(open, & &1.device_id) ++ Enum.map(Map.keys(found), &elem(&1, 0)) ++ Enum.map(dismissed, & &1.device_id)
+      )
 
     with {:ok, last} <- last_readings(product, device_ids, now) do
-      {:ok, judge_all(product, found, open, last, now)}
+      counts = judge_all(product, found, open, dismissed, last, now)
+      {:ok, Map.put(counts, :cleared, clear_dismissed(dismissed, found, last, now))}
     end
+  end
+
+  # A dismissed outlier no longer found, on a device still reporting, is
+  # back with its peers.
+  defp clear_dismissed(dismissed, found, last, now) do
+    dismissed
+    |> Enum.reject(&(Map.has_key?(found, {&1.device_id, &1.key}) or silent?(Map.get(last, &1.device_id), now)))
+    |> Enum.map(& &1.id)
+    |> Anomalies.clear_outliers(now)
   end
 
   # Each device and metric `Outliers.find/3` finds, with what an episode
@@ -154,7 +173,7 @@ defmodule NervesHub.Anomalies.PeersDetector do
     error in [Ch.Error, DBConnection.ConnectionError] -> {:error, error}
   end
 
-  defp judge_all(product, found, open, last, now) do
+  defp judge_all(product, found, open, dismissed, last, now) do
     outcomes =
       open
       |> Enum.map(fn anomaly ->
@@ -170,9 +189,12 @@ defmodule NervesHub.Anomalies.PeersDetector do
       end)
 
     # Every series whose episode didn't end, one that couldn't be updated
-    # included, so nothing new is raised beside it.
+    # included, so nothing new is raised beside it, and every one a person
+    # dismissed that hasn't been back with its peers since.
     still_open =
       for {anomaly, outcome} <- outcomes, outcome != :ended, into: MapSet.new(), do: {anomaly.device_id, anomaly.key}
+
+    still_open = Enum.into(dismissed, still_open, &{&1.device_id, &1.key})
 
     Enum.reduce(found, counts, fn {{device_id, key} = series, entry}, counts ->
       with false <- MapSet.member?(still_open, series),

@@ -108,6 +108,22 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
     AuditLogs.audit!(actor, device, description, kind: :anomaly_dismissed)
   end
 
+  @spec audit_outlier_dismissed(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok
+  def audit_outlier_dismissed(actor, device, %Anomaly{} = anomaly) do
+    what =
+      case anomaly.feedback do
+        :expected -> "an expected change"
+        :not_a_problem -> "not a problem"
+      end
+
+    note = if anomaly.note in [nil, ""], do: "", else: ": \"#{anomaly.note}\""
+
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the outlier on #{in_sentence(anomaly_name(anomaly))} on device #{device.identifier} as #{what}#{note}"
+
+    AuditLogs.audit!(actor, device, description, kind: :outlier_dismissed)
+  end
+
   @spec audit_flapping_dismissed(AuditLogs.actor(), Device.t(), Detection.t()) :: :ok
   def audit_flapping_dismissed(actor, device, %Detection{} = detection) do
     description =
