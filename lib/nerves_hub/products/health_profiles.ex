@@ -129,10 +129,10 @@ defmodule NervesHub.Products.HealthProfiles do
 
   @doc """
   How many threshold detections are open on the devices `profile` applies
-  to, by metric key. A key with none open is left out.
+  to, by metric key.
 
-  `profiles` is every profile of the product, as for `health_counts/4`.
-  Counts only the devices `user` can see.
+  A key with none open is left out. `profiles` is every profile of the
+  product, as for `health_counts/4`. Counts only the devices `user` can see.
   """
   @spec open_threshold_counts(Product.t(), User.t(), HealthProfile.t(), [HealthProfile.t()]) ::
           %{String.t() => pos_integer()}
