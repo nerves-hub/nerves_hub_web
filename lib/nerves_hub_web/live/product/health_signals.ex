@@ -1178,9 +1178,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   @doc false
-  def health_path(%{current_scope: scope}), do: &~p"/org/#{scope.org}/#{scope.product}/devices/#{&1}/health"
-
-  @doc false
   # Each History card's link, and Settings'.
   def history_paths(assigns) do
     %{

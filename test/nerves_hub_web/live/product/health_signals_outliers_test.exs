@@ -334,7 +334,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#health-signals",
         text: "Devices with both signals, then the anomaly open longest, then the outliers."
       )
-      |> assert_has("#health-signals-all[href='#{page_path(org, product)}']", text: "All 2 devices", timeout: 2_000)
+      |> assert_has("#health-signals-all[href='#{page_path(org, product)}?tab=open']",
+        text: "All 2 devices",
+        timeout: 2_000
+      )
       |> assert_has("#health-signals > div:nth-child(2)#health-signal-#{busy.id}")
       |> assert_has("#health-signal-#{busy.id}", text: "Anomaly · Memory · suspected")
       |> assert_has("#health-signal-#{busy.id}", text: "Outlier · CPU")
@@ -359,6 +362,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#health-signal-#{busy.id}", text: "CPU 80% where others on #{firmware.version} · 2 GB read 11%")
       |> assert_has("#health-signal-#{busy.id}", text: "8 of 8 h")
       |> refute_has("#health-signal-#{busy.id}", text: "Anomaly")
+      |> assert_has("#health-signals-all[href='#{page_path(org, product)}?tab=outliers']")
     end
 
     @tag :capture_log

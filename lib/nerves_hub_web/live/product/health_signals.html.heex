@@ -118,7 +118,7 @@
             labels={@product_labels}
             now={@now}
             time_zone={@time_zone}
-            health_path={health_path(assigns)}
+            health_path={&outlier_health_path(@current_scope, &1.identifier)}
             devices_path={devices_path(assigns, %{"health_status" => "unhealthy,warning"})}
           />
         </div>
