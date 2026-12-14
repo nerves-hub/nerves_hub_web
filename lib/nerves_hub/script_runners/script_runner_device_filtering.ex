@@ -1,7 +1,8 @@
 defmodule NervesHub.ScriptRunners.ScriptRunnerDeviceFiltering do
   @moduledoc """
-  Filtering and sorting for one run's device results. Queries join `devices`
-  as `:device`, for the identifier.
+  Filtering and sorting for one run's device results.
+
+  Queries must join `devices` as `:device`, for the identifier.
   """
   import Ecto.Query
 
