@@ -7,6 +7,9 @@ defmodule NervesHub.Repo.Migrations.CreateScriptRunners do
       add(:product_id, references(:products, on_delete: :delete_all), null: false)
       add(:created_by_id, references(:users, on_delete: :nothing))
 
+      # Set only by a rerun. Nilified on delete: reruns are runs in their own right.
+      add(:rerun_of_id, references(:script_runners, on_delete: :nilify_all))
+
       add(:name, :string, null: false)
 
       # Why the run was started; the only editable field. Nullable here, but the
@@ -34,5 +37,8 @@ defmodule NervesHub.Repo.Migrations.CreateScriptRunners do
 
     # For `active_run_count/0`, read on every dispatch pass.
     create(index(:script_runners, [:status], where: "status IN ('pending', 'running')"))
+
+    # For the nilify when a run is deleted.
+    create(index(:script_runners, [:rerun_of_id]))
   end
 end
