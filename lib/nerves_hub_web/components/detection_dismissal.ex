@@ -70,15 +70,19 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
             </span>
           </label>
         </div>
-        <label class="flex flex-col gap-1.5">
-          <span class="text-xs font-medium text-content-body">Note <span class="font-normal text-content-faint">optional</span></span>
+        <div class="flex flex-col gap-1.5">
+          <span class="text-xs font-medium text-content-body">
+            <label for={"#{@id}-note-field"}>Note</label>
+            <span class="font-normal text-content-faint">optional</span>
+          </span>
           <textarea
+            id={"#{@id}-note-field"}
             name="note"
             phx-debounce="300"
             maxlength={Detection.note_max_length()}
             class="h-14 w-full resize-none rounded border border-line-control border-b-line-strong bg-surface-raised px-2.5 py-2 text-ui/4.5 text-content-strong placeholder:text-content-faint focus:border-primary focus:ring-3 focus:ring-primary/20 focus:outline-none max-sm:text-base"
           >{@dismissing.note}</textarea>
-        </label>
+        </div>
       </form>
       <:note :if={@note != []}>{render_slot(@note)}</:note>
       <:actions>
