@@ -14,8 +14,8 @@ defmodule NervesHubWeb.Components.OutlierSettings do
   product's own. Beside each saved row is how many devices it flagged in the
   outliers the page has already found, and a metric is checked against last
   week's readings in a task before it can be added (`Outliers.last_week/3`).
-  Neither reads anything while outliers are off for the product or the
-  platform.
+  Nothing is read while the platform has outliers off; with only the
+  product's off, the check still runs, so a metric can be added first.
   """
 
   use NervesHubWeb, :live_component
@@ -756,7 +756,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
     assigns =
       assign(assigns,
         check: check,
-        picks: picks(%{assigns | adding: adding}),
+        picks: picks(assigns),
         devices: reported_by(assigns.reported, adding.row)
       )
 
@@ -940,9 +940,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
     """
   end
 
-  defp check_callout(%{check: %{} = check} = assigns) do
-    assigns = assign(assigns, check: check)
-
+  defp check_callout(%{check: %{}} = assigns) do
     ~H"""
     <div id="outliers-add-check" class="flex items-start gap-2.5 rounded-sm bg-success-soft px-3 py-2.5 text-ui/5 text-success-content">
       <span class="mt-0.75 lucide-circle-check size-3.5" aria-hidden="true"></span>

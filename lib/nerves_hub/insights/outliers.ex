@@ -400,8 +400,9 @@ defmodule NervesHub.Insights.Outliers do
   and how many of those devices are outliers on them.
 
   A device that changed firmware in the week is in a group for each, as the
-  Outliers tab counts its groups. Callers check `enabled?/1` first, which
-  covers analytics.
+  Outliers tab counts its groups. Callers check `available?/0` first, which
+  covers analytics; the product's own switch needn't be on, so a metric can
+  be checked before outliers are turned on.
   """
   @spec last_week(Product.t(), [String.t(), ...], DateTime.t()) ::
           %{groups: non_neg_integer(), devices: non_neg_integer(), flagged: non_neg_integer()}

@@ -294,7 +294,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
 
       session
       |> click_button("#anomaly-metrics-save-confirm", "Turn on")
-      |> assert_has("[role=alert]", text: "Anomalies couldn't be turned on.")
+      |> assert_has("[role=alert]",
+        text: "A server admin is trying this product in preview, so anomalies can't be turned on here."
+      )
       |> assert_has("#anomaly-metric-3", text: "Memory")
       |> refute_has("#anomaly-metric-4")
       |> refute_has("#anomaly-metrics-save")

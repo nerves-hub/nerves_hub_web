@@ -99,7 +99,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   ## Events
 
   # The switch is part of the draft, saved with the list. It isn't there in
-  # preview, and can't turn on what the server has off.
+  # preview, and can't turn on what the server has off or can't check.
   @impl Phoenix.LiveComponent
   @decorate requires_permission(:"product:update")
   def handle_event("switch", %{"anomalies" => %{"on" => on}}, socket) do
@@ -330,14 +330,9 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
       # Any list saved before it is kept. The page reloads the product, or
       # it would hand this the one from before the list was saved.
-      {:switch, {:error, _reason}} ->
+      {:switch, {:error, reason}} ->
         product = Products.get_product!(product.id)
-
-        send(
-          self(),
-          {__MODULE__, :switch_refused,
-           "Anomalies couldn't be turned #{switch}. Please contact support if this problem persists."}
-        )
+        send(self(), {__MODULE__, :switch_refused, switch_refused_message(reason, switch)})
 
         socket
         |> assign(:confirm, nil)
@@ -356,6 +351,15 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
   defp save_switch(product, nil), do: {:ok, product}
   defp save_switch(product, mode), do: Anomalies.switch(product, mode)
+
+  defp switch_refused_message(:in_preview, switch),
+    do: "A server admin is trying this product in preview, so anomalies can't be turned #{switch} here."
+
+  defp switch_refused_message(:disabled, _switch),
+    do: "Anomalies are off for this platform, so they can't be turned on."
+
+  defp switch_refused_message(_reason, switch),
+    do: "Anomalies couldn't be turned #{switch}. Please contact support if this problem persists."
 
   defp saved_message(:on), do: "Watching for anomalies. Each device's usual ranges are being worked out."
   defp saved_message(:off), do: "Stopped watching for anomalies."
@@ -399,10 +403,16 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
   @doc """
   Whether a product's anomalies can be switched on or off from here: not
-  while a server admin has it in preview, and not on a server without them.
+  while a server admin has it in preview, and not on a server without them
+  or without analytics, which their checks read.
   """
   @spec switchable?(Product.t()) :: boolean()
-  def switchable?(%Product{} = product), do: Anomalies.enabled?() and product.anomalies != :preview
+  def switchable?(%Product{} = product), do: switch_shown?(product) and analytics?()
+
+  # Without analytics the switch is still there, turned off, saying why.
+  defp switch_shown?(product), do: Anomalies.enabled?() and product.anomalies != :preview
+
+  defp analytics?(), do: Application.get_env(:nerves_hub, :analytics_enabled, false) == true
 
   ## ClickHouse
 
@@ -633,6 +643,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
       assigns
       |> assign(:editable?, editable?(assigns.current_scope, assigns.product))
       |> assign(:switch_editable?, authorized?(:"product:update", assigns.current_scope))
+      |> assign(:switch_shown?, switch_shown?(assigns.product))
       |> assign(:switchable?, switchable?(assigns.product))
       |> assign(:switch, switched_to(assigns))
       |> assign(:pending, pending(assigns))
@@ -658,7 +669,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
           </p>
         </div>
 
-        <form :if={@switchable?} id="anomalies-switch-form" phx-change="switch" phx-target={@myself} class="max-sm:mx-4">
+        <form :if={@switch_shown?} id="anomalies-switch-form" phx-change="switch" phx-target={@myself} class="max-sm:mx-4">
           <section class={[
             "flex items-center justify-between gap-6 rounded-card border border-line-default px-5 py-4",
             if(@switch, do: "bg-warning-soft/40", else: "bg-surface-raised")
@@ -668,19 +679,28 @@ defmodule NervesHubWeb.Components.AnomalySettings do
                 <label for="anomalies-on" class="text-sm font-medium text-content-strong">Watch for anomalies</label>
                 <EarlyRelease.badge id="anomalies-switch-early-release" feature="Anomalies" />
               </div>
-              <span id="anomalies-watch" class="text-xs/4.5 text-content-muted">{watch_text(@product, @labels)}</span>
+              <span :if={@switchable?} id="anomalies-watch" class="text-xs/4.5 text-content-muted">{watch_text(@product, @labels)}</span>
+              <span :if={!@switchable?} id="anomalies-needs-analytics" class="text-xs/4.5 text-content-muted">
+                Needs analytics, which isn't enabled for your platform.
+              </span>
             </div>
             <div class="flex shrink-0 items-center gap-3">
               <span :if={@switch} class="text-xs text-warning-content">was {if @switch == :on, do: "off", else: "on"}</span>
               <input type="hidden" name="anomalies[on]" value="false" />
-              <Switch.switch id="anomalies-on" name="anomalies[on]" value="true" checked={@on} disabled={!@switch_editable?} />
+              <Switch.switch
+                id="anomalies-on"
+                name="anomalies[on]"
+                value="true"
+                checked={@on}
+                disabled={!@switch_editable? or !@switchable?}
+              />
             </div>
           </section>
         </form>
 
         <section
           id="anomaly-metrics-card"
-          class={["flex flex-col sm:rounded-card sm:border sm:border-line-default sm:bg-surface-raised", @switchable? && !@on && "opacity-60"]}
+          class={["flex flex-col sm:rounded-card sm:border sm:border-line-default sm:bg-surface-raised", @switch_shown? && !@on && "opacity-60"]}
         >
           <div class="flex max-w-220 flex-col gap-1 px-5 pt-4 pb-3.5 max-sm:px-4">
             <h3 class="text-group-title text-content-strong">Metrics watched</h3>
