@@ -356,8 +356,8 @@
                   <span class="text-sm/5 font-medium text-content-strong">Watch for anomalies</span>
                   <EarlyRelease.badge id="anomalies-early-release" feature="Anomalies" placement="top" />
                 </span>
-                <span :if={analytics_enabled?()} class="text-ui/4.5 text-content-muted">
-                  Memory, CPU, load or disk climbing above a device's usual range shows on its Health tab and in its Activity.
+                <span :if={analytics_enabled?()} id="anomalies-watch" class="text-ui/4.5 text-content-muted">
+                  {anomaly_watch_text(@product, @metric_labels)}
                 </span>
                 <span :if={!analytics_enabled?()} class="text-ui/4.5 text-content-muted">
                   Needs analytics, which isn't enabled for your platform.
@@ -371,6 +371,15 @@
                 phx-click="prepare-anomalies"
               />
             </label>
+            <.link
+              :if={@product.anomalies == :on}
+              id="anomalies-metrics-link"
+              navigate={~p"/org/#{@current_scope.org}/#{@product}/anomalies?tab=settings"}
+              class="flex items-center justify-between gap-6 border-t border-line-default px-4 py-3.5 text-ui/4.5 text-content-body hover:bg-surface-muted"
+            >
+              <span>Choose which metrics are watched, and how far each has to move, on the Anomalies page.</span>
+              <span class="lucide-chevron-right size-3.5 text-content-muted" aria-hidden="true"></span>
+            </.link>
           </section>
 
           <section id="outlier-settings" class={[card_class(), "order-7 @4xl:order-0"]}>
@@ -424,6 +433,7 @@
     :if={@confirm}
     confirm={@confirm}
     product={@product}
+    metric_labels={@metric_labels}
     delete_name={@delete_name}
     device_total={@device_total}
     extensions_on_devices={@extensions_on_devices}
