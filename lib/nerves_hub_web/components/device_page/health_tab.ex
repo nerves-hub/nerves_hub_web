@@ -867,8 +867,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   end
 
   # `detections` holds only thresholds, flapping connections and failing
-  # updates, so an
-  # anomaly or outlier that counts is dismissed by the id its cause names.
+  # updates, so an anomaly or outlier that counts is dismissed by the id its
+  # cause names.
   # An outlier's peers are drawn from every device, so a member who sees
   # only some can't dismiss one.
   defp episode_dismissal(%{"kind" => "anomaly", "id" => id}, _scope) when is_integer(id),

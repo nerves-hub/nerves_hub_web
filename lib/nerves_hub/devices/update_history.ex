@@ -107,9 +107,9 @@ defmodule NervesHub.Devices.UpdateHistory do
 
   Writes the history row (ClickHouse, when analytics is enabled), moves the
   device's failure counter (PostgreSQL, always) and its failing updates
-  detection — see the module documentation for why each. Callers pass whatever they hold; `device` needs only `:id`,
-  `:org_id` and `:product_id`, which is what the partial device
-  `NervesHub.FirmwareUpdates` works with carries.
+  detection; the module documentation says why each. Callers pass whatever
+  they hold; `device` needs only `:id`, `:org_id` and `:product_id`, which
+  is what the partial device `NervesHub.FirmwareUpdates` works with carries.
 
   ## Options
 

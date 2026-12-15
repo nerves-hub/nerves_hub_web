@@ -277,9 +277,10 @@ defmodule NervesHub.HealthDetections.UpdateFailureDetector do
 
   # How far a timed out update had got, from its attempt.
   defp progress(:expired, update_id) when is_binary(update_id) do
-    DeviceUpdateAttempt |> where([a], a.uuid == ^update_id) |> select([a], a.progress) |> Repo.one()
-  rescue
-    Ecto.Query.CastError -> nil
+    case Ecto.UUID.cast(update_id) do
+      {:ok, uuid} -> DeviceUpdateAttempt |> where([a], a.uuid == ^uuid) |> select([a], a.progress) |> Repo.one()
+      :error -> nil
+    end
   end
 
   defp progress(_how, _update_id), do: nil

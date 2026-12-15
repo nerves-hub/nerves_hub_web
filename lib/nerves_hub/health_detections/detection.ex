@@ -68,7 +68,7 @@ defmodule NervesHub.HealthDetections.Detection do
     * in `metadata`, `"failures"`, each failure's time as Unix seconds and
       how it failed, oldest first (`update_failures/1`); `"counts"`, how
       many failed each way; `"target"`, the firmware the latest failure was
-      to, and `"targets"` every one the run was sent; `"source"`, the
+      to, and `"targets"` the last 10 the run was sent; `"source"`, the
       firmware the device was on; `"deployment_id"`, the group that sent
       the latest; and `"reason"` and `"progress"`, what the device said
       and how far it had got (`update_failure/1`).

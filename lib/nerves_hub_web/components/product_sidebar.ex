@@ -127,23 +127,21 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
   # The open anomalies, flapping connections and failing updates, violet
   # while an anomaly is among them.
-  defp health_signals_pill(%{anomalies: anomalies, flapping: flapping} = status) do
-    case {anomalies || 0, (anomalies || 0) + (flapping || 0) + (status[:update_failures] || 0)} do
+  defp health_signals_pill(%{anomalies: anomalies, flapping: flapping, update_failures: failing}) do
+    case {anomalies || 0, (anomalies || 0) + (flapping || 0) + failing} do
       {_anomalies, 0} -> false
       {0, open} -> {:neutral, "#{delimited(open)} open"}
       {_anomalies, open} -> {:anomaly, "#{delimited(open)} open"}
     end
   end
 
-  defp health_signals_label(%{anomalies: anomalies, flapping: flapping} = status) do
-    failing = status[:update_failures]
-
+  defp health_signals_label(%{anomalies: anomalies, flapping: flapping, update_failures: failing}) do
     [
       anomalies && Fleet.count_noun(anomalies, "open anomaly", "open anomalies"),
       flapping && Fleet.count_noun(flapping, "open flapping connection", "open flapping connections"),
-      failing && failing > 0 && Fleet.count_noun(failing, "device failing updates", "devices failing updates")
+      if(failing > 0, do: Fleet.count_noun(failing, "device failing updates", "devices failing updates"))
     ]
-    |> Enum.reject(&(&1 in [nil, false]))
+    |> Enum.reject(&is_nil/1)
     |> Enum.join(", ")
     |> then(&if(&1 != "", do: &1))
   end
