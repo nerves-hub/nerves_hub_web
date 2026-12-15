@@ -374,10 +374,10 @@
             <.link
               :if={@product.anomalies == :on}
               id="anomalies-metrics-link"
-              navigate={~p"/org/#{@current_scope.org}/#{@product}/anomalies?tab=settings"}
+              navigate={~p"/org/#{@current_scope.org}/#{@product}/health?tab=settings"}
               class="flex items-center justify-between gap-6 border-t border-line-default px-4 py-3.5 text-ui/4.5 text-content-body hover:bg-surface-muted"
             >
-              <span>Choose which metrics are watched, and how far each has to move, on the Anomalies page.</span>
+              <span>Choose which metrics are watched, and how far each has to move, on the Health signals page.</span>
               <span class="lucide-chevron-right size-3.5 text-content-muted" aria-hidden="true"></span>
             </.link>
           </section>
@@ -391,7 +391,7 @@
               <span class="flex min-w-0 flex-col gap-0.5">
                 <span class="text-sm/5 font-medium text-content-strong">Compare devices with their peers</span>
                 <span id="outliers-detail" class="text-ui/4.5 text-content-muted">
-                  {outliers_unavailable() || "Devices unlike their peers under Needs attention, a section on Insights, and the peers beside each reading on a device's Health tab."}
+                  {outliers_unavailable() || "Devices unlike their peers under Needs attention, on the Health signals page and on Insights, and the peers beside each reading on a device's Health tab."}
                 </span>
               </span>
               <.switch

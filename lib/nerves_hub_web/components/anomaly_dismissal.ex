@@ -2,10 +2,10 @@ defmodule NervesHubWeb.Components.AnomalyDismissal do
   @moduledoc """
   The two answers a member gives when dismissing an anomaly with a note.
 
-  The dialogs on the device's Health tab and the product's Anomalies page ask
-  them; the devices list's peek sends either answer without a note.
-  `NervesHub.Anomalies.parse_feedback/1` turns an answer's value into the
-  feedback `dismiss/4` takes.
+  The dialogs on the device's Health tab and on the Anomalies tab of the
+  product's Health signals page ask them; the devices list's peek sends
+  either answer without a note. `NervesHub.Anomalies.parse_feedback/1` turns
+  an answer's value into the feedback `dismiss/4` takes.
   """
 
   alias NervesHub.Anomalies

@@ -30,15 +30,27 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
       |> refute_has("#anomaly-settings")
     end
 
-    test "have no Anomalies page and no link to it", %{conn: conn, org: org, product: product} do
+    test "have no Anomalies tab, and no Health signals page where outliers are off too", %{
+      conn: conn,
+      org: org,
+      product: product
+    } do
       {:ok, product} = Anomalies.switch(product, :on)
       turn_off()
 
-      assert_raise NervesHubWeb.NotFoundError, fn -> visit(conn, "/org/#{org.name}/#{product.name}/anomalies") end
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/health")
+      |> assert_has("#signal-tab-outliers")
+      |> refute_has("#signal-tab-anomalies")
+      |> refute_has("#signal-tab-settings")
+
+      product |> Ecto.Changeset.change(outliers_enabled: false) |> Repo.update!()
+
+      assert_raise NervesHubWeb.NotFoundError, fn -> visit(conn, "/org/#{org.name}/#{product.name}/health") end
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices")
-      |> refute_has("#nav-anomalies")
+      |> refute_has("#nav-health-signals")
     end
   end
 

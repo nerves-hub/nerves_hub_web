@@ -512,7 +512,7 @@ defmodule NervesHub.AnomaliesTest do
     end
   end
 
-  describe "the Anomalies page's reads" do
+  describe "the Anomalies tab's reads" do
     setup %{org: org, product: product, firmware: firmware, device: device} do
       product = set_mode(product, :on)
       now = DateTime.truncate(DateTime.utc_now(), :second)
@@ -1129,6 +1129,52 @@ defmodule NervesHub.AnomaliesTest do
                {"mem_used_mb", :up} => 2,
                {"wifi_rssi", :down} => 1
              }
+    end
+  end
+
+  describe "open_since_by_device/2 and open_on_devices/3" do
+    test "each device's open anomalies, the longest running first, other than the peers detector's", context do
+      %{org: org, product: product, owner: owner, device: device, firmware: firmware} = context
+      product = set_mode(product, :on)
+      other = Fixtures.device_fixture(org, product, firmware)
+      peers_only = Fixtures.device_fixture(org, product, firmware)
+      now = DateTime.truncate(DateTime.utc_now(), :second)
+      earlier = DateTime.add(now, -3, :hour)
+
+      {:ok, later} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, first} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_usage_percent", started_at: earlier}))
+      {:ok, others} = Anomalies.suspect(product.id, attrs(other))
+
+      {:ok, _} =
+        Anomalies.suspect(product.id, attrs(peers_only, %{key: "cpu_temp", detector: "peers", detector_version: "1"}))
+
+      {:ok, %{id: ended}} =
+        Anomalies.suspect(product.id, attrs(other, %{key: "cpu_usage_percent", started_at: earlier}))
+
+      {:ok, _} = Anomalies.finish(ended, :recovered, %{ended_at: now})
+
+      scope = scope(owner, org)
+
+      assert Anomalies.open_since_by_device(scope, product) == %{
+               device.id => earlier,
+               other.id => others.started_at
+             }
+
+      open = Anomalies.open_on_devices(scope, product, [device.id, other.id, peers_only.id])
+      assert Map.keys(open) |> Enum.sort() == Enum.sort([device.id, other.id])
+      assert Enum.map(open[device.id], & &1.id) == [first.id, later.id]
+      assert hd(open[device.id]).device.id == device.id
+      assert Anomalies.open_on_devices(scope, product, []) == %{}
+    end
+
+    test "nothing where the product's anomalies aren't visible", context do
+      %{org: org, product: product, owner: owner, device: device} = context
+      product = set_mode(product, :on)
+      {:ok, _} = Anomalies.suspect(product.id, attrs(device))
+      product = set_mode(product, :preview)
+
+      assert Anomalies.open_since_by_device(scope(owner, org), product) == %{}
+      assert Anomalies.open_on_devices(scope(owner, org), product, [device.id]) == %{}
     end
   end
 

@@ -304,6 +304,53 @@ defmodule NervesHub.Insights.OutliersTest do
     assert Enum.sort(values) == Enum.sort(for {device, i} <- Enum.with_index(small), do: {device.id, 20.0 + i})
   end
 
+  test "lines/5 is each device's hours on a metric, over its group's band", context do
+    %{product: product, firmware: firmware, now: now} = context
+    # Eleven, so the group still has ten reporting in the hour the busy one
+    # doesn't.
+    [busy | calm] = devices(context, 11)
+    few = devices(context, 2)
+
+    for {device, i} <- Enum.with_index(calm) do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 1784.0, "cpu_usage_percent" => 10.0 + i}
+      end)
+    end
+
+    Fixtures.hourly_metrics_fixture(busy, firmware.uuid, now, @hours, fn hour ->
+      if hour == 1, do: %{"mem_size_mb" => 1784.0}, else: %{"mem_size_mb" => 1784.0, "cpu_usage_percent" => 80.0}
+    end)
+
+    for device <- few do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 8143.0, "cpu_usage_percent" => 50.0}
+      end)
+    end
+
+    lines =
+      Outliers.lines(
+        product,
+        {firmware.uuid, 1784},
+        [{busy.id, "cpu_usage_percent"}, {busy.id, "load_1min"}],
+        "24h",
+        now
+      )
+
+    # A metric nobody in the group reports has no band, so no line.
+    assert Map.keys(lines) == [{busy.id, "cpu_usage_percent"}]
+
+    # Every hour of the band, oldest first, with a gap where it didn't report.
+    hours = lines[{busy.id, "cpu_usage_percent"}]
+    assert length(hours) == @hours
+    assert Enum.sort_by(hours, & &1.at) == hours
+    assert Enum.map(hours, & &1.value) == List.duplicate(80.0, @hours - 1) ++ [nil]
+    assert Enum.all?(hours, &(&1.low <= &1.typical and &1.typical <= &1.high))
+
+    # The other group is too small for a band.
+    assert Outliers.lines(product, {firmware.uuid, 8143}, [{hd(few).id, "cpu_usage_percent"}], "24h", now) == %{}
+    assert Outliers.lines(product, {firmware.uuid, 1784}, [], "24h", now) == %{}
+  end
+
   test "families/0 and family/1 sort metrics for the Outliers reason" do
     assert Outliers.families() == ~w(memory temperature cpu load disk other)
     assert Outliers.family("mem_used_mb") == "memory"

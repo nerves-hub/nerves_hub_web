@@ -30,6 +30,15 @@ defmodule NervesHub.Accounts.User.DisplayPreferencesTest do
     assert :platform in columns
   end
 
+  test "peer_strips/1 is shown unless the user hid them" do
+    assert DisplayPreferences.peer_strips(%DisplayPreferences{}) == :shown
+    assert DisplayPreferences.peer_strips(%DisplayPreferences{peer_strips: :shown}) == :shown
+    assert DisplayPreferences.peer_strips(%DisplayPreferences{peer_strips: :hidden}) == :hidden
+
+    assert DisplayPreferences.changeset(%DisplayPreferences{}, %{peer_strips: "hidden"}).valid?
+    refute DisplayPreferences.changeset(%DisplayPreferences{}, %{peer_strips: "folded"}).valid?
+  end
+
   describe "device details layout" do
     test "is the default until the user arranges the boxes" do
       assert DisplayPreferences.device_details_layout(%DisplayPreferences{}) ==

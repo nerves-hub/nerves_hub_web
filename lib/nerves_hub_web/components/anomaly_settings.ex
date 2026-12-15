@@ -1,7 +1,7 @@
 defmodule NervesHubWeb.Components.AnomalySettings do
   @moduledoc """
-  The Anomalies page's Settings tab: the metrics anomalies watch in a product,
-  each when it rises or when it falls, and how far it has to move.
+  The Health signals page's Settings tab: the metrics anomalies watch in a
+  product, each when it rises or when it falls, and how far it has to move.
 
   The list is edited as a draft and saved whole (`Anomalies.save_metrics/4`)
   after a dialog that says what the save ends. A member with

@@ -1,37 +1,61 @@
-defmodule NervesHubWeb.Live.Product.Anomalies do
+defmodule NervesHubWeb.Live.Product.HealthSignals do
   @moduledoc """
-  A product's open and ended anomalies, where a member says whether an ended
-  one was useful, and the metrics it watches, on the Settings tab
-  (`NervesHubWeb.Components.AnomalySettings`).
+  A product's health signals besides its devices' health status: anomalies,
+  outliers, and the metrics anomalies watch, each on its own tab.
 
-  Shown only where `NervesHub.Anomalies.visible?/2` allows, so in preview only
-  to server admins; anywhere else the page isn't found. Every read takes the
-  member's scope, so a member who sees only some devices sees only theirs, and
-  the peers detector's episodes are left out because the devices list shows
-  them. Rows come from PostgreSQL; each open one's last day comes from
-  ClickHouse in a task, and a sparkline shows a dash if it doesn't answer.
-  Beside the tabs is how far the usual ranges have got with the metrics
-  watched now (`Anomalies.ranges_status/2`). Filters live in the URL, and the
-  rows, the status and the product are read again every minute.
+  The Anomalies tab lists the open and ended anomalies (a device unlike its
+  own usual range), where a member says whether an ended one was useful, and
+  the Settings tab the metrics watched
+  (`NervesHubWeb.Components.AnomalySettings`). Both show only where
+  `NervesHub.Anomalies.visible?/2` allows, so in preview only to server
+  admins. Every read of anomalies takes the member's scope, so a member who
+  sees only some devices sees only theirs, and the peers detector's episodes
+  are left out, since the devices list shows them. Rows come from PostgreSQL;
+  each open one's last day comes from ClickHouse in a task, and a sparkline
+  shows a dash if it doesn't answer. Beside the tabs is how far the usual
+  ranges have got with the metrics watched now (`Anomalies.ranges_status/2`).
+
+  The Outliers tab, the devices unlike the others on their firmware and
+  memory size, shows only where `Outliers.enabled?/1` allows, and only to a
+  member who sees every device, since a device's peers are drawn from all
+  of them. Outliers are found once as the page opens (`Outliers.find/3`, in a
+  task), for the tab's count and the rows' "Also an outlier", and again
+  only when the tab's period changes. The tab opens on the group with the
+  most outliers: strips of its devices (`Outliers.spread/5`) over a list of
+  its outliers, each with its furthest metric over the period
+  (`Outliers.lines/5`), both read in one task as the tab opens and when its
+  group or period changes. Another tab reads neither.
+
+  A product with neither signal shows no page. Filters live in the URL, and
+  the anomalies, the status and the product are read again every minute.
   """
 
   use NervesHubWeb, :live_view
 
   import NervesHubWeb.Components.Fleet, only: [count_noun: 3, delimited: 1]
 
+  alias NervesHub.Accounts
+  alias NervesHub.Accounts.Scope
+  alias NervesHub.Accounts.User.DisplayPreferences
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Anomalies.BasicDetector
   alias NervesHub.Devices.Device
+  alias NervesHub.HealthSignals
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.AnomalySettings
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.EarlyRelease
+  alias NervesHubWeb.Components.HealthSignals, as: HealthSignalsView
+  alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.ProductList
+  alias Phoenix.LiveView.AsyncResult
 
   @page_sizes [25, 50, 100]
+  @tabs %{"open" => :open, "ended" => :ended, "outliers" => :outliers, "settings" => :settings}
 
   # "Ended" counts the anomalies that ended in this many days.
   @recent_days 7
@@ -44,18 +68,44 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
 
   @impl Phoenix.LiveView
   @decorate requires_membership()
-  def mount(_params, _session, %{assigns: %{current_scope: scope}} = socket) do
-    if Anomalies.visible?(scope, scope.product) do
+  def mount(params, _session, %{assigns: %{current_scope: scope, live_action: :redirect}} = socket) do
+    query = Map.drop(params, ["org_name", "product_name"])
+
+    socket
+    |> push_navigate(to: ~p"/org/#{scope.org}/#{scope.product}/health?#{query}")
+    |> ok()
+  end
+
+  @decorate requires_membership()
+  def mount(params, _session, %{assigns: %{current_scope: scope}} = socket) do
+    anomalies? = Anomalies.visible?(scope, scope.product)
+    outliers? = outliers_shown?(scope)
+
+    if anomalies? or outliers? do
       if connected?(socket), do: schedule_refresh()
 
       socket
       |> assign(:product, scope.product)
-      |> assign(:page_title, "#{scope.product.name} Anomalies")
+      |> assign(:page_title, "#{scope.product.name} Health signals")
+      |> assign(:anomalies?, anomalies?)
+      |> assign(:outliers?, outliers?)
       |> assign(:recent_days, @recent_days)
       |> assign(:dismissing, nil)
       |> assign(:last_day, %{})
       |> assign(:last_day_for, nil)
-      |> sidebar_tab(:anomalies)
+      |> assign(:found, nil)
+      |> assign(:searching_period, nil)
+      |> assign(:found_at, nil)
+      |> assign(:outlier_ids, MapSet.new())
+      |> assign(:outliers_period, period_param(params))
+      |> assign(:outlier_group, group_param(params))
+      |> assign(:group_reads, AsyncResult.loading())
+      |> assign(:group_reading, nil)
+      |> assign(:group_reads_for, nil)
+      |> assign(:outlier_devices, %{})
+      |> assign(:peer_strips, DisplayPreferences.peer_strips(scope.user.display_preferences))
+      |> sidebar_tab(:health_signals)
+      |> find_outliers()
       |> ok()
     else
       # The same answer as a page that doesn't exist, rather than one that
@@ -64,23 +114,40 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     end
   end
 
+  # A device's peers are drawn from all of the product's devices, so a
+  # member who sees only some of them sees none of this.
+  defp outliers_shown?(scope), do: Outliers.enabled?(scope.product) and not Scope.devices_limited?(scope)
+
   @impl Phoenix.LiveView
   @decorate requires_membership()
   def handle_params(params, _uri, socket) do
-    tab =
-      case params["tab"] do
-        "ended" -> :ended
-        "settings" -> :settings
-        _open -> :open
-      end
+    tab = tab_param(params, socket.assigns)
 
     socket
     |> assign(:tab, tab)
     |> assign(:filters, parse_filters(params, tab))
+    |> assign(:outlier_filters, parse_outlier_filters(params, tab))
     |> assign(:page_number, integer_param(params, "page", 1))
     |> assign(:page_size, page_size_param(params))
+    |> follow_outlier_params(params, tab)
+    |> assign_outlier_list()
     |> load()
     |> noreply()
+  end
+
+  # The tab asked for, if the member has it, else the first they have.
+  defp tab_param(params, assigns) do
+    tab = Map.get(@tabs, params["tab"])
+
+    cond do
+      tab in available_tabs(assigns) -> tab
+      assigns.anomalies? -> :open
+      true -> :outliers
+    end
+  end
+
+  defp available_tabs(%{anomalies?: anomalies?, outliers?: outliers?}) do
+    if(anomalies?, do: [:open, :ended, :settings], else: []) ++ if(outliers?, do: [:outliers], else: [])
   end
 
   @impl Phoenix.LiveView
@@ -196,6 +263,30 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     end
   end
 
+  # The Outliers tab's period and search, kept in the URL. The metric and
+  # the group are links.
+  @decorate requires_membership()
+  def handle_event("outlier-filter", params, socket) do
+    socket
+    |> patch_to(%{
+      "period" => Map.get(params, "period", socket.assigns.outliers_period),
+      "search" => Map.get(params, "search", socket.assigns.outlier_filters.search)
+    })
+    |> noreply()
+  end
+
+  # Whether the strips of the group's devices are open, kept for the user.
+  @decorate requires_membership()
+  def handle_event("toggle-peer-strips", _params, %{assigns: %{current_scope: scope}} = socket) do
+    shown = if socket.assigns.peer_strips == :shown, do: :hidden, else: :shown
+    socket = assign(socket, :peer_strips, shown)
+
+    case Accounts.update_user_peer_strips(scope.user, shown) do
+      {:ok, user} -> socket |> assign(:current_scope, %{scope | user: user}) |> noreply()
+      {:error, _changeset} -> noreply(socket)
+    end
+  end
+
   @impl Phoenix.LiveView
   def handle_info(:refresh, socket) do
     schedule_refresh()
@@ -276,17 +367,101 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     |> noreply()
   end
 
-  # The Settings tab lists no anomalies, but its tabs still count them.
-  defp load(%{assigns: %{tab: :settings} = assigns} = socket) do
-    %{current_scope: scope, product: product} = assigns
+  # Outliers found for a period since left are kept up, dimmed, while the
+  # period wanted now is found: one search at a time, since ClickHouse keeps
+  # running a search nobody waits for, and a week of a product's readings
+  # takes seconds.
+  def handle_async(:outliers, {:ok, found}, %{assigns: assigns} = socket) do
+    socket =
+      socket
+      |> assign(:found, AsyncResult.ok(assigns.found, found))
+      |> assign(:found_at, DateTime.utc_now())
+      |> assign(:outlier_ids, MapSet.new(found.devices, & &1.id))
+      |> assign(
+        :outlier_devices,
+        HealthSignals.devices(assigns.current_scope, assigns.product, Enum.map(found.devices, & &1.id))
+      )
+
+    socket =
+      if found.period == assigns.outliers_period do
+        socket |> settle_group() |> load_group_reads()
+      else
+        find_outliers(socket)
+      end
+
+    socket
+    |> assign_outlier_list()
+    |> noreply()
+  end
+
+  # Outliers that couldn't be found leave the last ones up, or say so if
+  # there were none. A period picked while the search ran is searched now.
+  # Otherwise last ones found over another period put the period back to
+  # theirs, in the select and the URL, and say the one picked couldn't be
+  # searched, so they're never shown under a period they weren't found over.
+  def handle_async(:outliers, {:exit, reason}, %{assigns: %{found: found} = assigns} = socket) do
+    socket = assign(socket, :found, AsyncResult.failed(found, {:exit, reason}))
+    shown = found.result && found.result.period
+
+    cond do
+      shown == assigns.outliers_period ->
+        noreply(socket)
+
+      assigns.searching_period != assigns.outliers_period ->
+        socket |> find_outliers() |> noreply()
+
+      shown ->
+        picked = assigns.outliers_period |> HealthSignalsView.period_label() |> String.downcase()
+
+        socket
+        |> assign(:outliers_period, shown)
+        |> put_flash(
+          :error,
+          "The devices couldn't be compared over the #{picked} just now. Pick it again to try once more."
+        )
+        |> patch_period()
+        |> noreply()
+
+      true ->
+        noreply(socket)
+    end
+  end
+
+  # The strips and lines are for the group, period and metrics
+  # `group_reading` names. Those for a group or period since left are
+  # dropped, and what's wanted now is read in their place.
+  def handle_async(:group_reads, result, %{assigns: assigns} = socket) do
+    socket = assign(socket, :group_reading, nil)
+
+    if assigns.group_reading == group_wanted(assigns) do
+      reads =
+        case result do
+          {:ok, reads} -> AsyncResult.ok(assigns.group_reads, reads)
+          {:exit, reason} -> AsyncResult.failed(assigns.group_reads, {:exit, reason})
+        end
+
+      socket
+      |> assign(:group_reads, reads)
+      |> assign(:group_reads_for, assigns.group_reading)
+      |> noreply()
+    else
+      socket
+      |> load_group_reads()
+      |> noreply()
+    end
+  end
+
+  # The Settings and Outliers tabs list no anomalies, but their tabs still
+  # count them.
+  defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in [:settings, :outliers] do
     now = DateTime.truncate(DateTime.utc_now(), :second)
 
     socket
     |> assign(:now, now)
     |> assign(:anomalies, [])
     |> assign(:total, 0)
-    |> assign(:counts, Anomalies.page_counts(scope, product, DateTime.add(now, -@recent_days, :day)))
-    |> assign(:ranges, Anomalies.ranges_status(product, now))
+    |> assign_signals()
+    |> assign(:ranges, if(assigns.anomalies?, do: Anomalies.ranges_status(assigns.product, now)))
     |> assign(:recently_updated, [])
     |> start_last_day(now)
   end
@@ -294,7 +469,6 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   defp load(%{assigns: assigns} = socket) do
     %{current_scope: scope, product: product, tab: tab, filters: filters} = assigns
     now = DateTime.truncate(DateTime.utc_now(), :second)
-    since = DateTime.add(now, -@recent_days, :day)
 
     page = Anomalies.page(scope, product, tab, query_filters(filters), assigns.page_number, assigns.page_size)
     last_page = max(ceil(page.total / assigns.page_size), 1)
@@ -312,7 +486,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       |> assign(:now, now)
       |> assign(:anomalies, page.entries)
       |> assign(:total, page.total)
-      |> assign(:counts, Anomalies.page_counts(scope, product, since))
+      |> assign_signals()
       |> assign(:facets, Anomalies.facets(scope, product, tab, query_filters(filters)))
       |> assign(:versions, Anomalies.firmware_versions(product, page.entries))
       |> assign(:reset_versions, Anomalies.reset_versions(page.entries))
@@ -324,6 +498,175 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       |> start_last_day(now)
     end
   end
+
+  # The anomalies counted on the tabs and in the summary, and which devices
+  # have one open, which the summary counts and the Outliers tab marks.
+  defp assign_signals(%{assigns: %{current_scope: scope, product: product}} = socket) do
+    since = DateTime.add(DateTime.truncate(DateTime.utc_now(), :second), -@recent_days, :day)
+
+    socket
+    |> assign(:counts, Anomalies.page_counts(scope, product, since))
+    |> assign(:anomaly_since, Anomalies.open_since_by_device(scope, product))
+  end
+
+  ## Outliers
+
+  defp find_outliers(%{assigns: %{outliers?: false}} = socket), do: socket
+
+  # The dead render shows where they'll go.
+  defp find_outliers(socket) do
+    found = socket.assigns.found
+
+    cond do
+      not connected?(socket) ->
+        assign(socket, :found, AsyncResult.loading())
+
+      searching?(found) ->
+        socket
+
+      true ->
+        product = socket.assigns.product
+        period = socket.assigns.outliers_period
+
+        socket
+        |> assign(:found, if(found, do: AsyncResult.loading(found), else: AsyncResult.loading()))
+        |> assign(:searching_period, period)
+        |> start_async(:outliers, fn -> Outliers.find(product, period) end)
+    end
+  end
+
+  defp searching?(%AsyncResult{loading: loading}), do: not is_nil(loading)
+  defp searching?(_found), do: false
+
+  # The Outliers tab's period and group, from its URL. A search under way
+  # finds the period wanted once it ends.
+  defp follow_outlier_params(%{assigns: %{outliers?: true}} = socket, params, :outliers) do
+    socket = assign(socket, :outliers_period, period_param(params))
+
+    socket =
+      case socket.assigns.found do
+        %AsyncResult{result: %{period: period}} when period == socket.assigns.outliers_period -> socket
+        _other -> find_outliers(socket)
+      end
+
+    socket =
+      case group_param(params) do
+        nil -> socket
+        group -> pick_group(socket, group)
+      end
+
+    read_group_if_unread(socket)
+  end
+
+  defp follow_outlier_params(socket, _params, _tab), do: socket
+
+  # Outliers found while another tab was open had their group's strips and
+  # lines left unread, so entering the Outliers tab reads them, unless
+  # they're already read for the group, period and metrics it shows.
+  defp read_group_if_unread(%{assigns: assigns} = socket) do
+    case group_wanted(assigns) do
+      nil -> socket
+      wanted when wanted == assigns.group_reads_for -> socket
+      _wanted -> load_group_reads(socket)
+    end
+  end
+
+  # Only a group that was compared can be picked, so its strips have
+  # something to show. Before the outliers are found any can be asked for,
+  # and one that wasn't compared is passed over once they are.
+  defp pick_group(%{assigns: %{outlier_group: group}} = socket, group), do: socket
+
+  defp pick_group(%{assigns: %{found: %AsyncResult{result: %{} = found}}} = socket, group) do
+    if OutliersView.compared?(found, group) do
+      socket
+      |> assign(:outlier_group, group)
+      |> assign(:group_reads, AsyncResult.loading())
+      |> load_group_reads()
+    else
+      socket
+    end
+  end
+
+  defp pick_group(socket, group), do: assign(socket, :outlier_group, group)
+
+  # The group asked for if it was compared, else the one with the most
+  # outliers. A different group's strips start empty, rather than show the
+  # last group's devices under it until its own arrive.
+  defp settle_group(%{assigns: %{found: %AsyncResult{result: found}, outlier_group: group}} = socket) do
+    settled = if OutliersView.compared?(found, group), do: group, else: OutliersView.default_group(found)
+
+    if settled == group do
+      socket
+    else
+      socket
+      |> assign(:outlier_group, settled)
+      |> assign(:group_reads, AsyncResult.loading())
+    end
+  end
+
+  # Only the Outliers tab draws the strips and lines, so no other tab reads
+  # them: ClickHouse would spend seconds on reads nobody sees.
+  defp load_group_reads(%{assigns: %{tab: tab}} = socket) when tab != :outliers, do: socket
+
+  # One read at a time: a newer one doesn't stop ClickHouse running the one
+  # before. A group picked while one runs waits for it, and then whichever
+  # group is picked by then is read.
+  defp load_group_reads(%{assigns: %{group_reading: {_group, _period, _keys, _pairs}}} = socket),
+    do: update(socket, :group_reads, &AsyncResult.loading/1)
+
+  defp load_group_reads(socket) do
+    case group_wanted(socket.assigns) do
+      nil ->
+        socket
+
+      {group, period, keys, pairs} = wanted ->
+        product = socket.assigns.product
+
+        socket
+        |> assign(:group_reading, wanted)
+        |> update(:group_reads, &AsyncResult.loading/1)
+        |> start_async(:group_reads, fn ->
+          %{
+            period: period,
+            spread: Outliers.spread(product, group, period, keys),
+            lines: Outliers.lines(product, group, pairs, period)
+          }
+        end)
+    end
+  end
+
+  # The group, period and metrics the strips draw, and each of the group's
+  # outliers with the metric its row draws: its furthest. Nil until outliers
+  # have been found.
+  defp group_wanted(%{found: %AsyncResult{result: %{} = found}, outlier_group: group}) when not is_nil(group) do
+    pairs = for device <- HealthSignalsView.group_outliers(found, group), do: {device.id, hd(device.metrics).key}
+
+    {group, found.period, OutliersView.strip_keys(found, group), pairs}
+  end
+
+  defp group_wanted(_assigns), do: nil
+
+  # The Outliers tab's rows (the group's outliers, filtered) and its metric
+  # control's choices (All, then each family, with how many of the group's
+  # outliers are out on it), worked out once whenever the outliers found,
+  # the group or the filters change, rather than on every render.
+  defp assign_outlier_list(%{assigns: assigns} = socket) do
+    outliers = assigns.found |> found_result() |> HealthSignalsView.group_outliers(assigns.outlier_group)
+    counts = HealthSignalsView.family_counts(outliers)
+
+    options =
+      [{"all", "All", length(outliers)}] ++
+        for family <- Outliers.families(),
+            family != "other" or Map.has_key?(counts, family),
+            do: {family, OutliersView.family_label(family), Map.get(counts, family, 0)}
+
+    socket
+    |> assign(:outlier_rows, HealthSignalsView.filter_outliers(outliers, assigns.outlier_filters))
+    |> assign(:outlier_metric_options, options)
+  end
+
+  defp found_result(%AsyncResult{result: result}), do: result
+  defp found_result(_found), do: nil
 
   defp start_last_day(%{assigns: %{tab: :open, anomalies: [_ | _] = anomalies}} = socket, now) do
     ids = Enum.map(anomalies, & &1.id)
@@ -353,6 +696,10 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
 
   defp fresh_last_day?(_assigns, _ids, _now), do: false
 
+  # The Anomalies tab's filters, empty on the others.
+  defp parse_filters(_params, tab) when tab not in [:open, :ended],
+    do: %{metric: nil, stage: nil, ending: nil, firmware: "", search: ""}
+
   defp parse_filters(params, tab) do
     %{
       metric: one_of(params["metric"], Enum.map(Anomalies.metric_families(), &elem(&1, 0)) ++ ["other"]),
@@ -362,6 +709,29 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       search: params |> Map.get("search", "") |> to_string() |> String.trim()
     }
   end
+
+  defp parse_outlier_filters(params, :outliers) do
+    %{
+      metric: one_of(params["metric"], Outliers.families()),
+      search: params |> Map.get("search", "") |> to_string() |> String.trim()
+    }
+  end
+
+  defp parse_outlier_filters(_params, _tab), do: %{metric: nil, search: ""}
+
+  defp period_param(params) do
+    if params["period"] in Outliers.periods(), do: params["period"], else: Outliers.default_period()
+  end
+
+  # A device's Health tab links to its own group, as `firmware` and `ram`.
+  defp group_param(%{"firmware" => firmware_uuid, "ram" => ram}) when is_binary(firmware_uuid) and is_binary(ram) do
+    case Integer.parse(ram) do
+      {ram_mb, ""} -> {firmware_uuid, ram_mb}
+      _ -> nil
+    end
+  end
+
+  defp group_param(_params), do: nil
 
   defp query_filters(filters), do: filters |> Enum.reject(fn {_key, value} -> value in [nil, ""] end) |> Map.new()
 
@@ -387,10 +757,14 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     push_patch(socket, to: list_path(assigns, Map.merge(current_params(assigns), overrides)))
   end
 
+  # The URL of the Outliers tab, with the period it shows, when it's open.
+  defp patch_period(%{assigns: %{tab: :outliers}} = socket), do: patch_to(socket, %{})
+  defp patch_period(socket), do: socket
+
   @doc false
   def list_path(assigns, params) do
     scope = assigns.current_scope
-    ~p"/org/#{scope.org}/#{scope.product}/anomalies?#{compact(params)}"
+    ~p"/org/#{scope.org}/#{scope.product}/health?#{compact(params)}"
   end
 
   # The URL of the page as it is, with `overrides`, back on its first page.
@@ -398,11 +772,26 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
     list_path(assigns, assigns |> current_params() |> Map.put("page", "1") |> Map.merge(overrides))
   end
 
-  # A tab's URL: its own filters don't carry over.
+  # A tab's URL: its own filters don't carry over, but the Outliers tab
+  # keeps its period, so coming back to it doesn't search again.
   defp tab_path(assigns, :settings), do: list_path(assigns, %{"tab" => "settings"})
+  defp tab_path(assigns, :outliers), do: list_path(assigns, %{"tab" => "outliers", "period" => assigns.outliers_period})
 
   defp tab_path(assigns, tab) do
     list_path(assigns, %{"tab" => Atom.to_string(tab), "page_size" => to_string(assigns.page_size)})
+  end
+
+  defp current_params(%{tab: :outliers, outlier_filters: filters} = assigns) do
+    {firmware_uuid, ram_mb} = assigns.outlier_group || {nil, nil}
+
+    %{
+      "tab" => "outliers",
+      "metric" => filters.metric,
+      "period" => assigns.outliers_period,
+      "firmware" => firmware_uuid,
+      "ram" => ram_mb && Integer.to_string(ram_mb),
+      "search" => filters.search
+    }
   end
 
   defp current_params(%{filters: filters} = assigns) do
@@ -424,7 +813,8 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   defp compact(params) do
     params
     |> Enum.reject(fn {key, value} ->
-      value in [nil, ""] or {key, value} in [{"tab", "open"}, {"page", "1"}, {"page_size", "25"}]
+      value in [nil, ""] or
+        {key, value} in [{"tab", "open"}, {"page", "1"}, {"page_size", "25"}, {"period", Outliers.default_period()}]
     end)
     |> Map.new()
   end
@@ -518,6 +908,46 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   end
 
   @doc false
+  # "13 open on 11 devices": the open anomalies and the outliers found, and
+  # how many devices have either.
+  def summary(counts, anomaly_since, outlier_ids) do
+    devices = anomaly_since |> Map.keys() |> MapSet.new() |> MapSet.union(outlier_ids) |> MapSet.size()
+
+    case counts.open + MapSet.size(outlier_ids) do
+      0 -> "Nothing open"
+      open -> "#{delimited(open)} open on #{count_noun(devices, "device", "devices")}"
+    end
+  end
+
+  @doc false
+  # How many devices are outliers, once they've been found.
+  def outlier_count(%AsyncResult{result: %{devices: devices}}), do: length(devices)
+  def outlier_count(_found), do: nil
+
+  @doc false
+  # A row's line: its hours once read over the period its row shows, else
+  # whether they're on the way. Lines read over another period would be
+  # stretched across this one, so the row waits for its own.
+  def outlier_line(%AsyncResult{ok?: true, result: %{period: period, lines: lines}}, period, outlier) do
+    Map.get(lines, {outlier.id, hd(outlier.metrics).key}, [])
+  end
+
+  def outlier_line(%AsyncResult{failed: failed, loading: nil}, _period, _outlier) when not is_nil(failed), do: :failed
+  def outlier_line(_reads, _period, _outlier), do: :loading
+
+  @doc false
+  # The Outliers tab with `group` picked, its other filters kept.
+  def group_path(assigns, group) do
+    list_path(
+      assigns,
+      Map.merge(current_params(assigns), %{"firmware" => group.firmware_uuid, "ram" => Integer.to_string(group.ram_mb)})
+    )
+  end
+
+  @doc false
+  def outlier_health_path(scope, identifier), do: ~p"/org/#{scope.org}/#{scope.product}/devices/#{identifier}/health"
+
+  @doc false
   def not_judged_text([{version, count} | rest]) do
     others = Enum.map_join(rest, fn {version, count} -> " and #{delimited(count)} to #{version}" end)
     "#{count_noun(count, "device", "devices")} updated to #{version}#{others} in the last day."
@@ -531,6 +961,7 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
   attr(:now, DateTime, required: true)
   attr(:time_zone, :string, required: true)
   attr(:current_scope, :any, required: true)
+  attr(:outlier, :boolean, default: false, doc: "whether the device is unlike its peers too")
 
   def open_row(assigns) do
     ~H"""
@@ -545,7 +976,10 @@ defmodule NervesHubWeb.Live.Product.Anomalies do
       <.device_cell device={@anomaly.device} now={@now} current_scope={@current_scope} />
 
       <div role="cell" class="flex min-w-0 flex-1 flex-col gap-0.75 @max-4xl:order-1 @max-4xl:basis-full">
-        <span class="text-ui/4 font-medium text-content-strong">{Anomalies.metric_name(@anomaly.key)}</span>
+        <span class="flex items-center gap-2">
+          <span class="text-ui/4 font-medium text-content-strong">{Anomalies.metric_name(@anomaly.key)}</span>
+          <HealthSignalsView.also_chip :if={@outlier} signal={:outlier} />
+        </span>
         <span class="truncate text-xs text-content-body">{now_text(@anomaly)}, usually {usual(@anomaly)}</span>
       </div>
 

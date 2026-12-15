@@ -22,7 +22,7 @@ defmodule NervesHubWeb.Live.BasicAnomalyDetectorSettingTest do
       Application.put_env(:nerves_hub, :basic_anomaly_detector, true)
 
       conn
-      |> visit("/org/#{org.name}/#{product.name}/anomalies?tab=settings")
+      |> visit("/org/#{org.name}/#{product.name}/health?tab=settings")
       |> unwrap(&render_async/1)
       |> assert_has("#anomaly-settings", text: "learned from its last 7 days")
       |> assert_has("#anomalies-how", text: "suspected after 45 minutes")
@@ -41,7 +41,7 @@ defmodule NervesHubWeb.Live.BasicAnomalyDetectorSettingTest do
       Application.put_env(:nerves_hub, :basic_anomaly_detector, false)
 
       conn
-      |> visit("/org/#{org.name}/#{product.name}/anomalies?tab=settings")
+      |> visit("/org/#{org.name}/#{product.name}/health?tab=settings")
       |> unwrap(&render_async/1)
       |> assert_has("#anomaly-settings",
         text: "Each device is judged against its own usual range of each metric below."

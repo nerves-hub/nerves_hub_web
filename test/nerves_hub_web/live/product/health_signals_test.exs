@@ -1,4 +1,4 @@
-defmodule NervesHubWeb.Live.Product.AnomaliesTest do
+defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
   use NervesHubWeb.ConnCase.Browser, async: true
 
   import Ecto.Query, only: [where: 2]
@@ -50,7 +50,7 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
     anomaly
   end
 
-  defp page_path(org, product), do: "/org/#{org.name}/#{product.name}/anomalies"
+  defp page_path(org, product), do: "/org/#{org.name}/#{product.name}/health"
 
   defp member(org, attrs) do
     user = Fixtures.user_fixture()
@@ -59,13 +59,44 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
   end
 
   describe "where anomalies are off" do
-    test "there's no page and no link to it", %{conn: conn, org: org, product: product} do
+    test "there's no page and no link to it while outliers are off too", %{conn: conn, org: org, product: product} do
+      product = product |> Ecto.Changeset.change(outliers_enabled: false) |> Repo.update!()
+
       assert_raise NervesHubWeb.NotFoundError, fn -> visit(conn, page_path(org, product)) end
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices")
-      |> refute_has("#nav-anomalies")
+      |> refute_has("#nav-health-signals")
     end
+
+    test "the page holds the outliers alone", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices")
+      |> assert_has("#nav-health-signals", text: "Health signals")
+      |> refute_has("#nav-health-signals", text: "open")
+      |> visit(page_path(org, product))
+      |> assert_has("h1", text: "Health signals")
+      |> assert_has("#signal-tab-outliers[aria-current=page]")
+      |> refute_has("#signal-tab-anomalies")
+      |> refute_has("#signal-tab-settings")
+      |> refute_has("#health-signals-early-release")
+    end
+
+    test "a link to the Settings tab opens the Outliers tab", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit(page_path(org, product) <> "?tab=settings")
+      |> assert_has("#signal-tab-outliers[aria-current=page]")
+      |> refute_has("#anomaly-settings")
+    end
+  end
+
+  test "the old Anomalies address leads here, keeping its query", %{conn: conn, org: org, product: product} do
+    set_mode(product, :on)
+
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/anomalies?tab=ended")
+    |> assert_path(page_path(org, product), query_params: %{tab: "ended"})
+    |> assert_has("#anomaly-tab-ended[aria-current]")
   end
 
   describe "in preview" do
@@ -76,6 +107,14 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
     end
 
     test "members don't see it", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit(page_path(org, product))
+      |> refute_has("#signal-tab-anomalies")
+      |> refute_has("#anomalies-preview")
+      |> refute_has("#nav-health-signals", text: "open")
+
+      product |> Ecto.Changeset.change(outliers_enabled: false) |> Repo.update!()
+
       assert_raise NervesHubWeb.NotFoundError, fn -> visit(conn, page_path(org, product)) end
     end
 
@@ -85,7 +124,7 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       conn
       |> visit(page_path(org, product))
       |> assert_has("#anomalies-preview", text: "only server admins see anomalies for this product")
-      |> assert_has("#nav-anomalies", text: "1 open")
+      |> assert_has("#nav-health-signals", text: "1 open")
       |> assert_has("#anomaly-list [role=row]", text: "Memory")
     end
   end
@@ -98,10 +137,12 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
     test "is marked as an early release", %{conn: conn, org: org, product: product} do
       conn
       |> visit(page_path(org, product))
-      |> assert_has("#anomalies-early-release a[href='https://github.com/nerves-hub/nerves_hub_web/issues']",
+      |> assert_has("#health-signals-early-release a[href='https://github.com/nerves-hub/nerves_hub_web/issues']",
         text: "Early release"
       )
-      |> assert_has("#anomalies-early-release [role=tooltip]", text: "Please leave all feedback in a GitHub issue.")
+      |> assert_has("#health-signals-early-release [role=tooltip]",
+        text: "Please leave all feedback in a GitHub issue."
+      )
     end
 
     test "lists only the open ones, and counts the ones that ended in the last 7 days", context do
@@ -111,8 +152,10 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
 
       conn
       |> visit(page_path(org, product))
-      |> assert_has("#anomalies-summary", text: "1 open · 1 ended in 7 days")
-      |> assert_has("#nav-anomalies", text: "1 open")
+      |> assert_has("#health-signals-summary", text: "1 open on 1 device")
+      |> assert_has("#signal-tab-anomalies[aria-current=page]", text: "1")
+      |> assert_has("#anomaly-tab-ended", text: "1 in 7 days")
+      |> assert_has("#nav-health-signals", text: "1 open")
       |> assert_has("#anomaly-#{open.id}", text: device.identifier)
       |> assert_has("#anomaly-#{open.id}", text: "1,288 MB now, usually 1,150–1,210 MB")
       |> assert_has("#anomaly-#{open.id}", text: "Suspected")
@@ -245,7 +288,7 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       limited
       |> signed_in_conn()
       |> visit(page_path(org, product))
-      |> assert_has("#nav-anomalies", text: "1 open")
+      |> assert_has("#nav-health-signals", text: "1 open")
       |> assert_has("#anomaly-#{shown.id}")
       |> refute_has("#anomaly-#{hidden.id}")
     end
@@ -270,7 +313,7 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
         viewer
         |> signed_in_conn()
         |> visit(page_path(org, product))
-        |> click_link("#anomaly-tab-settings", "Settings")
+        |> click_link("#signal-tab-settings", "Settings")
         |> settled()
         |> assert_path(page_path(org, product), query_params: %{tab: "settings"})
         |> assert_has("#anomaly-metric-0", text: "CPU")

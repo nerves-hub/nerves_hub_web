@@ -101,7 +101,7 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> assert_has("#anomalies-watch",
         text: "Memory climbing above, or wifi_rssi falling below, a device’s usual range shows on its Health tab"
       )
-      |> assert_has("#anomalies-metrics-link[href='/org/#{org.name}/#{product.name}/anomalies?tab=settings']")
+      |> assert_has("#anomalies-metrics-link[href='/org/#{org.name}/#{product.name}/health?tab=settings']")
 
       # A name the product sent starts the sentence as it was sent.
       {:ok, product} =
@@ -564,7 +564,9 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> assert_has("#outlier-settings h2", text: "Outliers")
       |> assert_has("#outliers-on[checked]")
       |> refute_has("#outliers-on[disabled]")
-      |> assert_has("#outliers-detail", text: "Devices unlike their peers under Needs attention, a section on Insights")
+      |> assert_has("#outliers-detail",
+        text: "Devices unlike their peers under Needs attention, on the Health signals page and on Insights"
+      )
     end
 
     test "turning them off asks first", %{conn: conn, org: org, product: product} do

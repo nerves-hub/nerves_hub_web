@@ -24,6 +24,7 @@ defmodule NervesHubWeb.Router do
   alias Live.Product.ErrorGroup
   alias Live.Product.Errors
   alias Live.Product.HealthProfiles
+  alias Live.Product.HealthSignals
   alias Live.Product.Insights
   alias Live.Product.Notifications
   alias Live.Status.Anomalies
@@ -499,7 +500,9 @@ defmodule NervesHubWeb.Router do
       live("/org/:org_name/:product_name/insights", Insights)
       live("/org/:org_name/:product_name/components", Components)
       live("/org/:org_name/:product_name/components/:namespace/:vendor/:model", ComponentModel)
-      live("/org/:org_name/:product_name/anomalies", Live.Product.Anomalies)
+      live("/org/:org_name/:product_name/health", HealthSignals)
+      # The page was Anomalies before it held outliers too.
+      live("/org/:org_name/:product_name/anomalies", HealthSignals, :redirect)
       live("/org/:org_name/:product_name/errors", Errors)
       live("/org/:org_name/:product_name/errors/:id", ErrorGroup)
       live("/org/:org_name/:product_name/devices", Live.Devices.Index)
