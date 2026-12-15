@@ -56,7 +56,7 @@ defmodule NervesHubWeb.Live.AsyncTracingTest do
              named(spans, "NervesHubWeb.Live.Devices.Show.start_async#load_chart")
 
     assert [span(trace_id: ^trace_id, parent_span_id: ^parent_id)] =
-             named(spans, "NervesHubWeb.Live.Devices.Show.start_async#load_offline")
+             named(spans, "NervesHubWeb.Live.Devices.Show.start_async#load_timeline")
 
     assert [span(trace_id: ^trace_id, name: "NervesHubWeb.Live.Devices.Show.handle_params")] =
              for(span(span_id: ^parent_id) = span <- spans, do: span)

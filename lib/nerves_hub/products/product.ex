@@ -4,6 +4,7 @@ defmodule NervesHub.Products.Product do
   import Ecto.Changeset
 
   alias NervesHub.Accounts.Org
+  alias NervesHub.Anomalies.Metric
   alias NervesHub.Archives.Archive
   alias NervesHub.Devices.CACertificate
   alias NervesHub.Devices.Device
@@ -11,12 +12,21 @@ defmodule NervesHub.Products.Product do
   alias NervesHub.Extensions.ProductExtensionsSetting
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.UpdateTool
+  alias NervesHub.HealthDetections.FlappingSettings
+  alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.Insights.Outliers
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.Products.CustomHealthMetricsLabel
   alias NervesHub.Products.HealthProfile
   alias NervesHub.Products.Notification
   alias NervesHub.Products.SharedSecretAuth
   alias NervesHub.Scripts.Script
+
+  # `defaults_to_struct` reads FlappingSettings' struct as this compiles, but
+  # records no dependency on it, so a new field there would leave a stale
+  # default here.
+  require FlappingSettings, warn: false
+  require HealthStatusSettings, warn: false
 
   @required_params [:name, :org_id]
 
@@ -85,6 +95,34 @@ defmodule NervesHub.Products.Product do
     # platform can switch outliers off for every product too.
     field(:outliers_enabled, :boolean, default: true)
 
+    # The metrics its devices are compared on with their peers, empty until
+    # its members choose their own (`NervesHub.Insights.Outliers.metrics/1`
+    # gives the defaults then). Not one of `@settings`: saving it ends the
+    # open outliers of a metric taken off, so it changes through
+    # `NervesHub.Anomalies.save_outliers/3` alone.
+    field(:outlier_metrics, {:array, :string}, default: [])
+
+    # The metrics anomalies watch in the product, empty until its members
+    # choose their own (`NervesHub.Anomalies.metrics/1` gives the defaults
+    # then), and the version every save moves on. Like `anomalies`, not one of
+    # `@settings`: saving it ends anomalies and queues new ranges, so it
+    # changes through `NervesHub.Anomalies.save_metrics/3` alone.
+    embeds_many(:anomaly_metrics, Metric, on_replace: :delete)
+    field(:anomaly_metrics_version, :integer, default: 0)
+
+    # How the product's devices are judged for flapping connections. Empty
+    # until its members change it, which reads as the defaults, so flapping
+    # is on for every product. Changes through
+    # `NervesHub.HealthDetections.save_flapping/3` alone, which ends the open
+    # detections when it's turned off.
+    embeds_one(:flapping, FlappingSettings, on_replace: :update, defaults_to_struct: true)
+
+    # What each kind of detection counts as toward a device's health status.
+    # Empty until its members change it, which reads as the defaults. Changes
+    # through `NervesHub.HealthDetections.save_health_status/3` alone, which
+    # works out again the status of every device it could change.
+    embeds_one(:health_status, HealthStatusSettings, on_replace: :update, defaults_to_struct: true)
+
     embeds_one(:extensions, ProductExtensionsSetting, on_replace: :update)
 
     field(:device_count, :integer, virtual: true)
@@ -118,6 +156,29 @@ defmodule NervesHub.Products.Product do
   end
 
   @doc """
+  Changes how the product's devices are judged for flapping connections,
+  from `attrs` as `FlappingSettings.changeset/2` takes them.
+  """
+  @spec flapping_changeset(t(), map()) :: Ecto.Changeset.t()
+  def flapping_changeset(%__MODULE__{} = product, attrs) when is_map(attrs) do
+    product
+    |> cast(%{flapping: attrs}, [])
+    |> cast_embed(:flapping, with: &FlappingSettings.changeset/2, required: true)
+  end
+
+  @doc """
+  Changes what each kind of detection counts as toward the health status of
+  the product's devices, from `attrs` as `HealthStatusSettings.changeset/2`
+  takes them.
+  """
+  @spec health_status_changeset(t(), map()) :: Ecto.Changeset.t()
+  def health_status_changeset(%__MODULE__{} = product, attrs) when is_map(attrs) do
+    product
+    |> cast(%{health_status: attrs}, [])
+    |> cast_embed(:health_status, with: &HealthStatusSettings.changeset/2, required: true)
+  end
+
+  @doc """
   Sets whether the product's devices are judged for anomalies.
 
   Who may set which mode is `NervesHub.Anomalies`' to decide.
@@ -125,6 +186,75 @@ defmodule NervesHub.Products.Product do
   @spec anomalies_changeset(t(), :off | :preview | :on) :: Ecto.Changeset.t()
   def anomalies_changeset(%__MODULE__{} = product, mode) when mode in [:off, :preview, :on] do
     change(product, anomalies: mode)
+  end
+
+  @max_anomaly_metrics 7
+
+  @doc "The most metrics anomalies can watch in a product."
+  @spec max_anomaly_metrics() :: 7
+  def max_anomaly_metrics(), do: @max_anomaly_metrics
+
+  @doc """
+  Checks a list of metrics for anomalies to watch, each a map of
+  `NervesHub.Anomalies.Metric` fields: at least one and at most
+  `max_anomaly_metrics/0`, each metric once.
+
+  Only checks: `NervesHub.Anomalies.save_metrics/3` decides what's stored.
+  """
+  @spec anomaly_metrics_changeset(t(), [map()]) :: Ecto.Changeset.t()
+  def anomaly_metrics_changeset(%__MODULE__{} = product, metrics) when is_list(metrics) do
+    product
+    |> cast(%{anomaly_metrics: metrics}, [])
+    |> cast_embed(:anomaly_metrics, with: &Metric.changeset/2)
+    |> validate_anomaly_metrics()
+  end
+
+  defp validate_anomaly_metrics(changeset) do
+    metrics = get_field(changeset, :anomaly_metrics)
+    keys = Enum.map(metrics, & &1.key)
+
+    cond do
+      metrics == [] ->
+        add_error(changeset, :anomaly_metrics, "should have at least one metric")
+
+      length(metrics) > @max_anomaly_metrics ->
+        add_error(changeset, :anomaly_metrics, "should have at most %{count} metrics", count: @max_anomaly_metrics)
+
+      length(Enum.uniq(keys)) < length(keys) ->
+        add_error(changeset, :anomaly_metrics, "has a metric more than once")
+
+      true ->
+        changeset
+    end
+  end
+
+  @doc """
+  Puts the metrics anomalies watch, already checked, and moves the version
+  on. An empty list means the defaults.
+  """
+  @spec put_anomaly_metrics_changeset(t(), [Metric.t()]) :: Ecto.Changeset.t()
+  def put_anomaly_metrics_changeset(%__MODULE__{} = product, metrics) when is_list(metrics) do
+    product
+    |> change(anomaly_metrics_version: product.anomaly_metrics_version + 1)
+    |> put_embed(:anomaly_metrics, metrics)
+  end
+
+  @doc """
+  Changes whether the product's devices are compared with their peers, and on which metrics.
+
+  `metrics` are as `NervesHub.Insights.Outliers.check_metrics/1` takes them,
+  already turned into what's stored (empty for the defaults).
+  """
+  @spec outliers_changeset(t(), boolean(), [String.t()]) :: Ecto.Changeset.t()
+  def outliers_changeset(%__MODULE__{} = product, enabled, metrics) when is_boolean(enabled) and is_list(metrics) do
+    product
+    |> change(outliers_enabled: enabled, outlier_metrics: metrics)
+    |> validate_change(:outlier_metrics, fn :outlier_metrics, metrics ->
+      case Outliers.check_metrics(metrics) do
+        :ok -> []
+        {:error, message} -> [outlier_metrics: message]
+      end
+    end)
   end
 
   defp validate(changeset) do

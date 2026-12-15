@@ -21,8 +21,8 @@ defmodule NervesHub.Anomalies.Anomaly do
       own readings.
 
   Once it has ended, other than by a dismissal, which already says what it
-  was, a person can say whether it was useful (`rating`), from the product's
-  Anomalies page.
+  was, a person can say whether it was useful (`rating`), from the Anomalies
+  tab of the product's Health signals page.
 
   The range it left (`usual_low`, `typical`, `usual_high`) is copied when it's
   raised and never changes. A range worked out again later takes in the rise,
@@ -30,6 +30,16 @@ defmodule NervesHub.Anomalies.Anomaly do
 
   Only one episode is open per device, metric and detector, which a partial
   unique index on `(device_id, key, detector) WHERE ended_at IS NULL` keeps.
+
+  An outlier a person dismissed keeps its device and metric quiet: the peers
+  detector raises nothing new for them until the device is back with its
+  peers, is on other firmware, or its product's outliers or anomalies are
+  switched off, at `cleared_at`.
+
+  Episodes are rows of `device_health_detections`, which is to keep other
+  kinds of detection beside them. Each says which kind it is (`kind`): an
+  `:anomaly`, or an `:outlier` from the peers detector. `kinds/0` is every
+  kind this schema reads, and `NervesHub.Anomalies` reads no other.
   """
   use Ecto.Schema
 
@@ -37,12 +47,14 @@ defmodule NervesHub.Anomalies.Anomaly do
 
   alias NervesHub.Accounts.Org
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Devices.Device
   alias NervesHub.Helpers.JSONB
   alias NervesHub.Products.Product
 
   @type t :: %__MODULE__{}
 
+  @kinds [:anomaly, :outlier]
   @stages [:suspected, :confirmed]
   @end_reasons [:recovered, :reset, :offline, :dismissed, :switched_off, :moved]
   @feedback [:expected, :not_a_problem]
@@ -53,11 +65,12 @@ defmodule NervesHub.Anomalies.Anomaly do
   # A detector's own evidence, kept small.
   @metadata_max_bytes 4_096
 
-  schema "device_anomalies" do
+  schema "device_health_detections" do
     belongs_to(:org, Org)
     belongs_to(:product, Product)
     belongs_to(:device, Device)
 
+    field(:kind, Ecto.Enum, values: @kinds, default: :anomaly)
     field(:key, :string)
     field(:direction, Ecto.Enum, values: [:up, :down], default: :up)
     field(:detector, :string)
@@ -81,6 +94,7 @@ defmodule NervesHub.Anomalies.Anomaly do
 
     field(:ended_at, :utc_datetime)
     field(:end_reason, Ecto.Enum, values: @end_reasons)
+    field(:cleared_at, :utc_datetime)
 
     field(:feedback, Ecto.Enum, values: @feedback)
     belongs_to(:feedback_by, User)
@@ -95,6 +109,10 @@ defmodule NervesHub.Anomalies.Anomaly do
 
     timestamps()
   end
+
+  @doc "The kinds of detection this schema reads: a device's own anomalies, and how it's unlike its peers."
+  @spec kinds() :: [:anomaly | :outlier, ...]
+  def kinds(), do: @kinds
 
   @doc "The stages an open anomaly moves through."
   @spec stages() :: [:suspected | :confirmed, ...]
@@ -119,7 +137,9 @@ defmodule NervesHub.Anomalies.Anomaly do
   @doc """
   A new anomaly, as a detector raises it.
 
-  The org comes from the product, never from `attrs`.
+  The org comes from the product, never from `attrs`, and the kind from the
+  detector: the peers detector's is an `:outlier`, and any other's an
+  `:anomaly`.
   """
   @spec create_changeset(Product.t(), map()) :: Ecto.Changeset.t()
   def create_changeset(%Product{} = product, attrs) do
@@ -157,8 +177,14 @@ defmodule NervesHub.Anomalies.Anomaly do
       :peak,
       :last_outside_at
     ])
+    |> put_kind()
     |> validate_metadata()
     |> foreign_key_constraint(:device_id)
+  end
+
+  defp put_kind(changeset) do
+    kind = if get_field(changeset, :detector) == PeersDetector.detector(), do: :outlier, else: :anomaly
+    put_change(changeset, :kind, kind)
   end
 
   @doc "What a check saw of an open anomaly: its latest mean and its peak."

@@ -2,6 +2,7 @@ import Config
 
 alias NervesHub.Accounts.Scope
 alias NervesHub.Workers.CheckAnomalies
+alias NervesHub.Workers.CheckFlapping
 alias NervesHub.Workers.CheckPeers
 alias NervesHub.Workers.CleanStaleDeviceConnectionHistory
 alias NervesHub.Workers.CleanStaleDeviceConnections
@@ -131,7 +132,8 @@ config :nerves_hub, Oban,
       # `BasicDetector`'s `@range_hours` repeats these hours for the Anomalies page.
       {"0 3,15 * * *", ComputeAnomalyBands},
       {"5,20,35,50 * * * *", CheckAnomalies},
-      {"10 * * * *", CheckPeers}
+      {"10 * * * *", CheckPeers},
+      {"*/5 * * * *", CheckFlapping}
     ]
   ],
   queues: [
@@ -152,7 +154,10 @@ config :nerves_hub, Oban,
     chat_webhooks: 5,
     webhooks: 10,
     # So the anomaly detector reads ClickHouse for one product at a time.
-    anomalies: 1
+    anomalies: 1,
+    # Flapping connections, checked for every product every five minutes, on
+    # a queue of their own so they never wait behind an anomaly check.
+    health_detections: 1
   ]
 
 # How much of a metric report NervesHub will store, and how many metric names

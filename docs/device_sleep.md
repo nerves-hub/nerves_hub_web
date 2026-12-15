@@ -5,8 +5,8 @@ A battery device, such as an ESP32 running `nerves-hub-link-esp32`'s
 reports, and goes back to sleep. Without being told, NervesHub sees only that
 its connection closed, and shows it the same way it shows a device that lost
 power: offline, and if the radio dropped without closing the socket, a stale
-connection. Every wake also counts toward flapping in Insights and toward the
-"disconnects" health metric.
+connection. Every wake would also count as a drop toward flapping
+connections.
 
 A device that says it is going to sleep is shown as asleep instead, with when
 it is due back, and its sleep is left out of those counts.
@@ -74,6 +74,10 @@ eleven hours.
   "Asleep back in 5 minutes" or "Overdue was due back 20 minutes ago", with
   the expected time in its tooltip. A device that has said it is going to
   sleep but not yet closed its connection reads "Online … going to sleep".
+- **Device Health tab**: on the History card, time asleep is green on the
+  Connection row rather than hatched as offline, with how long it slept in
+  the row's summary, and the Health row keeps the status the device went to
+  sleep with, tinted pale and marked "zz".
 - **Devices list**: the same z's in place of the dot, with the sentence in
   their tooltip, "Asleep, 5 minutes left" or "Overdue 20 minutes" in the
   Connection column, and an "Asleep" choice in the Connection filter
@@ -87,5 +91,5 @@ eleven hours.
 - **Webhooks**: `device.disconnected` carries `reason_code` and
   `expected_wake_at`; see [webhooks](webhooks.md#devicedisconnected).
 - **Insights and health**: a connection that ended in sleep does not count
-  toward flapping or the "disconnects" metric. Nor do reboots, reconnects
-  someone asked for, revoked keys, or server restarts.
+  as a drop toward flapping connections. Nor do reboots, reconnects someone
+  asked for, revoked keys, or server restarts.

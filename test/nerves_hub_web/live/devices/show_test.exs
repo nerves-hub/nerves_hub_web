@@ -16,7 +16,6 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceUpdateAttempt
-  alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.NetworkIdentities
   alias NervesHub.Devices.Pinning
@@ -1520,7 +1519,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
 
       # Reasons as the evaluator writes them; they come back string-keyed.
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "data" => %{},
           "status" => :unhealthy,

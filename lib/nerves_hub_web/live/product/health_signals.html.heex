@@ -1,0 +1,640 @@
+<NervesHubWeb.Layouts.sidebar flash={@flash} current_scope={@current_scope} sidebar_tab={@sidebar_tab}>
+  <:top_bar>
+    <div class="flex min-w-0 items-baseline gap-3">
+      <div class="flex shrink-0 items-center gap-2">
+        <h1 class="text-card-title text-content-strong">Health signals</h1>
+        <EarlyRelease.badge :if={@anomalies?} id="health-signals-early-release" feature="Anomalies" />
+      </div>
+      <span id="health-signals-summary" class="truncate font-mono text-xs text-content-muted max-sm:hidden">
+        {HealthOverview.summary(@status_counts)}
+      </span>
+    </div>
+    <div
+      :if={@anomalies? && @product.anomalies == :preview}
+      id="anomalies-preview"
+      class="flex h-6.5 shrink-0 items-center gap-1.5 rounded border border-dashed border-line-dashed bg-surface-muted px-2.25 text-xs text-content-body max-lg:hidden"
+    >
+      <span class="lucide-eye size-3.25 text-content-body" aria-hidden="true"></span>
+      <span><span class="font-semibold">Preview</span> · only server admins see anomalies for this product</span>
+    </div>
+  </:top_bar>
+
+  <div class="@container h-0 flex-1 overflow-y-auto overscroll-y-none">
+    <nav
+      id="signal-tabs"
+      aria-label="Health signals"
+      class="flex h-13 items-end justify-between gap-6 border-b border-line-default px-6 max-sm:sticky max-sm:top-0 max-sm:z-20 max-sm:bg-surface max-sm:px-4"
+    >
+      <div class="flex items-end gap-6 overflow-x-auto max-sm:gap-5">
+        <.link
+          id="signal-tab-overview"
+          patch={tab_path(assigns, :overview)}
+          aria-current={if @tab == :overview, do: "page"}
+          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
+        >
+          Overview
+        </.link>
+        <.link
+          :if={@history?}
+          id="signal-tab-history"
+          patch={tab_path(assigns, :history)}
+          aria-current={if @tab == :history, do: "page"}
+          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
+        >
+          History
+        </.link>
+        <.link
+          :if={@anomalies?}
+          id="signal-tab-anomalies"
+          patch={tab_path(assigns, :open)}
+          aria-current={if @tab in [:open, :ended], do: "page"}
+          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
+        >
+          Anomalies <span class="font-mono text-xs font-normal text-content-muted">{delimited(@counts.open)}</span>
+        </.link>
+        <.link
+          :if={@outliers?}
+          id="signal-tab-outliers"
+          patch={tab_path(assigns, :outliers)}
+          aria-current={if @tab == :outliers, do: "page"}
+          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
+        >
+          Outliers <span :if={outlier_count(@found)} class="font-mono text-xs font-normal text-content-muted">{delimited(outlier_count(@found))}</span>
+        </.link>
+        <.link
+          :if={@flapping?}
+          id="signal-tab-flapping"
+          patch={tab_path(assigns, :flapping)}
+          aria-current={if @tab in [:flapping, :flapping_ended], do: "page"}
+          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
+        >
+          Flapping connections <span class="font-mono text-xs font-normal text-content-muted">{delimited(@flapping_count)}</span>
+        </.link>
+        <.link
+          id="signal-tab-settings"
+          patch={tab_path(assigns, :settings)}
+          aria-current={if @tab == :settings, do: "page"}
+          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
+        >
+          Settings
+        </.link>
+      </div>
+      <.ranges_line
+        :if={@tab in [:open, :ended] || (@tab == :settings && @settings_section == :anomalies)}
+        id="anomalies-ranges"
+        ranges={@ranges}
+        time_zone={@time_zone}
+        class="pb-4 max-lg:hidden"
+      />
+      <span :if={@tab in [:overview, :flapping]} id="health-updated-at" class="shrink-0 pb-4 text-xs text-content-muted max-lg:hidden">
+        Now · updated {to_local_string(@now, @time_zone, :time, false)}
+      </span>
+      <div :if={@tab == :history} class="shrink-0 pb-2.5 max-sm:hidden">
+        <.segmented_control id="history-days" label="Period">
+          <:segment :for={days <- History.periods()} selected={@history_days == days} phx-click="history-days" phx-value-days={days}>
+            {days} days
+          </:segment>
+        </.segmented_control>
+      </div>
+      <span :if={@tab == :outliers && @found_at} id="outliers-compared-at" class="pb-4 text-xs text-content-muted max-lg:hidden">
+        Compared at {to_local_string(@found_at, @time_zone, :time, false)}
+      </span>
+    </nav>
+
+    <%= cond do %>
+      <% @tab == :overview -> %>
+        <div id="health-overview" class="flex flex-col gap-5 p-6 max-sm:p-4">
+          <HealthOverview.figures counts={@status_counts} changes={@changes} devices_path={&devices_path(assigns, &1)} />
+          <HealthOverview.drivers_card
+            drivers={@drivers}
+            settings={Status.counting(@product)}
+            flapping={@flapping? and @product.flapping.enabled}
+            labels={@product_labels}
+            settings_path={settings_path(assigns, :health_status)}
+          />
+          <HealthOverview.longest_card
+            rows={@longest}
+            not_healthy={@status_counts.unhealthy + @status_counts.warning}
+            labels={@product_labels}
+            now={@now}
+            time_zone={@time_zone}
+            health_path={&outlier_health_path(@current_scope, &1.identifier)}
+            devices_path={devices_path(assigns, %{"health_status" => "unhealthy,warning"})}
+          />
+        </div>
+      <% @tab == :history -> %>
+        <div class="p-6 max-sm:p-4">
+          <%!-- On a phone the tabs take the bar's width, so the period sits over the figures. --%>
+          <div class="pb-4 sm:hidden">
+            <.segmented_control id="history-days-narrow" label="Period">
+              <:segment :for={days <- History.periods()} selected={@history_days == days} phx-click="history-days" phx-value-days={days}>
+                {days} days
+              </:segment>
+            </.segmented_control>
+          </div>
+          <HealthOverview.history
+            history={@history}
+            days={@history_days}
+            kinds={overview_kinds(assigns)}
+            settings={Status.counting(@product)}
+            total={@status_counts.total}
+            time_zone={@time_zone}
+            paths={history_paths(assigns)}
+          />
+        </div>
+      <% @tab == :settings -> %>
+        <div class="flex min-h-full @max-4xl:flex-col">
+          <nav
+            id="settings-sections"
+            aria-label="Settings"
+            class="flex w-55 shrink-0 flex-col gap-0.5 border-r border-line-default px-3 py-5 @max-4xl:w-auto @max-4xl:flex-row @max-4xl:gap-1 @max-4xl:border-r-0 @max-4xl:border-b @max-4xl:px-4 @max-4xl:py-2.5"
+          >
+            <span class="px-2.5 pb-1.5 text-label text-content-muted uppercase @max-4xl:hidden">Settings</span>
+            <%= for section <- settings_sections(assigns) do %>
+              <%= if section == :thresholds do %>
+                <%!-- The profiles are listed under it, and the open one takes
+                     aria-current=page, so this takes "true"; narrower, they're
+                     a select over the editor. --%>
+                <.link
+                  id="settings-section-thresholds"
+                  patch={threshold_path(assigns, @threshold_profile_id)}
+                  aria-current={if @settings_section == :thresholds, do: "true"}
+                  class="flex items-center gap-2 rounded px-2.5 py-1.75 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong aria-current:font-semibold aria-current:text-content-strong @max-4xl:aria-current:bg-surface-muted"
+                >
+                  <span class="size-2 shrink-0 rounded-xs bg-warning" aria-hidden="true"></span>
+                  <span class="flex-1 whitespace-nowrap">Thresholds</span>
+                  <span class="text-xs font-normal text-content-muted @max-4xl:hidden">
+                    {count_noun(Enum.sum(Map.values(@threshold_device_counts)), "device", "devices")}
+                  </span>
+                </.link>
+                <div id="health-profiles" class="flex flex-col gap-0.5 pb-1.5 @max-4xl:hidden">
+                  <.link
+                    :for={profile <- @threshold_profiles}
+                    id={"health-profile-#{profile.id}"}
+                    patch={threshold_path(assigns, profile.id)}
+                    aria-current={if @settings_section == :thresholds && profile.id == @threshold_profile.id, do: "page"}
+                    data-confirm={
+                      @threshold_unsaved > 0 && profile.id != @threshold_profile.id &&
+                        "Leave this profile? #{ThresholdSettings.changes(@threshold_unsaved)} will be lost."
+                    }
+                    class="group flex items-center justify-between gap-2 rounded py-1.5 pr-2.5 pl-6.5 hover:bg-surface-muted aria-[current=page]:bg-surface-muted"
+                  >
+                    <span class={[
+                      "truncate text-content-body group-aria-[current=page]:font-semibold group-aria-[current=page]:text-content-strong",
+                      if(profile.platform, do: "font-mono text-xs/4.5", else: "text-ui/4.5")
+                    ]}>
+                      {ThresholdSettings.profile_name(profile)}
+                    </span>
+                    <span class="text-xs text-content-muted">{delimited(@threshold_device_counts[profile.platform] || 0)}</span>
+                  </.link>
+                  <.add_platform_profile
+                    :if={authorized?(:"product:update", @current_scope)}
+                    id="add-platform-profile"
+                    look={:link}
+                    platforms={@threshold_platforms}
+                    profile_count={length(@threshold_profiles)}
+                    resets={@threshold_select_resets}
+                  />
+                </div>
+              <% else %>
+                <.link
+                  id={"settings-section-#{section}"}
+                  patch={settings_path(assigns, section)}
+                  aria-current={if @settings_section == section, do: "page"}
+                  class="flex items-center gap-2 rounded px-2.5 py-1.75 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong aria-[current=page]:bg-surface-muted aria-[current=page]:font-semibold aria-[current=page]:text-content-strong"
+                >
+                  <span
+                    :if={section != :health_status}
+                    class={[
+                      "size-2 shrink-0 rounded-xs",
+                      case section do
+                        :flapping -> "bg-flapping"
+                        :anomalies -> "bg-anomaly"
+                        :outliers -> "bg-outlier"
+                      end
+                    ]}
+                    aria-hidden="true"
+                  ></span>
+                  <span class="flex-1 whitespace-nowrap">{section_name(section)}</span>
+                  <span :if={section != :health_status} id={"settings-section-#{section}-count"} class="text-xs font-normal text-content-muted @max-4xl:hidden">
+                    {section_count(section, @product)}
+                  </span>
+                </.link>
+              <% end %>
+            <% end %>
+          </nav>
+
+          <div class="min-w-0 flex-1">
+            <%= if @settings_section == :health_status do %>
+              <.live_component
+                module={HealthStatusSection}
+                id="health-status-settings"
+                product={@product}
+                current_scope={@current_scope}
+                flapping?={@flapping?}
+                anomalies?={@anomalies?}
+                outliers?={@outliers?}
+              />
+            <% end %>
+            <%= if @settings_section == :thresholds do %>
+              <div class="flex flex-col gap-2 px-6 pt-5 max-sm:px-4 max-sm:pt-3 @4xl:hidden">
+                <form id={"select-health-profile-#{@threshold_select_resets}"} phx-change="select-profile" class="flex flex-col gap-1.5">
+                  <label for="health-profile-select" class="text-label text-content-muted uppercase">Profile</label>
+                  <select
+                    id="health-profile-select"
+                    name="profile"
+                    class="h-10 w-full rounded-card border border-line-default bg-surface-raised pr-9 pl-3 text-ui font-semibold text-content-strong focus:border-primary focus:ring-0"
+                  >
+                    <option :for={option <- @threshold_profiles} value={option.id} selected={option.id == @threshold_profile.id}>
+                      {ThresholdSettings.profile_name(option)} · {count_noun(@threshold_device_counts[option.platform] || 0, "device", "devices")}
+                    </option>
+                  </select>
+                </form>
+                <.add_platform_profile
+                  :if={authorized?(:"product:update", @current_scope)}
+                  id="add-platform-profile-narrow"
+                  look={:button}
+                  platforms={@threshold_platforms}
+                  profile_count={length(@threshold_profiles)}
+                  resets={@threshold_select_resets}
+                />
+              </div>
+              <.live_component
+                :if={@threshold_profile}
+                module={ThresholdSettings}
+                id="threshold-settings"
+                product={@product}
+                current_scope={@current_scope}
+                profile={@threshold_profile}
+                profiles={@threshold_profiles}
+                device_count={@threshold_device_counts[@threshold_profile.platform] || 0}
+                health_status_path={settings_path(assigns, :health_status)}
+              />
+            <% end %>
+            <%= if @settings_section == :flapping do %>
+              <.live_component
+                module={FlappingSettings}
+                id="flapping-settings"
+                product={@product}
+                current_scope={@current_scope}
+                open_count={@flapping_count}
+                time_zone={@time_zone}
+              />
+            <% end %>
+            <%= if @settings_section == :anomalies do %>
+              <.ranges_line id="anomalies-ranges-narrow" ranges={@ranges} time_zone={@time_zone} class="px-6 pt-4 max-sm:px-4 max-sm:pt-3 lg:hidden" />
+              <.live_component
+                module={AnomalySettings}
+                id="anomaly-settings"
+                product={@product}
+                current_scope={@current_scope}
+                health_status_path={settings_path(assigns, :health_status)}
+              />
+            <% end %>
+            <%= if @settings_section == :outliers do %>
+              <.live_component
+                module={OutlierSettings}
+                id="outlier-settings"
+                product={@product}
+                current_scope={@current_scope}
+                found={@found}
+                health_status_path={settings_path(assigns, :health_status)}
+              />
+            <% end %>
+          </div>
+        </div>
+      <% @tab in [:flapping, :flapping_ended] -> %>
+        <FlappingView.header
+          counts={@flapping.counts}
+          interfaces={@flapping.interfaces}
+          interface={@interface}
+          view={if @tab == :flapping, do: :open, else: :ended}
+          open_path={tab_path(assigns, :flapping)}
+          ended_path={tab_path(assigns, :flapping_ended)}
+          settings_path={settings_path(assigns, :flapping)}
+        />
+
+        <%= cond do %>
+          <% !@product.flapping.enabled && @tab == :flapping && @flapping.open == [] -> %>
+            <FlappingView.off settings_path={settings_path(assigns, :flapping)} />
+          <% @tab == :flapping -> %>
+            <FlappingView.open_card
+              confirmed={Enum.filter(@flapping.open, &(&1.stage == :confirmed))}
+              suspected={Enum.filter(@flapping.open, &(&1.stage == :suspected))}
+              show_all?={@flapping_show_all?}
+              settings={@product.flapping}
+              now={@now}
+              time_zone={@time_zone}
+              current_scope={@current_scope}
+            />
+            <FlappingView.recent_card
+              ended={@flapping.recent}
+              counts={@flapping.counts}
+              all_path={tab_path(assigns, :flapping_ended)}
+              settings={@product.flapping}
+              now={@now}
+              time_zone={@time_zone}
+              current_scope={@current_scope}
+            />
+          <% true -> %>
+            <FlappingView.ended_card
+              ended={@flapping.recent}
+              settings={@product.flapping}
+              filtered?={!is_nil(@interface)}
+              now={@now}
+              time_zone={@time_zone}
+              current_scope={@current_scope}
+            />
+            <div :if={@total > @page_size} class="pt-4">
+              <ProductList.list_footer id="flapping" pager={pager(assigns)} label="Flapping connections" />
+            </div>
+        <% end %>
+
+        <p id="flapping-footnote" class="max-w-220 px-6 pt-4.5 pb-8 text-xs/4.5 text-content-muted max-sm:px-4">
+          A drop is a connection that ended without being planned. Going to sleep or rebooting doesn’t count, and neither does the server closing it during a deploy or when someone asks the device to reconnect.
+        </p>
+      <% @tab == :outliers -> %>
+        <HealthSignalsView.peers_banner
+          :if={@found.result || !@found.failed}
+          found={@found}
+          group={@outlier_group}
+          reads={@group_reads}
+          shown={@peer_strips == :shown}
+          group_path={&group_path(assigns, &1)}
+        />
+
+        <form id="outlier-filters" phx-change="outlier-filter" phx-submit="outlier-filter" class="flex flex-wrap items-center gap-2 px-6 py-3.5 max-sm:px-4">
+          <nav
+            aria-label="Metric"
+            class="scrollbar-none flex max-w-full overflow-x-auto rounded border border-line-control bg-surface-raised max-sm:basis-full"
+          >
+            <.link
+              :for={{family, label, count} <- @outlier_metric_options}
+              id={"outlier-metric-#{family}"}
+              patch={list_path(assigns, Map.put(current_params(assigns), "metric", if(family != "all", do: family)))}
+              aria-current={if (@outlier_filters.metric || "all") == family, do: "true"}
+              class={[
+                "flex h-7 shrink-0 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap last:border-r-0 hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong",
+                if(count == 0 && family != "all", do: "text-content-faint", else: "text-content-body")
+              ]}
+            >
+              {label} <span class="font-normal text-content-muted">{delimited(count)}</span>
+            </.link>
+          </nav>
+
+          <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
+            <span class="sr-only">Period</span>
+            <select
+              name="period"
+              class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
+            >
+              {Phoenix.HTML.Form.options_for_select(
+                Enum.map(Outliers.periods(), &{HealthSignalsView.period_label(&1), &1}),
+                @outliers_period
+              )}
+            </select>
+            <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
+          </label>
+
+          <label class="flex h-7.5 min-w-40 flex-1 items-center gap-2 rounded border border-line-control bg-surface-raised px-2.5 focus-within:border-primary max-sm:basis-full">
+            <span class="lucide-search size-3.5 text-content-muted" aria-hidden="true"></span>
+            <span class="sr-only">Search outliers</span>
+            <input
+              type="search"
+              name="search"
+              value={@outlier_filters.search}
+              placeholder="Search outliers"
+              autocomplete="off"
+              phx-debounce="300"
+              class="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-ui text-content-strong placeholder:text-content-muted focus:ring-0 max-sm:text-base"
+            />
+          </label>
+        </form>
+
+        <div
+          id="outlier-list"
+          role="table"
+          aria-label="Outliers"
+          class={["flex flex-col transition-opacity", @found.loading && @found.result && "opacity-60"]}
+        >
+          <%= cond do %>
+            <% !@found.result && @found.failed -> %>
+              <div id="outliers-failed" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+                <span class="text-sm font-medium text-content-strong">The devices couldn’t be compared just now</span>
+                <span class="max-w-lg text-ui text-content-muted">Open the page again to try once more.</span>
+              </div>
+            <% !@found.result -> %>
+              <div aria-busy="true" aria-label="Loading">
+                <div :for={_ <- 1..4} class="flex h-14 items-center gap-4 border-b border-line-subtle px-6">
+                  <span class="h-2 w-40 animate-pulse rounded-full bg-surface-muted motion-reduce:animate-none"></span>
+                  <span class="h-2 flex-1 animate-pulse rounded-full bg-surface-muted motion-reduce:animate-none"></span>
+                </div>
+              </div>
+            <% @outlier_rows != [] -> %>
+              <div
+                role="row"
+                class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
+              >
+                <span role="columnheader" class="w-49 shrink-0">Device</span>
+                <span role="columnheader" class="min-w-0 flex-1">Unlike its peers on</span>
+                <span role="columnheader" class="w-25 shrink-0">Far off</span>
+                <span role="columnheader" class="w-30 shrink-0 @max-5xl:hidden">{HealthSignalsView.period_column(@found.result.period)}</span>
+                <span class="w-4 shrink-0"><span class="sr-only">Open</span></span>
+              </div>
+
+              <HealthSignalsView.outlier_row
+                :for={outlier <- @outlier_rows}
+                outlier={outlier}
+                device={@outlier_devices[outlier.id]}
+                anomaly={Map.has_key?(@anomaly_since, outlier.id)}
+                line={outlier_line(@group_reads, @found.result.period, outlier)}
+                period={@found.result.period}
+                now={@now}
+                health_path={outlier_health_path(@current_scope, outlier.identifier)}
+              />
+            <% @outlier_filters.metric || @outlier_filters.search != "" -> %>
+              <div id="outliers-no-matches" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+                <span class="text-sm font-medium text-content-strong">No outlier matches these filters</span>
+                <.link
+                  patch={list_path(assigns, Map.merge(current_params(assigns), %{"metric" => nil, "search" => nil}))}
+                  class="text-ui font-medium text-notice-content hover:underline"
+                >
+                  Clear filters
+                </.link>
+              </div>
+            <% !Enum.any?(@found.result.groups, & &1.compared?) -> %>
+              <%!-- The banner says no group was compared. --%>
+            <% @found.result.devices == [] -> %>
+              <div id="outliers-none" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+                <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
+                <span class="text-sm font-medium text-content-strong">No device stands out from its peers</span>
+                <span class="max-w-lg text-ui text-content-muted">Every device compared reads like the others on its firmware and memory size.</span>
+              </div>
+            <% @outlier_group -> %>
+              <div id="outliers-none-in-group" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+                <span class="text-sm font-medium text-content-strong">No device in this group stands out from its peers</span>
+                <span class="max-w-lg text-ui text-content-muted">Pick another group above to see its outliers.</span>
+              </div>
+            <% true -> %>
+          <% end %>
+        </div>
+
+        <div id="outliers-footnote" class="flex max-w-220 flex-col gap-1.5 px-6 pt-4.5 pb-8 text-xs text-content-muted max-sm:px-4">
+          <p>
+            Each device is compared with others on the same firmware and memory size, hour by hour. A metric counts when the device is far from them in at least half of its hours. Being unlike its peers doesn’t make a device unhealthy, so it doesn’t change its health status.
+          </p>
+          <OutliersView.not_compared :if={@found.result} groups={Enum.reject(@found.result.groups, & &1.compared?)} />
+        </div>
+      <% true -> %>
+        <form id="anomaly-filters" phx-change="filter" phx-submit="filter" class="flex flex-wrap items-center gap-2 px-6 py-3.5 max-sm:px-4">
+          <nav aria-label="Open or ended" class="flex shrink-0 rounded border border-line-control bg-surface-raised max-sm:basis-full">
+            <.link
+              id="anomaly-tab-open"
+              patch={tab_path(assigns, :open)}
+              aria-current={if @tab == :open, do: "true"}
+              class="flex h-7 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap text-content-body hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong max-sm:flex-1 max-sm:justify-center"
+            >
+              Open <span class="font-normal text-content-muted">{delimited(@counts.open)}</span>
+            </.link>
+            <.link
+              id="anomaly-tab-ended"
+              patch={tab_path(assigns, :ended)}
+              aria-current={if @tab == :ended, do: "true"}
+              class="flex h-7 items-center gap-1.5 px-2.5 text-xs whitespace-nowrap text-content-body hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong max-sm:flex-1 max-sm:justify-center"
+            >
+              Ended <span class="font-normal text-content-muted">{delimited(@counts.ended)} in {@recent_days} days</span>
+            </.link>
+          </nav>
+
+          <nav
+            aria-label="Metric"
+            class="scrollbar-none flex max-w-full overflow-x-auto rounded border border-line-control bg-surface-raised max-sm:basis-full"
+          >
+            <.link
+              :for={{family, label, count} <- metric_options(@facets)}
+              id={"anomaly-metric-#{family}"}
+              patch={path_with(assigns, %{"metric" => if(family != "all", do: family)})}
+              aria-current={if (@filters.metric || "all") == family, do: "true"}
+              class="flex h-7 shrink-0 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap text-content-body last:border-r-0 hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong"
+            >
+              {label} <span class="font-normal text-content-muted">{delimited(count)}</span>
+            </.link>
+          </nav>
+
+          <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
+            <span class="sr-only">{if @tab == :open, do: "Stage", else: "How it ended"}</span>
+            <select
+              :if={@tab == :open}
+              name="stage"
+              class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
+            >
+              {Phoenix.HTML.Form.options_for_select(stage_options(), to_param(@filters.stage) || "")}
+            </select>
+            <select
+              :if={@tab == :ended}
+              name="ending"
+              class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
+            >
+              {Phoenix.HTML.Form.options_for_select(ending_options(), to_param(@filters.ending) || "")}
+            </select>
+            <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
+          </label>
+
+          <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
+            <span class="sr-only">Firmware</span>
+            <select
+              name="firmware"
+              class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
+            >
+              {Phoenix.HTML.Form.options_for_select(firmware_options(@facets.versions, @filters.firmware), @filters.firmware)}
+            </select>
+            <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
+          </label>
+
+          <label class="flex h-7.5 min-w-40 flex-1 items-center gap-2 rounded border border-line-control bg-surface-raised px-2.5 focus-within:border-primary max-sm:basis-full">
+            <span class="lucide-search size-3.5 text-content-muted" aria-hidden="true"></span>
+            <span class="sr-only">Search devices</span>
+            <input
+              type="search"
+              name="search"
+              value={@filters.search}
+              placeholder="Search devices"
+              autocomplete="off"
+              phx-debounce="300"
+              class="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-ui text-content-strong placeholder:text-content-muted focus:ring-0 max-sm:text-base"
+            />
+          </label>
+        </form>
+
+        <div id="anomaly-list" role="table" aria-label={if @tab == :open, do: "Open anomalies", else: "Ended anomalies"} class="flex flex-col">
+          <%= if @tab == :open do %>
+            <div
+              :if={@anomalies != []}
+              role="row"
+              class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
+            >
+              <span role="columnheader" class="w-49 shrink-0">Device</span>
+              <span role="columnheader" class="min-w-0 flex-1">Change</span>
+              <span role="columnheader" class="w-23 shrink-0">Stage</span>
+              <span role="columnheader" class="w-32 shrink-0">Started</span>
+              <span role="columnheader" class="w-18 shrink-0">Firmware</span>
+              <span role="columnheader" class="w-33 shrink-0 @max-5xl:hidden">Last 24 h</span>
+              <span class="w-7 shrink-0"><span class="sr-only">Actions</span></span>
+            </div>
+
+            <.open_row
+              :for={anomaly <- @anomalies}
+              anomaly={anomaly}
+              outlier={MapSet.member?(@outlier_ids, anomaly.device_id)}
+              versions={@versions}
+              last_day={@last_day}
+              now={@now}
+              time_zone={@time_zone}
+              current_scope={@current_scope}
+            />
+          <% else %>
+            <.ended_header :if={@anomalies != []} />
+
+            <.ended_row
+              :for={anomaly <- @anomalies}
+              anomaly={anomaly}
+              reset_versions={@reset_versions}
+              now={@now}
+              time_zone={@time_zone}
+              current_scope={@current_scope}
+            />
+          <% end %>
+
+          <%!-- Filters emptied the tab. --%>
+          <div :if={@anomalies == [] && filtering?(@filters)} id="anomalies-no-matches" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+            <span class="text-sm font-medium text-content-strong">
+              {if @tab == :open, do: "No open anomaly matches these filters", else: "No ended anomaly matches these filters"}
+            </span>
+            <.link patch={tab_path(assigns, @tab)} class="text-ui font-medium text-notice-content hover:underline">Clear filters</.link>
+          </div>
+
+          <div :if={@anomalies == [] && !filtering?(@filters) && @tab == :open} id="anomalies-none-open" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+            <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
+            <span class="text-sm font-medium text-content-strong">Nothing out of its usual range</span>
+            <span class="max-w-lg text-ui text-content-muted">Every device here reads within its usual range.</span>
+          </div>
+
+          <div :if={@anomalies == [] && !filtering?(@filters) && @tab == :ended} id="anomalies-none-ended" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+            <span class="text-sm font-medium text-content-strong">No anomaly has ended yet</span>
+            <span class="max-w-lg text-ui text-content-muted">One shows here once it’s back in range, reset by an update, dismissed or its device goes offline.</span>
+          </div>
+        </div>
+
+        <div :if={@total > 0 && (@tab == :ended || @total > @page_size)} class="pt-4">
+          <ProductList.list_footer id="anomalies" pager={pager(assigns)} label="Anomalies" />
+        </div>
+
+        <p :if={@tab == :open && @recently_updated != []} id="anomalies-not-judged" class="max-w-220 px-6 pt-4.5 pb-8 text-xs text-content-muted max-sm:px-4">
+          Not judged yet: {not_judged_text(@recently_updated)}
+        </p>
+    <% end %>
+  </div>
+
+  <.dialog :if={@dismissing} dismissing={@dismissing} />
+  <FlappingView.dialog :if={@flapping_dismissing} dismissing={@flapping_dismissing} settings={@product.flapping} />
+</NervesHubWeb.Layouts.sidebar>

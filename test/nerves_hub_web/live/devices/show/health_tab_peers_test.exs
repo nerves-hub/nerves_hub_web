@@ -7,7 +7,10 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Products
+  alias NervesHub.Products.Product
+  alias NervesHub.Repo
 
   # Eleven 2 GB devices that agree and one pinned at 80% CPU, all on one
   # firmware, for eight hours. Readings are kept to the test's own product,
@@ -34,18 +37,18 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     firmware: firmware,
     busy: busy
   } do
-    insights = "/org/#{org.name}/#{product.name}/insights?firmware=#{firmware.uuid}&ram=2048#outliers"
+    peers = "/org/#{org.name}/#{product.name}/health?tab=outliers&firmware=#{firmware.uuid}&ram=2048"
 
     conn
     |> visit(health_path(org, product, busy))
     |> assert_has("#health-now", text: "Outlier · 1 metric", timeout: 2_000)
     |> assert_has("#health-peers-group", text: "Compared with 11 others on #{firmware.version} · 2 GB")
-    |> assert_has("#health-peers-group a[href='#{insights}']")
+    |> assert_has("#health-peers-group a[href='#{peers}']")
     # The group's median takes in every device, the outlier too: 10.55%.
     |> assert_has("#health-tile-cpu", text: "Peers 11% · 69 points above")
     |> assert_has("#health-tile-memory", text: "Peers 30%")
     |> assert_has("#health-peers", text: "CPU has run 69 points above its peers in every hour it reported")
-    |> assert_has("#health-peers a[href='#{insights}']", text: "Others like it on Insights")
+    |> assert_has("#health-peers a[href='#{peers}']", text: "Others like it")
     |> assert_has("#health-chart-cpu_usage_percent", text: "Outlier")
     |> refute_has("#health-chart-mem_used_percent", text: "Outlier")
     |> assert_has("#cpu_usage_percent-chart[data-peers*='typical']")
@@ -87,6 +90,8 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
   } do
     now = DateTime.utc_now()
     {:ok, _label} = Products.set_custom_health_metrics_label(product, "fan_rpm", "Fan speed")
+    # Only the metrics the product lists are compared, and the defaults leave it out.
+    product |> Product.outliers_changeset(true, Outliers.default_metrics() ++ ["fan_rpm"]) |> Repo.update!()
 
     for {peer, i} <- Enum.with_index(peers) do
       Fixtures.hourly_metrics_fixture(peer, firmware.uuid, now, 8, %{"fan_rpm" => 1000.0 + i})

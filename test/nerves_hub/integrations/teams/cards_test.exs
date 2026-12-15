@@ -49,6 +49,30 @@ defmodule NervesHub.Integrations.Teams.CardsTest do
     assert [%{type: "Action.OpenUrl", title: "Open in NervesHub", url: ^device_url}] = actions(message)
   end
 
+  test "a health change names what counts toward the status" do
+    message =
+      Cards.build("device.health_status_changed", [
+        device_event("nh-1", %{
+          "status" => "warning",
+          "previous_status" => "healthy",
+          "detections" => [
+            %{"kind" => "flapping", "key" => "connection", "level" => "warning"},
+            %{
+              "kind" => "threshold",
+              "key" => "mem_used_percent",
+              "level" => "warning",
+              "direction" => "up",
+              "threshold" => 85.0
+            }
+          ],
+          "reasons" => %{"warning" => %{"cpu_usage_percent" => %{"threshold" => 70.0}}}
+        })
+      ])
+
+    assert ["🟡 nh-1 is now warning, was healthy", "thermostat · Flapping connections, Memory over 85%"] =
+             lines(message)
+  end
+
   test "a burst is summarized, listing the first ten devices" do
     events = for n <- 1..12, do: device_event("nh-#{n}", %{"status" => "warning", "previous_status" => "healthy"})
     message = Cards.build("device.health_status_changed", events)

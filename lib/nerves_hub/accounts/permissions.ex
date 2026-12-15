@@ -132,7 +132,19 @@ defmodule NervesHub.Accounts.Permissions do
        # Saying whether an anomaly that has ended was useful changes nothing on
        # the device, but it's how a detector's versions are compared, and it
        # writes an Activity entry under the member's name.
-       {:"anomaly:feedback", :manage, :optional, "Say whether anomalies were useful"}
+       {:"anomaly:feedback", :manage, :optional, "Say whether anomalies were useful"},
+       # Which metrics are watched, and how far each must move, is the
+       # product's to choose: a save works out every device's usual ranges
+       # again and ends the open anomalies of a metric it stops watching. It
+       # acts on the whole product, so a role limited to tagged devices can't
+       # hold it.
+       {:"anomaly:configure", :manage, :optional, "Choose the metrics anomalies watch"}
+     ]},
+    {"Health detections",
+     [
+       # Dismissing one ends it and keeps its device quiet until it settles,
+       # so it takes more than seeing the device.
+       {:"health_detection:dismiss", :manage, :optional, "Dismiss flapping connections and thresholds"}
      ]},
     {"Firmware and archives",
      [
@@ -216,6 +228,7 @@ defmodule NervesHub.Accounts.Permissions do
     support_script:run
     anomaly:dismiss
     anomaly:feedback
+    health_detection:dismiss
   )
 
   # Custom roles store their permissions as strings. Only these are read back,

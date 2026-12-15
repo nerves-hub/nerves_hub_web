@@ -1,0 +1,294 @@
+# Health Detections
+
+A health detection is something about a device that someone may need to
+look at, raised by a detector and kept as one row of `device_health_detections`
+from when it starts until it ends. Anomalies and outliers are detections
+too (see [anomalies.md](anomalies.md)). This document covers the ones
+`NervesHub.HealthDetections` keeps, flapping connections and thresholds,
+and how a device's health status is worked out from all of them.
+
+## Health status
+
+A device's health status is the worst level among its detections that
+count (`HealthDetections.Status`). What each kind counts as is the
+product's to choose (`products.health_status`, `HealthStatusSettings`):
+
+| Setting | Counts | Default | Can be |
+| --- | --- | --- | --- |
+| `threshold_warning` | A threshold at its warning level, as soon as it opens | Warning | Warning or Unhealthy |
+| `threshold_alert` | A threshold at its alert level, as soon as it rises | Unhealthy | Warning or Unhealthy |
+| `flapping` | A flapping connection, once confirmed | Warning | Nothing, Warning or Unhealthy |
+| `anomaly` | An anomaly, once confirmed | Nothing | Nothing, Warning or Unhealthy |
+| `outlier` | An outlier, once confirmed | Nothing | Nothing, Warning or Unhealthy |
+
+An anomaly or an outlier counts only while the product's anomalies are on
+(not in preview), and an outlier only while outliers are on too
+(`Status.counting/1`). With nothing counting, a device is Healthy if its
+last evaluation judged any metric (`metrics_judged`) and Unknown if not. A
+device whose first verdict would be Unknown gets no `device_health` row at
+all, and a missing row reads as Unknown everywhere.
+
+The row keeps the detections that count as `causes`, the one that has
+counted longest first, each with its `id`, `kind`, `key`, the `level` it
+counts as, and `since`, when it began to count (a threshold when it opened,
+anything else when it was confirmed); a threshold adds its `direction` and
+`threshold`, an anomaly its `direction`, an outlier its `family`.
+`status_since` is when the status itself last moved. `status_reasons`
+still holds the thresholds the last evaluation found, which the readings
+on the Health tab mark.
+
+### When it's worked out
+
+Whatever changes a detection works the status out again in the same
+transaction: health evaluation as each report arrives, the flapping
+detector, the anomaly and outlier detectors (`suspect`, `confirm`,
+`finish`), dismissals, and a device moving to another product. Each locks
+the device's health row before it changes or reads its detections
+(`Status.lock_all/1`), or, for a device with no row yet, an advisory lock
+on its id, so whichever writes last has seen every change before it, and
+two can't each hold a lock the other waits for. A device's move takes it
+before the device's own row. Anything that locks a product and then a
+health row locks the product `FOR NO KEY UPDATE`, which leaves the key
+share lock a detection's insert takes on its product free.
+
+A change to a whole product (what counts in it, its anomalies or outliers
+turned on or off, or the hourly peers check ending its outliers because
+they're off for the platform) queues `Workers.RefreshHealthStatus`, which
+works out again only the devices with a detection open or one counting.
+
+Once the transaction commits, a change is recorded in ClickHouse's health
+history, sent to the product's integrations as
+`device.health_status_changed` when the status moved, and broadcast to an
+open device page, which reloads the badge and the Why list.
+
+### Where it shows
+
+The badge names the detection that drives the status, after a dot
+("Warning · Memory over 85%"), the one at the status's level that has
+counted longest, and adds "+N" for the others at that level. Hovering it
+lists them all with when each began. It's the same badge in the devices
+list, the device peek, and the Details and Health tabs. A row a node on
+the earlier release wrote has no `causes`, so the badge names its
+threshold reasons instead. Every member who sees the device sees its
+causes, including a member who sees only some devices and is shown no
+other outlier: an outlier that counts is named "Unlike its peers", which
+names no other device, value or group.
+
+The Health tab's Now card lists why under the readings: each detection
+that counts, then the open ones that don't (not confirmed yet, or a kind
+that doesn't count in the product), then the device's confirmed anomalies
+that don't count.
+
+Its History card draws the device's status over the span its charts show,
+from `device_health_history`, above its connection and a table of its
+detections over the same span (`HealthDetections.Timeline`). A device that
+is offline or asleep keeps its last status. The band draws time asleep as
+a pale tint of it, and other time offline as a neutral hatch, and hovering
+either names the status it kept.
+Each stretch of the band names the detections that made it that status,
+and hovering one lights their rows. Each row says what the detection did
+toward the status (a threshold by level, with when it was Unhealthy; any
+other kind while confirmed, if it counts in the product) and where it is
+now, with a bar for when it was open: striped while suspected, or for a
+threshold, coloured by the level it counted at. The table lists thresholds and
+flapping connections, anomalies where they're visible, and outliers where
+they're on too, for a member who sees every device. If the history can't
+be read, the band is left out and the rest stands.
+
+Any open detection can be dismissed from its row, from the Now card, or
+for an anomaly from its callout. All of them open one dialog, which asks
+whether it was expected or not a problem, with an optional note, and says
+what the device's status becomes. A threshold or a flapping connection
+needs `health_detection:dismiss`, an anomaly or an outlier
+`anomaly:dismiss`.
+
+Every product's Health signals page opens on its Overview tab: how many
+devices are at each status, with what drives each count; each kind and
+metric open, with how many devices it makes Unhealthy and Warning and how
+many open ones don't count; and the five devices unhealthy longest, each
+with what else it has open. It reads Postgres alone, through the member's
+scope, so a member who sees only some devices sees only theirs. A member
+who sees every device also gets the change since yesterday under each
+count, read from `device_health_history` in ClickHouse.
+
+The History tab, for a member who sees every device where analytics is
+on, covers the last 7, 30 or 90 days in the member's time zone. From
+`device_health_history`: how many devices were Unhealthy and Warning at
+their worst each day and over the period, and the median time from a
+device leaving healthy to its being healthy again. A history row's status
+holds until the device's next row, so a device that went Warning before the
+period counts on each day it stayed so. The table keeps 90 days, so a device whose
+status hasn't changed for longer has no row left: one that's Unhealthy or
+Warning now counts at that status over the whole period. From `device_health_detections`:
+what each detector opened (beside the same length of time before), how
+many are still open, ended and dismissed, and how many devices it made
+Unhealthy and Warning, by what it counts as in the product now. The chart
+marks the day a firmware version was first sent out by a deployment
+release.
+
+The Health signals page's Settings tab opens on Health status, where a
+member with `product:update` chooses what each kind counts as, beside how
+many of each are open now on the devices they see
+(`HealthDetections.open_counts/2`). Saving goes through
+`HealthDetections.save_health_status/3`, which writes the product's audit
+log.
+
+Every signal is switched and tuned in a section of the same tab: Thresholds,
+Flapping connections, Anomalies (its switch at the top, see
+[anomalies.md](anomalies.md)) and Outliers (whether devices are compared with
+their peers, and on which metrics). Thresholds lists its profiles; each other
+section's link says whether it's on, or how many metrics it watches. The
+product's General settings have none of them.
+
+## Flapping connections
+
+A device is flapping when it keeps dropping its connection and coming back.
+It needs analytics, since drops are read from connection history in
+ClickHouse (`HealthDetections.available?/0`), and nothing else: it doesn't
+follow a product's anomalies mode or `ANOMALIES_ENABLED`.
+
+### What counts as a drop
+
+A drop is a connection that ended for a reason that wasn't planned
+(`DisconnectReason.planned_values/0`). Going to sleep, rebooting, a revoked
+key, someone asking the device to reconnect and the server shutting down
+during a deploy are planned, so they don't count. A connection closed for
+stopping its heartbeats, replaced by a new one, or closed with no reason
+known does.
+
+`Connections.unplanned_drops/3` reads them in one query per product. It
+skips connections established more than a week before the window it's
+asked for, to keep ClickHouse to a few partitions, so a drop that ends a
+connection that old isn't seen.
+
+### How one opens and ends
+
+`Workers.CheckFlapping` runs every five minutes and queues one job per
+product with flapping on and devices. Each check
+(`FlappingDetector.check/2`) uses the product's numbers:
+
+| Setting | Default | Range |
+| --- | --- | --- |
+| `drops` | 3 | 2 to 100 |
+| `window_minutes` | 60 | 15, 30, 60, 120 or 360 |
+| `confirm_minutes` | 90 | 5 to 1,440 |
+| `hold_hours` | 2 | 1 to 48 |
+
+| Stage | When |
+| --- | --- |
+| Suspected | The device dropped `drops` times within `window_minutes`. |
+| Confirmed | `confirm_minutes` after the drop that raised it, the device dropped again within the last window. |
+| Ended, recovered | A suspected one that wasn't confirmed when due, or any open one once the device has held one connection for `hold_hours`. An offline device hasn't, so it stays open. |
+| Ended, dismissed | Someone with `health_detection:dismiss` said it was expected or not a problem. |
+| Ended, switched off | The product's members turned flapping off. |
+| Ended, moved | The device moved to another product. |
+
+Dismissing one writes a `flapping_dismissed` entry to the device's
+Activity tab, naming who dismissed it. A dismissed one keeps its device
+quiet until the device holds one connection for `hold_hours`, when the
+detector sets its `cleared_at`, or until flapping is turned off. Only
+drops after a device's last detection ended, or after a dismissed one
+cleared, count toward a new one, so the burst that raised one can't raise
+another.
+
+A check writes in one transaction under a share lock on the product, and
+`HealthDetections.save_flapping/3` saves under an update lock, so a check
+can't open one in a product whose members have just turned flapping off.
+Every change to the settings is written to the product's audit log.
+
+### What a row holds
+
+Flapping rows have `kind` `flapping`, `detector` `flapping` and `key`
+`connection`, so `NervesHub.Anomalies` never reads them. The columns the
+table shares with anomalies mean:
+
+| Column | For a flapping connection |
+| --- | --- |
+| `started_at` | The first drop of the burst that raised it. |
+| `detected_at` | The drop that raised it. |
+| `latest` | How many times the device has dropped since `started_at`. |
+| `peak` | The most drops within one window. |
+| `last_outside_at` | The last drop. |
+| `typical`, `usual_high` | How many times a day the device dropped over the week before it started. |
+| `usual_low` | 0. |
+| `metadata` | `drops`, the Unix times of its drops over the last day (up to 200), and `interface`, the network the last one was on (`wifi`, `ethernet` or `cellular`). |
+| `cleared_at` | For a dismissed one, when its device settled. |
+
+### Where it shows
+
+The product's Health signals page has a Flapping connections tab: the open
+ones, confirmed then suspected, with their drops over the last day on a
+strip, and the ones that ended in the last day; or every one that ended in
+the last 30 days. The Settings tab has a Flapping connections section, where
+a member with `product:update` changes the numbers or turns flapping off.
+Beside the numbers is how many devices they would have suspected and
+confirmed over the last week (`HealthDetections.replay_flapping/3`), shown
+only to a member who sees every device.
+
+Every read for a person goes through `Visibility.where_visible/2`, so a
+member who sees only some devices sees only theirs.
+
+## Thresholds
+
+A threshold detection is a device's metric over a threshold of its health
+profile. Health evaluation keeps them as it judges each report
+(`HealthDetections.ThresholdDetector`), so they're event based, not a
+scheduled check: each metric it finds over a threshold has one open, and
+the rest have none.
+
+### How one opens and ends
+
+- **Open:** a metric's warning or alert level engages. It's confirmed from
+  the start, since it opens on the evaluation's verdict, which has already
+  judged the metric over a threshold: from a window of readings, or from the
+  report alone for the legacy check.
+- **Level:** `warning` or `unhealthy`, moved on the same row as the alert
+  level engages and lets go.
+- **End:** `recovered` when the metric is back within its warning threshold,
+  `offline` when the device reports none of it in its window,
+  `switched_off` when the metric leaves the device's health profile, and
+  `moved` when the device moves to another product. Each is judged at the
+  device's next report, so a device that stops reporting keeps what it has
+  open, as it keeps its status.
+- **Dismissed:** someone with `health_detection:dismiss` said it was
+  expected or not a problem, from the device's Health tab. It stops
+  counting at once, and writes a `threshold_dismissed` entry to the
+  device's Activity tab. Nothing opens for that metric again until the
+  metric is back within its warning threshold, or leaves the profile, when
+  the detector sets its `cleared_at`; the next time it crosses opens a new
+  one.
+
+An evaluation reads the device's open threshold detections, and writes only
+what its verdict changes, in the transaction that saves the verdict. Nearly
+every evaluation changes nothing.
+
+The migration that added them opened one for each threshold a device's
+stored status named then, started when that status was saved, so a device
+that doesn't report again still has them.
+
+### Where the thresholds are set
+
+The Health signals page's Settings tab has a Thresholds section, under
+Health status, for a member who sees every device: a profile's thresholds
+are judged against every device it applies to. It lists the product's
+health profiles, Default first, each with how many devices it applies to,
+and edits the one picked as a draft that a member with `product:update`
+saves whole. Beside each metric is how many of its thresholds are open now.
+The product settings' old Device health address (`/settings/health`) opens
+the Thresholds section.
+
+### What a row holds
+
+Threshold rows have `kind` `threshold`, `detector` `threshold` and `key` the
+metric's.
+
+| Column | For a threshold |
+| --- | --- |
+| `direction` | `up` when high is unhealthy, `down` when low is. |
+| `level` | `warning` or `unhealthy`, now or when it ended. |
+| `stage` | Always `confirmed`. |
+| `started_at`, `detected_at`, `confirmed_at` | When it engaged. |
+| `latest_at` | When its level or thresholds last changed. |
+| `metadata` | `levels`, its level changes as `[unix_seconds, level]`, oldest first (the last 100), and `warning` and `alert`, the metric's thresholds when it last changed. |
+
+It has no usual range, latest reading or peak, so those columns are empty.

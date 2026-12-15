@@ -23,9 +23,14 @@ defmodule NervesHub.Devices.ConnectionTimeline do
 
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices.DeviceConnectionHistory
+  alias NervesHub.Devices.DisconnectReason
 
   # Gaps shorter than this are a reconnect rather than time offline.
   @shortest_offline_seconds 60
+
+  # The reasons a connection ended that mean the device went to sleep, as the
+  # history stores them.
+  @sleep_reasons Enum.map(DisconnectReason.sleep_values(), &Atom.to_string/1)
 
   @type offline :: %{
           from: DateTime.t(),
@@ -53,8 +58,11 @@ defmodule NervesHub.Devices.ConnectionTimeline do
   Reads the connections that overlap the span, and the last one to end before
   it, so time offline at the start of the span says when and why it began.
   """
-  @spec load(%{id: pos_integer(), org_id: pos_integer(), product_id: pos_integer()}, DateTime.t(), DateTime.t()) ::
-          t()
+  @spec load(
+          %{:id => pos_integer(), :org_id => pos_integer(), :product_id => pos_integer(), optional(atom()) => any()},
+          DateTime.t(),
+          DateTime.t()
+        ) :: t()
   def load(device, from, until) do
     connections =
       device
@@ -191,33 +199,48 @@ defmodule NervesHub.Devices.ConnectionTimeline do
 
   `online_percent` is the share of the span the device was online, as a whole
   percent: 100 only when it was never offline, 0 only when it was never online.
-  `disconnects` counts offline times that began inside the span after a known
-  connection, and `reconnects` the reconnects inside it.
+  `asleep_seconds` is how long it was offline because it said it was going to
+  sleep (`asleep?/1`). `disconnects` counts the other offline times that began
+  inside the span after a known connection, and `reconnects` the reconnects
+  inside it.
   """
   @spec summary(t(), DateTime.t(), DateTime.t()) :: %{
           online_percent: 0..100,
+          asleep_seconds: non_neg_integer(),
           disconnects: non_neg_integer(),
           reconnects: non_neg_integer()
         }
   def summary(%__MODULE__{offline: offline, reconnects: reconnects}, from, until) do
     total = max(DateTime.diff(until, from, :millisecond), 1)
-
-    offline_ms =
-      Enum.sum_by(offline, fn span ->
-        {start, stop} = clip(span, from, until)
-        max(DateTime.diff(stop, start, :millisecond), 0)
-      end)
+    offline_ms = Enum.sum_by(offline, &length_within(&1, from, until))
+    asleep_ms = offline |> Enum.filter(&asleep?/1) |> Enum.sum_by(&length_within(&1, from, until))
 
     %{
       online_percent: percent(total - offline_ms, total),
+      asleep_seconds: div(asleep_ms, 1000),
       disconnects: Enum.count(offline, &disconnect_within?(&1, from, until)),
       reconnects: Enum.count(reconnects, &within?(&1, from, until))
     }
   end
 
+  @doc """
+  Whether the device was offline because it said it was going to sleep: the
+  connection before it ended with a sleep reason
+  (`NervesHub.Devices.DisconnectReason.sleep_values/0`).
+  """
+  @spec asleep?(offline()) :: boolean()
+  def asleep?(%{reason: reason}), do: reason in @sleep_reasons
+
+  defp length_within(span, from, until) do
+    {start, stop} = clip(span, from, until)
+    max(DateTime.diff(stop, start, :millisecond), 0)
+  end
+
   # Offline time with no connection known before it (a nil reason) is a device
-  # that hadn't connected yet, not one that disconnected.
+  # that hadn't connected yet, not one that disconnected, and a device that
+  # went to sleep meant to.
   defp disconnect_within?(%{reason: nil}, _from, _until), do: false
+  defp disconnect_within?(%{reason: reason}, _from, _until) when reason in @sleep_reasons, do: false
   defp disconnect_within?(span, from, until), do: within?(span.from, from, until)
 
   defp percent(part, total) when part >= total, do: 100

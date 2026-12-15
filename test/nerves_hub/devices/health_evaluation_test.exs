@@ -1,18 +1,17 @@
 defmodule NervesHub.Devices.HealthEvaluationTest do
-  # Not async: the disconnects tests read/write the AnalyticsRepo (ClickHouse).
+  # Not async: the tests truncate ClickHouse's device_metrics.
   use NervesHub.DataCase, async: false
 
   alias NervesHub.Analytics.Buffer
   alias NervesHub.AnalyticsRepo
   alias NervesHub.DeviceLink.DeviceInfo
-  alias NervesHub.Devices.DeviceConnection
-  alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.HealthEvaluation
   alias NervesHub.Devices.Metrics
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.Products.HealthProfile
   alias NervesHub.Products.HealthProfileMetric
   alias NervesHub.Products.HealthProfiles
@@ -303,92 +302,102 @@ defmodule NervesHub.Devices.HealthEvaluationTest do
     end
   end
 
-  describe "the disconnects built-in" do
-    setup %{product: product} do
-      AnalyticsRepo.query!("TRUNCATE TABLE device_connection_history")
-      on_exit(fn -> AnalyticsRepo.query!("TRUNCATE TABLE device_connection_history") end)
+  describe "threshold detections" do
+    defp detections(device) do
+      Detection
+      |> where([f], f.device_id == ^device.id and f.kind == :threshold)
+      |> order_by([f], f.id)
+      |> Repo.all()
+    end
 
+    test "open with the verdict, move its level on the same row, and end when it's back under", %{
+      device: device,
+      device_info: device_info
+    } do
+      insert_metric(device, "cpu_usage_percent", 85.0, 3)
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+
+      assert [%Detection{key: "cpu_usage_percent", level: :warning, direction: :up, stage: :confirmed} = opened] =
+               detections(device)
+
+      assert %{"warning" => 80.0, "alert" => 90.0} = opened.metadata
+
+      # The same verdict writes nothing.
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+      assert [%Detection{updated_at: updated_at}] = detections(device)
+      assert updated_at == opened.updated_at
+
+      insert_metric(device, "cpu_usage_percent", 95.0, 2)
+      insert_metric(device, "cpu_usage_percent", 95.0, 1)
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+
+      assert [%Detection{id: id, level: :unhealthy} = moved] = detections(device)
+      assert id == opened.id
+      assert [{_engaged, :warning}, {_moved, :unhealthy}] = Detection.levels(moved)
+      assert Repo.get_by(DeviceHealth, device_id: device.id).status == :unhealthy
+
+      # Four readings under, in hand, outvote the three over.
+      under = for seconds <- 1..4, do: {"cpu_usage_percent", DateTime.add(DateTime.utc_now(), -seconds), 20.0}
+      :ok = HealthEvaluation.evaluate_and_save(device_info, under)
+
+      assert [%Detection{id: ^id, end_reason: :recovered, ended_at: %DateTime{}, level: :unhealthy}] =
+               detections(device)
+
+      assert Repo.get_by(DeviceHealth, device_id: device.id).status == :healthy
+    end
+
+    test "end when the metric leaves the profile", %{product: product, device: device, device_info: device_info} do
+      insert_metric(device, "cpu_usage_percent", 85.0)
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+
+      cpu =
+        product.id |> HealthProfiles.resolve(nil) |> Map.fetch!(:metrics) |> Enum.find(&(&1.key == "cpu_usage_percent"))
+
+      :ok = HealthProfiles.delete_metric(cpu)
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+
+      assert [%Detection{end_reason: :switched_off}] = detections(device)
+    end
+
+    test "are kept by the legacy check too", %{device: device, device_info: device_info} do
+      original = Application.get_env(:nerves_hub, :analytics_enabled)
+      Application.put_env(:nerves_hub, :analytics_enabled, false)
+      on_exit(fn -> Application.put_env(:nerves_hub, :analytics_enabled, original) end)
+
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [{"cpu_usage_percent", DateTime.utc_now(), 95}])
+
+      assert [%Detection{key: "cpu_usage_percent", level: :unhealthy, metadata: %{"warning" => 80, "alert" => 90}}] =
+               detections(device)
+
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [{"cpu_usage_percent", DateTime.utc_now(), 20}])
+
+      assert [%Detection{end_reason: :recovered}] = detections(device)
+    end
+  end
+
+  # Disconnects was a built-in metric until flapping connections replaced it.
+  # A node on an earlier release can still add one during a rolling deploy.
+  describe "a built-in metric" do
+    test "is left out of the evaluation", %{product: product, device: device, device_info: device_info} do
       profile = HealthProfiles.resolve(product.id, nil)
 
-      {:ok, _} =
-        HealthProfiles.add_metric(profile, %{
-          "key" => "disconnects",
-          "warning_threshold" => "3",
-          "warning_period_seconds" => "3600",
-          "alert_threshold" => "5",
-          "alert_period_seconds" => "3600"
-        })
-
-      :ok
-    end
-
-    # Each row gets a distinct `established_at`: the ReplacingMergeTree dedupes
-    # on (org_id, product_id, device_id, established_at).
-    defp insert_disconnects(device, count, minutes_ago \\ 5) do
-      base = DateTime.add(DateTime.utc_now(), -minutes_ago, :minute)
-
-      for offset <- 1..count do
-        connection = %DeviceConnection{
-          id: Ecto.UUID.generate(version: 7),
-          org_id: device.org_id,
-          product_id: device.product_id,
-          device_id: device.id,
-          established_at: DateTime.add(base, -offset, :second),
-          last_seen_at: base,
-          disconnected_at: base
-        }
-
-        {:ok, _} =
-          connection
-          |> DeviceConnectionHistory.from_device_connection_changeset()
-          |> AnalyticsRepo.insert()
-      end
-
-      :ok
-    end
-
-    test "enough disconnects in the window engage the levels", %{device: device, device_info: device_info} do
-      insert_disconnects(device, 4)
-
-      assert {:warning, reasons} = HealthEvaluation.evaluate(device_info, [])
-
-      assert reasons.warning == %{
-               "disconnects" => %{value: 4, threshold: 3.0, period_seconds: 3600, aggregation: :count}
-             }
-
-      insert_disconnects(device, 2, 10)
-
-      assert {:unhealthy, reasons} = HealthEvaluation.evaluate(device_info, [])
-      assert %{"disconnects" => %{value: 6}} = reasons.unhealthy
-    end
-
-    test "disconnects outside the window are ignored", %{device: device, device_info: device_info} do
-      insert_disconnects(device, 10, 90)
-
-      # Zero disconnects in the window is a real observation, so the metric
-      # counts as healthy rather than as having no opinion.
-      assert {:healthy, nil} = HealthEvaluation.evaluate(device_info, [])
-    end
-
-    test "an unknown built-in key contributes no opinion", %{product: product, device_info: device_info} do
-      profile = HealthProfiles.resolve(product.id, nil)
-
-      # A row written by a newer release that knows more built-ins.
-      %HealthProfileMetric{}
-      |> HealthProfileMetric.changeset(%{
+      Repo.insert!(%HealthProfileMetric{
         health_profile_id: profile.id,
-        key: "some_future_built_in",
+        key: "disconnects",
         built_in: true,
-        warning_threshold: 1.0,
+        operator: :gte,
+        warning_threshold: 3.0,
         warning_period_seconds: 3600,
-        alert_threshold: 2.0,
+        alert_threshold: 5.0,
         alert_period_seconds: 3600
       })
-      |> Repo.insert!()
 
-      # The unknown built-in contributes nothing; the disconnects metric from
-      # the setup still evaluates (zero disconnects -> healthy).
-      assert {:healthy, nil} = HealthEvaluation.evaluate(device_info, [])
+      assert {:unknown, nil} = HealthEvaluation.evaluate(device_info, [])
+
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+
+      assert Repo.get_by(DeviceHealth, device_id: device.id) == nil
+      assert Repo.all(from(f in Detection, where: f.device_id == ^device.id)) == []
     end
   end
 end

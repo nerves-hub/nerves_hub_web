@@ -23,8 +23,7 @@ defmodule NervesHubWeb.Components.ProductSettings do
   end
 
   attr(:current_scope, :map, required: true)
-  attr(:tab, :atom, required: true, values: [:general, :health, :api_keys])
-  attr(:profile_count, :integer, required: true)
+  attr(:tab, :atom, required: true, values: [:general, :api_keys])
   attr(:api_key_count, :integer, required: true, doc: "keys that have not been deactivated")
 
   @doc """
@@ -35,12 +34,6 @@ defmodule NervesHubWeb.Components.ProductSettings do
     <nav class="flex shrink-0 gap-6 border-b border-line-default px-6 max-sm:gap-5 max-sm:px-4" aria-label="Product settings">
       <.tab navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/settings"} selected={@tab == :general}>
         General
-      </.tab>
-      <.tab navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/settings/health"} selected={@tab == :health}>
-        Device health
-        <span class="font-mono text-xs font-normal text-content-muted">
-          {@profile_count}<span class="max-sm:hidden">{if @profile_count == 1, do: " profile", else: " profiles"}</span>
-        </span>
       </.tab>
       <.tab navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/settings/api_keys"} selected={@tab == :api_keys}>
         API keys

@@ -276,26 +276,53 @@ report's `metrics` leave out the readings `device.health_reported` would.
         "aggregation": "share"
       }
     }
-  }
+  },
+  "detections": [
+    {
+      "kind": "threshold",
+      "key": "cpu_usage_percent",
+      "level": "unhealthy",
+      "since": "2026-12-09T03:10:00Z",
+      "direction": "up",
+      "threshold": 90.0
+    },
+    {
+      "kind": "flapping",
+      "key": "connection",
+      "level": "warning",
+      "since": "2026-12-09T04:25:00Z"
+    }
+  ]
 }
 ```
 
 `status` and `previous_status` are each one of `unknown`, `healthy`,
-`warning` or `unhealthy`, judged against the product's health profile each
-time the device reports. `previous_status` is `null` the first time a device
+`warning` or `unhealthy`. `previous_status` is `null` the first time a device
 is judged.
 
-`reasons` names each metric holding the device at `warning` or `unhealthy`,
-with the threshold in force at the time, and is `null` when nothing is
-engaged. With an `aggregation` of `share`, `value` is the percentage of the
-measurement period's readings that crossed the threshold; with `count`, it is
-a number of occurrences, such as disconnects. On an instance without an
+A device's status is the worst of its detections that count: thresholds of
+its health profile, flapping connections, and, where the product counts
+them, anomalies and outliers. `detections` lists them, the one that has
+counted longest first. Each has its `kind` (`threshold`, `flapping`,
+`anomaly` or `outlier`), its `key` (the metric, or `connection` for a
+flapping connection), the `level` it counts as (`warning` or `unhealthy`),
+and `since`, when it began to count. A threshold also has its `direction`
+(`up` when it went over, `down` when it went under) and the `threshold` it's
+past at its level, and an anomaly its `direction`. It's empty when nothing
+counts, and then the status is `healthy`, or `unknown` for a device not
+judged yet. See [health_detections.md](health_detections.md).
+
+`reasons` names each metric over a threshold of the device's health profile,
+as its last report was judged, with the threshold in force at the time, and
+is `null` when none is. With an `aggregation` of `share`, `value` is the
+percentage of the measurement period's readings that crossed the threshold;
+with `count`, it is a number of occurrences. On an instance without an
 analytics database, or a product without a health profile, devices are judged
 on their latest readings alone, and their reasons carry only `value` and
 `threshold`.
 
 The event is sent when the status changes. A device that stays at `warning`
-while the metric holding it there changes sends nothing.
+while what holds it there changes sends nothing.
 
 ### `device.firmware_update.scheduled`
 

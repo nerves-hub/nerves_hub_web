@@ -304,11 +304,145 @@ defmodule NervesHub.Insights.OutliersTest do
     assert Enum.sort(values) == Enum.sort(for {device, i} <- Enum.with_index(small), do: {device.id, 20.0 + i})
   end
 
+  test "lines/5 is each device's hours on a metric, over its group's band", context do
+    %{product: product, firmware: firmware, now: now} = context
+    # Eleven, so the group still has ten reporting in the hour the busy one
+    # doesn't.
+    [busy | calm] = devices(context, 11)
+    few = devices(context, 2)
+
+    for {device, i} <- Enum.with_index(calm) do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 1784.0, "cpu_usage_percent" => 10.0 + i}
+      end)
+    end
+
+    Fixtures.hourly_metrics_fixture(busy, firmware.uuid, now, @hours, fn hour ->
+      if hour == 1, do: %{"mem_size_mb" => 1784.0}, else: %{"mem_size_mb" => 1784.0, "cpu_usage_percent" => 80.0}
+    end)
+
+    for device <- few do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, fn _ ->
+        %{"mem_size_mb" => 8143.0, "cpu_usage_percent" => 50.0}
+      end)
+    end
+
+    lines =
+      Outliers.lines(
+        product,
+        {firmware.uuid, 1784},
+        [{busy.id, "cpu_usage_percent"}, {busy.id, "load_1min"}],
+        "24h",
+        now
+      )
+
+    # A metric nobody in the group reports has no band, so no line.
+    assert Map.keys(lines) == [{busy.id, "cpu_usage_percent"}]
+
+    # Every hour of the band, oldest first, with a gap where it didn't report.
+    hours = lines[{busy.id, "cpu_usage_percent"}]
+    assert length(hours) == @hours
+    assert Enum.sort_by(hours, & &1.at) == hours
+    assert Enum.map(hours, & &1.value) == List.duplicate(80.0, @hours - 1) ++ [nil]
+    assert Enum.all?(hours, &(&1.low <= &1.typical and &1.typical <= &1.high))
+
+    # The other group is too small for a band.
+    assert Outliers.lines(product, {firmware.uuid, 8143}, [{hd(few).id, "cpu_usage_percent"}], "24h", now) == %{}
+    assert Outliers.lines(product, {firmware.uuid, 1784}, [], "24h", now) == %{}
+  end
+
   test "families/0 and family/1 sort metrics for the Outliers reason" do
     assert Outliers.families() == ~w(memory temperature cpu load disk other)
     assert Outliers.family("mem_used_mb") == "memory"
     assert Outliers.family("load_15min") == "load"
     assert Outliers.family("signal_strength") == "other"
+  end
+
+  describe "the metrics a product compares" do
+    test "are the default families until it lists its own", %{product: product} do
+      assert product.outlier_metrics == []
+      assert Outliers.metrics(product) == Outliers.default_metrics()
+
+      assert Outliers.rows(Outliers.default_metrics()) == [
+               {:family, "cpu"},
+               {:family, "memory"},
+               {:family, "load"},
+               {:family, "disk"},
+               {:family, "temperature"}
+             ]
+
+      assert Outliers.metrics(%{product | outlier_metrics: ["cpu_usage_percent", "wifi_rssi"]}) ==
+               ["cpu_usage_percent", "wifi_rssi"]
+    end
+
+    test "are listed a row per family, and a row per metric of the product's own" do
+      assert Outliers.rows(["mem_used_percent", "wifi_rssi", "mem_used_mb", "cpu_temp"]) ==
+               [{:family, "memory"}, {:key, "wifi_rssi"}, {:family, "temperature"}]
+
+      assert Outliers.row_metrics({:family, "load"}) == ["load_1min", "load_5min", "load_15min"]
+      assert Outliers.row_metrics({:key, "wifi_rssi"}) == ["wifi_rssi"]
+    end
+
+    test "store nothing when they're the defaults, in any order" do
+      assert Outliers.stored_metrics(Outliers.default_metrics()) == []
+      assert Outliers.stored_metrics(Enum.reverse(Outliers.default_metrics())) == []
+      assert Outliers.stored_metrics(["cpu_usage_percent"]) == ["cpu_usage_percent"]
+    end
+
+    test "take whole families, no size and no more than ten rows" do
+      assert Outliers.check_metrics([]) == :ok
+      assert Outliers.check_metrics(["cpu_usage_percent", "wifi_rssi"]) == :ok
+      assert Outliers.check_metrics(["mem_used_percent"]) == {:error, "has part of a family"}
+      assert Outliers.check_metrics(["wifi_rssi", "wifi_rssi"]) == {:error, "has a metric more than once"}
+      assert Outliers.check_metrics(["mem_size_mb"]) == {:error, "has a metric that describes a device's size"}
+      assert Outliers.check_metrics([""]) == {:error, "has a metric that isn't a name"}
+      assert Outliers.check_metrics(for(i <- 1..10, do: "custom_#{i}")) == :ok
+      assert Outliers.check_metrics(for(i <- 1..11, do: "custom_#{i}")) == {:error, "should have at most 10 metrics"}
+    end
+  end
+
+  test "only the metrics the product compares are read", context do
+    %{product: product, firmware: firmware, now: now} = context
+    group = devices(context, 12)
+    [loud] = devices(context, 1)
+
+    for {device, i} <- Enum.with_index(group) do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, %{
+        "cpu_usage_percent" => 1.0 + i * 0.01,
+        "wifi_rssi" => -50.0 - i * 0.01
+      })
+    end
+
+    Fixtures.hourly_metrics_fixture(loud, firmware.uuid, now, @hours, %{
+      "cpu_usage_percent" => 1.0,
+      "wifi_rssi" => -90.0
+    })
+
+    # Its own metric isn't one of the defaults, so nobody stands out.
+    assert Outliers.find(product, "24h", now).devices == []
+
+    product = %{product | outlier_metrics: ["wifi_rssi"]}
+    assert [%{id: id, metrics: [%{key: "wifi_rssi", direction: :low}]}] = Outliers.find(product, "24h", now).devices
+    assert id == loud.id
+    refute Map.has_key?(Outliers.compare(product, loud.id, now).metrics, "cpu_usage_percent")
+  end
+
+  test "last_week/3 says what comparing on metrics would have flagged over the last week", context do
+    %{product: product, firmware: firmware, now: now} = context
+    group = devices(context, 12)
+    [loud] = devices(context, 1)
+
+    for {device, i} <- Enum.with_index(group) do
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, DateTime.add(now, -2, :day), @hours, %{
+        "wifi_rssi" => -50.0 - i * 0.01
+      })
+    end
+
+    Fixtures.hourly_metrics_fixture(loud, firmware.uuid, DateTime.add(now, -2, :day), @hours, %{"wifi_rssi" => -90.0})
+
+    assert Outliers.last_week(product, ["wifi_rssi"], now) == %{groups: 1, devices: 13, flagged: 1}
+    # Nobody reports it, so there's no group to compare in.
+    assert Outliers.last_week(product, ["soil_moisture"], now) == %{groups: 0, devices: 0, flagged: 0}
   end
 
   defp devices(%{org: org, product: product, firmware: firmware}, count) do

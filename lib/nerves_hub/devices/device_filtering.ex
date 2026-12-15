@@ -7,6 +7,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
   alias NervesHub.Accounts.User
   alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Devices.AdvancedQuery.Compiler
   alias NervesHub.Devices.AdvancedQuery.Schema
@@ -245,10 +246,11 @@ defmodule NervesHub.Devices.DeviceFiltering do
     peers = PeersDetector.detector()
 
     episodes =
-      from(a in "device_anomalies",
+      from(a in "device_health_detections",
         join: p in "products",
         on: p.id == a.product_id,
         where: a.product_id == ^product_id and is_nil(a.ended_at),
+        where: fragment("? = ANY(?)", a.kind, type(^episode_kinds(), {:array, :string})),
         where: fragment("? = ANY(?)", p.anomalies, type(^modes, {:array, :string})),
         group_by: a.device_id,
         select: %{
@@ -276,6 +278,11 @@ defmodule NervesHub.Devices.DeviceFiltering do
     query = join(query, :left, [device: d], e in subquery(episodes), on: e.device_id == d.id, as: :episodes)
     {query, Map.put(viewer, :episodes, :joined)}
   end
+
+  # The kinds of detection that are anomaly episodes (`Anomaly.kinds/0`), as
+  # `device_health_detections` stores them: the table keeps other kinds too,
+  # which no reason here counts.
+  defp episode_kinds(), do: Enum.map(Anomaly.kinds(), &Atom.to_string/1)
 
   # `Outliers.enabled?/1` without the product's own switch, which the peers
   # condition reads from the product's row.
@@ -430,7 +437,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # detectors' (`:own`), or the peers detector's (`:peers`), which also needs
   # a viewer who sees every device, optionally on one family of metrics.
   # Each is one lookup of the device's open episodes, by
-  # `device_anomalies_open_index`.
+  # `device_health_detections_open_index`.
   defp episode_dynamic(_kind, _stages, nil, _family), do: dynamic(false)
 
   # Read from `join_open_episodes/3`'s join instead. A device with none has
@@ -446,11 +453,12 @@ defmodule NervesHub.Devices.DeviceFiltering do
         """
         EXISTS (
           SELECT 1
-          FROM device_anomalies AS a
+          FROM device_health_detections AS a
           JOIN products AS p ON p.id = a.product_id
           WHERE a.device_id = ?
             AND a.org_id = ?
             AND a.ended_at IS NULL
+            AND a.kind = ANY(?)
             AND a.detector <> ?
             AND a.stage = ANY(?)
             AND p.anomalies = ANY(?)
@@ -458,6 +466,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
         """,
         d.id,
         d.org_id,
+        type(^episode_kinds(), {:array, :string}),
         type(^PeersDetector.detector(), :string),
         type(^stages, {:array, :string}),
         type(^modes, {:array, :string})
@@ -488,11 +497,12 @@ defmodule NervesHub.Devices.DeviceFiltering do
           """
           EXISTS (
             SELECT 1
-            FROM device_anomalies AS a
+            FROM device_health_detections AS a
             JOIN products AS p ON p.id = a.product_id
             WHERE a.device_id = ?
               AND a.org_id = ?
               AND a.ended_at IS NULL
+              AND a.kind = ANY(?)
               AND a.detector = ?
               AND a.stage = ANY(?)
               AND p.anomalies = ANY(?)
@@ -502,6 +512,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
           """,
           d.id,
           d.org_id,
+          type(^episode_kinds(), {:array, :string}),
           type(^PeersDetector.detector(), :string),
           type(^stages, {:array, :string}),
           type(^modes, {:array, :string}),
