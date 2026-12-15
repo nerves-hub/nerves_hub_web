@@ -21,16 +21,6 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
   defp turn_off(), do: Application.put_env(:nerves_hub, :anomalies_enabled, false)
 
   describe "a product's pages, with anomalies off for the instance" do
-    test "have no Anomalies card in its settings, even where it's on", %{conn: conn, org: org, product: product} do
-      {:ok, product} = Anomalies.switch(product, :on)
-      turn_off()
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("h1", text: "Product settings")
-      |> refute_has("#anomaly-settings")
-    end
-
     test "have no Anomalies tab, and no Health signals page where outliers are off too", %{
       conn: conn,
       org: org,

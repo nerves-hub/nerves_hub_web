@@ -7,7 +7,6 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
 
   alias NervesHub.Accounts
   alias NervesHub.Anomalies
-  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Devices
   alias NervesHub.Devices.BulkActions
   alias NervesHub.Fixtures
@@ -25,6 +24,18 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> refute_has("#read-only-notice")
     end
 
+    test "has no anomalies or outliers, which are switched on the Health signals page", context do
+      %{conn: conn, org: org, product: product} = context
+      {:ok, product} = Anomalies.switch(product, :on)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> refute_has("#anomaly-settings")
+      |> refute_has("#outlier-settings")
+      |> refute_has("h2", text: "Anomalies")
+      |> refute_has("h2", text: "Outliers")
+    end
+
     test "view-only members are told they can't change anything", %{conn: conn, org: org, user: user, product: product} do
       {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)
 
@@ -33,114 +44,6 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> assert_has("#read-only-notice", text: "your role in #{org.name} can't change them")
       |> assert_has("#require-unique-firmware-version[disabled]")
       |> refute_has("#delete-product")
-    end
-  end
-
-  describe "anomalies" do
-    test "are marked as an early release", %{conn: conn, org: org, product: product} do
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("#anomaly-settings a[href='https://github.com/nerves-hub/nerves_hub_web/issues']",
-        text: "Early release"
-      )
-      |> assert_has("#anomalies-early-release [role=tooltip]",
-        text: "Anomalies is an early release, so it may still change. Please leave all feedback in a GitHub issue."
-      )
-    end
-
-    test "turning them on asks first, then watches the product", %{conn: conn, org: org, product: product} do
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("#anomaly-settings", text: "Watch for anomalies")
-      |> unwrap(fn view -> view |> element("#anomalies-on") |> render_click(%{"value" => "on"}) end)
-      |> assert_has("#confirm-dialog h2", text: "Watch for anomalies in #{product.name}?")
-      |> click_button("#confirm-dialog button", "Turn on")
-      |> assert_has("div", text: "Watching for anomalies.")
-
-      assert Repo.reload(product).anomalies == :on
-    end
-
-    test "turning them off asks first, and Cancel leaves them on", %{conn: conn, org: org, product: product} do
-      {:ok, product} = NervesHub.Anomalies.switch(product, :on)
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("#anomalies-on[checked]")
-      |> unwrap(fn view -> view |> element("#anomalies-on") |> render_click(%{}) end)
-      |> assert_has("#confirm-dialog h2", text: "Stop watching for anomalies?")
-      |> refute_has("#anomalies-on[checked]")
-      |> unwrap(&render_click(&1, "cancel-confirm", %{}))
-      |> assert_has("#anomalies-on[checked]")
-
-      assert Repo.reload(product).anomalies == :on
-    end
-
-    test "names the metrics the product watches, and links to them once on", context do
-      %{conn: conn, org: org, user: user, product: product} = context
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("#anomalies-watch",
-        text: "CPU, load average (5 min), load average (15 min), memory and disk climbing above a device’s usual range"
-      )
-      |> refute_has("#anomalies-metrics-link")
-
-      {:ok, product} = NervesHub.Anomalies.switch(product, :on)
-
-      {:ok, product} =
-        NervesHub.Anomalies.save_metrics(
-          product,
-          [
-            %{key: "mem_used_mb", direction: :up, resolution: 25.0, min_change: 50.0},
-            %{key: "wifi_rssi", direction: :down, resolution: 1.0, min_change: 6.0}
-          ],
-          user
-        )
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("#anomalies-watch",
-        text: "Memory climbing above, or wifi_rssi falling below, a device’s usual range shows on its Health tab"
-      )
-      |> assert_has(
-        "#anomalies-metrics-link[href='/org/#{org.name}/#{product.name}/health?tab=settings&section=anomalies']"
-      )
-
-      # A name the product sent starts the sentence as it was sent.
-      {:ok, product} =
-        NervesHub.Anomalies.save_metrics(
-          product,
-          [%{key: "wifi_rssi", direction: :down, resolution: 1.0, min_change: 6.0}],
-          user
-        )
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("#anomalies-watch", text: "wifi_rssi falling below a device’s usual range")
-    end
-
-    test "is hidden while the product is in preview", %{conn: conn, org: org, product: product} do
-      {:ok, product} = NervesHub.Anomalies.set_preview(product, :preview)
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> refute_has("#anomaly-settings")
-    end
-
-    test "needs product:update", %{conn: conn, org: org, user: user, product: product} do
-      {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)
-
-      session =
-        conn
-        |> visit("/org/#{org.name}/#{product.name}/settings")
-        |> assert_has("#anomalies-on[disabled]")
-
-      Process.flag(:trap_exit, true)
-
-      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
-               catch_exit(unwrap(session, &render_click(&1, "set-anomalies", %{"mode" => "on"})))
-
-      assert Repo.reload(product).anomalies == :off
     end
   end
 
@@ -560,132 +463,6 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
     end
   end
 
-  describe "outliers" do
-    test "are on by default, and say where they show", %{conn: conn, org: org, product: product} do
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("#outlier-settings h2", text: "Outliers")
-      |> assert_has("#outliers-on[checked]")
-      |> refute_has("#outliers-on[disabled]")
-      |> assert_has("#outliers-detail",
-        text: "Devices unlike their peers under Needs attention, on the Health signals page and on Insights"
-      )
-    end
-
-    test "turning them off asks first", %{conn: conn, org: org, product: product} do
-      session =
-        conn
-        |> visit("/org/#{org.name}/#{product.name}/settings")
-        |> unwrap(&render_click(&1, "update-outliers", %{}))
-        |> assert_has("#confirm-dialog h2", text: "Turn off outliers for #{product.name}?")
-        |> assert_has("#confirm-dialog li", text: "Needs attention lists no outliers")
-        # Drawn off while it asks, as the switch was flipped in the browser.
-        |> refute_has("#outliers-on[checked]")
-
-      assert Repo.reload(product).outliers_enabled
-
-      session
-      |> within("#confirm-dialog", &click_button(&1, "Turn off outliers"))
-      |> assert_has("div", text: "Turned outliers off for #{product.name}.")
-      |> refute_has("#confirm-dialog")
-      |> refute_has("#outliers-on[checked]")
-
-      refute Repo.reload(product).outliers_enabled
-    end
-
-    test "turning them off ends the open outliers, so turning them back on starts every device over", %{
-      conn: conn,
-      org: org,
-      product: product,
-      device: device,
-      firmware: firmware
-    } do
-      {:ok, product} = Anomalies.switch(product, :on)
-      {:ok, %{id: id}} = Anomalies.suspect(product.id, peers_episode(device, firmware))
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> unwrap(&render_click(&1, "update-outliers", %{}))
-      |> within("#confirm-dialog", &click_button(&1, "Turn off outliers"))
-      |> assert_has("div", text: "Turned outliers off for #{product.name}.")
-      |> unwrap(&render_click(&1, "update-outliers", %{"value" => "on"}))
-      |> assert_has("div", text: "Turned outliers on for #{product.name}.")
-
-      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, id)
-      assert Anomalies.open_for_product(product.id, "peers") == []
-    end
-
-    test "Cancel leaves them on", %{conn: conn, org: org, product: product} do
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> unwrap(&render_click(&1, "update-outliers", %{}))
-      |> unwrap(&render_click(&1, "cancel-confirm", %{}))
-      |> refute_has("#confirm-dialog")
-      |> assert_has("#outliers-on[checked]")
-
-      assert Repo.reload(product).outliers_enabled
-    end
-
-    test "turning them on doesn't ask", %{conn: conn, org: org, product: product} do
-      {:ok, _} = Products.update_product(product, %{outliers_enabled: false})
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> refute_has("#outliers-on[checked]")
-      |> unwrap(&render_click(&1, "update-outliers", %{"value" => "on"}))
-      |> refute_has("#confirm-dialog")
-      |> assert_has("div", text: "Turned outliers on for #{product.name}.")
-      |> assert_has("#outliers-on[checked]")
-
-      assert Repo.reload(product).outliers_enabled
-    end
-
-    test "view-only members cannot change them", %{conn: conn, org: org, user: user, product: product} do
-      {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("#outliers-on[checked][disabled]")
-
-      Process.flag(:trap_exit, true)
-
-      for event <- ["update-outliers", "confirm-outliers-off"] do
-        session = visit(conn, "/org/#{org.name}/#{product.name}/settings")
-        assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} = catch_exit(render_click(session.view, event, %{}))
-      end
-
-      assert Repo.reload(product).outliers_enabled
-    end
-
-    test "say when the platform has them off, whatever the product's setting", %{
-      conn: conn,
-      org: org,
-      product: product
-    } do
-      Application.put_env(:nerves_hub, :outliers_enabled, false)
-      on_exit(fn -> Application.put_env(:nerves_hub, :outliers_enabled, true) end)
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("#outliers-detail", text: "Turned off for this platform. Ask whoever runs it.")
-      |> assert_has("#outliers-on[disabled]")
-      |> refute_has("#outliers-on[checked]")
-
-      assert Repo.reload(product).outliers_enabled
-    end
-
-    test "say they need analytics when it's off", %{conn: conn, org: org, product: product} do
-      Application.put_env(:nerves_hub, :analytics_enabled, false)
-      on_exit(fn -> Application.put_env(:nerves_hub, :analytics_enabled, true) end)
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("#outliers-detail", text: "Needs analytics, which isn't enabled for your platform.")
-      |> assert_has("#outliers-on[disabled]")
-      |> refute_has("#outliers-on[checked]")
-    end
-  end
-
   describe "device-managed updates" do
     test "new devices can be let choose their update mode", %{conn: conn, org: org, product: product} do
       conn
@@ -990,29 +767,6 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
         render(view)
       end)
     end
-  end
-
-  defp peers_episode(device, firmware) do
-    now = DateTime.utc_now(:second)
-
-    %{
-      device_id: device.id,
-      key: "cpu_temp",
-      direction: :up,
-      detector: "peers",
-      detector_version: "1",
-      started_at: DateTime.add(now, -3, :day),
-      detected_at: DateTime.add(now, -3, :day),
-      usual_low: 40.0,
-      typical: 46.0,
-      usual_high: 52.0,
-      latest: 70.0,
-      latest_at: DateTime.add(now, -1, :hour),
-      peak: 70.0,
-      last_outside_at: DateTime.add(now, -1, :hour),
-      firmware_uuid: firmware.uuid,
-      metadata: %{"family" => "temperature", "group_devices" => 13}
-    }
   end
 end
 

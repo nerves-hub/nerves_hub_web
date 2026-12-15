@@ -365,7 +365,12 @@ when adding or removing one.
   its group's median and spread that hour, and a metric counts when it's far
   off in at least half of the device's hours. A group under 10 devices isn't
   compared (so `find/3` reads nothing for a product with fewer), and sizes
-  (memory, disk) aren't judged. The only thing stored is what the peers
+  (memory, disk) aren't judged. Only the metrics a product compares are read
+  (`Outliers.metrics/1`): the CPU, memory, load, disk and temperature
+  families until its members list their own (`products.outlier_metrics`,
+  empty meaning the defaults), at most ten rows, a family counting as one.
+  A metric a device names itself is compared only once it's listed. The
+  only thing stored is what the peers
   detector keeps (`anomalies/` below), which runs `find/3` once an hour;
   otherwise `find/3` runs when Insights opens (its Device health signals
   card) and when the Health signals page opens, again when the Outliers
@@ -376,8 +381,8 @@ when adding or removing one.
   only some devices, since every group is drawn from all of them. The one
   exception is an outlier that counts toward a device's health status: its
   badge names it ("Unlike its peers") to anyone who sees the device. The
-  platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`,
-  switched from its General settings) can turn all of it off, and both are
+  platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`)
+  can turn all of it off, and both are
   on unless they do. `Outliers.enabled?/1` says whether a product has it,
   analytics included, so a new place that shows outliers or peers asks it
   before calling `find/3`, `spread/5`, `lines/5`, `compare/3` or `band/5`,
@@ -396,8 +401,10 @@ when adding or removing one.
   the rows whose `kind` is `anomaly` or, for the peers detector, `outlier`
   (`Anomaly.kinds/0`). A product's `anomalies` mode is `off`, `preview`
   or `on`: `visible?/2` shows preview only to server admins, and every read for
-  a person takes their scope and goes through `where_visible/2`. Members switch
-  it on and off from the product's settings, server admins put a product in
+  a person takes their scope and goes through `where_visible/2`. Members with
+  `product:update` switch it on and off at the top of the Health signals
+  page's Anomalies settings section, saved with its metrics, which asks
+  first either way; server admins put a product in
   preview at `/status/anomalies` (`live/status/anomalies.ex`, its socket
   guarded by `Mounts.RequireServerRole`), and dismissing one needs
   `anomaly:dismiss`, checked in the scope's organization. The dialogs that
@@ -452,7 +459,15 @@ when adding or removing one.
   hour (`Workers.CheckPeers`) and confirmed once it has lasted a day. It
   follows the same mode, and also needs outliers on for
   the product and the platform (`Outliers.enabled?/1`), ending its open
-  episodes as switched off when they're turned off. It announces nothing
+  episodes as switched off when they're turned off. The Settings tab's
+  Outliers section (`Components.OutlierSettings`, only for a member who sees
+  every device) switches outliers and edits the metrics compared as a draft,
+  saved whole by `save_outliers/3` (`product:update`), which ends the open
+  episodes of a metric no longer compared, or every one when it turns
+  outliers off (the hourly check ends any left on such a metric, also as
+  switched off); only turning them off asks first. A metric is checked
+  against last week's readings (`Outliers.last_week/3`, in a task) before it
+  can be added. It announces nothing
   and writes no Activity entry, except when a person dismisses one
   (`anomaly:dismiss`, `outlier_dismissed`), which keeps that device and
   metric quiet until the device is back with its peers or on other
@@ -860,16 +875,16 @@ when adding or removing one.
   `components/product_settings.ex`. General is titled cards in two columns,
   like the device page's Settings tab, and draws its toggles with
   `components/switch.ex`. Anything there that changes every device, or can't
-  be undone, or takes something from every member's pages (turning outliers
-  off), asks first in a `Dialog.confirm/1` that one assign drives
+  be undone, asks first in a `Dialog.confirm/1` that one assign drives
   (`@confirm` on General, `@dialog` on API keys); each event that opens one
   checks the same permission as the event that acts. API keys uses it for its
   create form and deactivating a key too, and for the one-time key, which sets
   `dismissible` to false: no Cancel, and Escape and a click outside do
   nothing, so a stray click can't throw the key away. The dialog must not
   clip, because the API keys role picker is a popover that hangs past the
-  footer. Health profiles are edited on the Health signals page's Settings
-  tab, under Thresholds (see `health_detections.ex` above).
+  footer. Health profiles, anomalies and outliers are switched and edited on
+  the Health signals page's Settings tab (see `anomalies.ex` and
+  `health_detections.ex` above), not here.
 - `controllers/` — JSON API (`controllers/api/`) and others. The API's
   devices list casts its filters with `DeviceFiltering.cast_filters/1`, as
   the web UI casts them with `parse_filters/1`, but answers a key that isn't

@@ -133,6 +133,13 @@ many of each are open now on the devices they see
 `HealthDetections.save_health_status/3`, which writes the product's audit
 log.
 
+Every signal is switched and tuned in a section of the same tab: Thresholds,
+Flapping connections, Anomalies (its switch at the top, see
+[anomalies.md](anomalies.md)) and Outliers (whether devices are compared with
+their peers, and on which metrics). Each section's link says whether it's on,
+or how many metrics it watches. The product's General settings have none of
+them.
+
 ## Flapping connections
 
 A device is flapping when it keeps dropping its connection and coming back.

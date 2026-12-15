@@ -14,6 +14,7 @@ defmodule NervesHub.Products.Product do
   alias NervesHub.Firmwares.UpdateTool
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.Insights.Outliers
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.Products.CustomHealthMetricsLabel
   alias NervesHub.Products.HealthProfile
@@ -93,6 +94,13 @@ defmodule NervesHub.Products.Product do
     # `NervesHub.Insights.Outliers.enabled?/1` rather than read it, since the
     # platform can switch outliers off for every product too.
     field(:outliers_enabled, :boolean, default: true)
+
+    # The metrics its devices are compared on with their peers, empty until
+    # its members choose their own (`NervesHub.Insights.Outliers.metrics/1`
+    # gives the defaults then). Not one of `@settings`: saving it ends the
+    # open outliers of a metric taken off, so it changes through
+    # `NervesHub.Anomalies.save_outliers/3` alone.
+    field(:outlier_metrics, {:array, :string}, default: [])
 
     # The metrics anomalies watch in the product, empty until its members
     # choose their own (`NervesHub.Anomalies.metrics/1` gives the defaults
@@ -229,6 +237,23 @@ defmodule NervesHub.Products.Product do
     product
     |> change(anomaly_metrics_version: product.anomaly_metrics_version + 1)
     |> put_embed(:anomaly_metrics, metrics)
+  end
+
+  @doc """
+  Changes whether the product's devices are compared with their peers, and
+  on which metrics: `metrics` as `NervesHub.Insights.Outliers.check_metrics/1`
+  takes them, already turned into what's stored (empty for the defaults).
+  """
+  @spec outliers_changeset(t(), boolean(), [String.t()]) :: Ecto.Changeset.t()
+  def outliers_changeset(%__MODULE__{} = product, enabled, metrics) when is_boolean(enabled) and is_list(metrics) do
+    product
+    |> change(outliers_enabled: enabled, outlier_metrics: metrics)
+    |> validate_change(:outlier_metrics, fn :outlier_metrics, metrics ->
+      case Outliers.check_metrics(metrics) do
+        :ok -> []
+        {:error, message} -> [outlier_metrics: message]
+      end
+    end)
   end
 
   defp validate(changeset) do

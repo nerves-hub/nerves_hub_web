@@ -19,6 +19,7 @@ defmodule NervesHub.Anomalies.PeersDetector do
       one is raised in its new group;
     * no longer found, it ends `:reset` when its readings are on other
       firmware, and `:recovered` otherwise;
+    * on a metric the product no longer compares, it ends `:switched_off`;
     * found or not, it ends `:offline` once the device has sent no reading in
       2 hours, and nothing is raised for a device that quiet. `find/3` looks
       back a day, so it goes on finding a device for hours after it stops;
@@ -102,10 +103,15 @@ defmodule NervesHub.Anomalies.PeersDetector do
          do: {:ok, %{raised: 0, confirmed: 0, ended: ended, checked: 0, cleared: 0}}
   end
 
+  # An episode on a metric the product no longer compares ends switched
+  # off first: `find/3` reads only the metrics compared, so it would
+  # otherwise end as recovered.
   defp check_product(product, true = _outliers?, now) do
-    with {:ok, found} <- find(product, now) do
-      open = Anomalies.open_for_product(product.id, @detector)
-      judge(product, found, open, Anomalies.dismissed_outliers(product.id), now)
+    with {:ok, switched_off} <- Anomalies.end_peers_not_compared(product),
+         {:ok, found} <- find(product, now),
+         open = Anomalies.open_for_product(product.id, @detector),
+         {:ok, counts} <- judge(product, found, open, Anomalies.dismissed_outliers(product.id), now) do
+      {:ok, Map.update!(counts, :ended, &(&1 + switched_off))}
     end
   end
 

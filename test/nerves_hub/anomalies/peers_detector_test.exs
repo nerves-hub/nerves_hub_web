@@ -10,6 +10,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
   alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Fixtures
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.Product
   alias NervesHub.Workers.RefreshHealthStatus
@@ -157,7 +158,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
       {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :not_a_problem, nil)
 
-      {:ok, product} = Anomalies.switch_outliers(product, false)
+      {:ok, product} = Anomalies.save_outliers(product, %{enabled: false, metrics: []}, owner)
 
       assert %Anomaly{cleared_at: %DateTime{}} = Repo.get!(Anomaly, id)
       assert Anomalies.dismissed_outliers(product.id) == []
@@ -253,6 +254,110 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, id)
       assert Anomalies.open_for_product(product.id, "peers") == []
       assert_enqueued(worker: RefreshHealthStatus, args: %{product_id: product.id})
+    end
+  end
+
+  describe "save_outliers/3" do
+    setup %{product: product, now: now} do
+      {:ok, %{raised: 1}} = PeersDetector.check(product.id, now)
+      [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
+      %{temperature_id: id}
+    end
+
+    defp without_temperature(), do: Outliers.default_metrics() -- Outliers.row_metrics({:family, "temperature"})
+
+    test "taking a metric off ends its open outliers and compares the rest", context do
+      %{owner: owner, product: product, busy: busy, firmware: firmware, now: now, temperature_id: temperature_id} =
+        context
+
+      cpu = %{open_attrs(busy, firmware, now) | key: "cpu_usage_percent"}
+      {:ok, %{id: cpu_id}} = Anomalies.suspect(product.id, cpu)
+
+      assert {:ok, %Product{outlier_metrics: metrics}} =
+               Anomalies.save_outliers(product, %{enabled: true, metrics: without_temperature()}, owner)
+
+      assert metrics == without_temperature()
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, temperature_id)
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, cpu_id)
+      assert_enqueued(worker: RefreshHealthStatus, args: %{product_id: product.id})
+
+      assert [%AuditLog{description: description}] =
+               Repo.all(from(a in AuditLog, where: a.resource_id == ^product.id and a.resource_type == ^Product))
+
+      assert description =~
+               "#{owner.name} changed the metrics outliers compare from cpu, memory, load, disk, temperature " <>
+                 "to cpu, memory, load, disk in product #{product.name}"
+
+      # The hot device isn't raised again on a metric no longer compared.
+      Repo.delete_all(from(a in Anomaly, where: a.id == ^cpu_id))
+      assert {:ok, %{raised: 0}} = PeersDetector.check(product.id, now)
+    end
+
+    test "turning outliers off ends every open outlier", context do
+      %{owner: owner, product: product, temperature_id: temperature_id} = context
+
+      assert {:ok, %Product{outliers_enabled: false}} =
+               Anomalies.save_outliers(product, %{enabled: false, metrics: Outliers.default_metrics()}, owner)
+
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, temperature_id)
+      assert Anomalies.open_for_product(product.id, "peers") == []
+      assert_enqueued(worker: RefreshHealthStatus, args: %{product_id: product.id})
+
+      assert [%AuditLog{description: description}] =
+               Repo.all(from(a in AuditLog, where: a.resource_id == ^product.id and a.resource_type == ^Product))
+
+      assert description =~ "#{owner.name} turned outliers off in product #{product.name}"
+    end
+
+    test "stores the defaults as none, in any order, and writes nothing when nothing changed", context do
+      %{owner: owner, product: product, temperature_id: temperature_id} = context
+      metrics = Enum.reverse(Outliers.default_metrics())
+
+      assert {:ok, %Product{outlier_metrics: []}} =
+               Anomalies.save_outliers(product, %{enabled: true, metrics: metrics}, owner)
+
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, temperature_id)
+      refute_enqueued(worker: RefreshHealthStatus)
+      assert Repo.all(from(a in AuditLog, where: a.resource_id == ^product.id and a.resource_type == ^Product)) == []
+    end
+
+    test "refuses part of a family, or a size", %{owner: owner, product: product, temperature_id: temperature_id} do
+      for metrics <- [["mem_used_percent"], ["cpu_usage_percent", "mem_size_mb"]] do
+        assert {:error, %Ecto.Changeset{errors: [outlier_metrics: _error]}} =
+                 Anomalies.save_outliers(product, %{enabled: true, metrics: metrics}, owner)
+      end
+
+      assert Repo.reload!(product).outlier_metrics == []
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, temperature_id)
+    end
+
+    test "the hourly check ends an outlier on a metric no longer compared as switched off", context do
+      %{owner: owner, org: org, product: product, busy: busy, firmware: firmware, now: now} = context
+
+      # Raised when every metric was compared, before the product listed its own.
+      wifi = %{open_attrs(busy, firmware, now) | key: "wifi_rssi"}
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, wifi)
+      {:ok, dismissed} = Anomalies.suspect(product.id, %{wifi | device_id: hd(devices(context, 1)).id})
+      {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), dismissed.id, :expected, nil)
+
+      assert {:ok, %{ended: 1, raised: 0}} = PeersDetector.check(product.id, now)
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, id)
+      assert %Anomaly{cleared_at: %DateTime{}} = Repo.get!(Anomaly, dismissed.id)
+      assert_enqueued(worker: RefreshHealthStatus, args: %{product_id: product.id})
+    end
+
+    test "open_outliers/2 lists what saving would end, to a member who sees every device", context do
+      %{owner: owner, org: org, product: product, busy: busy} = context
+      busy_id = busy.id
+
+      assert [%{device_id: ^busy_id, key: "cpu_temp", stage: :suspected}] =
+               Anomalies.open_outliers(scope(owner, org), product)
+
+      member = Fixtures.user_fixture()
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["fleet"]})
+      {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
+
+      assert Anomalies.open_outliers(scope(member, org, role), product) == []
     end
   end
 

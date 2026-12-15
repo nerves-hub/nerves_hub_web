@@ -205,14 +205,19 @@
                 >
                   <span
                     :if={section != :health_status}
-                    class={["size-2 shrink-0 rounded-xs", if(section == :flapping, do: "bg-flapping", else: "bg-anomaly")]}
+                    class={[
+                      "size-2 shrink-0 rounded-xs",
+                      case section do
+                        :flapping -> "bg-flapping"
+                        :anomalies -> "bg-anomaly"
+                        :outliers -> "bg-outlier"
+                      end
+                    ]}
                     aria-hidden="true"
                   ></span>
                   <span class="flex-1 whitespace-nowrap">{section_name(section)}</span>
-                  <span :if={section != :health_status} class="text-xs font-normal text-content-muted @max-4xl:hidden">
-                    {if section == :flapping,
-                      do: if(@product.flapping.enabled, do: "On", else: "Off"),
-                      else: count_noun(length(Anomalies.metrics(@product)), "metric", "metrics")}
+                  <span :if={section != :health_status} id={"settings-section-#{section}-count"} class="text-xs font-normal text-content-muted @max-4xl:hidden">
+                    {section_count(section, @product)}
                   </span>
                 </.link>
               <% end %>
@@ -278,7 +283,23 @@
             <% end %>
             <%= if @settings_section == :anomalies do %>
               <.ranges_line id="anomalies-ranges-narrow" ranges={@ranges} time_zone={@time_zone} class="px-6 pt-4 max-sm:px-4 max-sm:pt-3 lg:hidden" />
-              <.live_component module={AnomalySettings} id="anomaly-settings" product={@product} current_scope={@current_scope} />
+              <.live_component
+                module={AnomalySettings}
+                id="anomaly-settings"
+                product={@product}
+                current_scope={@current_scope}
+                health_status_path={settings_path(assigns, :health_status)}
+              />
+            <% end %>
+            <%= if @settings_section == :outliers do %>
+              <.live_component
+                module={OutlierSettings}
+                id="outlier-settings"
+                product={@product}
+                current_scope={@current_scope}
+                found={@found}
+                health_status_path={settings_path(assigns, :health_status)}
+              />
             <% end %>
           </div>
         </div>

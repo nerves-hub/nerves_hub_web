@@ -1,14 +1,17 @@
 defmodule NervesHubWeb.Components.AnomalySettings do
   @moduledoc """
-  The Health signals page's Settings tab: the metrics anomalies watch in a
-  product, each when it rises or when it falls, and how far it has to move.
+  The Health signals page's Anomalies settings: whether a product watches for
+  anomalies, and the metrics they watch, each when it rises or when it falls,
+  and how far it has to move.
 
-  The list is edited as a draft and saved whole (`Anomalies.save_metrics/4`)
-  after a dialog that says what the save ends. A member with
-  `anomaly:configure` edits it, and so does a server admin while the product
-  is in preview; anyone else who sees the page reads it. A draft keeps the
-  version of the list it started from, so a save made by someone else in the
-  meantime is refused rather than undone.
+  The switch and the list are edited as one draft and saved after a dialog
+  that says what the save does: the list first (`Anomalies.save_metrics/4`),
+  then the switch (`Anomalies.switch/2`). A member with `product:update`
+  moves the switch, which isn't there while a server admin has the product
+  in preview. A member with `anomaly:configure` edits the list, and so does
+  a server admin while the product is in preview; anyone else who sees the
+  page reads it. A draft keeps the version of the list it started from, so a
+  save made by someone else in the meantime is refused rather than undone.
 
   Beside each metric is how wide each device's usual range of it was last
   week, and a new one is checked against last week's readings before it can
@@ -29,6 +32,8 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   alias NervesHub.Products
   alias NervesHub.Products.Product
   alias NervesHubWeb.Components.Dialog
+  alias NervesHubWeb.Components.EarlyRelease
+  alias NervesHubWeb.Components.Switch
   alias Phoenix.LiveView.JS
 
   # A minimum change has to be a number below this, as `Metric` takes.
@@ -37,7 +42,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
     product = assigns.product
-    socket = assign(socket, Map.take(assigns, [:id, :current_scope, :product]))
+    socket = assign(socket, Map.take(assigns, [:id, :current_scope, :product, :health_status_path]))
 
     cond do
       !socket.assigns[:loaded?] ->
@@ -53,7 +58,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
       # Someone saved while this was open: with nothing changed here, show
       # what they saved. With changes, keep them, and saving says why it can't.
-      product.anomaly_metrics_version != socket.assigns.saved_version and changes(socket.assigns) == [] ->
+      saved_elsewhere?(product, socket.assigns) and pending(socket.assigns) == [] ->
         socket
         |> reset_draft(product)
         |> start_widths()
@@ -64,12 +69,18 @@ defmodule NervesHubWeb.Components.AnomalySettings do
     end
   end
 
+  # The product's metrics or switch were saved since this draft began.
+  defp saved_elsewhere?(product, assigns),
+    do: product.anomaly_metrics_version != assigns.saved_version or product.anomalies != assigns.saved_mode
+
   defp reset_draft(socket, %Product{} = product) do
     saved = Anomalies.metrics(product)
 
     socket
     |> assign(:saved, saved)
     |> assign(:saved_version, product.anomaly_metrics_version)
+    |> assign(:saved_mode, product.anomalies)
+    |> assign(:on, product.anomalies == :on)
     |> assign(:rows, Enum.map(saved, &row/1))
   end
 
@@ -86,7 +97,18 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
   ## Events
 
+  # The switch is part of the draft, saved with the list. It isn't there in
+  # preview, and can't turn on what the server has off.
   @impl Phoenix.LiveComponent
+  @decorate requires_permission(:"product:update")
+  def handle_event("switch", %{"anomalies" => %{"on" => on}}, socket) do
+    on = if switchable?(socket.assigns.product), do: on == "true", else: socket.assigns.on
+
+    socket
+    |> assign(:on, on)
+    |> noreply()
+  end
+
   @decorate authorizes_in_body(:anomaly_settings)
   def handle_event("change", %{"metrics" => metrics}, socket) do
     authorize!(socket)
@@ -239,12 +261,16 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
   @decorate authorizes_in_body(:anomaly_settings)
   def handle_event("review-save", _params, socket) do
-    authorize!(socket)
+    authorize_save!(socket)
     %{current_scope: scope, product: product} = socket.assigns
 
     if savable?(socket.assigns) do
       socket
-      |> assign(:confirm, %{changes: changes(socket.assigns), open: Anomalies.open_counts(scope, product)})
+      |> assign(:confirm, %{
+        changes: changes(socket.assigns),
+        switch: switched_to(socket.assigns),
+        open: Anomalies.open_counts(scope, product)
+      })
       |> noreply()
     else
       noreply(socket)
@@ -260,42 +286,64 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
   @decorate authorizes_in_body(:anomaly_settings)
   def handle_event("save", _params, socket) do
-    authorize!(socket)
-    %{current_scope: scope, product: product, rows: rows, saved_version: version} = socket.assigns
+    authorize_save!(socket)
+    %{product: product} = assigns = socket.assigns
+    switch = switched_to(assigns)
 
-    if savable?(socket.assigns) do
-      metrics = Enum.map(rows, &to_metric/1)
+    with true <- savable?(assigns),
+         {:ok, product} <- save_list(product, assigns),
+         {:ok, product} <- save_switch(product, switch) do
+      send(self(), {__MODULE__, :saved, product, saved_message(switch)})
 
-      case Anomalies.save_metrics(product, metrics, scope.user, version: version) do
-        {:ok, product} ->
-          send(self(), {__MODULE__, :saved, product})
-
-          socket
-          |> assign(:confirm, nil)
-          |> assign(:product, product)
-          |> reset_draft(product)
-          |> noreply()
-
-        # The page reloads the product, so Discard starts from what they
-        # saved rather than refusing the next save too.
-        {:error, :stale} ->
-          send(self(), {__MODULE__, :stale})
-
-          socket
-          |> assign(:confirm, nil)
-          |> noreply()
-
-        {:error, _error} ->
-          flash(:error, "These metrics couldn't be saved. Check each minimum change is a number above zero.")
-
-          socket
-          |> assign(:confirm, nil)
-          |> noreply()
-      end
+      socket
+      |> assign(:confirm, nil)
+      |> assign(:product, product)
+      |> reset_draft(product)
+      |> noreply()
     else
-      noreply(socket)
+      false ->
+        noreply(socket)
+
+      # The page reloads the product, so Discard starts from what they
+      # saved rather than refusing the next save too.
+      {:error, :stale} ->
+        send(self(), {__MODULE__, :stale})
+
+        socket
+        |> assign(:confirm, nil)
+        |> noreply()
+
+      {:error, %Ecto.Changeset{}} ->
+        flash(:error, "These metrics couldn't be saved. Check each minimum change is a number above zero.")
+
+        socket
+        |> assign(:confirm, nil)
+        |> noreply()
+
+      {:error, _switch_refused} ->
+        flash(:error, "Anomalies couldn't be turned #{switch}. Please contact support if this problem persists.")
+
+        socket
+        |> assign(:confirm, nil)
+        |> reset_draft(Products.get_product!(product.id))
+        |> noreply()
     end
   end
+
+  # The list, if it changed. A list saved before the switch is refused is
+  # kept: the page says so and shows what was saved.
+  defp save_list(product, %{rows: rows, saved_version: version} = assigns) do
+    if changes(assigns) == [],
+      do: {:ok, product},
+      else: Anomalies.save_metrics(product, Enum.map(rows, &to_metric/1), assigns.current_scope.user, version: version)
+  end
+
+  defp save_switch(product, nil), do: {:ok, product}
+  defp save_switch(product, mode), do: Anomalies.switch(product, mode)
+
+  defp saved_message(:on), do: "Watching for anomalies. Each device's usual ranges are being worked out."
+  defp saved_message(:off), do: "Stopped watching for anomalies."
+  defp saved_message(nil), do: "Saved. Each device's usual ranges are being worked out again with the new list."
 
   # A component's own flash only reaches the page when it navigates, so the
   # page shows it.
@@ -322,6 +370,23 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   defp authorize!(%{assigns: %{current_scope: scope, product: product}}) do
     editable?(scope, product) || raise NervesHubWeb.UnauthorizedError
   end
+
+  # Saving needs what each part of the draft needs: the list `editable?/2`,
+  # the switch `product:update`.
+  defp authorize_save!(%{assigns: %{current_scope: scope, product: product} = assigns}) do
+    allowed? =
+      (changes(assigns) == [] or editable?(scope, product)) and
+        (is_nil(switched_to(assigns)) or authorized?(:"product:update", scope))
+
+    allowed? || raise NervesHubWeb.UnauthorizedError
+  end
+
+  @doc """
+  Whether a product's anomalies can be switched on or off from here: not
+  while a server admin has it in preview, and not on a server without them.
+  """
+  @spec switchable?(Product.t()) :: boolean()
+  def switchable?(%Product{} = product), do: Anomalies.enabled?() and product.anomalies != :preview
 
   ## ClickHouse
 
@@ -479,7 +544,24 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
   defp savable?(assigns) do
     assigns.rows != [] and Enum.all?(assigns.rows, &match?({:ok, _}, parse_amount(&1.min_change))) and
-      changes(assigns) != []
+      pending(assigns) != []
+  end
+
+  # `:on` or `:off` if the draft moves the switch, else nil.
+  defp switched_to(%{on: on, saved_mode: saved_mode}) do
+    cond do
+      on == (saved_mode == :on) -> nil
+      on -> :on
+      true -> :off
+    end
+  end
+
+  # Everything the draft would save: the switch, then the list's changes.
+  defp pending(assigns) do
+    case switched_to(assigns) do
+      nil -> changes(assigns)
+      mode -> [{:switch, mode} | changes(assigns)]
+    end
   end
 
   defp to_metric(row) do
@@ -534,86 +616,151 @@ defmodule NervesHubWeb.Components.AnomalySettings do
     assigns =
       assigns
       |> assign(:editable?, editable?(assigns.current_scope, assigns.product))
-      |> assign(:changes, changes(assigns))
+      |> assign(:switch_editable?, authorized?(:"product:update", assigns.current_scope))
+      |> assign(:switchable?, switchable?(assigns.product))
+      |> assign(:switch, switched_to(assigns))
+      |> assign(:pending, pending(assigns))
       |> assign(:savable?, savable?(assigns))
       |> assign(:max, Product.max_anomaly_metrics())
       # The timings are the basic detector's, so they're given only where it
-      # raises anomalies. Elsewhere a detector in another application in the
-      # cluster does, with its own timings, which aren't known here.
-      |> assign(:basic?, BasicDetector.raises_in?(assigns.product.anomalies))
+      # raises anomalies, or would once turned on. Elsewhere a detector in
+      # another application in the cluster does, with its own timings, which
+      # aren't known here.
+      |> assign(:basic?, BasicDetector.raises_in?(judged_mode(assigns.product)))
+      |> assign(:level, assigns.product.health_status.anomaly)
 
     ~H"""
     <div id={@id} class="flex min-h-full flex-col">
-      <div class="flex max-w-220 flex-col gap-1 px-6 pt-5 pb-4 max-sm:px-4 max-sm:pt-3">
-        <h2 class="text-sm/5 font-semibold text-content-strong">Metrics watched</h2>
-        <p class="text-xs/4.5 text-content-body">
-          Each device is judged against its own usual range of each metric below<span :if={@basic?}>, learned from its last {BasicDetector.history_days()} days</span>. Up to {@max} metrics.
-          <span :if={@editable? && @basic?}>Saving works out new usual ranges straight away, and nothing is judged until they’re ready.</span>
-          <span :if={@editable? && !@basic?}>Saving has new usual ranges worked out, and nothing is judged until they’re ready.</span>
-        </p>
-      </div>
-
-      <form id="anomaly-metrics" phx-change="change" phx-submit="review-save" phx-target={@myself} role="table" aria-label="Metrics watched" class="flex flex-col sm:border-t sm:border-line-default">
-        <div
-          role="row"
-          class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase max-sm:hidden"
-        >
-          <span role="columnheader" class="min-w-0 flex-1">Metric</span>
-          <span role="columnheader" class="w-33 shrink-0">Alert when it</span>
-          <span role="columnheader" class="w-40 shrink-0">Minimum change</span>
-          <span :if={@sees_every_device?} role="columnheader" class="w-70 shrink-0 @max-4xl:hidden">Usual range last week</span>
-          <span :if={@editable?} class="w-7 shrink-0"><span class="sr-only">Remove</span></span>
+      <div class="flex flex-col gap-4 px-6 pt-5 pb-8 max-sm:px-0 max-sm:pt-3">
+        <div class="flex min-w-0 flex-col gap-1 max-sm:px-4">
+          <h2 class="text-section-title text-content-strong">Anomalies</h2>
+          <p class="text-xs/4.5 text-content-body">
+            Finds a device’s metric leaving the range it usually reads, judged against its own history.
+            <span :if={(@editable? || @switch_editable?) && @pending != []} id="anomalies-unsaved" class="font-medium text-warning-content">
+              {count_noun(length(@pending), "unsaved change", "unsaved changes")}
+            </span>
+          </p>
         </div>
 
-        <.metric_row
-          :for={{row, index} <- Enum.with_index(@rows)}
-          row={row}
-          index={index}
-          label={Anomalies.metric_label(row.key, @labels)}
-          editable?={@editable?}
-          sees_every_device?={@sees_every_device?}
-          widths={@widths}
-          reported={@reported}
-          myself={@myself}
-        />
+        <form :if={@switchable?} id="anomalies-switch-form" phx-change="switch" phx-target={@myself} class="max-sm:mx-4">
+          <section class={[
+            "flex items-center justify-between gap-6 rounded-card border border-line-default px-5 py-4",
+            if(@switch, do: "bg-warning-soft/40", else: "bg-surface-raised")
+          ]}>
+            <div class="flex min-w-0 flex-col gap-0.5">
+              <div class="flex items-center gap-2">
+                <label for="anomalies-on" class="text-sm font-medium text-content-strong">Watch for anomalies</label>
+                <EarlyRelease.badge id="anomalies-switch-early-release" feature="Anomalies" />
+              </div>
+              <span id="anomalies-watch" class="text-xs/4.5 text-content-muted">{watch_text(@product, @labels)}</span>
+            </div>
+            <div class="flex shrink-0 items-center gap-3">
+              <span :if={@switch} class="text-xs text-warning-content">was {if @switch == :on, do: "off", else: "on"}</span>
+              <input type="hidden" name="anomalies[on]" value="false" />
+              <Switch.switch id="anomalies-on" name="anomalies[on]" value="true" checked={@on} disabled={!@switch_editable?} />
+            </div>
+          </section>
+        </form>
 
-        <p :if={@rows == []} id="anomaly-metrics-empty" class="border-b border-line-subtle px-6 py-4 text-xs text-content-muted max-sm:px-4">
-          No metrics watched. Add one to save the list.
-        </p>
-      </form>
+        <section
+          id="anomaly-metrics-card"
+          class={["flex flex-col sm:rounded-card sm:border sm:border-line-default sm:bg-surface-raised", @switchable? && !@on && "opacity-60"]}
+        >
+          <div class="flex max-w-220 flex-col gap-1 px-5 pt-4 pb-3.5 max-sm:px-4">
+            <h3 class="text-group-title text-content-strong">Metrics watched</h3>
+            <p class="text-xs/4.5 text-content-body">
+              Each device is judged against its own usual range of each metric below<span :if={@basic?}>, learned from its last {BasicDetector.history_days()} days</span>. Up to {@max} metrics.
+              <span :if={@editable? && @basic?}>Saving works out new usual ranges straight away, and nothing is judged until they’re ready.</span>
+              <span :if={@editable? && !@basic?}>Saving has new usual ranges worked out, and nothing is judged until they’re ready.</span>
+            </p>
+          </div>
 
-      <div :if={@editable? && length(@rows) < @max} class="flex items-center gap-3 px-6 py-3.5 max-sm:flex-col max-sm:items-stretch max-sm:gap-2 max-sm:px-4">
-        <.button id="anomaly-add-metric" size="sm" phx-click="open-add" phx-target={@myself} class="max-sm:h-10 max-sm:text-sm">
-          <span class="lucide-plus" aria-hidden="true"></span> Add metric
-        </.button>
-        <span class="text-xs text-content-muted max-sm:text-center">{length(@rows)} of {@max}</span>
-      </div>
+          <form id="anomaly-metrics" phx-change="change" phx-submit="review-save" phx-target={@myself} role="table" aria-label="Metrics watched" class="flex flex-col sm:border-t sm:border-line-default">
+            <div
+              role="row"
+              class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase max-sm:hidden"
+            >
+              <span role="columnheader" class="min-w-0 flex-1">Metric</span>
+              <span role="columnheader" class="w-33 shrink-0">Alert when it</span>
+              <span role="columnheader" class="w-40 shrink-0">Minimum change</span>
+              <span :if={@sees_every_device?} role="columnheader" class="w-70 shrink-0 @max-6xl:hidden">Usual range last week</span>
+              <span :if={@editable?} class="w-7 shrink-0"><span class="sr-only">Remove</span></span>
+            </div>
 
-      <div id="anomalies-how" class="flex max-w-220 flex-col gap-1.5 px-6 pt-4.5 pb-8 text-xs/4.5 max-sm:px-4">
-        <p class="text-content-body">
-          <span :if={@basic?}>
-            A device’s metric is suspected after {BasicDetector.suspect_after_minutes()} minutes past its usual range by at least the minimum change, and confirmed after {BasicDetector.confirm_after_hours()} hours.
-          </span>
-          <span :if={!@basic?}>
-            A device’s metric is suspected after a short time past its usual range by at least the minimum change, and confirmed once it has stayed out long enough.
-          </span>
-          A metric a device doesn’t report isn’t judged on that device. Both suspected and confirmed ones show here and on the device’s Health tab.
-        </p>
-        <p class="text-content-muted">
-          Minimum change is in the metric’s own unit.<span :if={@sees_every_device?}> Usual range last week is the median width of each device’s own range, to size the minimum change against.</span>
-        </p>
+            <.metric_row
+              :for={{row, index} <- Enum.with_index(@rows)}
+              row={row}
+              index={index}
+              label={Anomalies.metric_label(row.key, @labels)}
+              editable?={@editable?}
+              sees_every_device?={@sees_every_device?}
+              widths={@widths}
+              reported={@reported}
+              myself={@myself}
+            />
+
+            <p :if={@rows == []} id="anomaly-metrics-empty" class="border-b border-line-subtle px-6 py-4 text-xs text-content-muted max-sm:px-4">
+              No metrics watched. Add one to save the list.
+            </p>
+          </form>
+
+          <div :if={@editable? && length(@rows) < @max} class="flex items-center gap-3 px-6 py-3.5 max-sm:flex-col max-sm:items-stretch max-sm:gap-2 max-sm:px-4">
+            <.button id="anomaly-add-metric" size="sm" phx-click="open-add" phx-target={@myself} class="max-sm:h-10 max-sm:text-sm">
+              <span class="lucide-plus" aria-hidden="true"></span> Add metric
+            </.button>
+            <span class="text-xs text-content-muted max-sm:text-center">{length(@rows)} of {@max}</span>
+          </div>
+
+          <div id="anomalies-how" class="flex max-w-220 flex-col gap-1.5 px-6 pt-4.5 pb-5 text-xs/4.5 max-sm:px-4 max-sm:pb-0">
+            <p class="text-content-body">
+              <span :if={@basic?}>
+                A device’s metric is suspected after {BasicDetector.suspect_after_minutes()} minutes past its usual range by at least the minimum change, and confirmed after {BasicDetector.confirm_after_hours()} hours.
+              </span>
+              <span :if={!@basic?}>
+                A device’s metric is suspected after a short time past its usual range by at least the minimum change, and confirmed once it has stayed out long enough.
+              </span>
+              A metric a device doesn’t report isn’t judged on that device. Both suspected and confirmed ones show here and on the device’s Health tab.
+            </p>
+            <p class="text-content-muted">
+              Minimum change is in the metric’s own unit.<span :if={@sees_every_device?}> Usual range last week is the median width of each device’s own range, to size the minimum change against.</span>
+            </p>
+          </div>
+        </section>
+
+        <div class="grid grid-cols-3 gap-4 max-sm:px-4 @max-3xl:grid-cols-1">
+          <section :if={@switch} id="anomalies-if-you-save" class="col-span-2 flex flex-col gap-3 rounded-card border border-line-default bg-surface-raised px-5 py-4 @max-3xl:col-span-1">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <h3 class="text-group-title text-content-strong">If you save</h3>
+              <span class="text-xs text-content-muted">Asks first when you save</span>
+            </div>
+            <p class="text-ui/5 text-content-body">{switch_text(@switch, @basic?)}</p>
+          </section>
+
+          <section id="anomalies-counts-toward-health" class="flex flex-col gap-2 rounded-card border border-line-default bg-surface-raised px-4 py-3.5">
+            <h3 class="text-ui/4.5 font-semibold text-content-strong">Counts toward health</h3>
+            <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui/4.5 text-content-body">
+              <.level_chip level={@level} /> {if @level == :none, do: "even once confirmed", else: "once confirmed"}
+            </p>
+            <p :if={@level != :none && @product.anomalies != :on} class="text-xs/4 text-content-muted">
+              Counts once anomalies are on for this product, not while they’re off or in preview.
+            </p>
+            <.link :if={@health_status_path} patch={@health_status_path} class="self-start text-xs font-medium text-primary hover:text-primary-hover">
+              Change in Health status →
+            </.link>
+          </section>
+        </div>
       </div>
 
       <div
-        :if={@editable? && @changes != []}
+        :if={(@editable? || @switch_editable?) && @pending != []}
         id="anomaly-metrics-save"
         class="sticky bottom-0 z-10 mt-auto flex items-center gap-3 border-t border-line-default bg-surface-raised px-6 py-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-2.5 max-sm:bg-surface max-sm:px-4 max-sm:pt-3 max-sm:pb-7.5"
       >
         <p class="flex min-w-0 flex-1 items-center gap-2 text-xs text-content-body">
           <span class="size-1.75 shrink-0 rounded-full bg-primary" aria-hidden="true"></span>
           <span class="truncate">
-            <span class="font-medium text-content-strong">{count_noun(length(@changes), "unsaved change", "unsaved changes")}:</span>
-            {summary(@changes, @labels)}
+            <span class="font-medium text-content-strong">{count_noun(length(@pending), "unsaved change", "unsaved changes")}:</span>
+            {summary(@pending, @labels)}
           </span>
         </p>
         <div class="flex shrink-0 gap-2">
@@ -633,7 +780,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
       </div>
 
       <.add_dialog :if={@adding} adding={@adding} rows={@rows} labels={@labels} reported={@reported} myself={@myself} />
-      <.save_dialog :if={@confirm} confirm={@confirm} labels={@labels} basic?={@basic?} myself={@myself} />
+      <.save_dialog :if={@confirm} confirm={@confirm} product={@product} rows={@rows} labels={@labels} basic?={@basic?} myself={@myself} />
     </div>
     """
   end
@@ -738,7 +885,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
         <% end %>
       </div>
 
-      <div :if={@sees_every_device?} role="cell" class="w-70 shrink-0 text-xs/4 text-content-body max-sm:flex! max-sm:w-auto max-sm:basis-full @max-4xl:hidden">
+      <div :if={@sees_every_device?} role="cell" class="w-70 shrink-0 text-xs/4 text-content-body max-sm:flex! max-sm:w-auto max-sm:basis-full @max-6xl:hidden">
         <.last_week last_week={@last_week} row={@row} />
       </div>
     </div>
@@ -844,9 +991,10 @@ defmodule NervesHubWeb.Components.AnomalySettings do
     end
   end
 
-  # "Wi-Fi signal added, CPU removed"
+  # "Watching for anomalies turned on, Wi-Fi signal added, CPU removed"
   defp summary(changes, labels) do
     Enum.map_join(changes, ", ", fn
+      {:switch, mode} -> "watching for anomalies turned #{mode}"
       {:added, row} -> "#{Anomalies.metric_label(row.key, labels)} added"
       {:removed, metric} -> "#{Anomalies.metric_label(metric.key, labels)} removed"
       {:direction, row} -> "#{Anomalies.metric_label(row.key, labels)} now alerts when it #{verb(row.direction)}"
@@ -1138,9 +1286,41 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   ## Saving
 
   attr(:confirm, :map, required: true)
+  attr(:product, Product, required: true)
+  attr(:rows, :list, required: true)
   attr(:labels, :map, required: true)
   attr(:basic?, :boolean, required: true)
   attr(:myself, :any, required: true)
+
+  # Turning anomalies on or off asks as General's switch used to, listing
+  # any change to the metrics under it.
+  defp save_dialog(%{confirm: %{switch: :on}} = assigns) do
+    ~H"""
+    <Dialog.confirm id="anomaly-metrics-confirm" title={"Watch for anomalies in #{@product.name}?"} on_cancel={JS.push("cancel-save", target: @myself)} wide>
+      <p>{turn_on_text(@rows, @labels)}</p>
+      <ul class="flex flex-col gap-1.5 rounded-card bg-surface-muted px-3 py-2.5 text-content-body">
+        <li class="flex gap-2"><span class="text-content-faint">•</span><span>A device needs a day of readings on its firmware before it has a usual range</span></li>
+        <li class="flex gap-2"><span class="text-content-faint">•</span><span>Members who can dismiss anomalies mark each one as expected or not a problem</span></li>
+      </ul>
+      <.change_list :if={@confirm.changes != []} confirm={@confirm} labels={@labels} />
+      <:actions>
+        <.button id="anomaly-metrics-save-confirm" style="primary" phx-click="save" phx-target={@myself}>Turn on</.button>
+      </:actions>
+    </Dialog.confirm>
+    """
+  end
+
+  defp save_dialog(%{confirm: %{switch: :off}} = assigns) do
+    ~H"""
+    <Dialog.confirm id="anomaly-metrics-confirm" title="Stop watching for anomalies?" on_cancel={JS.push("cancel-save", target: @myself)} wide={@confirm.changes != []}>
+      <p>Checks stop, and any anomaly still open ends. The ones already found no longer show. They’re kept, and show again if it’s turned back on.</p>
+      <.change_list :if={@confirm.changes != []} confirm={@confirm} labels={@labels} />
+      <:actions>
+        <.button id="anomaly-metrics-save-confirm" style="contrast" phx-click="save" phx-target={@myself}>Turn off</.button>
+      </:actions>
+    </Dialog.confirm>
+    """
+  end
 
   defp save_dialog(assigns) do
     ~H"""
@@ -1148,22 +1328,139 @@ defmodule NervesHubWeb.Components.AnomalySettings do
       <p>
         Every device’s usual ranges are worked out again with the new list. Nothing new is suspected until they’re ready{if @basic?, do: ", usually within a few minutes"}.
       </p>
-      <ul class="flex flex-col divide-y divide-line-subtle rounded-card border border-line-default">
-        <li :for={change <- @confirm.changes} class="flex items-start gap-2.5 px-3 py-2.5">
-          <% {icon, title, detail} = change_text(change, @confirm.open, @labels) %>
-          <span class={[icon, "mt-0.75 size-3.5 shrink-0 text-content-muted"]} aria-hidden="true"></span>
-          <span class="flex min-w-0 flex-col gap-0.5">
-            <span class="text-ui/5 font-medium text-content-strong">{title}</span>
-            <span class="text-xs/4 text-content-muted">{detail}</span>
-          </span>
-        </li>
-      </ul>
+      <.change_list confirm={@confirm} labels={@labels} />
       <:actions>
         <.button id="anomaly-metrics-save-confirm" style="primary" phx-click="save" phx-target={@myself}>Save and update ranges</.button>
       </:actions>
     </Dialog.confirm>
     """
   end
+
+  attr(:confirm, :map, required: true)
+  attr(:labels, :map, required: true)
+
+  defp change_list(assigns) do
+    ~H"""
+    <ul class="flex flex-col divide-y divide-line-subtle rounded-card border border-line-default">
+      <li :for={change <- @confirm.changes} class="flex items-start gap-2.5 px-3 py-2.5">
+        <% {icon, title, detail} = change_text(change, @confirm.open, @labels) %>
+        <span class={[icon, "mt-0.75 size-3.5 shrink-0 text-content-muted"]} aria-hidden="true"></span>
+        <span class="flex min-w-0 flex-col gap-0.5">
+          <span class="text-ui/5 font-medium text-content-strong">{title}</span>
+          <span class="text-xs/4 text-content-muted">{detail}</span>
+        </span>
+      </li>
+    </ul>
+    """
+  end
+
+  ## The switch
+
+  # Which mode's detector judges the product, or would once it's turned on.
+  defp judged_mode(%Product{anomalies: :off}), do: :on
+  defp judged_mode(%Product{anomalies: mode}), do: mode
+
+  # What turning the switch does, once saved.
+  defp switch_text(:on, basic?) do
+    checks =
+      if basic?,
+        do:
+          "Each device’s usual ranges are worked out straight away, from its last #{BasicDetector.history_days()} days, and checks run every 15 minutes once they’re ready.",
+        else: "Each device’s usual ranges are worked out straight away, and checks run once they’re ready."
+
+    checks <>
+      " Turning it off later ends any anomaly still open; the ones found are kept and show again if it’s turned back on."
+  end
+
+  defp switch_text(:off, _basic?) do
+    "Checks stop, and any anomaly still open ends. The ones already found no longer show. They’re kept, and show again if it’s turned back on."
+  end
+
+  attr(:level, :atom, required: true)
+
+  defp level_chip(%{level: :none} = assigns) do
+    ~H"""
+    <span class="inline-flex items-center gap-1.25 rounded-full bg-surface-muted px-1.75 py-px text-xs/4 font-medium text-content-body">
+      <span class="size-1.5 rounded-full bg-content-faint"></span> Doesn’t count
+    </span>
+    """
+  end
+
+  defp level_chip(assigns) do
+    ~H"""
+    <span class={[
+      "inline-flex items-center gap-1.25 rounded-full px-1.75 py-px text-xs/4 font-medium",
+      if(@level == :unhealthy, do: "bg-alert-soft text-alert-content", else: "bg-warning-soft text-warning-content")
+    ]}>
+      <span class={["size-1.5 rounded-full", if(@level == :unhealthy, do: "bg-alert", else: "bg-warning")]}></span>
+      {if @level == :unhealthy, do: "Unhealthy", else: "Warning"}
+    </span>
+    """
+  end
+
+  # "CPU and memory climbing above, or Wi-Fi signal falling below, a
+  # device's usual range shows on its Health tab and in its Activity", from
+  # the metrics the product watches.
+  defp watch_text(product, labels) do
+    {up, down} = product |> Anomalies.metrics() |> Enum.split_with(&(&1.direction == :up))
+
+    phrase =
+      case {up, down} do
+        {up, []} ->
+          "#{metric_names(up, labels, :start)} climbing above"
+
+        {[], down} ->
+          "#{metric_names(down, labels, :start)} falling below"
+
+        {up, down} ->
+          "#{metric_names(up, labels, :start)} climbing above, or #{metric_names(down, labels)} falling below,"
+      end
+
+    phrase <> " a device’s usual range shows on its Health tab and in its Activity."
+  end
+
+  # "Each device's CPU and memory are checked ...", for the dialog that turns
+  # anomalies on, from the draft's metrics, which it saves with it.
+  defp turn_on_text(metrics, labels) do
+    verb = if length(metrics) == 1, do: "is", else: "are"
+
+    leaves =
+      metrics
+      |> Enum.map(& &1.direction)
+      |> Enum.uniq()
+      |> case do
+        [:up] -> "climbs above it"
+        [:down] -> "falls below it"
+        _both -> "moves past it the way it’s watched"
+      end
+
+    "Each device’s #{metric_names(metrics, labels)} #{verb} checked every 15 minutes " <>
+      "against the range it usually reads. One that #{leaves} shows on the device’s Health tab and in its Activity."
+  end
+
+  # "CPU, memory and Wi-Fi signal". With `:start`, the first name begins the
+  # sentence: "Memory", but a name the product sent or labelled as it did.
+  defp metric_names(metrics, labels, at \\ :mid)
+
+  defp metric_names([first | rest], labels, :start),
+    do: to_sentence([Anomalies.metric_label(first.key, labels) | Enum.map(rest, &in_sentence(&1.key, labels))])
+
+  defp metric_names(metrics, labels, :mid), do: metrics |> Enum.map(&in_sentence(&1.key, labels)) |> to_sentence()
+
+  # A metric's name mid-sentence: "memory", but "CPU", and a product's own
+  # label as it wrote it.
+  defp in_sentence(key, labels) do
+    name = Anomalies.metric_label(key, labels)
+
+    if Anomalies.metric_name(key) == name and name != key and name != String.upcase(name),
+      do: lcfirst(name),
+      else: name
+  end
+
+  defp lcfirst(<<first::utf8, rest::binary>>), do: String.downcase(<<first::utf8>>) <> rest
+
+  defp to_sentence([one]), do: one
+  defp to_sentence(names), do: Enum.join(Enum.drop(names, -1), ", ") <> " and " <> List.last(names)
 
   defp change_text({:added, row}, _open, labels) do
     {:ok, min_change} = parse_amount(row.min_change)
