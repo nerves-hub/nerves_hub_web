@@ -8,8 +8,7 @@ defmodule NervesHub.Repo.Migrations.AddAlarmDetections do
     product's members change it, which reads as the defaults, where no alarm
     counts. It can't be NULL: Ecto loads a NULL embed as nil, not as its
     defaults.
-  - An index on each product's open alarm detections, which the minute check
-    and the Alarms tab read.
+  - An index on each product's open alarm detections.
   - Every alarm raised now opens a detection, started when it was raised,
     and confirmed if that was at least 10 minutes ago, the default. No alarm
     counts until a product's members say so, so no device's status changes.

@@ -73,8 +73,7 @@ defmodule NervesHub.HealthDetections.AlarmStats do
   end
 
   defp names_and_indexes(groups, indexed) do
-    pairs = for {group, index} <- indexed, name <- Map.fetch!(groups, group), do: {name, index}
-    {Enum.map(pairs, &elem(&1, 0)), Enum.map(pairs, &elem(&1, 1))}
+    Enum.unzip(for {group, index} <- indexed, name <- Map.fetch!(groups, group), do: {name, index})
   end
 
   @doc """

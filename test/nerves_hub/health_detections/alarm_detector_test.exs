@@ -125,7 +125,7 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert second.ended_at == nil and second.started_at == ago(now, 1)
     end
 
-    test "opens no more than 100 for a device, counting those started in the last day", context do
+    test "opens no more than 100 for a device, counting those made in the last day", context do
       %{device: device, info: info, now: now} = context
       names = Map.new(1..101, &{"Probe.#{&1}", nil})
 
@@ -138,6 +138,23 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert {:ok, %{ended: 100}} = AlarmDetector.check(later(now, 20))
 
       capture_log(fn -> :ok = Alarms.raise_alarm(info, "Probe.New", nil) end)
+      assert length(alarms(device)) == 100
+    end
+
+    test "counts one made today toward the 100 however long ago the device says it raised it", context do
+      %{device: device, info: info, now: now} = context
+      long_ago = ago(now, 25 * 60)
+
+      for index <- 1..100 do
+        :ok = Alarms.raise_alarm(info, "Probe.#{index}", nil, long_ago)
+        :ok = Alarms.clear_alarm(info, "Probe.#{index}", DateTime.add(long_ago, 1, :second))
+      end
+
+      assert {:ok, %{ended: 100}} = AlarmDetector.check(now)
+
+      assert capture_log(fn -> :ok = Alarms.raise_alarm(info, "Probe.New", nil, long_ago) end) =~
+               "not opening 1 more"
+
       assert length(alarms(device)) == 100
     end
 

@@ -77,15 +77,7 @@ defmodule NervesHub.HealthDetections.Names do
   """
   @spec alarm(String.t()) :: String.t()
   def alarm(name) when is_binary(name) do
-    short =
-      name
-      |> String.split(".")
-      |> Enum.reject(&(&1 == ""))
-      |> List.last()
-      |> case do
-        nil -> name
-        last -> last
-      end
+    short = name |> String.split(".", trim: true) |> List.last() || name
 
     short <> " alarm"
   end

@@ -544,7 +544,7 @@ when adding or removing one.
   raised a while or been raised three times, and ended once it has stayed
   clear a while, which `Workers.CheckAlarms` checks every minute, also
   clearing one whose alarm left `device_alarms` some other way. A device has
-  at most 100 open or started in the last day, since each new name opens
+  at most 100 open or made in the last day, since each new name opens
   one. What a confirmed one counts as goes by its name: rules for a name or
   the start of names (`products.alarms`, `AlarmSettings`, saved only through
   `save_alarms/3`, in the Settings tab's Alarms section,

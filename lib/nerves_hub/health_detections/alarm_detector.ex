@@ -55,7 +55,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   @devices_per_transaction 500
 
   # The most alarm detections a device has open, dismissed and not cleared
-  # yet, or started in the last day. Each name it raises opens one, so a
+  # yet, or made in the last day. Each name it raises opens one, so a
   # device sending ever new names would otherwise add rows without end.
   @max_per_device 100
 
@@ -154,7 +154,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
         if length(inserts) > room do
           Logger.warning(
-            "device #{device_id} has #{@max_per_device} alarm detections open or started in the last day; " <>
+            "device #{device_id} has #{@max_per_device} alarm detections open or made in the last day; " <>
               "not opening #{length(inserts) - room} more"
           )
         end
@@ -164,15 +164,16 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   end
 
   # How many alarm detections `device_id` has that are open, dismissed and
-  # not cleared yet, or started in the last day.
+  # not cleared yet, or made in the last day. Made, by the server's clock:
+  # a device can say it raised an alarm days ago.
   defp kept(device_id, now) do
-    since = DateTime.add(now, -1, :day)
+    since = now |> DateTime.add(-1, :day) |> DateTime.to_naive()
 
     Detection
     |> where([f], f.device_id == ^device_id and f.kind == :alarm and f.detector == @detector)
     |> where(
       [f],
-      is_nil(f.ended_at) or (f.end_reason == :dismissed and is_nil(f.cleared_at)) or f.started_at > ^since
+      is_nil(f.ended_at) or (f.end_reason == :dismissed and is_nil(f.cleared_at)) or f.inserted_at > ^since
     )
     |> Repo.aggregate(:count)
   end
@@ -340,8 +341,6 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     detections
     |> Enum.filter(&(settle_one(&1, Map.get(settings, &1.product_id, %AlarmSettings{}), now) != nil))
     |> Enum.map(& &1.device_id)
-    |> Enum.uniq()
-    |> Enum.sort()
   end
 
   defp settle(device_ids, now) do

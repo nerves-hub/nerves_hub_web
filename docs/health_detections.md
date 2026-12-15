@@ -459,7 +459,7 @@ later like any other. A node on an earlier release, during a rolling deploy,
 changes `device_alarms` without telling the detections.
 
 A device has at most 100 alarm detections that are open, dismissed and not
-cleared yet, or started in the last day. Each new name opens one, so a device
+cleared yet, or made in the last day. Each new name opens one, so a device
 sending ever new names would otherwise add rows without end. A raise past
 that opens no detection and logs a warning, though the alarm is still kept
 in `device_alarms`.
