@@ -137,6 +137,7 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
     threshold_dismissed: "lucide-circle-x--bold",
     update_attempted: "lucide-hard-drive-download--bold",
     update_failed: "lucide-triangle-exclamation-point--bold",
+    update_failure_dismissed: "lucide-circle-x--bold",
     update_ignored: "lucide-circle-slash--bold",
     update_mode_changed: "lucide-sliders-horizontal--bold",
     update_requested: "lucide-download--bold",
