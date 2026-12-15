@@ -309,6 +309,21 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert description =~ "#{owner.name} turned outliers off in product #{product.name}"
     end
 
+    test "logs only what changed when a save also moves a row", context do
+      %{owner: owner, product: product} = context
+      {:ok, product} = Anomalies.save_outliers(product, %{enabled: true, metrics: ["wifi_rssi", "cpu_temp"]}, owner)
+      Repo.delete_all(from(a in AuditLog, where: a.resource_id == ^product.id and a.resource_type == ^Product))
+
+      assert {:ok, %Product{outlier_metrics: ["cpu_temp", "wifi_rssi"]}} =
+               Anomalies.save_outliers(product, %{enabled: false, metrics: ["cpu_temp", "wifi_rssi"]}, owner)
+
+      assert [%AuditLog{description: description}] =
+               Repo.all(from(a in AuditLog, where: a.resource_id == ^product.id and a.resource_type == ^Product))
+
+      assert description =~ "#{owner.name} turned outliers off in product #{product.name}"
+      refute description =~ "changed the metrics"
+    end
+
     test "stores the defaults as none, in any order, and writes nothing when nothing changed", context do
       %{owner: owner, product: product, temperature_id: temperature_id} = context
       metrics = Enum.reverse(Outliers.default_metrics())

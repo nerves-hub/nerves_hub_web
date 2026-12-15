@@ -167,7 +167,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
         [
           was.outliers_enabled != product.outliers_enabled &&
             "turned outliers #{if product.outliers_enabled, do: "on", else: "off"}",
-          Outliers.metrics(was) != Outliers.metrics(product) &&
+          Enum.sort(Outliers.metrics(was)) != Enum.sort(Outliers.metrics(product)) &&
             "changed the metrics outliers compare from #{outlier_rows(was)} to #{outlier_rows(product)}"
         ],
         &(&1 == false)

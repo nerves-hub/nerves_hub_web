@@ -336,9 +336,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
   defp start_check(%{assigns: %{product: product}} = socket, row) do
     socket
     |> assign(:checks, Map.put(socket.assigns.checks, row, :loading))
-    |> start_async({:check, row_id(row)}, fn ->
-      {row, Outliers.last_week(product, Outliers.row_metrics(row), DateTime.utc_now())}
-    end)
+    |> start_async({:check, row}, fn -> Outliers.last_week(product, Outliers.row_metrics(row), DateTime.utc_now()) end)
   end
 
   @impl Phoenix.LiveComponent
@@ -354,20 +352,15 @@ defmodule NervesHubWeb.Components.OutlierSettings do
     |> noreply()
   end
 
-  def handle_async({:check, _id}, {:ok, {row, check}}, socket) do
+  def handle_async({:check, row}, {:ok, check}, socket) do
     socket
     |> assign(:checks, Map.put(socket.assigns.checks, row, check))
     |> noreply()
   end
 
-  def handle_async({:check, id}, {:exit, _reason}, socket) do
-    checks =
-      Map.new(socket.assigns.checks, fn {row, check} ->
-        if row_id(row) == id, do: {row, :failed}, else: {row, check}
-      end)
-
+  def handle_async({:check, row}, {:exit, _reason}, socket) do
     socket
-    |> assign(:checks, checks)
+    |> assign(:checks, Map.put(socket.assigns.checks, row, :failed))
     |> noreply()
   end
 

@@ -394,15 +394,14 @@ defmodule NervesHub.Insights.Outliers do
   end
 
   @doc """
-  How `metrics` would have compared `product`'s devices over the last week,
-  before they're added to what it compares: how many groups of at least
-  `min_group/0` devices report them, how many devices those groups hold,
-  and how many of those devices are outliers on them.
+  How `metrics` would have compared `product`'s devices over the last week, before they're added.
 
-  A device that changed firmware in the week is in a group for each, as the
-  Outliers tab counts its groups. Callers check `available?/0` first, which
-  covers analytics; the product's own switch needn't be on, so a metric can
-  be checked before outliers are turned on.
+  `groups` is how many groups of at least `min_group/0` devices report them,
+  `devices` how many devices those groups hold, and `flagged` how many of
+  those are outliers on them. A device that changed firmware in the week is
+  in a group for each, as the Outliers tab counts its groups. Callers check
+  `available?/0` first, which covers analytics; the product's own switch
+  needn't be on, so a metric can be checked before outliers are turned on.
   """
   @spec last_week(Product.t(), [String.t(), ...], DateTime.t()) ::
           %{groups: non_neg_integer(), devices: non_neg_integer(), flagged: non_neg_integer()}
