@@ -61,17 +61,23 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
       |> assert_has("#flapping-#{not_yet.id}", text: "Suspected")
       |> assert_has("#flapping-#{not_yet.id}", text: "confirms at")
       |> assert_has("#flapping-#{not_yet.id}", text: "Cellular")
-      |> assert_has("#health-signals-summary", text: "2 open on 2 devices")
+      |> assert_has("#signal-tab-flapping", text: "2")
     end
 
-    test "is where the page opens with anomalies and outliers off", %{conn: conn, org: org, product: product} do
+    test "sits after the Overview and History with anomalies and outliers off", %{
+      conn: conn,
+      org: org,
+      product: product
+    } do
       product = product |> Ecto.Changeset.change(outliers_enabled: false) |> Repo.update!()
 
       conn
       |> visit(page_path(org, product))
-      |> assert_has("#signal-tab-flapping[aria-current=page]")
+      |> assert_has("#signal-tab-overview[aria-current=page]")
+      |> assert_has("#signal-tab-history")
       |> refute_has("#signal-tab-anomalies")
       |> refute_has("#signal-tab-outliers")
+      |> click_link("#signal-tab-flapping", "Flapping connections")
       |> assert_has("#flapping-none-open", text: "No device is flapping")
     end
 

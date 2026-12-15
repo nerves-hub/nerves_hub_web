@@ -46,12 +46,13 @@
       </div>
     </div>
 
+    <%!-- Its link lists what it counts: the anomalies where they're visible, otherwise the outliers. --%>
     <HealthSignalsView.signals_card
       :if={@signals?}
       signals={@signals}
       anomalies?={@anomalies?}
       outliers_failed={@outliers_failed}
-      path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/health"}
+      path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/health?#{[tab: if(@anomalies?, do: "open", else: "outliers")]}"}
       now={@updated_at}
       time_zone={@time_zone}
       health_path={&~p"/org/#{@current_scope.org}/#{@current_scope.product}/devices/#{&1.identifier}/health"}
