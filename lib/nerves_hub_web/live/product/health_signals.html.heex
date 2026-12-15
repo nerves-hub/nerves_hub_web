@@ -143,7 +143,7 @@
           <HealthOverview.history
             history={@history}
             days={@history_days}
-            kinds={overview_kinds(assigns)}
+            kinds={history_kinds(assigns)}
             settings={Status.counting(@product)}
             total={@status_counts.total}
             time_zone={@time_zone}
@@ -220,6 +220,7 @@
                         :update_failures -> "bg-update-failure"
                         :anomalies -> "bg-anomaly"
                         :outliers -> "bg-outlier"
+                        :alarms -> "bg-alarm"
                       end
                     ]}
                     aria-hidden="true"
@@ -243,6 +244,7 @@
                 flapping?={@flapping?}
                 anomalies?={@anomalies?}
                 outliers?={@outliers?}
+                alarms_path={settings_path(assigns, :alarms)}
               />
             <% end %>
             <%= if @settings_section == :thresholds do %>
@@ -308,6 +310,16 @@
                 id="anomaly-settings"
                 product={@product}
                 current_scope={@current_scope}
+                health_status_path={settings_path(assigns, :health_status)}
+              />
+            <% end %>
+            <%= if @settings_section == :alarms do %>
+              <.live_component
+                module={AlarmSettings}
+                id="alarm-settings"
+                product={@product}
+                current_scope={@current_scope}
+                time_zone={@time_zone}
                 health_status_path={settings_path(assigns, :health_status)}
               />
             <% end %>

@@ -116,7 +116,7 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
   Given a threshold detection, they say which way it's off and name its
   Warning value where it has one.
   """
-  @spec options(Detection.t() | :flapping | :threshold) :: [{String.t(), String.t(), String.t()}, ...]
+  @spec options(Detection.t() | :flapping | :threshold | :alarm) :: [{String.t(), String.t(), String.t()}, ...]
   def options(%Detection{kind: :threshold, direction: direction} = detection) do
     {way, other_way} = if direction == :down, do: {"low", "high"}, else: {"high", "low"}
 
@@ -169,6 +169,13 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
     [
       {"expected", "Expected change", "It's meant to read this way for now, as when someone is working on it."},
       {"not_a_problem", "Not a problem", "Nothing was wrong. It was a false alarm."}
+    ]
+  end
+
+  def options(:alarm) do
+    [
+      {"expected", "Expected change", "It's raised on purpose for now."},
+      {"not_a_problem", "Not a problem", "Nothing was wrong. It counts as a false alarm."}
     ]
   end
 end

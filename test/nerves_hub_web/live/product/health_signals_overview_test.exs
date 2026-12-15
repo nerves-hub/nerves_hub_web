@@ -4,6 +4,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
   use NervesHubWeb.ConnCase.Browser, async: false
 
   alias NervesHub.Accounts
+  alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
@@ -50,6 +51,33 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     |> assert_has("#health-longest-#{device.id}", text: "Unhealthy · CPU over 90%")
     |> assert_has("#health-longest-#{other.id}", text: "Warning · Flapping connections")
     |> assert_has("#health-longest a[href='#{devices}/#{device.identifier}/health']", text: device.identifier)
+  end
+
+  test "lists each alarm that counts by name, and rolls up the rest", context do
+    %{conn: conn, user: user, org: org, product: product, device: device, other: other} = context
+
+    {:ok, _} =
+      HealthDetections.save_alarms(
+        product,
+        %{confirm_minutes: 0, rules: [%{pattern: "SoilProbe.*", counts_as: :warning}]},
+        user
+      )
+
+    Fixtures.device_alarms_fixture(other, %{"SoilProbe.BatteryLow" => "3.4 V", "disk_full" => "/data"})
+    Fixtures.device_alarms_fixture(device, %{"mem_high" => "92%"})
+    {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id, "198.51.100.2")
+    :ok = Connections.device_connected(connection.id)
+
+    conn
+    |> visit(page_path(org, product))
+    |> assert_has("#health-figure-warning", text: "1 from alarms")
+    |> assert_has("#health-driver-alarm-SoilProbe\\.BatteryLow .font-mono", text: "SoilProbe.BatteryLow")
+    |> assert_has("#health-driver-alarm-SoilProbe\\.BatteryLow", text: "Alarm · by SoilProbe.*")
+    |> assert_has("#health-driver-alarm-SoilProbe\\.BatteryLow", text: "Warning")
+    |> assert_has("#health-driver-alarm-others", text: "2 more alarms")
+    |> assert_has("#health-driver-alarm-others", text: "disk_full, mem_high")
+    |> assert_has("#health-driver-alarm-others", text: "Doesn't count")
+    |> assert_has("#health-longest-#{device.id} span", text: "mem_high alarm")
   end
 
   test "says when nothing is open", %{conn: conn, org: org, product: product} do

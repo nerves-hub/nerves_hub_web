@@ -12,6 +12,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Status
   alias NervesHub.Products
@@ -582,8 +583,9 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       assert %Detection{ended_at: nil} = Repo.reload!(detection)
     end
 
-    test "lists the device's active alarms", %{
+    test "lists an alarm with the device's other detections, and dismisses it", %{
       conn: conn,
+      user: user,
       org: org,
       product: product,
       device: device
@@ -591,14 +593,53 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       session =
         conn
         |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
-        |> assert_has("#health-alarms", text: "None active")
+        |> refute_has("#health-alarms")
 
       :ok = Alarms.raise_alarm(to_device_info(device), "DiskAlmostFull", "/data")
+      detection = Repo.get_by!(Detection, device_id: device.id, kind: :alarm)
 
       session
-      |> assert_has("#health-alarms", text: "1 active", timeout: 1000)
-      |> assert_has("#health-alarms code", text: "DiskAlmostFull")
-      |> assert_has("#health-alarms li", text: "since")
+      |> assert_has("#health-why-detection-#{detection.id} .font-mono", text: "DiskAlmostFull", timeout: 1000)
+      |> assert_has("#health-why-detection-#{detection.id}", text: "raised, /data")
+      |> assert_has("#health-why-detection-#{detection.id}", text: "Not confirmed yet.")
+      |> click_button("#health-why-detection-#{detection.id} button", "Dismiss")
+      |> assert_has("#health-detection-dismiss", text: "Dismiss DiskAlmostFull?")
+      |> assert_has("#health-detection-dismiss", text: "The alarm stays raised on the device")
+      |> assert_has("#health-detection-dismiss-form", text: "It's raised on purpose for now.")
+      |> within("#health-detection-dismiss-form", &choose(&1, "Expected change", exact: false))
+      |> click_button("#health-detection-dismiss button[type=submit]", "Dismiss")
+      |> refute_has("#health-why-detection-#{detection.id}")
+
+      assert %Detection{end_reason: :dismissed, feedback: :expected, feedback_by_id: user_id} = Repo.reload!(detection)
+      assert user_id == user.id
+      assert [{"DiskAlmostFull", "/data", _raised_at}] = Alarms.current_alarms_for_device(device)
+    end
+
+    test "names an alarm its rule counts as the device's status", %{
+      conn: conn,
+      user: user,
+      org: org,
+      product: product,
+      device: device
+    } do
+      {:ok, _product} =
+        HealthDetections.save_alarms(
+          product,
+          %{confirm_minutes: 0, rules: [%{pattern: "Probe.*", counts_as: :warning}]},
+          user
+        )
+
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id, "198.51.100.2")
+      :ok = Connections.device_connected(connection.id)
+      {:ok, _} = record_metrics(device, %{"mem_used_percent" => 20}, DateTime.now!("Etc/UTC"))
+      :ok = Alarms.raise_alarm(to_device_info(device), "Probe.DiskAlmostFull", "/data")
+      detection = Repo.get_by!(Detection, device_id: device.id, kind: :alarm)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
+      |> assert_has("#health-status", text: "Warning · DiskAlmostFull alarm")
+      |> assert_has("#health-why-cause-#{detection.id} .font-mono", text: "Probe.DiskAlmostFull")
+      |> assert_has("#health-why-cause-#{detection.id}", text: "Counts as Warning.")
     end
   end
 

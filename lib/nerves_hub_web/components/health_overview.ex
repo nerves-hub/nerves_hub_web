@@ -30,7 +30,8 @@ defmodule NervesHubWeb.Components.HealthOverview do
     flapping: "flapping connections",
     update_failure: "failing updates",
     anomaly: "anomalies",
-    outlier: "outliers"
+    outlier: "outliers",
+    alarm: "alarms"
   }
 
   ## Overview
@@ -195,20 +196,24 @@ defmodule NervesHubWeb.Components.HealthOverview do
 
         <div
           :for={driver <- @drivers}
-          id={"health-driver-#{driver.kind}-#{driver.key}"}
+          id={"health-driver-#{driver.kind}-#{driver.key || "others"}"}
           role="row"
           class="flex min-h-12 items-center gap-4 border-b border-line-subtle px-5 py-2 last:border-b-0 max-lg:flex-wrap max-lg:gap-x-3 max-lg:gap-y-2 max-lg:py-3"
         >
           <div role="cell" class="flex w-75 shrink-0 items-center gap-2.5 max-lg:w-full">
             <.swatch kind={driver.kind} />
             <div class="flex min-w-0 flex-col gap-px">
-              <span class="truncate text-ui/4 text-content-strong">{driver_name(driver, @labels)}</span>
-              <span class="truncate text-2xs text-content-muted">{driver_detail(driver)}</span>
+              <span class={["truncate text-ui/4 text-content-strong", driver.kind == :alarm && driver.key && "font-mono font-medium"]}>
+                {driver_name(driver, @labels)}
+              </span>
+              <span class={["truncate text-2xs text-content-muted", driver.kind == :alarm && !driver.key && "font-mono"]} title={driver_detail(driver)}>
+                {driver_detail(driver)}
+              </span>
             </div>
           </div>
 
           <div role="cell" class="flex w-42.5 shrink-0 items-center gap-1 max-lg:w-auto">
-            <.counts_as kind={driver.kind} settings={@settings} />
+            <.counts_as kind={driver.kind} key={driver.key} settings={@settings} />
           </div>
 
           <div role="cell" class="flex min-w-0 flex-1 items-center gap-2.5 max-lg:basis-full">
@@ -275,21 +280,24 @@ defmodule NervesHubWeb.Components.HealthOverview do
   defp kind_color(:update_failure), do: "bg-update-failure"
   defp kind_color(:anomaly), do: "bg-anomaly"
   defp kind_color(:outlier), do: "bg-outlier"
+  defp kind_color(:alarm), do: "bg-alarm"
   defp kind_color(_threshold), do: "bg-warning"
 
   defp soft(:flapping), do: "bg-flapping-soft"
   defp soft(:update_failure), do: "bg-update-failure-soft"
   defp soft(:anomaly), do: "bg-anomaly-soft"
   defp soft(:outlier), do: "bg-outlier-soft"
+  defp soft(:alarm), do: "bg-alarm-soft"
   defp soft(_threshold), do: "bg-warning-soft"
 
   attr(:kind, :atom, required: true)
+  attr(:key, :string, default: nil, doc: "an alarm's name, whose rule says what it counts as")
   attr(:settings, :any, required: true)
   attr(:short, :boolean, default: false, doc: "leave out how it counts, as the History tab's cards do")
 
   # What a kind counts as: a chip per level, then how.
   defp counts_as(assigns) do
-    assigns = assign(assigns, :counts_as, Overview.counts_as(assigns.settings, assigns.kind))
+    assigns = assign(assigns, :counts_as, Overview.counts_as(assigns.settings, assigns.kind, assigns.key))
 
     ~H"""
     <%= case @counts_as do %>
@@ -317,7 +325,8 @@ defmodule NervesHubWeb.Components.HealthOverview do
   end
 
   # "Memory over its threshold", "Flapping connections", "Memory anomaly",
-  # "CPU outlier".
+  # "CPU outlier", an alarm by its name, or "2 more alarms" for those that
+  # don't count.
   defp driver_name(%{kind: :threshold, key: key, direction: direction}, labels),
     do: Names.threshold(key, direction, nil, labels)
 
@@ -325,6 +334,8 @@ defmodule NervesHubWeb.Components.HealthOverview do
   defp driver_name(%{kind: :update_failure}, _labels), do: "Failing updates"
   defp driver_name(%{kind: :anomaly, key: key}, labels), do: Names.metric(key, labels) <> " anomaly"
   defp driver_name(%{kind: :outlier, key: key}, labels), do: Names.metric(key, labels) <> " outlier"
+  defp driver_name(%{kind: :alarm, key: key}, _labels) when is_binary(key), do: key
+  defp driver_name(%{kind: :alarm, names: names}, _labels), do: count_noun(length(names), "more alarm", "more alarms")
 
   defp driver_detail(%{kind: :threshold, key: key, thresholds: {warning, alert}})
        when is_number(warning) or is_number(alert) do
@@ -338,6 +349,10 @@ defmodule NervesHubWeb.Components.HealthOverview do
   defp driver_detail(%{kind: :update_failure}), do: "Can't take firmware, several times in a row"
   defp driver_detail(%{kind: :anomaly}), do: "Unlike its own usual range"
   defp driver_detail(%{kind: :outlier}), do: "Unlike its peers"
+  defp driver_detail(%{kind: :alarm, key: nil, names: names}), do: Enum.join(names, ", ")
+  defp driver_detail(%{kind: :alarm, key: key, rule: %{pattern: key}}), do: "Alarm · its own rule"
+  defp driver_detail(%{kind: :alarm, rule: %{pattern: pattern}}), do: "Alarm · by #{pattern}"
+  defp driver_detail(%{kind: :alarm}), do: "Alarm · as any other alarm"
 
   attr(:rows, :list, required: true, doc: "from `Overview.longest/3`")
   attr(:not_healthy, :integer, required: true, doc: "how many devices are Unhealthy or Warning")
@@ -459,11 +474,13 @@ defmodule NervesHubWeb.Components.HealthOverview do
   defp chip_tone(:update_failure), do: "bg-update-failure-soft text-update-failure-content"
   defp chip_tone(:anomaly), do: "bg-anomaly-soft text-anomaly-content"
   defp chip_tone(:outlier), do: "bg-outlier-soft text-outlier-content"
+  defp chip_tone(:alarm), do: "bg-alarm-soft text-alarm-content"
   defp chip_tone(_threshold), do: "bg-warning-soft text-warning-content"
 
   defp chip_name(%{kind: :flapping, stage: :suspected}, _labels), do: "Flapping, not confirmed"
   defp chip_name(%{kind: :update_failure, stage: :suspected}, _labels), do: "Failing updates, not confirmed"
   defp chip_name(%{kind: :threshold} = detection, labels), do: Names.detection(detection, labels)
+  defp chip_name(%{kind: :alarm, key: key}, _labels), do: Names.alarm(key)
   defp chip_name(detection, labels), do: driver_name(detection, labels)
 
   ## History

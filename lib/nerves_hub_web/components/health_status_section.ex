@@ -10,7 +10,9 @@ defmodule NervesHubWeb.Components.HealthStatusSection do
   Saving queues the status of every device it could change to be worked out
   again. Beside each kind is how many are open now on the devices the viewer
   sees (`HealthDetections.open_counts/2`). Flapping connections, anomalies
-  and outliers are listed only where the product has them.
+  and outliers are listed only where the product has them. Alarms are
+  listed last: what each counts as is its rule's to say, so the row sums up
+  the rules and links to the Alarms settings, which edit them.
   """
 
   use NervesHubWeb, :live_component
@@ -18,12 +20,18 @@ defmodule NervesHubWeb.Components.HealthStatusSection do
   import NervesHubWeb.Components.Fleet, only: [count_noun: 3, delimited: 1]
 
   alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.HealthStatusSettings, as: Settings
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
     product = assigns.product
-    socket = assign(socket, Map.take(assigns, [:id, :current_scope, :product, :flapping?, :anomalies?, :outliers?]))
+
+    socket =
+      assign(
+        socket,
+        Map.take(assigns, [:id, :current_scope, :product, :flapping?, :anomalies?, :outliers?, :alarms_path])
+      )
 
     cond do
       !socket.assigns[:loaded?] ->
@@ -149,12 +157,13 @@ defmodule NervesHubWeb.Components.HealthStatusSection do
           </div>
 
           <.row :for={row <- @rows} row={row} saved={@saved} draft={@draft} count={@counts[row.kind]} editable?={@editable?} />
+          <.alarms_row alarms={HealthDetections.alarm_settings(@product)} count={@counts[:alarm]} path={@alarms_path} />
         </section>
       </form>
 
       <div class="flex flex-col gap-2 text-xs/4.5 text-content-muted">
         <p>
-          A threshold, a flapping connection, failing updates or an anomaly can be dismissed. It stops counting at once, and a dismissed threshold counts again only after the metric is back within its warning level and crosses it again.
+          Any detection can be dismissed, a threshold too. It stops counting at once, and a dismissed threshold counts again only after the metric is back within its warning level and crosses it again.
         </p>
         <p>
           Each detector's own settings (its metrics, levels and how soon it confirms) are on its page to the left.
@@ -269,6 +278,45 @@ defmodule NervesHubWeb.Components.HealthStatusSection do
     </div>
     """
   end
+
+  attr(:alarms, AlarmSettings, required: true)
+  attr(:count, :integer, default: 0)
+  attr(:path, :string, required: true, doc: "the Alarms settings, where the rules are edited")
+
+  # Alarms count as their rules say, so the row sums the rules up rather
+  # than picking a level.
+  defp alarms_row(assigns) do
+    assigns =
+      assign(assigns,
+        unhealthy: Enum.count(assigns.alarms.rules, &(&1.counts_as == :unhealthy)),
+        warning: Enum.count(assigns.alarms.rules, &(&1.counts_as == :warning))
+      )
+
+    ~H"""
+    <div id="health-status-alarm" class="flex items-center justify-between gap-4 border-b border-line-subtle px-5 py-3.5 last:border-b-0">
+      <div class="flex flex-wrap items-center gap-2 text-sm/5 text-content-body">
+        <span class="size-2.5 shrink-0 rounded-xs bg-alarm" aria-hidden="true"></span>
+        <span>An <span class="font-semibold text-content-strong">alarm</span>, once confirmed, counts as its rule says:</span>
+        <span :if={@unhealthy > 0} class="inline-flex h-5 items-center gap-1 rounded-sm bg-alert-soft px-1.5 text-xs text-alert-content">
+          <span class="size-1.5 rounded-full bg-alert" aria-hidden="true"></span> {count_noun(@unhealthy, "rule", "rules")}
+        </span>
+        <span :if={@warning > 0} class="inline-flex h-5 items-center gap-1 rounded-sm bg-warning-soft px-1.5 text-xs text-warning-content">
+          <span class="size-1.5 rounded-full bg-warning" aria-hidden="true"></span> {count_noun(@warning, "rule", "rules")}
+        </span>
+        <span class="text-xs text-content-muted">
+          {if @unhealthy + @warning > 0, do: "any other", else: "any alarm"} {other_word(@alarms.default)}
+        </span>
+        <.link id="health-status-alarm-edit" patch={@path} class="text-xs font-medium text-primary hover:underline light:text-indigo-600">
+          Edit in Alarms →
+        </.link>
+      </div>
+      <span class="shrink-0 font-mono text-xs text-content-body">{delimited(@count || 0)}</span>
+    </div>
+    """
+  end
+
+  defp other_word(:none), do: "doesn't count"
+  defp other_word(level), do: "counts as #{level_word(level)}"
 
   attr(:kind, :atom, required: true)
   attr(:value, :string, required: true)

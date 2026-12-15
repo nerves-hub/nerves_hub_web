@@ -43,8 +43,18 @@ defmodule NervesHub.HealthDetections.AlarmRule do
 
   @doc "Whether `rule` is a prefix that `name` starts with."
   @spec prefix_of?(t(), String.t()) :: boolean()
-  def prefix_of?(%__MODULE__{pattern: pattern} = rule, name) when is_binary(name) do
-    prefix?(rule) and String.starts_with?(name, String.trim_trailing(pattern, "*"))
+  def prefix_of?(%__MODULE__{} = rule, name) when is_binary(name) do
+    prefix?(rule) and String.starts_with?(name, prefix(rule))
+  end
+
+  @doc "What a prefix rule's names start with: its pattern without the `*` it ends in."
+  @spec prefix(t()) :: String.t()
+  def prefix(%__MODULE__{pattern: pattern}), do: binary_part(pattern, 0, byte_size(pattern) - 1)
+
+  @doc "What the names a rule with `pattern` covers start with, or nil when it's for one name."
+  @spec pattern_prefix(String.t()) :: String.t() | nil
+  def pattern_prefix(pattern) when is_binary(pattern) do
+    if String.ends_with?(pattern, "*"), do: binary_part(pattern, 0, byte_size(pattern) - 1)
   end
 
   @doc "Whether `rule` decides what `name` counts as on its own: an exact rule for it, or a prefix it starts with."

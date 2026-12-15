@@ -7,7 +7,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User.DisplayPreferences
   alias NervesHub.Anomalies
-  alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.ConnectionTimeline
   alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
@@ -23,7 +22,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Components.DetectionDismissal
-  alias NervesHubWeb.Components.DeviceHealth.AlarmsRow
   alias NervesHubWeb.Components.DeviceHealth.MetricLabels
   alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DevicePage.HealthTimeline
@@ -104,9 +102,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     |> assign(:latest_metrics, Metrics.get_latest_metric_set(socket.assigns.device.id))
     |> assign(:health_profile, profile)
     |> assign(:threshold_specs, threshold_specs(profile))
-    # Not `:alarms`, which the Details tab keeps and clears in its own
-    # `cleanup/0`.
-    |> assign(:health_alarms, Alarms.current_alarms_for_device(socket.assigns.device))
     |> assign(:custom_health_labels, Products.custom_health_metrics_labels(socket.assigns.product))
     |> assign(:editing_label_key, nil)
     |> assign(:chart_data, %{})
@@ -139,7 +134,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       :custom_health_labels,
       :editing_label_key,
       :health_profile,
-      :health_alarms,
       :offline_periods,
       :health_timeline,
       :zoom,
@@ -428,10 +422,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     end
   end
 
-  # Sent by `NervesHub.Devices.Alarms` whenever the device's raised set moves.
-  def hooked_info(%Broadcast{event: "alarms:updated"}, %{assigns: %{device: device}} = socket) do
+  # Sent by `NervesHub.Devices.Alarms` whenever the device's raised set
+  # moves, which moves its alarm detections too.
+  def hooked_info(%Broadcast{event: "alarms:updated"}, socket) do
     socket
-    |> assign(:health_alarms, Alarms.current_alarms_for_device(device))
+    |> reload_health()
+    |> load_timeline()
     |> halt()
   end
 
@@ -584,8 +580,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           time_zone={@time_zone}
           current_scope={@current_scope}
         />
-
-        <AlarmsRow.render :if={alarms_reported?(@product, @device)} id="health-alarms" alarms={@health_alarms} time_zone={@time_zone} />
 
         <div
           :if={@health_enabled? && Enum.any?(@latest_metrics) && @health_profile}
@@ -810,7 +804,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       <p :for={row <- @rows} id={"health-why-#{row.id}"} class="flex items-start gap-2 text-xs/4 text-content-body">
         <span class={["mt-0.75 size-2.5 shrink-0 rounded-xs", row.tone]} aria-hidden="true"></span>
         <span>
-          {row.text}. <span class="text-content-muted">{row.note}</span>
+          <span :if={row[:mono]} class="font-mono">{row.mono}</span>{row.text}. <span class="text-content-muted">{row.note}</span>
           <button
             :if={row.dismiss && authorized?(HealthDetections.dismiss_permission(row.dismiss), @current_scope)}
             type="button"
@@ -832,8 +826,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp why_title(_health), do: "Open, not counting toward its status"
 
   # The rows of the Now card's "Why" list: what counts toward the status, from
-  # `device_health.causes`, then the open thresholds, flapping connections
-  # and failing updates that don't, then the device's own confirmed
+  # `device_health.causes`, then the open thresholds, flapping connections,
+  # failing updates and alarms that don't, then the device's own confirmed
   # anomalies that don't.
   defp why_rows(%{health: health, detections: detections, anomalies: anomalies} = assigns) do
     causes = for cause <- StatusBadge.causes(health), do: {cause, detection_for(cause, detections)}
@@ -857,19 +851,22 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     for {cause, detection} <- causes do
       unhealthy? = cause["level"] == "unhealthy"
 
-      %{
-        id: "cause-#{if(detection, do: detection.id, else: cause["id"] || cause["key"])}",
-        text: cause_text(cause, detection, labels, time_zone),
-        note: "Counts as #{if unhealthy?, do: "Unhealthy", else: "Warning"}.",
-        tone: if(unhealthy?, do: "bg-alert", else: "bg-warning"),
-        dismiss: detection || episode_dismissal(cause, scope)
-      }
+      Map.merge(
+        %{
+          id: "cause-#{if(detection, do: detection.id, else: cause["id"] || cause["key"])}",
+          text: cause_text(cause, detection, labels, time_zone),
+          note: "Counts as #{if unhealthy?, do: "Unhealthy", else: "Warning"}.",
+          tone: if(cause["kind"] == "alarm", do: "bg-alarm", else: if(unhealthy?, do: "bg-alert", else: "bg-warning")),
+          dismiss: detection || episode_dismissal(cause, scope)
+        },
+        mono(cause["kind"], cause["key"])
+      )
     end
   end
 
-  # `detections` holds only thresholds, flapping connections and failing
-  # updates, so an anomaly or outlier that counts is dismissed by the id its
-  # cause names.
+  # `detections` holds only thresholds, flapping connections, failing
+  # updates and alarms, so an anomaly or outlier that counts is dismissed by
+  # the id its cause names.
   # An outlier's peers are drawn from every device, so a member who sees
   # only some can't dismiss one.
   defp episode_dismissal(%{"kind" => "anomaly", "id" => id}, _scope) when is_integer(id),
@@ -882,15 +879,22 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   defp open_rows(detections, counted, %{labels: labels, time_zone: time_zone}) do
     for %Detection{} = detection <- detections, !MapSet.member?(counted, detection.id) do
-      %{
-        id: "detection-#{detection.id}",
-        text: detection_text(detection, labels, time_zone),
-        note: if(detection.stage == :suspected, do: "Not confirmed yet.", else: "Doesn't count in this product."),
-        tone: "bg-content-faint",
-        dismiss: detection
-      }
+      Map.merge(
+        %{
+          id: "detection-#{detection.id}",
+          text: detection_text(detection, labels, time_zone),
+          note: if(detection.stage == :suspected, do: "Not confirmed yet.", else: "Doesn't count in this product."),
+          tone: if(detection.kind == :alarm, do: "bg-alarm", else: "bg-content-faint"),
+          dismiss: detection
+        },
+        mono(Atom.to_string(detection.kind), detection.key)
+      )
     end
   end
+
+  # An alarm leads with its name, in mono as the device sent it.
+  defp mono("alarm", name), do: %{mono: name}
+  defp mono(_kind, _key), do: %{}
 
   defp anomaly_rows(anomalies, counted, %{labels: labels, time_zone: time_zone}) do
     for anomaly <- anomalies,
@@ -913,6 +917,9 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp cause_text(%{"kind" => "update_failure"} = cause, %Detection{} = detection, _labels, time_zone),
     do: Names.update_failure(detection, in_a_row: true) <> at(cause["since"], "confirmed", time_zone)
 
+  defp cause_text(%{"kind" => "alarm"}, detection, _labels, time_zone),
+    do: " raised" <> alarm_description(detection) <> at(detection && detection.confirmed_at, "confirmed", time_zone)
+
   defp cause_text(%{"kind" => kind} = cause, _detection, labels, time_zone)
        when kind in ["flapping", "anomaly", "update_failure"],
        do: Names.cause(cause, labels) <> at(cause["since"], "confirmed", time_zone)
@@ -929,8 +936,21 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp detection_text(%Detection{kind: :update_failure} = detection, _labels, time_zone),
     do: Names.update_failure(detection, in_a_row: true) <> at(detection.started_at, "since", time_zone)
 
+  defp detection_text(%Detection{kind: :alarm} = detection, _labels, time_zone),
+    do: " raised" <> alarm_description(detection) <> at(detection.started_at, "since", time_zone)
+
   defp detection_text(%Detection{} = detection, labels, time_zone),
     do: HealthTimeline.name(detection, labels) <> at(detection.started_at, "since", time_zone)
+
+  # ", battery at 3.41 V": what the device said when it last raised it.
+  defp alarm_description(%Detection{} = detection) do
+    case Detection.description(detection) do
+      nil -> ""
+      description -> ", " <> description
+    end
+  end
+
+  defp alarm_description(nil), do: ""
 
   # ", since Dec 9, 2:00 PM" (or "confirmed"), or nothing without a time.
   defp at(time, word, time_zone), do: StatusBadge.since(time, time_zone, ", ", word)
@@ -1005,6 +1025,13 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     do:
       "until the device takes firmware or its group sends different firmware. Its deployment group still holds it in the penalty box as before"
 
+  defp until_text(%Detection{kind: :alarm}, product, _labels) do
+    minutes = HealthDetections.alarm_settings(product).clear_minutes
+
+    "until the alarm has been clear for #{Fleet.count_noun(minutes, "minute", "minutes")}. " <>
+      "The alarm stays raised on the device: dismissing doesn't clear it, and raising it again after that is a new detection"
+  end
+
   defp until_text(%Detection{kind: :outlier, key: key}, _product, labels),
     do:
       "until the device is back with its peers on #{Names.in_sentence(key, labels)}, or runs other firmware. If it stands out again, that's a new detection"
@@ -1023,7 +1050,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     anomalies? = Anomalies.visible?(scope, product)
     outliers? = anomalies? and Outliers.enabled?(product) and not Scope.devices_limited?(scope)
 
-    [:threshold, :flapping, :update_failure] ++
+    [:threshold, :flapping, :update_failure, :alarm] ++
       if(anomalies?, do: [:anomaly], else: []) ++ if(outliers?, do: [:outlier], else: [])
   end
 
@@ -2068,11 +2095,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp profile_name(%{platform: platform}), do: "#{platform} profile"
 
   defp health_docs(), do: "https://github.com/nerves-hub/nerves_hub_link?tab=readme-ov-file#configure-health"
-
-  # Alarms reach the platform through either extension.
-  defp alarms_reported?(product, device) do
-    Enum.any?([:health, :alarms], &(product.extensions[&1] and device.extensions[&1]))
-  end
 
   defp disconnected?(connection), do: is_nil(connection) || connection.status != :connected
 

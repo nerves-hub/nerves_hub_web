@@ -213,6 +213,21 @@
   --color-update-failure-ended: color-mix(in oklab, var(--color-update-failure) 45%, transparent);
   --color-update-failure-ended-edge: color-mix(in oklab, var(--color-update-failure) 60%, transparent);
 
+  /* Alarm: an alarm a device raised, kept as a detection
+     (`NervesHub.HealthDetections.AlarmDetector`). Blue, the hue no status,
+     link or other detection uses. Named as flapping's are: `alarm` a
+     confirmed one's swatch, `alarm-mark` a line or an icon, `alarm-content`
+     its text, `alarm-soft` a chip, `alarm-line` and `alarm-wash` an edge and
+     a span, and `alarm-ended` / `alarm-ended-edge` one that has ended. */
+  --color-alarm: var(--color-blue-500);
+  --color-alarm-mark: var(--color-blue-400);
+  --color-alarm-content: var(--color-blue-300);
+  --color-alarm-soft: color-mix(in oklab, var(--color-alarm) 15%, transparent);
+  --color-alarm-line: color-mix(in oklab, var(--color-alarm) 35%, transparent);
+  --color-alarm-wash: color-mix(in oklab, var(--color-alarm) 7%, transparent);
+  --color-alarm-ended: color-mix(in oklab, var(--color-alarm) 40%, transparent);
+  --color-alarm-ended-edge: color-mix(in oklab, var(--color-alarm) 60%, transparent);
+
   /* Danger — solid destructive CTAs (e.g. "Delete account"). Distinct from
      `alert` (red-500 feedback/state): a heavier red-600 fill with white text,
      identical in both themes. */
@@ -460,6 +475,14 @@
   --color-update-failure-wash: var(--color-lime-50);
   --color-update-failure-ended: var(--color-lime-300);
   --color-update-failure-ended-edge: var(--color-lime-500);
+  --color-alarm: var(--color-blue-600);
+  --color-alarm-mark: var(--color-blue-600);
+  --color-alarm-content: var(--color-blue-700);
+  --color-alarm-soft: var(--color-blue-100);
+  --color-alarm-line: var(--color-blue-200);
+  --color-alarm-wash: var(--color-blue-50);
+  --color-alarm-ended: var(--color-blue-300);
+  --color-alarm-ended-edge: var(--color-blue-300);
 
   /* Thin letters read paler than a filled dot, so a step darker on white. */
   --color-status-asleep: var(--color-emerald-600);
@@ -666,6 +689,22 @@ html:has(#product-sidebar[data-attention="waiting"]) .menu-attention {
     135deg,
     var(--color-update-failure-line) 0 2px,
     var(--color-update-failure-wash) 2px 4px
+  );
+}
+
+/* An alarm that's suspected but not confirmed, as flapping's above. */
+@utility alarm-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-alarm-ended) 0 2px,
+    var(--color-alarm-wash) 2px 4px
+  );
+}
+@utility alarm-ended-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-alarm-line) 0 2px,
+    var(--color-alarm-wash) 2px 4px
   );
 }
 
