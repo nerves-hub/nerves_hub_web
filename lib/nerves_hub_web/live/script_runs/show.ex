@@ -3,9 +3,8 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   One run: its script, its targets, and each device's result.
 
   Device results are paginated, filterable and sortable. Live updates refresh
-  only the status counts, never the visible rows.
-
-  Needs `support_script:run`, since it shows device output.
+  only the status counts, never the visible rows. Needs `support_script:run`,
+  since it shows device output.
   """
 
   use NervesHubWeb, :live_view

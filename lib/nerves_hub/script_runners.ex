@@ -257,7 +257,7 @@ defmodule NervesHub.ScriptRunners do
   end
 
   @doc """
-  Start a new run with an existing run's settings. The original is untouched.
+  Start a new run with an existing run's settings, leaving the original untouched.
 
   The filter is re-resolved, so the new run targets what matches now (see
   `rerun_preview/2`). It is named `"<name> copy N"`, and its description notes the

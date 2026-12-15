@@ -6,10 +6,10 @@ defmodule NervesHub.Workers.ScriptRunnerDispatch do
   One of these exists per active run. Each pass claims up to the run's share,
   minus what it already has in flight. The ceiling is split evenly between
   products with active runs, then between each product's runs, so one product
-  starting many runs can't crowd out another. The pass records offline devices as
-  `:offline` directly, queues a job for each connected one, and snoozes. So queued device jobs are bounded by the
-  ceiling, not by run size. Shares are recomputed every pass; devices already out
-  are left to finish.
+  starting many runs can't crowd out another. The pass records offline devices
+  as `:offline` directly, queues a job for each connected one, and snoozes, so
+  queued device jobs are bounded by the ceiling, not by run size. Shares are
+  recomputed every pass; devices already out are left to finish.
   """
 
   use Oban.Worker,
@@ -80,13 +80,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatch do
     %{abandoned: abandoned} = ScriptRunners.release_stale_devices(runner.id)
 
     if abandoned > 0 do
-      # One event per device: the StatsD metric is a `counter` of events.
-      for _device <- 1..abandoned//1 do
-        :telemetry.execute([:nerves_hub, :script_runners, :device], %{count: 1}, %{status: :abandoned})
-      end
-
-      # One broadcast for the batch; the run page just recounts.
-      :ok = ScriptRunners.broadcast_progress(runner.id, :device_finished, %{status: :abandoned})
+      :ok = report_settled(runner.id, :abandoned, abandoned)
     end
 
     case ScriptRunners.unfinished_device_counts(runner.id) do
@@ -120,13 +114,18 @@ defmodule NervesHub.Workers.ScriptRunnerDispatch do
   defp record_offline(runner, device_ids) do
     recorded = ScriptRunners.record_offline_devices(runner.id, device_ids)
 
+    report_settled(runner.id, :offline, recorded)
+  end
+
+  # Devices this pass settled without a device job.
+  defp report_settled(runner_id, status, count) do
     # One event per device: the StatsD metric is a `counter` of events.
-    for _device <- 1..recorded//1 do
-      :telemetry.execute([:nerves_hub, :script_runners, :device], %{count: 1}, %{status: :offline})
+    for _device <- 1..count//1 do
+      :telemetry.execute([:nerves_hub, :script_runners, :device], %{count: 1}, %{status: status})
     end
 
     # One broadcast for the batch; the run page just recounts.
-    :ok = ScriptRunners.broadcast_progress(runner.id, :device_finished, %{status: :offline})
+    :ok = ScriptRunners.broadcast_progress(runner_id, :device_finished, %{status: status})
   end
 
   defp insert_device_jobs([], _runner), do: :ok
