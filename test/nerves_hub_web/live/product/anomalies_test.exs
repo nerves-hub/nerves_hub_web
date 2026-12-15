@@ -137,7 +137,7 @@ defmodule NervesHubWeb.Live.Product.AnomaliesTest do
       %{conn: conn, org: org, product: product, firmware: firmware, device: device} = context
       other = Fixtures.device_fixture(org, product, firmware, %{identifier: "kiosk-load"})
       memory = anomaly(product, device)
-      load = anomaly(product, other, %{key: "load_1min", latest: 3.6, usual_low: 0.3, usual_high: 0.6})
+      load = anomaly(product, other, %{key: "load_5min", latest: 3.6, usual_low: 0.3, usual_high: 0.6})
 
       conn
       |> visit(page_path(org, product))

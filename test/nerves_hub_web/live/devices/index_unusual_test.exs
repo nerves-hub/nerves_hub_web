@@ -234,9 +234,13 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
   test "the peek says a metric below its usual range has been falling", %{
     conn: conn,
     org: org,
+    user: user,
     product: product,
     busy: busy
   } do
+    cpu_falls = %{key: "cpu_usage_percent", direction: :down, resolution: 1.0, min_change: 1.0}
+    {:ok, product} = Anomalies.save_metrics(product, [cpu_falls], user)
+
     attrs = %{episode(busy) | latest: 0.5, peak: 0.2}
     {:ok, _} = Anomalies.suspect(product.id, Map.put(attrs, :direction, :down))
 

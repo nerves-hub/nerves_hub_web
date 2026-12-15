@@ -5100,7 +5100,7 @@ defmodule NervesHub.DevicesTest do
 
     %{
       device_id: device.id,
-      key: "mem_used_percent",
+      key: "mem_used_mb",
       detector: detector,
       detector_version: "1",
       started_at: DateTime.add(now, -1, :hour),

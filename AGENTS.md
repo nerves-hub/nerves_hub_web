@@ -396,9 +396,18 @@ when adding or removing one.
   filtered by metric family, stage or ending, firmware and device, through
   `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
-  answer; its sidebar link carries `open_count/2`. The basic detector
-  (`BasicDetector`) works out each device's usual ranges into ClickHouse's
-  `anomaly_bands` twice a day and checks 15-minute means against them every
+  answer; its sidebar link carries `open_count/2`. Each product watches up to
+  seven metrics, each for a rise or a fall with a minimum change
+  (`Anomalies.metrics/1`, the defaults until it saves its own with
+  `save_metrics/3`). A save moves `products.anomaly_metrics_version` on, ends
+  the open anomalies of a metric no longer watched that way and queues the
+  basic detector's new ranges, and every detector judges a product only
+  against ranges worked out with its current version. `suspect/2` refuses a
+  metric the product doesn't watch that way, from any detector but peers, so
+  a check that began before a save can't open what the save ended. The basic
+  detector (`BasicDetector`) works out each device's usual ranges into
+  ClickHouse's `anomaly_bands` (stamped with that version, which is in the
+  sort key) twice a day and checks 15-minute means against them every
   quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
   `anomalies` queue), raising anomalies unless `ANOMALIES_BASIC_DETECTOR` is
   false (`BasicDetector.raises_in?/1`) but ending the ones it has open in
@@ -416,9 +425,10 @@ when adding or removing one.
   compares the device with its peers itself. A detector writes through
   `suspect/2`, `record_check/2` (or `record_checks/1`, which both detectors
   use to record a run's checks in one read and one write per 1,000),
-  `confirm/2` and `finish/3`, and reads through
-  `judged_product_ids/0`, `open_for_product/2` and `dismissed_since/2`, all of
-  which take and return plain data, since a detector in another application
+  `confirm/2`, `finish/3` and `record_ranges/3`, and reads through
+  `judged_product_ids/0`, `judged_products/0`, `open_for_product/2` and
+  `dismissed_since/2`, all of which take and return plain data, since a
+  detector in another application
   in the cluster calls them over `:erpc` (`NervesHub.AnomaliesTest` pins the
   shapes). Each stage and dismissal of any other detector's announces
   `anomalies:updated` on the device's topic, and writes an
