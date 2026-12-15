@@ -151,7 +151,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
   @decorate requires_permission(:"product:update")
   def handle_event("pick-metric", %{"row" => id}, socket) do
     case Enum.find(picks(socket.assigns), fn {row, _devices} -> row_id(row) == id end) do
-      {row, _devices} when not is_nil(socket.assigns.adding) ->
+      {row, _devices} ->
         socket
         |> assign(:adding, %{socket.assigns.adding | row: row, picking?: false})
         |> check_once(row)

@@ -136,9 +136,9 @@ log.
 Every signal is switched and tuned in a section of the same tab: Thresholds,
 Flapping connections, Anomalies (its switch at the top, see
 [anomalies.md](anomalies.md)) and Outliers (whether devices are compared with
-their peers, and on which metrics). Each section's link says whether it's on,
-or how many metrics it watches. The product's General settings have none of
-them.
+their peers, and on which metrics). Thresholds lists its profiles; each other
+section's link says whether it's on, or how many metrics it watches. The
+product's General settings have none of them.
 
 ## Flapping connections
 

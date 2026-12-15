@@ -370,7 +370,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
     test "the hourly check ends an outlier on a metric no longer compared as switched off", context do
       %{owner: owner, org: org, product: product, busy: busy, firmware: firmware, now: now} = context
 
-      # Raised when every metric was compared, before the product listed its own.
+      # Left open on a metric the product doesn't compare.
       wifi = %{open_attrs(busy, firmware, now) | key: "wifi_rssi"}
       {:ok, %{id: id}} = Anomalies.suspect(product.id, wifi)
       {:ok, dismissed} = Anomalies.suspect(product.id, %{wifi | device_id: hd(devices(context, 1)).id})
