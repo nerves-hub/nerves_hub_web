@@ -107,6 +107,7 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
   # takes. Whole class names, so Tailwind finds them. Entries written before
   # kinds existed have none and get the neutral glyph.
   @icons %{
+    alarm_dismissed: "lucide-circle-x--bold",
     anomaly_confirmed: "lucide-trending-up--bold",
     anomaly_dismissed: "lucide-circle-x--bold",
     anomaly_ended: "lucide-circle-check--bold",

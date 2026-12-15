@@ -18,6 +18,7 @@ defmodule NervesHub.AuditLogs.AuditLog do
   # one release and start writing it in the next. Likewise a kind nothing
   # writes any more (`:update_attempted`) stays for the entries that have it.
   @kinds [
+    :alarm_dismissed,
     :anomaly_confirmed,
     :anomaly_dismissed,
     :anomaly_ended,
