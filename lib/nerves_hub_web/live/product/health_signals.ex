@@ -726,6 +726,14 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
+  def handle_info({OutlierSettings, :stale}, socket) do
+    socket
+    |> reload_product()
+    |> put_flash(:error, "Someone else saved changes to these settings. Discard yours to see theirs.")
+    |> load()
+    |> noreply()
+  end
+
   def handle_info({OutlierSettings, :flash, kind, message}, socket) do
     socket
     |> put_flash(kind, message)

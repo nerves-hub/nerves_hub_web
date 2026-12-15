@@ -26,6 +26,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
   alias NervesHub.Anomalies.MetricStats
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
+  alias NervesHubWeb.Components.CountsTowardHealth
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.HealthSignals, as: HealthSignalsView
   alias NervesHubWeb.Components.Outliers, as: OutliersView
@@ -208,10 +209,13 @@ defmodule NervesHubWeb.Components.OutlierSettings do
     if savable?(assigns) do
       metrics = Enum.flat_map(assigns.rows, &Outliers.row_metrics/1)
 
+      from = %{enabled: assigns.saved.enabled, metrics: Enum.flat_map(assigns.saved.rows, &Outliers.row_metrics/1)}
+
       case Anomalies.save_outliers(
              assigns.product,
              %{enabled: assigns.enabled, metrics: metrics},
-             assigns.current_scope.user
+             assigns.current_scope.user,
+             from: from
            ) do
         {:ok, product} ->
           send(self(), {__MODULE__, :saved, product})
@@ -220,6 +224,15 @@ defmodule NervesHubWeb.Components.OutlierSettings do
           |> assign(:confirm, nil)
           |> assign(:product, product)
           |> reset_draft(product)
+          |> noreply()
+
+        # The page reloads the product, so Discard starts from what they
+        # saved rather than refusing the next save too.
+        {:error, :stale} ->
+          send(self(), {__MODULE__, :stale})
+
+          socket
+          |> assign(:confirm, nil)
           |> noreply()
 
         {:error, _error} ->
@@ -483,18 +496,12 @@ defmodule NervesHubWeb.Components.OutlierSettings do
           <p class="text-ui/5 text-content-body">{if_you_save_text(@changes, @open, @checks, @labels)}</p>
         </section>
 
-        <section id="outliers-counts-toward-health" class="flex flex-col gap-2 rounded-card border border-line-default bg-surface-raised px-4 py-3.5">
-          <h3 class="text-ui/4.5 font-semibold text-content-strong">Counts toward health</h3>
-          <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui/4.5 text-content-body">
-            <.level_chip level={@level} /> {if @level == :none, do: "even once confirmed", else: "once confirmed"}
-          </p>
-          <p :if={@level != :none && @product.anomalies != :on} class="text-xs/4 text-content-muted">
+        <CountsTowardHealth.card id="outliers-counts-toward-health" health_status_path={@health_status_path}>
+          <CountsTowardHealth.level_chip level={@level} /> {if @level == :none, do: "even once confirmed", else: "once confirmed"}
+          <:note :if={@level != :none && @product.anomalies != :on}>
             Counts once anomalies are on for this product, since outliers are kept only then.
-          </p>
-          <.link patch={@health_status_path} class="self-start text-xs font-medium text-primary hover:text-primary-hover">
-            Change in Health status →
-          </.link>
-        </section>
+          </:note>
+        </CountsTowardHealth.card>
       </div>
 
       <.add_dialog :if={@adding} adding={@adding} rows={@rows} labels={@labels} reported={@reported} checks={@checks} myself={@myself} />
@@ -733,28 +740,6 @@ defmodule NervesHubWeb.Components.OutlierSettings do
     """
   end
 
-  attr(:level, :atom, required: true)
-
-  defp level_chip(%{level: :none} = assigns) do
-    ~H"""
-    <span class="inline-flex items-center gap-1.25 rounded-full bg-surface-muted px-1.75 py-px text-xs/4 font-medium text-content-body">
-      <span class="size-1.5 rounded-full bg-content-faint"></span> Doesn’t count
-    </span>
-    """
-  end
-
-  defp level_chip(assigns) do
-    ~H"""
-    <span class={[
-      "inline-flex items-center gap-1.25 rounded-full px-1.75 py-px text-xs/4 font-medium",
-      if(@level == :unhealthy, do: "bg-alert-soft text-alert-content", else: "bg-warning-soft text-warning-content")
-    ]}>
-      <span class={["size-1.5 rounded-full", if(@level == :unhealthy, do: "bg-alert", else: "bg-warning")]}></span>
-      {if @level == :unhealthy, do: "Unhealthy", else: "Warning"}
-    </span>
-    """
-  end
-
   ## Adding a metric
 
   attr(:adding, :map, required: true)
@@ -865,7 +850,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
             <%= if @devices do %>
               Reported by {delimited(elem(@devices, 0))} of {count_noun(elem(@devices, 1), "device", "devices")} last week.
             <% else %>
-              The names this product’s devices reported in the last 7 days, with how many devices sent each. Memory and disk size are never offered.
+              The names this product’s devices reported in the last 7 days, with how many devices sent each. Memory size, disk size and free disk are never offered.
             <% end %>
           </p>
         </div>

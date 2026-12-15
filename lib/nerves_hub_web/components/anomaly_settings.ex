@@ -31,6 +31,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   alias NervesHub.Anomalies.MetricStats
   alias NervesHub.Products
   alias NervesHub.Products.Product
+  alias NervesHubWeb.Components.CountsTowardHealth
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.EarlyRelease
   alias NervesHubWeb.Components.Switch
@@ -736,18 +737,12 @@ defmodule NervesHubWeb.Components.AnomalySettings do
             <p class="text-ui/5 text-content-body">{switch_text(@switch, @basic?)}</p>
           </section>
 
-          <section id="anomalies-counts-toward-health" class="flex flex-col gap-2 rounded-card border border-line-default bg-surface-raised px-4 py-3.5">
-            <h3 class="text-ui/4.5 font-semibold text-content-strong">Counts toward health</h3>
-            <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui/4.5 text-content-body">
-              <.level_chip level={@level} /> {if @level == :none, do: "even once confirmed", else: "once confirmed"}
-            </p>
-            <p :if={@level != :none && @product.anomalies != :on} class="text-xs/4 text-content-muted">
+          <CountsTowardHealth.card id="anomalies-counts-toward-health" health_status_path={@health_status_path}>
+            <CountsTowardHealth.level_chip level={@level} /> {if @level == :none, do: "even once confirmed", else: "once confirmed"}
+            <:note :if={@level != :none && @product.anomalies != :on}>
               Counts once anomalies are on for this product, not while they’re off or in preview.
-            </p>
-            <.link :if={@health_status_path} patch={@health_status_path} class="self-start text-xs font-medium text-primary hover:text-primary-hover">
-              Change in Health status →
-            </.link>
-          </section>
+            </:note>
+          </CountsTowardHealth.card>
         </div>
       </div>
 
@@ -1292,8 +1287,8 @@ defmodule NervesHubWeb.Components.AnomalySettings do
   attr(:basic?, :boolean, required: true)
   attr(:myself, :any, required: true)
 
-  # Turning anomalies on or off asks as General's switch used to, listing
-  # any change to the metrics under it.
+  # Turning anomalies on or off asks first, listing any change to the
+  # metrics under it.
   defp save_dialog(%{confirm: %{switch: :on}} = assigns) do
     ~H"""
     <Dialog.confirm id="anomaly-metrics-confirm" title={"Watch for anomalies in #{@product.name}?"} on_cancel={JS.push("cancel-save", target: @myself)} wide>
@@ -1374,28 +1369,6 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
   defp switch_text(:off, _basic?) do
     "Checks stop, and any anomaly still open ends. The ones already found no longer show. They’re kept, and show again if it’s turned back on."
-  end
-
-  attr(:level, :atom, required: true)
-
-  defp level_chip(%{level: :none} = assigns) do
-    ~H"""
-    <span class="inline-flex items-center gap-1.25 rounded-full bg-surface-muted px-1.75 py-px text-xs/4 font-medium text-content-body">
-      <span class="size-1.5 rounded-full bg-content-faint"></span> Doesn’t count
-    </span>
-    """
-  end
-
-  defp level_chip(assigns) do
-    ~H"""
-    <span class={[
-      "inline-flex items-center gap-1.25 rounded-full px-1.75 py-px text-xs/4 font-medium",
-      if(@level == :unhealthy, do: "bg-alert-soft text-alert-content", else: "bg-warning-soft text-warning-content")
-    ]}>
-      <span class={["size-1.5 rounded-full", if(@level == :unhealthy, do: "bg-alert", else: "bg-warning")]}></span>
-      {if @level == :unhealthy, do: "Unhealthy", else: "Warning"}
-    </span>
-    """
   end
 
   # "CPU and memory climbing above, or Wi-Fi signal falling below, a

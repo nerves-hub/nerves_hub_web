@@ -97,6 +97,9 @@ defmodule NervesHub.Anomalies do
 
   @type mode() :: :off | :preview | :on
 
+  @typedoc "Whether a product compares its devices with their peers, and on which metrics."
+  @type outlier_settings() :: %{enabled: boolean(), metrics: [String.t()]}
+
   # The largest product ID: IDs are bigints, and Postgrex refuses to send a
   # larger integer, so a longer number typed on the admin page isn't one.
   @max_id 9_223_372_036_854_775_807
@@ -428,12 +431,15 @@ defmodule NervesHub.Anomalies do
   defp queue_ranges(_product, _was), do: :ok
 
   @doc """
-  A product's members saving how its devices are compared with their peers:
-  whether they are (`enabled`, its `outliers_enabled`), and on which metrics
-  (`metrics`, as `Outliers.check_metrics/1` takes them, stored as nothing if
-  they're the defaults so a later change to the defaults reaches it).
+  Saves whether a product's devices are compared with their peers, and on which metrics.
 
-  In one transaction, under a lock on the product, it:
+  `enabled` is its `outliers_enabled`, and `metrics` what
+  `Outliers.check_metrics/1` takes. Metrics equal to the defaults are stored
+  as nothing, so a later change to the defaults still reaches the product.
+  With `from:` (the `enabled` and `metrics` a draft began from), it's refused
+  with `{:error, :stale}` if the product no longer has them, so a draft
+  can't undo, unseen, what someone else saved while it was open. In one
+  transaction, under a lock on the product, it:
 
     * stores both;
     * ends the open peers episodes nothing compares any more as
@@ -446,17 +452,18 @@ defmodule NervesHub.Anomalies do
     * queues the status of the product's devices to be worked out again
       (`Workers.RefreshHealthStatus`) if it's turned on or off, or an
       episode ended, since an outlier can count toward it;
-    * writes an audit log entry naming `actor`.
+    * writes an audit log entry naming `actor` if anything changed.
 
   Saved whatever the platform says: the product's own choice counts again if
   the platform turns outliers back on.
   """
-  @spec save_outliers(Product.t(), %{enabled: boolean(), metrics: [String.t()]}, AuditLogs.actor()) ::
-          {:ok, Product.t()} | {:error, :not_found | Ecto.Changeset.t()}
-  def save_outliers(%Product{} = product, %{enabled: enabled, metrics: metrics}, actor)
+  @spec save_outliers(Product.t(), outlier_settings(), AuditLogs.actor(), from: outlier_settings()) ::
+          {:ok, Product.t()} | {:error, :not_found | :stale | Ecto.Changeset.t()}
+  def save_outliers(%Product{} = product, %{enabled: enabled, metrics: metrics}, actor, opts \\ [])
       when is_boolean(enabled) and is_list(metrics) do
     Repo.transact(fn ->
       with {:ok, current} <- lock_product(product),
+           :ok <- check_outliers_from(current, Keyword.get(opts, :from)),
            {:ok, saved} <-
              current |> Product.outliers_changeset(enabled, Outliers.stored_metrics(metrics)) |> Repo.update(),
            ended = end_not_compared(saved),
@@ -474,10 +481,9 @@ defmodule NervesHub.Anomalies do
   returns how many.
 
   The hourly check (`PeersDetector.check/2`) calls it before it judges, so
-  an outlier on a metric taken off the list ends as switched off rather than
-  recovered: one a product compared before it listed its own metrics, when
-  every metric was compared, or one a save left open because the check was
-  already running. Like `end_peers/1`, it clears the dismissals of those
+  an outlier on a metric the product doesn't compare ends as switched off
+  rather than recovered, including one a save left open because the check
+  was already running. Like `end_peers/1`, it clears the dismissals of those
   metrics, queues the product's health status to be worked out again if any
   ended, and writes no Activity entries.
   """
@@ -487,6 +493,14 @@ defmodule NervesHub.Anomalies do
       count = end_not_compared(product)
       with :ok <- RefreshHealthStatus.enqueue_if(product.id, count > 0), do: {:ok, count}
     end)
+  end
+
+  defp check_outliers_from(_product, nil), do: :ok
+
+  defp check_outliers_from(product, %{enabled: enabled, metrics: metrics}) do
+    if product.outliers_enabled == enabled and Enum.sort(Outliers.metrics(product)) == Enum.sort(metrics),
+      do: :ok,
+      else: {:error, :stale}
   end
 
   defp end_not_compared(product) do

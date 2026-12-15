@@ -321,6 +321,27 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert Repo.all(from(a in AuditLog, where: a.resource_id == ^product.id and a.resource_type == ^Product)) == []
     end
 
+    test "refuses a save begun from settings someone else has since changed", context do
+      %{owner: owner, product: product, temperature_id: temperature_id} = context
+      defaults = Outliers.default_metrics()
+      {:ok, _saved} = Anomalies.save_outliers(product, %{enabled: true, metrics: defaults ++ ["wifi_rssi"]}, owner)
+
+      # Begun from the defaults, before wifi_rssi was added.
+      assert {:error, :stale} =
+               Anomalies.save_outliers(product, %{enabled: true, metrics: defaults -- ["cpu_temp"]}, owner,
+                 from: %{enabled: true, metrics: defaults}
+               )
+
+      assert "wifi_rssi" in Outliers.metrics(Repo.reload!(product))
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, temperature_id)
+
+      # Begun from what's saved now, in another order.
+      assert {:ok, _saved} =
+               Anomalies.save_outliers(product, %{enabled: true, metrics: defaults}, owner,
+                 from: %{enabled: true, metrics: Enum.reverse(defaults ++ ["wifi_rssi"])}
+               )
+    end
+
     test "refuses part of a family, or a size", %{owner: owner, product: product, temperature_id: temperature_id} do
       for metrics <- [["mem_used_percent"], ["cpu_usage_percent", "mem_size_mb"]] do
         assert {:error, %Ecto.Changeset{errors: [outlier_metrics: _error]}} =

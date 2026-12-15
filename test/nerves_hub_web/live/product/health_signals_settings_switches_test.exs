@@ -21,7 +21,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
   setup %{org: org, product: product, firmware: firmware, device: busy} do
     now = DateTime.utc_now()
     peers = for _ <- 1..12, do: Fixtures.device_fixture(org, product, firmware)
-    [weak] = for _ <- 1..1, do: Fixtures.device_fixture(org, product, firmware)
+    weak = Fixtures.device_fixture(org, product, firmware)
 
     for {peer, i} <- Enum.with_index(peers), do: record(peer, firmware.uuid, now, 10.0 + i * 0.1, -50.0 - i * 0.1)
     record(busy, firmware.uuid, now, 80.0, -50.0)
@@ -170,6 +170,29 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       |> click_button("#outlier-settings button", "Discard")
       |> assert_has(row("family:disk"))
       |> refute_has("#outliers-unsaved")
+    end
+
+    test "a draft begun before someone else saved is refused, and Discard shows theirs", context do
+      %{conn: conn, org: org, product: product, user: user} = context
+
+      session =
+        conn
+        |> visit(outliers_path(org, product))
+        |> settled()
+        |> click_button(row("family:disk") <> " button[aria-label='Remove Disk']", "")
+
+      {:ok, _saved} =
+        Anomalies.save_outliers(product, %{enabled: true, metrics: Outliers.default_metrics() ++ ["wifi_rssi"]}, user)
+
+      session
+      |> unwrap(&(&1 |> form("#outlier-settings-form") |> render_submit()))
+      |> assert_has("[role=alert]", text: "Someone else saved changes to these settings. Discard yours to see theirs.")
+      |> click_button("#outlier-settings button", "Discard")
+      |> assert_has(row("key:wifi_rssi"))
+      |> assert_has(row("family:disk"))
+
+      assert "wifi_rssi" in Outliers.metrics(Repo.reload!(product))
+      assert "disk_used_percentage" in Outliers.metrics(Repo.reload!(product))
     end
 
     test "turning it off asks first, and Cancel keeps it on", %{conn: conn, org: org, product: product} do

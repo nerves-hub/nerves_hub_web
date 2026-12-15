@@ -526,7 +526,9 @@ when adding or removing one.
   (`HealthDetections.Status`): the worst level among those that count, by
   what each kind counts as in the product (`products.health_status`,
   `HealthStatusSettings`, saved only through `save_health_status/3`, on the
-  Settings tab's Health status section, `Components.HealthStatusSection`).
+  Settings tab's Health status section, `Components.HealthStatusSection`),
+  which the other sections' Counts toward health cards link to
+  (`Components.CountsTowardHealth`).
   Whatever opens, confirms, moves or ends a detection works it out again in
   the same transaction, locking the device's `device_health` row before
   reading its detections (`Status.update/1`, or `Status.save/4` from health

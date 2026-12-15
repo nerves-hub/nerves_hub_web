@@ -181,8 +181,10 @@ defmodule NervesHub.Insights.Outliers do
   Whether `product`'s devices are compared with their peers.
 
   True when analytics is on and neither the platform (`OUTLIERS_ENABLED`,
-  `enabled_on_platform?/0`) nor the product (`outliers_enabled`, from its
-  General settings) has switched it off; both default to on. Every page that
+  `enabled_on_platform?/0`) nor the product (`outliers_enabled`, switched in
+  the Health signals page's Outliers settings, `Components.OutlierSettings`,
+  and saved by `Anomalies.save_outliers/3`) has switched it off; both
+  default to on. Every page that
   shows outliers or peers asks this before calling `find/3`, `spread/5`,
   `compare/3` or `band/5`, so a product with it off shows none of them and
   reads nothing for them from ClickHouse.
