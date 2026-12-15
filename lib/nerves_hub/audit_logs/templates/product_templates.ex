@@ -7,6 +7,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.ErrorReports.ErrorGroup
   alias NervesHub.Firmwares.Firmware
+  alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.Products.ApiKey
   alias NervesHub.Products.Product
   alias NervesHub.Scripts.Script
@@ -128,6 +129,42 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
 
   defp number(value) when value == trunc(value), do: Integer.to_string(trunc(value))
   defp number(value), do: Float.to_string(value)
+
+  @doc """
+  Records a change to how a product's devices are judged for flapping
+  connections: turning it on or off, its numbers, or both. Records nothing
+  when nothing changed.
+  """
+  @spec audit_flapping_settings_saved(AuditLogs.actor(), Product.t(), FlappingSettings.t(), FlappingSettings.t()) :: :ok
+  def audit_flapping_settings_saved(actor, product, %FlappingSettings{} = was, %FlappingSettings{} = now) do
+    changes =
+      Enum.reject(
+        [
+          was.enabled != now.enabled && "turned flapping connections #{if now.enabled, do: "on", else: "off"}",
+          flapping_numbers(was) != flapping_numbers(now) &&
+            "changed when flapping connections open and end from #{flapping_numbers(was)} to #{flapping_numbers(now)}"
+        ],
+        &(&1 == false)
+      )
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} #{Enum.join(changes, " and ")} in product #{product.name}"
+      )
+    end
+  end
+
+  # "3 drops in 60 minutes, confirmed 90 minutes on, ended after 2 hours connected"
+  defp flapping_numbers(%FlappingSettings{} = settings) do
+    hours = if settings.hold_hours == 1, do: "1 hour", else: "#{settings.hold_hours} hours"
+
+    "#{settings.drops} drops in #{settings.window_minutes} minutes, confirmed #{settings.confirm_minutes} minutes on, " <>
+      "ended after #{hours} connected"
+  end
 
   @spec audit_error_group_resolved(AuditLogs.actor(), Product.t(), ErrorGroup.t()) :: :ok
   def audit_error_group_resolved(actor, product, group) do

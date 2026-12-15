@@ -29,6 +29,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.Devices.Visibility
   alias NervesHub.Extensions
   alias NervesHub.Firmwares.FirmwareMetadata
+  alias NervesHub.HealthDetections
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentRelease
   alias NervesHub.ManagedDeployments.InflightDeploymentCheck
@@ -1441,6 +1442,7 @@ defmodule NervesHub.Devices do
     # Its open anomalies end, from the device as it was before the move, so
     # their Activity entries stay with the organization they were raised in.
     |> Multi.run(:anomalies, fn _, _ -> Anomalies.end_for_move(device, product) end)
+    |> Multi.run(:health_detections, fn _, _ -> HealthDetections.end_for_move(device, product) end)
     # From the device as it was before the move, whose org the keys come from.
     # Committed before `DeviceEvents.moved_product/1` below disconnects the
     # device, which is sent its new org's keys when it reconnects.

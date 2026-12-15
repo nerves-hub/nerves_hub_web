@@ -124,6 +124,7 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
     firmware_pushed: "lucide-download--bold",
     firmware_updated: "lucide-refresh-cw--bold",
     firmware_validated: "lucide-shield-check--bold",
+    flapping_dismissed: "lucide-circle-x--bold",
     identify_requested: "lucide-locate--bold",
     managed_updates_changed: "lucide-cpu--bold",
     penalty_box_cleared: "lucide-lock-open--bold",

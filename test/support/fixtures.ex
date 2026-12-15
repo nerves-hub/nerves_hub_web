@@ -21,6 +21,7 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.NetworkIdentity
   alias NervesHub.Firmwares
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.Integrations.Slack
   alias NervesHub.ManagedDeployments
   alias NervesHub.Products
@@ -893,8 +894,8 @@ defmodule NervesHub.Fixtures do
   @doc """
   A confirmed `flapping` detection on `device`, a kind `NervesHub.Anomalies` doesn't read.
 
-  Written straight to `device_health_detections`, as a later release would.
-  With `end_reason:` (`"dismissed"`, `"recovered"`, ...) it ended a minute
+  Written straight to `device_health_detections` with SQL, so it doesn't
+  depend on any schema's reading of the row. With `end_reason:` (`"dismissed"`, `"recovered"`, ...) it ended a minute
   ago, a dismissed one as expected. Returns its ID.
   """
   def other_kind_detection_fixture(%Devices.Device{} = device, opts \\ []) do
@@ -931,6 +932,42 @@ defmodule NervesHub.Fixtures do
       )
 
     id
+  end
+
+  @doc """
+  A flapping detection on `device`, confirmed and open unless `attrs` says
+  otherwise: it started two hours ago, was confirmed ten minutes ago, and
+  the device has dropped five times since it started, on Wi-Fi.
+  """
+  def flapping_detection_fixture(%Devices.Device{} = device, attrs \\ %{}) do
+    now = DateTime.utc_now(:second)
+    started_at = DateTime.add(now, -7_200)
+    drops = for minutes <- [120, 110, 100, 30, 5], do: now |> DateTime.add(-minutes * 60) |> DateTime.to_unix()
+
+    %Detection{
+      org_id: device.org_id,
+      product_id: device.product_id,
+      device_id: device.id,
+      kind: :flapping,
+      key: "connection",
+      direction: :up,
+      detector: "flapping",
+      detector_version: "1",
+      stage: :confirmed,
+      started_at: started_at,
+      detected_at: DateTime.add(started_at, 1_200),
+      confirmed_at: DateTime.add(now, -600),
+      usual_low: 0.0,
+      typical: 1.0,
+      usual_high: 1.0,
+      latest: 5.0,
+      latest_at: now,
+      peak: 4.0,
+      last_outside_at: DateTime.add(now, -300),
+      metadata: %{"drops" => drops, "interface" => "wifi"}
+    }
+    |> struct!(attrs)
+    |> Repo.insert!()
   end
 
   def network_identity_fixture(%Devices.Device{} = device, params \\ %{}) do

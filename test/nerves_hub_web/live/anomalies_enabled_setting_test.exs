@@ -2,6 +2,7 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
   # Changes `:anomalies_enabled`, which the whole node reads, so it can't run
   # beside other tests.
   use NervesHubWeb.ConnCase.Browser, async: false
+  use Mimic
 
   alias NervesHub.Anomalies
   alias NervesHub.Repo
@@ -37,6 +38,8 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
     } do
       {:ok, product} = Anomalies.switch(product, :on)
       turn_off()
+      # Flapping connections would still show the page and its Settings tab.
+      stub(NervesHub.HealthDetections, :available?, fn -> false end)
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/health")

@@ -11,6 +11,7 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.SharedSecretAuth
   alias NervesHub.Firmwares.Firmware
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.Helpers.RelativeTime
   alias NervesHub.ManagedDeployments.DeploymentGroup
 
@@ -104,6 +105,22 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
       "#{AuditLogs.actor_name(actor)} dismissed the #{in_sentence(anomaly_name(anomaly))} anomaly on device #{device.identifier} as #{what}#{note}"
 
     AuditLogs.audit!(actor, device, description, kind: :anomaly_dismissed)
+  end
+
+  @spec audit_flapping_dismissed(AuditLogs.actor(), Device.t(), Detection.t()) :: :ok
+  def audit_flapping_dismissed(actor, device, %Detection{} = detection) do
+    what =
+      case detection.feedback do
+        :expected -> "an expected change"
+        :not_a_problem -> "not a problem"
+      end
+
+    note = if detection.note in [nil, ""], do: "", else: ": \"#{detection.note}\""
+
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the flapping connection on device #{device.identifier} as #{what}#{note}"
+
+    AuditLogs.audit!(actor, device, description, kind: :flapping_dismissed)
   end
 
   @spec audit_anomaly_rated(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok

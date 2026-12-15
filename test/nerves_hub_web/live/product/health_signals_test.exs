@@ -1,5 +1,6 @@
 defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
   use NervesHubWeb.ConnCase.Browser, async: true
+  use Mimic
 
   import Ecto.Query, only: [where: 2]
 
@@ -9,6 +10,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
   alias NervesHub.Anomalies.Metric
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections
   alias NervesHub.Products.Product
   alias NervesHub.Repo
 
@@ -58,7 +60,16 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
     user
   end
 
+  # Flapping connections are looked for wherever analytics is on, as it is in
+  # tests, so a test of the page without them turns them off.
+  defp without_flapping(_context) do
+    stub(HealthDetections, :available?, fn -> false end)
+    :ok
+  end
+
   describe "where anomalies are off" do
+    setup :without_flapping
+
     test "there's no page and no link to it while outliers are off too", %{conn: conn, org: org, product: product} do
       product = product |> Ecto.Changeset.change(outliers_enabled: false) |> Repo.update!()
 
@@ -107,6 +118,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
     end
 
     test "members don't see it", %{conn: conn, org: org, product: product} do
+      without_flapping(%{})
+
       conn
       |> visit(page_path(org, product))
       |> refute_has("#signal-tab-anomalies")
@@ -299,7 +312,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       %{product: set_mode(product, :on)}
     end
 
-    defp settings_path(org, product), do: page_path(org, product) <> "?tab=settings"
+    defp settings_path(org, product), do: page_path(org, product) <> "?tab=settings&section=anomalies"
 
     # The tab reads what each metric did last week in tasks.
     defp settled(session), do: unwrap(session, &render_async/1)
@@ -314,8 +327,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
         |> signed_in_conn()
         |> visit(page_path(org, product))
         |> click_link("#signal-tab-settings", "Settings")
+        |> click_link("#settings-section-anomalies", "Anomalies")
         |> settled()
-        |> assert_path(page_path(org, product), query_params: %{tab: "settings"})
+        |> assert_path(page_path(org, product), query_params: %{tab: "settings", section: "anomalies"})
         |> assert_has("#anomaly-metric-0", text: "CPU")
         |> assert_has("#anomaly-metric-0", text: "Rises")
         |> assert_has("#anomaly-metric-0", text: "5%")

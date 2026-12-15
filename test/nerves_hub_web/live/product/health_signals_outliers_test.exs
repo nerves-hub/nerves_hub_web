@@ -315,6 +315,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
 
       product |> Product.anomalies_changeset(:off) |> Repo.update!()
 
+      # Flapping connections would still show the page.
+      stub(NervesHub.HealthDetections, :available?, fn -> false end)
       assert_raise NervesHubWeb.NotFoundError, fn -> limited |> signed_in_conn() |> visit(page_path(org, product)) end
     end
   end
@@ -463,7 +465,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       on_exit(fn -> Application.put_env(:nerves_hub, :outliers_enabled, true) end)
     end
 
-    test "there's no page while anomalies are off", %{conn: conn, org: org, product: product} do
+    test "there's no page while anomalies and flapping connections are off", %{conn: conn, org: org, product: product} do
+      stub(NervesHub.HealthDetections, :available?, fn -> false end)
       assert_raise NervesHubWeb.NotFoundError, fn -> visit(conn, page_path(org, product)) end
     end
   end
