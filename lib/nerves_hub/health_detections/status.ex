@@ -424,7 +424,7 @@ defmodule NervesHub.HealthDetections.Status do
   def counts_as(%Detection{kind: :outlier, stage: :confirmed}, counting), do: counting.outlier
 
   def counts_as(%Detection{kind: :alarm, stage: :confirmed, key: name}, counting) when is_binary(name),
-    do: AlarmSettings.counts_as(counting.alarms || %AlarmSettings{}, name)
+    do: AlarmSettings.counts_as(counting.alarms, name)
 
   def counts_as(%Detection{}, _counting), do: :none
 

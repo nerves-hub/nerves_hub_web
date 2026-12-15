@@ -32,7 +32,7 @@ defmodule NervesHub.HealthDetections.HealthStatusSettings do
           update_failure: level() | :none,
           anomaly: level() | :none,
           outlier: level() | :none,
-          alarms: AlarmSettings.t() | nil
+          alarms: AlarmSettings.t()
         }
 
   @typedoc "A setting's name: the kind of detection it's for, as `kinds/0` lists them."
@@ -48,7 +48,7 @@ defmodule NervesHub.HealthDetections.HealthStatusSettings do
     field(:update_failure, Ecto.Enum, values: [:none, :warning, :unhealthy], default: :warning)
     field(:anomaly, Ecto.Enum, values: [:none, :warning, :unhealthy], default: :none)
     field(:outlier, Ecto.Enum, values: [:none, :warning, :unhealthy], default: :none)
-    field(:alarms, :any, virtual: true)
+    field(:alarms, :any, virtual: true, default: %AlarmSettings{})
   end
 
   @doc "Each setting, in the order the settings page lists them."

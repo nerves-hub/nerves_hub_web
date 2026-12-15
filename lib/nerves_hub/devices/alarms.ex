@@ -46,6 +46,7 @@ defmodule NervesHub.Devices.Alarms do
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.HealthDetections.AlarmDetector
   alias NervesHub.HealthDetections.Status
+  alias NervesHub.Helpers.JSONB
   alias NervesHub.Repo
 
   require Logger
@@ -58,6 +59,9 @@ defmodule NervesHub.Devices.Alarms do
   # `device_alarms.alarm` is a varchar(255). A longer name would fail the whole
   # write, so it is dropped on the way in like any other unusable name.
   @max_name_length 255
+
+  # What a device says about an alarm is kept to this many characters.
+  @max_description_length 1_000
 
   @doc """
   Record the device's current alarm set, raising and resolving as the diff
@@ -131,8 +135,8 @@ defmodule NervesHub.Devices.Alarms do
       :ok = Status.lock_all([device_id])
       stored = stored(device_id)
 
-      {:ok, _written} = upsert(Repo, device_info, current)
-      {:ok, _resolved} = resolve(Repo, device_id, Map.keys(current))
+      {:ok, _written} = upsert(device_info, current)
+      {:ok, _resolved} = resolve(device_id, Map.keys(current))
 
       raised =
         for {name, {description, raised_at}} <- current,
@@ -287,9 +291,9 @@ defmodule NervesHub.Devices.Alarms do
 
   # ------------------------------------------------------------------ writes
 
-  defp upsert(_repo, _device_info, current) when map_size(current) == 0, do: {:ok, 0}
+  defp upsert(_device_info, current) when map_size(current) == 0, do: {:ok, 0}
 
-  defp upsert(repo, device_info, current) do
+  defp upsert(device_info, current) do
     entries =
       for {alarm, {description, raised_at}} <- current do
         %{
@@ -306,7 +310,7 @@ defmodule NervesHub.Devices.Alarms do
     # reported" rather than "raised at" — which is the only reason the column
     # exists.
     {count, _} =
-      repo.insert_all(DeviceAlarm, entries,
+      Repo.insert_all(DeviceAlarm, entries,
         on_conflict: {:replace, [:description]},
         conflict_target: [:device_id, :alarm]
       )
@@ -370,14 +374,14 @@ defmodule NervesHub.Devices.Alarms do
     end
   end
 
-  defp resolve(repo, device_id, []) do
-    {count, _} = repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_id))
+  defp resolve(device_id, []) do
+    {count, _} = Repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_id))
     {:ok, count}
   end
 
-  defp resolve(repo, device_id, names) do
+  defp resolve(device_id, names) do
     {count, _} =
-      repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_id and a.alarm not in ^names))
+      Repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_id and a.alarm not in ^names))
 
     {:ok, count}
   end
@@ -444,11 +448,12 @@ defmodule NervesHub.Devices.Alarms do
   # Counted in code points, as PostgreSQL counts a varchar, rather than in
   # graphemes: a name built from combining characters is fewer graphemes than
   # it is characters, and would pass a grapheme count and still fail the write.
-  # A name that is not valid UTF-8 cannot be counted that way or stored at all.
+  # A name that is not valid UTF-8, or holds a NUL, cannot be counted that way
+  # or stored at all.
   defp normalize_name(alarm) when is_binary(alarm) do
     name = String.trim_leading(alarm, @elixir_prefix)
 
-    if name != "" and String.valid?(name) and length(String.to_charlist(name)) <= @max_name_length,
+    if name != "" and JSONB.storable?(name) and length(String.to_charlist(name)) <= @max_name_length,
       do: {:ok, name},
       else: :error
   end
@@ -461,7 +466,15 @@ defmodule NervesHub.Devices.Alarms do
   # takes every other alarm in the same write with it.
   defp usec(%DateTime{microsecond: {microsecond, _precision}} = at), do: %{at | microsecond: {microsecond, 6}}
 
-  defp describe(description) when is_binary(description), do: description
+  # What's kept of what a device said about an alarm: text PostgreSQL can
+  # store, cut to `@max_description_length` characters, or nothing. It goes in
+  # `device_alarms` and in the alarm's detection.
   defp describe(nil), do: nil
-  defp describe(description), do: inspect(description)
+
+  defp describe(description) when is_binary(description) do
+    if JSONB.storable?(description), do: String.slice(description, 0, @max_description_length)
+  end
+
+  defp describe(description),
+    do: description |> inspect(limit: 50, printable_limit: @max_description_length) |> describe()
 end

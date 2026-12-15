@@ -856,7 +856,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           id: "cause-#{if(detection, do: detection.id, else: cause["id"] || cause["key"])}",
           text: cause_text(cause, detection, labels, time_zone),
           note: "Counts as #{if unhealthy?, do: "Unhealthy", else: "Warning"}.",
-          tone: if(cause["kind"] == "alarm", do: "bg-alarm", else: if(unhealthy?, do: "bg-alert", else: "bg-warning")),
+          tone:
+            cond do
+              cause["kind"] == "alarm" -> "bg-alarm"
+              unhealthy? -> "bg-alert"
+              true -> "bg-warning"
+            end,
           dismiss: detection || episode_dismissal(cause, scope)
         },
         mono(cause["kind"], cause["key"])

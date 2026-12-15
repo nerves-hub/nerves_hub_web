@@ -494,7 +494,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   # An alarm says which rule decided what it counts as.
   defp by_rule(toward, %Detection{kind: :alarm, key: key}, counting) do
     sub =
-      case AlarmSettings.rule_for(counting.alarms || %AlarmSettings{}, key) do
+      case AlarmSettings.rule_for(counting.alarms, key) do
         %AlarmRule{pattern: ^key} -> "By its own rule"
         %AlarmRule{pattern: pattern} -> "By the #{pattern} rule"
         nil -> "As any other alarm"

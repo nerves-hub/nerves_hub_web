@@ -163,7 +163,7 @@ defmodule NervesHubWeb.Components.HealthStatusSection do
 
       <div class="flex flex-col gap-2 text-xs/4.5 text-content-muted">
         <p>
-          Any detection can be dismissed, a threshold too. It stops counting at once, and a dismissed threshold counts again only after the metric is back within its warning level and crosses it again.
+          Any detection can be dismissed. It stops counting at once, and a dismissed threshold counts again only after the metric is back within its warning level and crosses it again.
         </p>
         <p>
           Each detector's own settings (its metrics, levels and how soon it confirms) are on its page to the left.

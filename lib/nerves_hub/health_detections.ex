@@ -11,7 +11,7 @@ defmodule NervesHub.HealthDetections do
   sent, kept as each update's outcome is recorded
   (`HealthDetections.UpdateFailureDetector`, `save_update_failures/3`), and
   alarms, kept as each device raises and clears them
-  (`HealthDetections.AlarmDetector`), which members set with
+  (`HealthDetections.AlarmDetector`), counted by rules members set with
   `save_alarms/3`. Flapping
   needs analytics, since drops are read from connection history
   (`available?/0`), and nothing else: it doesn't follow a product's anomalies

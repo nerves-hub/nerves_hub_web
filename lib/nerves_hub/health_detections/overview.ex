@@ -249,7 +249,7 @@ defmodule NervesHub.HealthDetections.Overview do
       kind: kind,
       key: key,
       names: if(kind == :alarm, do: [key], else: []),
-      rule: if(kind == :alarm, do: AlarmSettings.rule_for(alarms(settings), key)),
+      rule: if(kind == :alarm, do: AlarmSettings.rule_for(settings.alarms, key)),
       direction: direction,
       thresholds: if(kind == :threshold, do: thresholds(rows)),
       unhealthy: Map.get(counted, {kind, key, "unhealthy"}, 0),
@@ -372,12 +372,9 @@ defmodule NervesHub.HealthDetections.Overview do
   """
   @spec counts_as(HealthStatusSettings.t(), kind(), String.t() | nil) ::
           [:warning | :unhealthy] | :warning | :unhealthy | :none
-  def counts_as(settings, :alarm, key) when is_binary(key), do: AlarmSettings.counts_as(alarms(settings), key)
+  def counts_as(settings, :alarm, key) when is_binary(key), do: AlarmSettings.counts_as(settings.alarms, key)
   def counts_as(_settings, :alarm, nil), do: :none
   def counts_as(settings, kind, _key), do: counts_as(settings, kind)
-
-  defp alarms(%{alarms: %AlarmSettings{} = alarms}), do: alarms
-  defp alarms(_settings), do: %AlarmSettings{}
 
   defp kind("threshold"), do: :threshold
   defp kind("flapping"), do: :flapping

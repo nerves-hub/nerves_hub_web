@@ -230,9 +230,9 @@ defmodule NervesHubWeb.Components.AlarmSettings do
 
   defp adding_error(pattern, rules) do
     cond do
-      String.length(pattern) > 255 -> "That's longer than an alarm's name can be."
+      String.length(pattern) > AlarmRule.max_length() -> "That's longer than an alarm's name can be."
       Enum.any?(rules, &(&1.pattern == pattern)) -> "There's a rule for that already."
-      length(rules) >= Settings.max_rules() -> "A product can have #{Settings.max_rules()} rules."
+      length(rules) >= Settings.max_rules() -> "A product can have at most #{Settings.max_rules()} rules."
       true -> nil
     end
   end
@@ -508,7 +508,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
           </.button>
           <span class="text-xs text-content-muted">
             <%= if length(@draft.rules) >= Settings.max_rules() do %>
-              A product can have {Settings.max_rules()} rules.
+              A product can have at most {Settings.max_rules()} rules.
             <% else %>
               Pick a name raised in the last 30 days, or type the start of one and end it with <span class="font-mono">*</span>
             <% end %>
@@ -664,7 +664,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
         disabled={!@editable?}
         class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-5.5 text-ui font-medium text-content-strong focus:ring-0 disabled:cursor-default disabled:opacity-60"
       >
-        {Phoenix.HTML.Form.options_for_select(Enum.map(~w(unhealthy warning none), &{level_word(&1), &1}), @value)}
+        {Phoenix.HTML.Form.options_for_select(level_options(), @value)}
       </select>
       <span class="pointer-events-none col-start-1 row-start-1 mr-2 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
     </label>
@@ -748,6 +748,8 @@ defmodule NervesHubWeb.Components.AlarmSettings do
     </div>
     """
   end
+
+  defp level_options(), do: Enum.map(@levels, &{level_word(&1), &1})
 
   defp level_word("unhealthy"), do: "Unhealthy"
   defp level_word("warning"), do: "Warning"

@@ -50,15 +50,18 @@ defmodule NervesHub.Repo.Migrations.AddAlarmDetections do
   @doc """
   Opens an alarm detection for each alarm raised on a device that wasn't
   deleted, unless one is open for it already, and returns how many it
-  opened. A time ahead of now, from a device's clock, is taken as now.
+  opened. A time ahead of now, from a device's clock, is taken as now. A
+  device gets at most 100, its earliest, as `AlarmDetector` keeps it to, and
+  each keeps the first 1,000 characters of its description.
   """
   @spec backfill(Ecto.Repo.t()) :: non_neg_integer()
   def backfill(repo) do
     %{num_rows: opened} =
       repo.query!("""
       WITH alarms AS (
-        SELECT a.device_id, a.alarm, a.description,
-          date_trunc('second', LEAST(a.raised_at, timezone('UTC', now()))) AS raised_at
+        SELECT a.device_id, a.alarm, left(a.description, 1000) AS description,
+          date_trunc('second', LEAST(a.raised_at, timezone('UTC', now()))) AS raised_at,
+          row_number() OVER (PARTITION BY a.device_id ORDER BY a.raised_at, a.alarm) AS nth
         FROM device_alarms AS a
       )
       INSERT INTO device_health_detections
@@ -85,6 +88,7 @@ defmodule NervesHub.Repo.Migrations.AddAlarmDetections do
         date_trunc('second', timezone('UTC', now()))
       FROM alarms AS a
       JOIN devices AS d ON d.id = a.device_id AND d.deleted_at IS NULL
+      WHERE a.nth <= 100
       ON CONFLICT (device_id, key, detector) WHERE ended_at IS NULL DO NOTHING
       """)
 

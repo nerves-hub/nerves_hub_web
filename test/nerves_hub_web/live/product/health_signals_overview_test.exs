@@ -74,7 +74,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     |> assert_has("#health-driver-alarm-SoilProbe\\.BatteryLow .font-mono", text: "SoilProbe.BatteryLow")
     |> assert_has("#health-driver-alarm-SoilProbe\\.BatteryLow", text: "Alarm · by SoilProbe.*")
     |> assert_has("#health-driver-alarm-SoilProbe\\.BatteryLow", text: "Warning")
-    |> assert_has("#health-driver-alarm-others", text: "2 more alarms")
+    |> assert_has("#health-driver-alarm-others", text: "2 alarms that don't count")
     |> assert_has("#health-driver-alarm-others", text: "disk_full, mem_high")
     |> assert_has("#health-driver-alarm-others", text: "Doesn't count")
     |> assert_has("#health-longest-#{device.id} span", text: "mem_high alarm")

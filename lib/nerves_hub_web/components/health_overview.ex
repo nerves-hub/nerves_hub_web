@@ -325,8 +325,8 @@ defmodule NervesHubWeb.Components.HealthOverview do
   end
 
   # "Memory over its threshold", "Flapping connections", "Memory anomaly",
-  # "CPU outlier", an alarm by its name, or "2 more alarms" for those that
-  # don't count.
+  # "CPU outlier", an alarm by its name, or "2 alarms that don't count" for
+  # the names that don't.
   defp driver_name(%{kind: :threshold, key: key, direction: direction}, labels),
     do: Names.threshold(key, direction, nil, labels)
 
@@ -335,7 +335,9 @@ defmodule NervesHubWeb.Components.HealthOverview do
   defp driver_name(%{kind: :anomaly, key: key}, labels), do: Names.metric(key, labels) <> " anomaly"
   defp driver_name(%{kind: :outlier, key: key}, labels), do: Names.metric(key, labels) <> " outlier"
   defp driver_name(%{kind: :alarm, key: key}, _labels) when is_binary(key), do: key
-  defp driver_name(%{kind: :alarm, names: names}, _labels), do: count_noun(length(names), "more alarm", "more alarms")
+
+  defp driver_name(%{kind: :alarm, names: names}, _labels),
+    do: count_noun(length(names), "alarm that doesn't count", "alarms that don't count")
 
   defp driver_detail(%{kind: :threshold, key: key, thresholds: {warning, alert}})
        when is_number(warning) or is_number(alert) do

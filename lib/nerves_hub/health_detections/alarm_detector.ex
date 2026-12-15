@@ -43,6 +43,8 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   alias NervesHub.Products.Product
   alias NervesHub.Repo
 
+  require Logger
+
   @detector "alarm"
   @version "1"
 
@@ -51,6 +53,11 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
   # Devices settled in one transaction by the minute check.
   @devices_per_transaction 500
+
+  # The most alarm detections a device has open, dismissed and not cleared
+  # yet, or started in the last day. Each name it raises opens one, so a
+  # device sending ever new names would otherwise add rows without end.
+  @max_per_device 100
 
   @typedoc "The device whose alarms changed."
   @type device() :: %{
@@ -66,7 +73,12 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   @typedoc "An alarm cleared: its name and when."
   @type clear() :: {String.t(), DateTime.t()}
 
-  @type counts() :: %{confirmed: non_neg_integer(), ended: non_neg_integer(), cleared: non_neg_integer()}
+  @type counts() :: %{
+          confirmed: non_neg_integer(),
+          ended: non_neg_integer(),
+          cleared: non_neg_integer(),
+          gone: non_neg_integer()
+        }
 
   @doc "The detector's name, as its detections store it."
   @spec detector() :: String.t()
@@ -96,7 +108,9 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
       end) ++
         Enum.flat_map(cleared, fn {name, at} -> on_clear(name, clamp(at, now), open, quiet) end)
 
-    write(writes, now)
+    writes
+    |> within_cap(device.device_id, now)
+    |> write(now)
   end
 
   defp on_raise(device, name, description, at, open, quiet, settings, now) do
@@ -112,12 +126,55 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
         end
 
       {nil, %Detection{} = detection} ->
-        at = later(at, detection.latest_at)
-        [{:quiet, detection, %{latest_at: at, metadata: edge(detection.metadata, at, :raised, description)}}]
+        if not Detection.raised?(detection) and not DateTime.after?(ends_at(detection, settings), at) do
+          [
+            {:clear, detection, ends_at(detection, settings)},
+            {:insert, new_row(device, name, description, at, settings, now)}
+          ]
+        else
+          at = later(at, detection.latest_at)
+          [{:quiet, detection, %{latest_at: at, metadata: edge(detection.metadata, at, :raised, description)}}]
+        end
 
       {nil, nil} ->
         [{:insert, new_row(device, name, description, at, settings, now)}]
     end
+  end
+
+  # The writes, with no more new detections than the device has room for
+  # (`@max_per_device`). A raise past that opens none, though its alarm is
+  # still kept in `device_alarms`.
+  defp within_cap(writes, device_id, now) do
+    case Enum.split_with(writes, &match?({:insert, _row}, &1)) do
+      {[], _others} ->
+        writes
+
+      {inserts, others} ->
+        room = max(@max_per_device - kept(device_id, now), 0)
+
+        if length(inserts) > room do
+          Logger.warning(
+            "device #{device_id} has #{@max_per_device} alarm detections open or started in the last day; " <>
+              "not opening #{length(inserts) - room} more"
+          )
+        end
+
+        others ++ Enum.take(inserts, room)
+    end
+  end
+
+  # How many alarm detections `device_id` has that are open, dismissed and
+  # not cleared yet, or started in the last day.
+  defp kept(device_id, now) do
+    since = DateTime.add(now, -1, :day)
+
+    Detection
+    |> where([f], f.device_id == ^device_id and f.kind == :alarm and f.detector == @detector)
+    |> where(
+      [f],
+      is_nil(f.ended_at) or (f.end_reason == :dismissed and is_nil(f.cleared_at)) or f.started_at > ^since
+    )
+    |> Repo.aggregate(:count)
   end
 
   defp on_clear(name, at, open, quiet) do
@@ -204,6 +261,11 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   alarm has stayed clear for `clear_minutes`, and clears the dismissed ones
   whose alarm has stayed clear that long, as of `now`.
 
+  A detection whose alarm is raised but no longer in `device_alarms` is
+  marked clear as of `now` (`gone`), so it ends like any other: a node on an
+  earlier release, during a rolling deploy, clears alarms without telling
+  their detections.
+
   Reads what could be due without a lock, then settles the devices that
   are, a few hundred at a time, each in a transaction that locks their
   health rows first (`Status.lock_all/1`) and reads their detections again,
@@ -218,8 +280,11 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
       candidates()
       |> read()
       |> due(now)
+      |> Enum.concat(gone())
+      |> Enum.uniq()
+      |> Enum.sort()
       |> Enum.chunk_every(@devices_per_transaction)
-      |> Enum.reduce(%{confirmed: 0, ended: 0, cleared: 0}, fn device_ids, counts ->
+      |> Enum.reduce(%{confirmed: 0, ended: 0, cleared: 0, gone: 0}, fn device_ids, counts ->
         {:ok, settled} = device_ids |> settle(now) |> Status.announced()
         Map.merge(counts, settled, fn _key, a, b -> a + b end)
       end)
@@ -247,6 +312,27 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     open |> union(^quiet) |> Repo.all()
   end
 
+  # The devices with a detection whose alarm is raised but no longer in
+  # `device_alarms`.
+  defp gone() do
+    from(f in Detection,
+      as: :detection,
+      where: f.kind == :alarm and f.detector == @detector,
+      where: is_nil(f.ended_at) or (f.end_reason == :dismissed and is_nil(f.cleared_at)),
+      where: fragment("(?->>'raised')::boolean IS TRUE", f.metadata),
+      where:
+        not exists(
+          from(a in DeviceAlarm,
+            where: a.device_id == parent_as(:detection).device_id and a.alarm == parent_as(:detection).key,
+            select: 1
+          )
+        ),
+      distinct: true,
+      select: f.device_id
+    )
+    |> Repo.all()
+  end
+
   # The devices with something due, from their detections.
   defp due(detections, now) do
     settings = products_settings(detections)
@@ -263,23 +349,44 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
       :ok = Status.lock_all(device_ids)
       detections = read(device_ids)
       settings = products_settings(detections)
+      stored = stored(device_ids)
+
+      {gone, rest} =
+        Enum.split_with(detections, &(Detection.raised?(&1) and not MapSet.member?(stored, {&1.device_id, &1.key})))
 
       writes =
-        detections
+        rest
         |> Enum.map(&settle_one(&1, Map.get(settings, &1.product_id, %AlarmSettings{}), now))
         |> Enum.reject(&is_nil/1)
 
-      :ok = write(writes, now)
+      :ok = write(Enum.map(gone, &cleared_now(&1, now)) ++ writes, now)
 
       counts = %{
-        confirmed: Enum.count(writes, &match?({:update, _detection, _changes}, &1)),
+        confirmed: Enum.count(writes, &match?({:update, _detection, %{stage: :confirmed}}, &1)),
         ended: Enum.count(writes, &match?({:end, _detection, _at}, &1)),
-        cleared: Enum.count(writes, &match?({:clear, _detection, _at}, &1))
+        cleared: Enum.count(writes, &match?({:clear, _detection, _at}, &1)),
+        gone: length(gone)
       }
 
       changed = for {event, detection, _} <- writes, event in [:update, :end], uniq: true, do: detection.device_id
       {:ok, {counts, Status.update(changed)}}
     end)
+  end
+
+  # The alarms `device_ids` have raised, as {device_id, name}.
+  defp stored(device_ids) do
+    DeviceAlarm
+    |> where([a], a.device_id in ^device_ids)
+    |> select([a], {a.device_id, a.alarm})
+    |> Repo.all()
+    |> MapSet.new()
+  end
+
+  # A detection whose alarm has gone without a clear: cleared now.
+  defp cleared_now(%Detection{} = detection, now) do
+    at = later(now, detection.latest_at)
+    changes = %{latest_at: at, metadata: edge(detection.metadata, at, :cleared, nil)}
+    if is_nil(detection.ended_at), do: {:update, detection, changes}, else: {:quiet, detection, changes}
   end
 
   # What's due for one detection as of `now`, or nil.
@@ -325,9 +432,11 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
     DeviceAlarm
     |> where([a], a.device_id == ^device.device_id)
+    |> order_by([a], asc: a.raised_at, asc: a.alarm)
     |> select([a], {a.alarm, a.description})
     |> Repo.all()
     |> Enum.map(fn {name, description} -> {:insert, new_row(device, name, description, now, settings, now)} end)
+    |> within_cap(device.device_id, now)
     |> write(now)
   end
 

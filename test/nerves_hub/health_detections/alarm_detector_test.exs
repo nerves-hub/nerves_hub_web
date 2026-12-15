@@ -1,5 +1,12 @@
+migration = Path.expand("../../../priv/repo/migrations/20261216183512_add_alarm_detections.exs", __DIR__)
+
+# `mix test` runs pending migrations first, which may have loaded it already.
+Code.ensure_loaded?(NervesHub.Repo.Migrations.AddAlarmDetections) || Code.require_file(migration)
+
 defmodule NervesHub.HealthDetections.AlarmDetectorTest do
   use NervesHub.DataCase, async: true
+
+  import ExUnit.CaptureLog
 
   alias NervesHub.Accounts.Scope
   alias NervesHub.AuditLogs.AuditLog
@@ -12,6 +19,7 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.AlarmDetector
   alias NervesHub.HealthDetections.Detection
+  alias NervesHub.Repo.Migrations.AddAlarmDetections
 
   @moduletag :tmp_dir
 
@@ -117,6 +125,22 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert second.ended_at == nil and second.started_at == ago(now, 1)
     end
 
+    test "opens no more than 100 for a device, counting those started in the last day", context do
+      %{device: device, info: info, now: now} = context
+      names = Map.new(1..101, &{"Probe.#{&1}", nil})
+
+      assert capture_log(fn -> :ok = Alarms.sync(info, names) end) =~ "not opening 1 more"
+      assert length(alarms(device)) == 100
+      assert Repo.aggregate(where(DeviceAlarm, device_id: ^device.id), :count) == 101
+
+      # Ended, they still count for the day they started.
+      :ok = Alarms.sync(info, %{})
+      assert {:ok, %{ended: 100}} = AlarmDetector.check(later(now, 20))
+
+      capture_log(fn -> :ok = Alarms.raise_alarm(info, "Probe.New", nil) end)
+      assert length(alarms(device)) == 100
+    end
+
     test "never stamps a raise later than now", %{device: device, info: info, now: now} do
       :ok = Alarms.raise_alarm(info, "Ahead", nil, later(now, 30))
 
@@ -148,6 +172,22 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert [%Detection{end_reason: :recovered} = detection] = alarms(device)
       assert detection.ended_at == later(now, 13)
       refute Detection.raised?(detection)
+    end
+
+    test "clears one whose alarm left device_alarms without telling it, and ends it after", context do
+      %{device: device, info: info, now: now} = context
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 30))
+
+      # As a node on an earlier release clears it.
+      {1, _deleted} = Repo.delete_all(where(DeviceAlarm, device_id: ^device.id))
+
+      assert {:ok, %{gone: 1, ended: 0}} = AlarmDetector.check(now)
+      assert [%Detection{ended_at: nil} = detection] = alarms(device)
+      refute Detection.raised?(detection)
+      assert List.last(Detection.edges(detection)) == {now, :cleared}
+
+      assert {:ok, %{gone: 0, ended: 0}} = AlarmDetector.check(later(now, 14))
+      assert {:ok, %{ended: 1}} = AlarmDetector.check(later(now, 15))
     end
 
     test "leaves an alarm raised on a device that went offline open", %{device: device, info: info, now: now} do
@@ -232,6 +272,47 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
 
       :ok = Alarms.raise_alarm(info, "BatteryLow", nil, later(now, 11))
       assert [%Detection{cleared_at: %DateTime{}}, %Detection{ended_at: nil}] = alarms(device)
+    end
+
+    test "a raise after the alarm has stayed clear, before the check, opens a new one", context do
+      %{owner: owner, org: org, device: device, info: info, now: now} = context
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 60))
+      [detection] = alarms(device)
+      {:ok, _dismissed} = HealthDetections.dismiss(scope(owner, org), detection.id, :expected, nil)
+
+      :ok = Alarms.clear_alarm(info, "BatteryLow", ago(now, 40))
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 10))
+
+      assert [%Detection{end_reason: :dismissed} = quiet, %Detection{ended_at: nil} = open] = alarms(device)
+      assert quiet.cleared_at == ago(now, 25)
+      assert open.started_at == ago(now, 10)
+    end
+  end
+
+  describe "the migration's backfill" do
+    test "opens one for each alarm raised, at most 100 a device, with its description cut", context do
+      %{device: device, now: now} = context
+      long = String.duplicate("a", 1_200)
+
+      rows =
+        for index <- 1..101 do
+          %{
+            device_id: device.id,
+            product_id: device.product_id,
+            alarm: "Probe.#{index}",
+            description: if(index == 1, do: long),
+            raised_at: %{DateTime.add(ago(now, 200), index, :second) | microsecond: {0, 6}}
+          }
+        end
+
+      {101, _rows} = Repo.insert_all(DeviceAlarm, rows)
+
+      assert AddAlarmDetections.backfill(Repo) == 100
+      assert [first | _rest] = alarms(device)
+      assert %Detection{key: "Probe.1", stage: :confirmed} = first
+      assert String.length(Detection.description(first)) == 1_000
+      refute Enum.any?(alarms(device), &(&1.key == "Probe.101"))
     end
   end
 
