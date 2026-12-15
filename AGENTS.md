@@ -394,8 +394,7 @@ when adding or removing one.
   open per device, metric and detector. The table is to keep other kinds of
   detection too, so every query here and in `DeviceFiltering` is limited to
   the rows whose `kind` is `anomaly` or, for the peers detector, `outlier`
-  (`Anomaly.kinds/0`). A view named `device_anomalies` stays for one release,
-  for nodes on the one before. A product's `anomalies` mode is `off`, `preview`
+  (`Anomaly.kinds/0`). A product's `anomalies` mode is `off`, `preview`
   or `on`: `visible?/2` shows preview only to server admins, and every read for
   a person takes their scope and goes through `where_visible/2`. Members switch
   it on and off from the product's settings, server admins put a product in
