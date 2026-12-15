@@ -226,6 +226,24 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       assert "disk_used_percentage" in Outliers.metrics(Repo.reload!(product))
     end
 
+    test "a refused save takes the Outliers tab away if someone else turned them off", context do
+      %{conn: conn, org: org, product: product, user: user} = context
+
+      session =
+        conn
+        |> visit(outliers_path(org, product))
+        |> settled()
+        |> assert_has("#signal-tab-outliers")
+        |> click_button(row("family:disk") <> " button[aria-label='Remove Disk']", "")
+
+      {:ok, _saved} = Anomalies.save_outliers(product, %{enabled: false, metrics: Outliers.default_metrics()}, user)
+
+      session
+      |> unwrap(&(&1 |> form("#outlier-settings-form") |> render_submit()))
+      |> assert_has("[role=alert]", text: "Someone else saved changes to these settings.")
+      |> refute_has("#signal-tab-outliers")
+    end
+
     test "turning it off asks first, and Cancel keeps it on", %{conn: conn, org: org, product: product} do
       session =
         conn

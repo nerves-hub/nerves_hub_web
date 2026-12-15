@@ -156,6 +156,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:flapping?, HealthDetections.available?())
     |> assign(:history?, HealthDetections.available?() and not Scope.devices_limited?(scope))
     |> assign(:thresholds?, not Scope.devices_limited?(scope))
+    |> assign(:outlier_settings?, not Scope.devices_limited?(scope))
     |> assign(:threshold_profiles, [])
     |> assign(:threshold_device_counts, %{})
     |> assign(:threshold_platforms, [])
@@ -255,15 +256,19 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp section_name(:outliers), do: "Outliers"
 
   @doc false
-  # Outliers are kept to a member who sees every device, as thresholds are,
-  # and stay listed when they're off so they can be turned back on.
-  def settings_sections(%{anomaly_settings?: anomalies?, flapping?: flapping?, thresholds?: thresholds?}) do
+  # Outliers are kept to a member who sees every device, since every group
+  # is drawn from all of them, and stay listed when they're off so they can
+  # be turned back on.
+  def settings_sections(assigns) do
+    %{anomaly_settings?: anomalies?, flapping?: flapping?, thresholds?: thresholds?, outlier_settings?: outliers?} =
+      assigns
+
     Enum.concat([
       [:health_status],
       if(thresholds?, do: [:thresholds], else: []),
       if(flapping?, do: [:flapping], else: []),
       if(anomalies?, do: [:anomalies], else: []),
-      if(thresholds?, do: [:outliers], else: [])
+      if(outliers?, do: [:outliers], else: [])
     ])
   end
 
@@ -634,7 +639,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # the draft, and its Discard starts again from the product reloaded here.
   def handle_info({AnomalySettings, :stale}, socket) do
     socket
-    |> reload_product()
+    |> reload_switched()
     |> put_flash(:error, "Someone else saved changes to this list. Discard yours to see theirs.")
     |> load()
     |> noreply()
@@ -644,8 +649,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # the product hands the tab the list it saved.
   def handle_info({AnomalySettings, :switch_refused, message}, socket) do
     socket
-    |> reload_product()
-    |> then(&assign_switched(&1, &1.assigns.product))
+    |> reload_switched()
     |> put_flash(:error, message)
     |> load()
     |> noreply()
@@ -728,18 +732,18 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
     socket
     |> assign_switched(product)
-    |> assign(:found, nil)
-    |> assign(:found_at, nil)
-    |> assign(:outlier_ids, MapSet.new())
-    |> find_outliers()
+    |> find_outliers_again()
     |> put_flash(:info, message)
     |> load()
     |> noreply()
   end
 
+  # Someone else changed the switch or the metrics since the draft began,
+  # so the outliers found were compared on what they replaced too.
   def handle_info({OutlierSettings, :stale}, socket) do
     socket
-    |> reload_product()
+    |> reload_switched()
+    |> find_outliers_again()
     |> put_flash(:error, "Someone else saved changes to these settings. Discard yours to see theirs.")
     |> load()
     |> noreply()
@@ -761,6 +765,17 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:anomalies?, Anomalies.visible?(scope, product))
     |> assign(:anomaly_settings?, anomaly_settings_shown?(scope, product))
     |> assign(:outliers?, outliers_shown?(scope))
+  end
+
+  # The product as saved now, with the tabs its switches bring.
+  defp reload_switched(socket), do: socket |> reload_product() |> then(&assign_switched(&1, &1.assigns.product))
+
+  defp find_outliers_again(socket) do
+    socket
+    |> assign(:found, nil)
+    |> assign(:found_at, nil)
+    |> assign(:outlier_ids, MapSet.new())
+    |> find_outliers()
   end
 
   # So a save made elsewhere reaches the Settings tab and the status line. A

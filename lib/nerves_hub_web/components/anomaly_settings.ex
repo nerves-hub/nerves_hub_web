@@ -1021,7 +1021,7 @@ defmodule NervesHubWeb.Components.AnomalySettings do
     end
   end
 
-  # "Watching for anomalies turned on, Wi-Fi signal added, CPU removed"
+  # "watching for anomalies turned on, Wi-Fi signal added, CPU removed"
   defp summary(changes, labels) do
     Enum.map_join(changes, ", ", fn
       {:switch, mode} -> "watching for anomalies turned #{mode}"
