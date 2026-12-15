@@ -506,7 +506,7 @@ when adding or removing one.
   of the saved and edited metrics (`HealthProfiles.preview_counts/5`), which
   judge every device the way `HealthEvaluation` does but leave out readings
   still in the analytics buffer. The product settings' old Device health
-  address (`/settings/health`) opens it.
+  address (`/settings/health`) opens the Thresholds section.
   A device's health status is worked out from its detections
   (`HealthDetections.Status`): the worst level among those that count, by
   what each kind counts as in the product (`products.health_status`,

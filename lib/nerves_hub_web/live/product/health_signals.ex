@@ -337,9 +337,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
-  # Narrower than the Settings list's column, the profiles are a select. A
-  # select can't ask first as the links do, so with unsaved changes it
-  # doesn't switch, and is put back by giving it a new id.
+  # Where the page is too narrow for the Settings list's profiles, they're a
+  # select. A select can't ask first as the links do, so with unsaved changes
+  # it doesn't switch, and is put back by giving it a new id.
   @impl Phoenix.LiveView
   @decorate requires_membership()
   def handle_event("select-profile", %{"profile" => profile_id}, socket) do
