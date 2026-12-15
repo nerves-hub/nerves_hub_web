@@ -537,6 +537,18 @@ when adding or removing one.
   judge every device the way `HealthEvaluation` does but leave out readings
   still in the analytics buffer. The product settings' old Device health
   address (`/settings/health`) opens the Thresholds section.
+  Every alarm a device raises is also kept as an `alarm` detection, one per
+  name per device (`AlarmDetector`), written in the transaction that changes
+  `device_alarms` (`Devices.Alarms`), which locks the device's health row
+  before `device_alarms`: suspected when raised, confirmed once it has stayed
+  raised a while or been raised three times, and ended once it has stayed
+  clear a while, which `Workers.CheckAlarms` checks every minute. What a
+  confirmed one counts as goes by its name: rules for a name or the start of
+  names (`products.alarms`, `AlarmSettings`, saved only through
+  `save_alarms/3`, in the Settings tab's Alarms section,
+  `Components.AlarmSettings`, with how many devices each rule covers from
+  `AlarmStats`), and none counts until the product's members add one.
+  Dismissing one ends the detection, not the alarm.
   A device's health status is worked out from its detections
   (`HealthDetections.Status`): the worst level among those that count, by
   what each kind counts as in the product (`products.health_status`,
@@ -553,7 +565,8 @@ when adding or removing one.
   (`status_since`). The Health signals page's Overview tab
   (`HealthDetections.Overview`, drawn by `Components.HealthOverview`) counts
   the devices at each status, what drives them (each kind and metric open,
-  read from `causes`) and the five unhealthy longest, all from Postgres
+  read from `causes`, with alarms by name and the names that don't count
+  rolled into one row) and the five unhealthy longest, all from Postgres
   through the member's scope; the change since yesterday under each count
   is read from ClickHouse in a task, for a member who sees every device.
   Its History tab (`HealthDetections.History`, 7, 30 or 90 days in its
@@ -638,8 +651,11 @@ when adding or removing one.
   offline. Hovering or tapping an offline span darkens the charts' matching
   Offline bands (the `ConnectionLane` hook). Under them is a table of the
   device's detections over the span (`HealthDetections.Timeline.detections/4`):
-  thresholds and flapping connections, anomalies where they're visible, and
-  outliers where they're on too, for a member who sees every device. Each
+  thresholds, flapping connections and alarms, anomalies where they're
+  visible, and outliers where they're on too, for a member who sees every
+  device. Alarms are listed there and in the Now card like any detection;
+  only the Details tab lists the alarms raised now on their own
+  (`components/device_health/alarms_row.ex`). Each
   row says what it did toward the status and where it is, with a bar for
   when it was open (a threshold's, when it counted at each level). Its Now
   card lists why the device is Warning or
@@ -790,7 +806,9 @@ when adding or removing one.
   A device's health status is drawn by `components/device_health/status_badge.ex`
   wherever it shows (the devices list, the peek, the Details and Health
   tabs), naming the detection that drives it, with every one listed in a
-  tooltip. A tooltip inside something that clips, such as the devices
+  tooltip. An alarm is named by the last dotted part of its name there and
+  whole everywhere else, in mono, and alarms are blue (`alarm` in
+  `app.css`). A tooltip inside something that clips, such as the devices
   table, sets `strategy="fixed"`.
   Every detail, new and edit page draws its breadcrumb with
   `components/breadcrumb.ex` (the list's name, a chevron, then the item), so

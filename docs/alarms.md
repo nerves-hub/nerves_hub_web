@@ -155,6 +155,10 @@ The device's currently raised alarms are stored in PostgreSQL, where the device
 page, the devices list's alarm filter and the advanced query's `alarm` field all
 read them. Whenever that set changes, an open device page updates straight away.
 
+Each raised alarm is also kept as a health detection, which says what it
+does to the device's health status. See
+[health_detections.md](health_detections.md#alarms).
+
 Each raise and each clear is also recorded as **history** in ClickHouse. A
 NervesHub deployment without ClickHouse keeps the current set and skips the
 history.
