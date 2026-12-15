@@ -310,11 +310,13 @@ defmodule NervesHubWeb.Components.ThresholdSettings do
   end
 
   # The page's links to other profiles ask first while there are unsaved
-  # changes, so it hears whenever their number changes.
+  # changes, so it hears whenever their number changes. Not in the
+  # disconnected render, where `self()` is the HTTP request's process; the
+  # connected mount reports it.
   defp report_unsaved(%{assigns: %{unsaved: unsaved, reported_unsaved: unsaved}} = socket), do: socket
 
   defp report_unsaved(socket) do
-    send(self(), {__MODULE__, :unsaved, socket.assigns.unsaved})
+    if connected?(socket), do: send(self(), {__MODULE__, :unsaved, socket.assigns.unsaved})
     assign(socket, :reported_unsaved, socket.assigns.unsaved)
   end
 
