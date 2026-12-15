@@ -31,6 +31,7 @@ defmodule NervesHubWeb.Components.ThresholdSettings do
   alias NervesHub.Products.HealthProfile
   alias NervesHub.Products.HealthProfileMetric
   alias NervesHub.Products.HealthProfiles
+  alias NervesHubWeb.Components.CountsTowardHealth
   alias NervesHubWeb.Components.Utils
 
   @default_period_seconds 3600
@@ -857,15 +858,9 @@ defmodule NervesHubWeb.Components.ThresholdSettings do
       </form>
 
       <div class="grid grid-cols-2 gap-4 @max-3xl:grid-cols-1">
-        <section id="counts-toward-health" class="flex flex-col gap-2 rounded-card border border-line-default bg-surface-raised px-4 py-3.5">
-          <h3 class="text-ui/4.5 font-semibold text-content-strong">Counts toward health</h3>
-          <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui/4.5 text-content-body">
-            <.level_chip level={@counting.threshold_warning} /> at its warning level, <.level_chip level={@counting.threshold_alert} /> at its alert level
-          </p>
-          <.link patch={@health_status_path} class="self-start text-xs font-medium text-primary hover:text-primary-hover">
-            Change in Health status →
-          </.link>
-        </section>
+        <CountsTowardHealth.card id="counts-toward-health" health_status_path={@health_status_path}>
+          <CountsTowardHealth.level_chip level={@counting.threshold_warning} /> at its warning level, <CountsTowardHealth.level_chip level={@counting.threshold_alert} /> at its alert level
+        </CountsTowardHealth.card>
         <section class="flex flex-col gap-2 rounded-card border border-line-default bg-surface-raised px-4 py-3.5">
           <h3 class="flex items-center gap-1.5 text-ui/4.5 font-semibold text-content-strong">
             <span class="lucide-star--fill size-3.5 text-primary" aria-hidden="true"></span> Featured metrics
@@ -927,21 +922,6 @@ defmodule NervesHubWeb.Components.ThresholdSettings do
       {:unknown, "no data", "bg-line-strong"}
     ]
     |> Enum.reject(fn {status, _label, _dot} -> status == :unknown and shown.unknown == 0 end)
-  end
-
-  attr(:level, :atom, required: true, values: [:warning, :unhealthy])
-
-  # What a level counts as toward health, as the status badges name it.
-  defp level_chip(assigns) do
-    ~H"""
-    <span class={[
-      "inline-flex items-center gap-1.25 rounded-full px-1.75 py-px text-xs/4 font-medium",
-      if(@level == :unhealthy, do: "bg-alert-soft text-alert-content", else: "bg-warning-soft text-warning-content")
-    ]}>
-      <span class={["size-1.5 rounded-full", if(@level == :unhealthy, do: "bg-alert", else: "bg-warning")]}></span>
-      {if @level == :unhealthy, do: "Unhealthy", else: "Warning"}
-    </span>
-    """
   end
 
   attr(:index, :integer, required: true)

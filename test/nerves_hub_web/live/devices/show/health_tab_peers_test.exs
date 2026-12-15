@@ -7,7 +7,10 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Products
+  alias NervesHub.Products.Product
+  alias NervesHub.Repo
 
   # Eleven 2 GB devices that agree and one pinned at 80% CPU, all on one
   # firmware, for eight hours. Readings are kept to the test's own product,
@@ -87,6 +90,8 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
   } do
     now = DateTime.utc_now()
     {:ok, _label} = Products.set_custom_health_metrics_label(product, "fan_rpm", "Fan speed")
+    # Only the metrics the product lists are compared, and the defaults leave it out.
+    product |> Product.outliers_changeset(true, Outliers.default_metrics() ++ ["fan_rpm"]) |> Repo.update!()
 
     for {peer, i} <- Enum.with_index(peers) do
       Fixtures.hourly_metrics_fixture(peer, firmware.uuid, now, 8, %{"fan_rpm" => 1000.0 + i})

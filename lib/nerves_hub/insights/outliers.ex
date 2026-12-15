@@ -41,17 +41,22 @@ defmodule NervesHub.Insights.Outliers do
   at least 6 of them: the same "at least half the window" rule health
   evaluation uses, so one strange hour is one vote, not a flag.
 
-  Metrics that describe a device's size rather than what it's doing
-  (`@size_keys`: memory and disk size, free disk) are left out. They differ
-  between boards and cards, not between a well and an unwell device.
-  Readings with no firmware recorded have no group and are left out too, as
-  are readings of 10^15 or more either way (`@largest_reading`), which no
-  metric takes and whose arithmetic would overflow a float.
+  Only the metrics the product compares are read (`metrics/1`): the
+  default families (CPU, memory, load, disk and temperature) until its
+  members choose their own on the Health signals page, and at most
+  `max_metrics/0` rows of them, a family counting as one. Metrics that
+  describe a device's size rather than what it's doing (`size_metrics/0`:
+  memory and disk size, free disk) are never compared. They differ between
+  boards and cards, not between a well and an unwell device. Readings with
+  no firmware recorded have no group and are left out too, as are readings
+  of 10^15 or more either way (`@largest_reading`), which no metric takes
+  and whose arithmetic would overflow a float.
 
   ## Cost
 
-  `find/3` is three ClickHouse queries: two over the product's readings in
-  the window, pruned by the table's `(product_id, ...)` sort key, and one
+  `find/3` is three ClickHouse queries: two over the product's readings of
+  the metrics it compares in the window, pruned by the table's
+  `(product_id, ...)` sort key, and one
   over only the devices found, for the firmware each reported last, which is
   the one it's judged on. The hourly medians are built once and the group
   statistics come from window functions over them. A product's week is every
@@ -84,6 +89,9 @@ defmodule NervesHub.Insights.Outliers do
   @floor_fraction 0.1
 
   @size_keys ~w(mem_size_mb disk_total_kb disk_available_kb)
+
+  @max_metrics 10
+  @last_week_hours 7 * 24
 
   @resolution %{
     "cpu_temp" => 1.0,
@@ -156,13 +164,27 @@ defmodule NervesHub.Insights.Outliers do
   ]
 
   @family_names Enum.map(@families, &elem(&1, 0)) ++ ["other"]
+  @family_keys Map.new(@families)
+
+  # What a product compares until its members choose their own, in the order
+  # its settings list them.
+  @default_families ~w(cpu memory load disk temperature)
+  @default_metrics Enum.flat_map(@default_families, &Map.fetch!(@family_keys, &1))
+
+  @typedoc """
+  One row of a product's compared metrics: a family, which is all of its
+  metrics, or a metric of the product's own.
+  """
+  @type row() :: {:family, String.t()} | {:key, String.t()}
 
   @doc """
   Whether `product`'s devices are compared with their peers.
 
   True when analytics is on and neither the platform (`OUTLIERS_ENABLED`,
-  `enabled_on_platform?/0`) nor the product (`outliers_enabled`, from its
-  General settings) has switched it off; both default to on. Every page that
+  `enabled_on_platform?/0`) nor the product (`outliers_enabled`, switched in
+  the Health signals page's Outliers settings, `Components.OutlierSettings`,
+  and saved by `Anomalies.save_outliers/3`) has switched it off; both
+  default to on. Every page that
   shows outliers or peers asks this before calling `find/3`, `spread/5`,
   `compare/3` or `band/5`, so a product with it off shows none of them and
   reads nothing for them from ClickHouse.
@@ -212,6 +234,88 @@ defmodule NervesHub.Insights.Outliers do
   @spec families() :: [String.t(), ...]
   def families(), do: @family_names
 
+  @doc """
+  The metrics a product compares until its members choose their own: every
+  metric of the CPU, memory, load, disk and temperature families.
+  """
+  @spec default_metrics() :: [String.t(), ...]
+  def default_metrics(), do: @default_metrics
+
+  @doc "The metrics `product`'s devices are compared on: its own list, or the defaults."
+  @spec metrics(Product.t()) :: [String.t(), ...]
+  def metrics(%Product{outlier_metrics: []}), do: @default_metrics
+  def metrics(%Product{outlier_metrics: metrics}), do: metrics
+
+  @doc "The most rows a product can compare, a family counting as one."
+  @spec max_metrics() :: 10
+  def max_metrics(), do: @max_metrics
+
+  @doc "The metrics that describe a device's size, which are never compared."
+  @spec size_metrics() :: [String.t(), ...]
+  def size_metrics(), do: @size_keys
+
+  @doc """
+  `metrics` as rows, in order: a family where its first metric is, and each
+  other metric on its own.
+  """
+  @spec rows([String.t()]) :: [row()]
+  def rows(metrics) do
+    metrics
+    |> Enum.map(fn key ->
+      case family(key) do
+        "other" -> {:key, key}
+        family -> {:family, family}
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  @doc "The metrics a row compares."
+  @spec row_metrics(row()) :: [String.t(), ...]
+  def row_metrics({:family, family}), do: Map.fetch!(@family_keys, family)
+  def row_metrics({:key, key}), do: [key]
+
+  @doc """
+  Whether `metrics` can be what a product compares: at least one row and at
+  most `max_metrics/0`, each family whole, no metric twice and no size
+  metric (`size_metrics/0`). Empty is the defaults, so it can be stored.
+  """
+  @spec check_metrics([String.t()]) :: :ok | {:error, String.t()}
+  def check_metrics([]), do: :ok
+
+  def check_metrics(metrics) when is_list(metrics) do
+    rows = rows(metrics)
+
+    cond do
+      not Enum.all?(metrics, &(is_binary(&1) and byte_size(&1) in 1..255)) ->
+        {:error, "has a metric that isn't a name"}
+
+      length(Enum.uniq(metrics)) < length(metrics) ->
+        {:error, "has a metric more than once"}
+
+      Enum.any?(metrics, &(&1 in @size_keys)) ->
+        {:error, "has a metric that describes a device's size"}
+
+      length(rows) > @max_metrics ->
+        {:error, "should have at most #{@max_metrics} metrics"}
+
+      rows |> Enum.flat_map(&row_metrics/1) |> Enum.sort() != Enum.sort(metrics) ->
+        {:error, "has part of a family"}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc """
+  What's stored for `metrics`: nothing if they're the defaults in any order,
+  so the product follows the defaults if they change.
+  """
+  @spec stored_metrics([String.t()]) :: [String.t()]
+  def stored_metrics(metrics) do
+    if Enum.sort(metrics) == Enum.sort(@default_metrics), do: [], else: metrics
+  end
+
   @doc "Which of `families/0` a metric belongs to."
   @spec family(String.t()) :: String.t()
   for {family, keys} <- @families, key <- keys do
@@ -257,7 +361,7 @@ defmodule NervesHub.Insights.Outliers do
   end
 
   defp find_since(product, period, since) do
-    groups = groups(product, since)
+    groups = groups(product, since, [])
     rows = product |> outlying_metrics(since, []) |> on_latest_firmware(product, since)
 
     devices = devices(product, rows |> Enum.map(& &1.device_id) |> Enum.uniq())
@@ -287,6 +391,32 @@ defmodule NervesHub.Insights.Outliers do
         end)
         |> Enum.sort_by(&{-length(&1.metrics), -abs(hd(&1.metrics).score), &1.identifier})
     }
+  end
+
+  @doc """
+  How `metrics` would have compared `product`'s devices over the last week, before they're added.
+
+  `groups` is how many groups of at least `min_group/0` devices report them,
+  `devices` how many devices those groups hold, and `flagged` how many of
+  those are outliers on them. A device that changed firmware in the week is
+  in a group for each, as the Outliers tab counts its groups. Callers check
+  `available?/0` first, which covers analytics; the product's own switch
+  needn't be on, so a metric can be checked before outliers are turned on.
+  """
+  @spec last_week(Product.t(), [String.t(), ...], DateTime.t()) ::
+          %{groups: non_neg_integer(), devices: non_neg_integer(), flagged: non_neg_integer()}
+  def last_week(%Product{} = product, [_ | _] = metrics, now \\ DateTime.utc_now()) do
+    since = DateTime.add(now, -@last_week_hours, :hour)
+    compared = product |> groups(since, metrics: metrics) |> Enum.filter(&(&1.devices >= @min_group))
+
+    flagged =
+      if compared == [] do
+        0
+      else
+        product |> outlying_metrics(since, metrics: metrics) |> Enum.uniq_by(& &1.device_id) |> length()
+      end
+
+    %{groups: length(compared), devices: Enum.sum_by(compared, & &1.devices), flagged: flagged}
   end
 
   @doc """
@@ -382,14 +512,22 @@ defmodule NervesHub.Insights.Outliers do
   Each value is the median of the device's hourly readings, as
   `{device_id, value}` by metric. The Health signals page asks only for the metrics
   its strips draw, since a device names its own metrics and a group's could
-  be any number. `group` is `{firmware_uuid, ram_mb}`, as a group from
-  `find/3` has them.
+  be any number. Of `keys`, only those the product compares are read.
+  `group` is `{firmware_uuid, ram_mb}`, as a group from `find/3` has them.
   """
   @spec spread(Product.t(), {String.t(), non_neg_integer()}, String.t(), [String.t()], DateTime.t()) ::
           %{String.t() => [{pos_integer(), float()}]}
   def spread(%Product{} = product, group, period, keys, now \\ DateTime.utc_now()) do
     since = DateTime.add(now, -Map.fetch!(@periods, period), :hour)
 
+    if compared(product, keys) == [] do
+      %{}
+    else
+      read_spread(product, group, keys, since)
+    end
+  end
+
+  defp read_spread(product, group, keys, since) do
     from(r in subquery(hourly_readings(product, since, group: group, keys: keys)),
       group_by: [r.key, r.device_id],
       select: %{key: r.key, device_id: r.device_id, value: fragment("median(?)", r.value)}
@@ -406,7 +544,8 @@ defmodule NervesHub.Insights.Outliers do
   Two reads of the group's readings, whatever the number of pairs: the
   group's median and spread for each key and hour, and the devices' own
   hours. Only hours when at least `min_group/0` of the group reported are
-  kept, as when devices are judged. A pair with no such hour is left out.
+  kept, as when devices are judged. A pair with no such hour, or on a
+  metric the product doesn't compare, is left out.
   """
   @spec lines(Product.t(), {String.t(), non_neg_integer()}, [{pos_integer(), String.t()}], String.t(), DateTime.t()) ::
           %{{pos_integer(), String.t()} => [hour()]}
@@ -415,6 +554,13 @@ defmodule NervesHub.Insights.Outliers do
   def lines(%Product{}, _group, [], _period, _now), do: %{}
 
   def lines(%Product{} = product, group, wanted, period, now) do
+    case Enum.filter(wanted, fn {_device_id, key} -> key in metrics(product) end) do
+      [] -> %{}
+      wanted -> read_lines(product, group, wanted, period, now)
+    end
+  end
+
+  defp read_lines(product, group, wanted, period, now) do
     since = DateTime.add(now, -Map.fetch!(@periods, period), :hour)
     keys = wanted |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
     device_ids = wanted |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
@@ -545,10 +691,16 @@ defmodule NervesHub.Insights.Outliers do
   end
 
   # One row per device, firmware, metric and hour, with the device's memory
-  # size alongside: the readings every later stage works from. `:group`
-  # keeps to one `{firmware_uuid, ram_mb}`, `:keys` to those metrics, and
-  # `:until` ends the window before now.
-  defp hourly_readings(%Product{id: product_id}, since, opts) do
+  # size alongside: the readings every later stage works from. Only the
+  # metrics the product compares, or `:metrics` in their place, and of
+  # those only `:keys` if given. `:group` keeps to one
+  # `{firmware_uuid, ram_mb}`, and `:until` ends the window before now.
+  # Callers give `:keys` some the product compares, so the list is never
+  # empty.
+  defp hourly_readings(%Product{id: product_id} = product, since, opts) do
+    keys = opts[:metrics] || metrics(product)
+    keys = if opts[:keys], do: Enum.filter(keys, &(&1 in opts[:keys])), else: keys
+
     memory =
       from(m in DeviceMetric,
         where: m.product_id == ^product_id and m.timestamp >= ^since and m.key == "mem_size_mb",
@@ -561,7 +713,7 @@ defmodule NervesHub.Insights.Outliers do
     hourly =
       from(m in DeviceMetric,
         where: m.product_id == ^product_id and m.timestamp >= ^since,
-        where: m.key not in ^@size_keys and m.firmware_uuid != "",
+        where: m.key in ^keys and m.key not in ^@size_keys and m.firmware_uuid != "",
         where: fragment("abs(?) < ?", m.value, ^@largest_reading),
         group_by: [m.device_id, m.firmware_uuid, m.key, fragment("toStartOfHour(?)", m.timestamp)],
         select: %{
@@ -574,7 +726,6 @@ defmodule NervesHub.Insights.Outliers do
       )
       |> maybe_until(opts[:until])
       |> maybe_firmware(opts[:group])
-      |> maybe_keys(opts[:keys])
 
     # Without a memory reading a device is grouped with the others that have
     # none (ClickHouse fills an unmatched join with 0).
@@ -593,20 +744,19 @@ defmodule NervesHub.Insights.Outliers do
     |> maybe_memory(opts[:group])
   end
 
+  defp compared(product, keys), do: Enum.filter(metrics(product), &(&1 in keys))
+
   defp maybe_until(query, nil), do: query
   defp maybe_until(query, until), do: where(query, [m], m.timestamp < ^until)
 
   defp maybe_firmware(query, nil), do: query
   defp maybe_firmware(query, {firmware_uuid, _ram_mb}), do: where(query, [m], m.firmware_uuid == ^firmware_uuid)
 
-  defp maybe_keys(query, nil), do: query
-  defp maybe_keys(query, keys), do: where(query, [m], m.key in ^keys)
-
   defp maybe_memory(query, nil), do: query
   defp maybe_memory(query, {_firmware_uuid, ram_mb}), do: where(query, [_h, r], r.ram_mb == ^ram_mb)
 
-  defp groups(product, since) do
-    from(r in subquery(hourly_readings(product, since, [])),
+  defp groups(product, since, opts) do
+    from(r in subquery(hourly_readings(product, since, opts)),
       group_by: [r.firmware_uuid, r.ram_mb],
       select: %{
         firmware_uuid: r.firmware_uuid,
@@ -618,7 +768,8 @@ defmodule NervesHub.Insights.Outliers do
   end
 
   # `:group` keeps to one group, which every statistic is taken within
-  # anyway, and `:device_id` to one of its devices once they're scored.
+  # anyway, `:metrics` to those in place of the ones the product compares,
+  # and `:device_id` to one of its devices once they're scored.
   defp outlying_metrics(product, since, opts) do
     keys = Map.keys(@resolution)
     resolutions = Enum.map(keys, &Map.fetch!(@resolution, &1))
@@ -626,7 +777,7 @@ defmodule NervesHub.Insights.Outliers do
     # Each reading next to its group's median that hour, and how many devices
     # that hour's median was taken over.
     with_median =
-      from(r in subquery(hourly_readings(product, since, Keyword.take(opts, [:group]))),
+      from(r in subquery(hourly_readings(product, since, Keyword.take(opts, [:group, :metrics]))),
         select: %{
           device_id: r.device_id,
           firmware_uuid: r.firmware_uuid,

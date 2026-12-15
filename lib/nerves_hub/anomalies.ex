@@ -97,6 +97,9 @@ defmodule NervesHub.Anomalies do
 
   @type mode() :: :off | :preview | :on
 
+  @typedoc "Whether a product compares its devices with their peers, and on which metrics."
+  @type outlier_settings() :: %{enabled: boolean(), metrics: [String.t()]}
+
   # The largest product ID: IDs are bigints, and Postgrex refuses to send a
   # larger integer, so a longer number typed on the admin page isn't one.
   @max_id 9_223_372_036_854_775_807
@@ -428,23 +431,90 @@ defmodule NervesHub.Anomalies do
   defp queue_ranges(_product, _was), do: :ok
 
   @doc """
-  A product's members turning outliers on or off for it (`outliers_enabled`).
+  Saves whether a product's devices are compared with their peers, and on which metrics.
 
-  Turning them off ends the product's open peers episodes (`end_peers/1`) in
-  the same transaction, so turning them back on before the next hourly check
-  starts every device over rather than bringing its episode back as it was.
-  Either way, the status of its devices is worked out again
-  (`Workers.RefreshHealthStatus`), since an outlier can count toward it.
+  `enabled` is its `outliers_enabled`, and `metrics` what
+  `Outliers.check_metrics/1` takes. Metrics equal to the defaults are stored
+  as nothing, so a later change to the defaults still reaches the product.
+  With `from:` (the `enabled` and `metrics` a draft began from), it's refused
+  with `{:error, :stale}` if the product no longer has them, so a draft
+  can't undo, unseen, what someone else saved while it was open. In one
+  transaction, under a lock on the product, it:
+
+    * stores both;
+    * ends the open peers episodes nothing compares any more as
+      `:switched_off`: every one if it's turned off, otherwise those of a
+      metric taken off. Ending them now rather than at the next hourly check
+      means a metric put back starts every device over rather than bringing
+      its episode back as it was;
+    * clears the dismissed outliers of those metrics, which nothing could
+      clear now;
+    * queues the status of the product's devices to be worked out again
+      (`Workers.RefreshHealthStatus`) if it's turned on or off, or an
+      episode ended, since an outlier can count toward it;
+    * writes an audit log entry naming `actor` if anything changed.
+
+  Saved whatever the platform says: the product's own choice counts again if
+  the platform turns outliers back on.
   """
-  @spec switch_outliers(Product.t(), boolean()) :: {:ok, Product.t()} | {:error, Ecto.Changeset.t()}
-  def switch_outliers(%Product{} = product, enabled) when is_boolean(enabled) do
+  @spec save_outliers(Product.t(), outlier_settings(), AuditLogs.actor(), from: outlier_settings()) ::
+          {:ok, Product.t()} | {:error, :not_found | :stale | Ecto.Changeset.t()}
+  def save_outliers(%Product{} = product, %{enabled: enabled, metrics: metrics}, actor, opts \\ [])
+      when is_boolean(enabled) and is_list(metrics) do
     Repo.transact(fn ->
-      with {:ok, saved} <- product |> Product.changeset(%{outliers_enabled: enabled}) |> Repo.update(),
-           :ok <- RefreshHealthStatus.enqueue_if(saved.id, saved.outliers_enabled != product.outliers_enabled),
-           {:ok, _ended} <- if(enabled, do: {:ok, 0}, else: end_peers(saved)) do
+      with {:ok, current} <- lock_product(product),
+           :ok <- check_outliers_from(current, Keyword.get(opts, :from)),
+           {:ok, saved} <-
+             current |> Product.outliers_changeset(enabled, Outliers.stored_metrics(metrics)) |> Repo.update(),
+           ended = end_not_compared(saved),
+           switched? = saved.outliers_enabled != current.outliers_enabled,
+           :ok <- RefreshHealthStatus.enqueue_if(saved.id, switched? or ended > 0) do
+        :ok = ProductTemplates.audit_outliers_saved(actor, saved, current)
         {:ok, saved}
       end
     end)
+  end
+
+  @doc """
+  Ends a product's open peers episodes on metrics it doesn't compare
+  (`:switched_off`, see `NervesHub.Insights.Outliers.metrics/1`) and
+  returns how many.
+
+  The hourly check (`PeersDetector.check/2`) calls it before it judges, so
+  an outlier on a metric the product doesn't compare ends as switched off
+  rather than recovered, including one a save left open because the check
+  was already running. Like `end_peers/1`, it clears the dismissals of those
+  metrics, queues the product's health status to be worked out again if any
+  ended, and writes no Activity entries.
+  """
+  @spec end_peers_not_compared(Product.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def end_peers_not_compared(%Product{} = product) do
+    Repo.transact(fn ->
+      count = end_not_compared(product)
+      with :ok <- RefreshHealthStatus.enqueue_if(product.id, count > 0), do: {:ok, count}
+    end)
+  end
+
+  defp check_outliers_from(_product, nil), do: :ok
+
+  defp check_outliers_from(product, %{enabled: enabled, metrics: metrics}) do
+    if product.outliers_enabled == enabled and Enum.sort(Outliers.metrics(product)) == Enum.sort(metrics),
+      do: :ok,
+      else: {:error, :stale}
+  end
+
+  defp end_not_compared(product) do
+    now = DateTime.utc_now(:second)
+    compared = if product.outliers_enabled, do: Outliers.metrics(product), else: []
+
+    {count, _ended} =
+      episodes()
+      |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
+      |> where([a], a.key not in ^compared)
+      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+
+    _cleared = clear_dismissed_outliers(product.id, now, compared)
+    count
   end
 
   # Anomalies count toward health status only while the product is on, so
@@ -454,10 +524,9 @@ defmodule NervesHub.Anomalies do
   @doc """
   Ends a product's open peers episodes (`:switched_off`) and returns how many.
 
-  `switch_outliers/2` calls it as a product's outliers are turned off, and
-  the hourly check (`Workers.CheckPeers`, `PeersDetector.check/2`) once
-  outliers are off for the product or the platform (`Outliers.enabled?/1`):
-  nothing compares its devices then, so an episode left open would never
+  The hourly check (`Workers.CheckPeers`, `PeersDetector.check/2`) calls it
+  once outliers are off for the product or the platform
+  (`Outliers.enabled?/1`): nothing compares its devices then, so an episode left open would never
   end, and would come back from before once they were on again. An outlier
   can count toward health status, so ending any queues the status of the
   product's devices to be worked out again (`Workers.RefreshHealthStatus`).
@@ -486,11 +555,13 @@ defmodule NervesHub.Anomalies do
   # was back with its peers, or had left and returned. Clearing it as they
   # go off lets a device that stands out once they're back on be raised
   # afresh, as a dismissed flapping connection is once flapping is back on.
-  defp clear_dismissed_outliers(product_id, now) do
+  # `compared` keeps the dismissals of those metrics, for when only some
+  # are taken off.
+  defp clear_dismissed_outliers(product_id, now, compared \\ []) do
     {count, _cleared} =
       episodes()
       |> where([a], a.product_id == ^product_id and a.detector == ^@peers and a.end_reason == :dismissed)
-      |> where([a], is_nil(a.cleared_at))
+      |> where([a], is_nil(a.cleared_at) and a.key not in ^compared)
       |> Repo.update_all(set: [cleared_at: now, updated_at: now])
 
     count
@@ -774,6 +845,30 @@ defmodule NervesHub.Anomalies do
     |> select([_d, a], {{a.key, a.direction}, count(a.id)})
     |> Repo.all()
     |> Map.new()
+  end
+
+  @doc """
+  A product's open outliers, the peers detector's episodes.
+
+  What saving the metrics outliers compare, or turning them off, would end
+  (`save_outliers/3`). None for a member who sees only some devices, since
+  every group is drawn from all of them.
+  """
+  @spec open_outliers(Scope.t(), Product.t()) :: [
+          %{device_id: pos_integer(), key: String.t(), stage: :suspected | :confirmed}
+        ]
+  def open_outliers(%Scope{} = scope, %Product{} = product) do
+    if Scope.devices_limited?(scope), do: [], else: read_open_outliers(scope, product)
+  end
+
+  defp read_open_outliers(scope, product) do
+    Device
+    |> where([d], d.product_id == ^product.id)
+    |> visible_anomalies(scope)
+    |> where([_d, a], a.product_id == ^product.id and is_nil(a.ended_at) and a.detector == ^@peers)
+    |> exclude(:select)
+    |> select([_d, a], %{device_id: a.device_id, key: a.key, stage: a.stage})
+    |> Repo.all()
   end
 
   @doc """

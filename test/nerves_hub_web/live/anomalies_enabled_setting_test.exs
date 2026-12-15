@@ -21,16 +21,6 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
   defp turn_off(), do: Application.put_env(:nerves_hub, :anomalies_enabled, false)
 
   describe "a product's pages, with anomalies off for the instance" do
-    test "have no Anomalies card in its settings, even where it's on", %{conn: conn, org: org, product: product} do
-      {:ok, product} = Anomalies.switch(product, :on)
-      turn_off()
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/settings")
-      |> assert_has("h1", text: "Product settings")
-      |> refute_has("#anomaly-settings")
-    end
-
     test "have no Anomalies tab, and no Health signals page where outliers are off too", %{
       conn: conn,
       org: org,
@@ -59,6 +49,35 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
       |> refute_has("#signal-tab-anomalies")
       |> visit("/org/#{org.name}/#{product.name}/devices")
       |> refute_has("#nav-health-signals", text: "open")
+    end
+  end
+
+  describe "the Anomalies section's switch, without analytics" do
+    setup do
+      previous = Application.fetch_env(:nerves_hub, :analytics_enabled)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, setting} -> Application.put_env(:nerves_hub, :analytics_enabled, setting)
+          :error -> Application.delete_env(:nerves_hub, :analytics_enabled)
+        end
+      end)
+    end
+
+    test "is turned off, says why, and ignores a change", %{conn: conn, org: org, product: product} do
+      Application.put_env(:nerves_hub, :analytics_enabled, false)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/health?tab=settings&section=anomalies")
+      |> assert_has("#anomalies-needs-analytics", text: "Needs analytics, which isn't enabled for your platform.")
+      |> assert_has("#anomalies-on[disabled]")
+      |> refute_has("#anomalies-watch")
+      # A browser can send the event anyway.
+      |> unwrap(&(&1 |> element("#anomalies-switch-form") |> render_change(%{"anomalies" => %{"on" => "true"}})))
+      |> refute_has("#anomalies-on[checked]")
+      |> refute_has("#anomaly-metrics-save")
+
+      assert Repo.reload!(product).anomalies == :off
     end
   end
 

@@ -96,9 +96,10 @@ A product's anomaly setting (`products.anomalies`) is one of three modes:
 
 A server admin puts a product into preview, or takes it out, at
 `/status/anomalies`, which any `server_role` can read. Turning anomalies on, or off
-again, is the product's own call, from the Anomalies card on its General settings
-(`product:update`). The card is hidden while the product is in preview, and a
-server admin can't change a product that's on.
+again, is the product's own call, from the switch at the top of the Anomalies
+section of its Health signals page's Settings tab (`product:update`). The switch
+is saved with the metrics watched, and asks first either way. It's hidden while
+the product is in preview, and a server admin can't change a product that's on.
 
 What preview raised isn't hidden afterwards. Taking a product out of preview
 ends its open anomalies, and once its members turn it on, the Health tab's
@@ -107,8 +108,9 @@ server admin dismissed any. They have no Activity entries.
 
 An instance can have anomalies off altogether, with `ANOMALIES_ENABLED=false`
 (`Anomalies.enabled?/0`). Then no product's devices are judged and nobody sees
-an anomaly, whatever the product's mode. The Anomalies card is gone from
-products' settings and `/status/anomalies` can't put a product in preview. Each
+an anomaly, whatever the product's mode. The Anomalies section is gone from
+the Health signals page's Settings tab and `/status/anomalies` can't put a
+product in preview. Each
 product keeps its mode and its anomalies, so turning anomalies on again carries
 on from there. Which detectors raise them is a separate setting: see "Where it
 raises them" below.
@@ -466,14 +468,27 @@ Its range is its group's: `typical` is the group's median, and `usual_low` to
 `usual_high` is how far from it a device can sit before it counts as far out.
 `latest` is the device's median over the day, and `direction` says whether it's
 above (`up`) or below (`down`) its peers. Unlike the basic detector, it judges
-both directions and every metric a device reports, temperature included, but
-never its size (memory size, disk size, free disk).
+both directions, but only the metrics the product compares
+(`Outliers.metrics/1`) and never a device's size (memory size, disk size, free
+disk).
+
+A product compares the CPU, memory, load, disk and temperature families until
+its members list their own, in the Outliers section of the Health signals
+page's Settings tab (`products.outlier_metrics`, empty meaning the defaults).
+A row is a whole family or one metric a device names itself, at most ten. A
+metric is checked against last week's readings (`Outliers.last_week/3`) before
+it can be added, and one no group of ten reported can't be. Saving
+(`Anomalies.save_outliers/3`, `product:update`) ends the open peers anomalies of
+a metric no longer compared as `switched_off`, clears its dismissals, and
+writes the product's audit log. Each hourly run ends any still open on such a
+metric the same way before it judges (`Anomalies.end_peers_not_compared/1`), so
+one a save raced doesn't end as recovered.
 
 It follows the product's anomaly mode like the basic detector, rather than the
 Outliers section of Insights, which shows outliers whatever the mode. It also
 needs outliers on for the product and the platform (`Outliers.enabled?/1`).
-Turning them off for the product ends its open peers anomalies `switched_off`
-at once (`Anomalies.switch_outliers/2`); with them off for the platform, the
+Turning them off for the product, from the same section, asks first and ends
+its open peers anomalies `switched_off` at once; with them off for the platform, the
 next hourly run does, while the instance has anomalies on. None is raised while
 they're off, and the devices list stops showing them at once.
 

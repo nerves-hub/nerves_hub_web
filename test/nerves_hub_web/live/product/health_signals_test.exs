@@ -100,14 +100,18 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       |> refute_has("#health-signals-early-release")
     end
 
-    test "its Settings tab holds health status alone", %{conn: conn, org: org, product: product} do
+    test "its Settings tab offers to turn them on, and leaves them out of health status", context do
+      %{conn: conn, org: org, product: product} = context
+
       conn
       |> visit(page_path(org, product) <> "?tab=settings&section=anomalies")
-      |> assert_has("#settings-section-health_status[aria-current=page]")
+      |> assert_has("#settings-section-anomalies[aria-current=page]")
+      |> assert_has("#settings-section-anomalies-count", text: "Off")
+      |> assert_has("#anomalies-switch-form", text: "Watch for anomalies")
+      |> refute_has("#anomalies-on[checked]")
+      |> visit(page_path(org, product) <> "?tab=settings&section=health_status")
       |> assert_has("#health-status-settings", text: "An outlier, once confirmed,")
       |> refute_has("#health-status-settings", text: "An anomaly")
-      |> refute_has("#settings-section-anomalies")
-      |> refute_has("#anomaly-settings")
     end
   end
 

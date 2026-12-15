@@ -9,6 +9,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Products.ApiKey
   alias NervesHub.Products.Product
   alias NervesHub.Scripts.Script
@@ -157,6 +158,39 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
         "#{AuditLogs.actor_name(actor)} #{Enum.join(changes, " and ")} in product #{product.name}"
       )
     end
+  end
+
+  @spec audit_outliers_saved(AuditLogs.actor(), Product.t(), Product.t()) :: :ok
+  def audit_outliers_saved(actor, %Product{} = product, %Product{} = was) do
+    changes =
+      Enum.reject(
+        [
+          was.outliers_enabled != product.outliers_enabled &&
+            "turned outliers #{if product.outliers_enabled, do: "on", else: "off"}",
+          Enum.sort(Outliers.metrics(was)) != Enum.sort(Outliers.metrics(product)) &&
+            "changed the metrics outliers compare from #{outlier_rows(was)} to #{outlier_rows(product)}"
+        ],
+        &(&1 == false)
+      )
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} #{Enum.join(changes, " and ")} in product #{product.name}"
+      )
+    end
+  end
+
+  # "cpu, memory, wifi_rssi": each family by its name, each metric of the
+  # product's own by its key, as the anomaly metrics are listed.
+  defp outlier_rows(product) do
+    product
+    |> Outliers.metrics()
+    |> Outliers.rows()
+    |> Enum.map_join(", ", fn {_kind, name} -> name end)
   end
 
   @spec audit_health_status_saved(AuditLogs.actor(), Product.t(), HealthStatusSettings.t(), HealthStatusSettings.t()) ::

@@ -87,6 +87,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHubWeb.Components.HealthSignals, as: HealthSignalsView
   alias NervesHubWeb.Components.HealthStatusSection
   alias NervesHubWeb.Components.Outliers, as: OutliersView
+  alias NervesHubWeb.Components.OutlierSettings
   alias NervesHubWeb.Components.ProductList
   alias NervesHubWeb.Components.ThresholdSettings
   alias Phoenix.LiveView.AsyncResult
@@ -150,10 +151,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:product, scope.product)
     |> assign(:page_title, "#{scope.product.name} Health signals")
     |> assign(:anomalies?, Anomalies.visible?(scope, scope.product))
+    |> assign(:anomaly_settings?, anomaly_settings_shown?(scope, scope.product))
     |> assign(:outliers?, outliers_shown?(scope))
     |> assign(:flapping?, HealthDetections.available?())
     |> assign(:history?, HealthDetections.available?() and not Scope.devices_limited?(scope))
     |> assign(:thresholds?, not Scope.devices_limited?(scope))
+    |> assign(:outlier_settings?, not Scope.devices_limited?(scope))
     |> assign(:threshold_profiles, [])
     |> assign(:threshold_device_counts, %{})
     |> assign(:threshold_platforms, [])
@@ -195,6 +198,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # member who sees only some of them sees none of this.
   defp outliers_shown?(scope), do: Outliers.enabled?(scope.product) and not Scope.devices_limited?(scope)
 
+  # The Anomalies settings, with the switch that turns them on, are there
+  # whenever the server has anomalies, except while the product is in
+  # preview for a member who doesn't see it then.
+  defp anomaly_settings_shown?(scope, product),
+    do: Anomalies.enabled?() and (product.anomalies != :preview or Anomalies.visible?(scope, product))
+
   @impl Phoenix.LiveView
   @decorate requires_membership()
   def handle_params(params, _uri, socket) do
@@ -233,8 +242,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     ])
   end
 
-  # Which settings the Settings tab shows: health status first, then flapping
-  # connections and anomalies, of those the product has.
+  # Which settings the Settings tab shows: health status first, then
+  # thresholds, flapping connections, anomalies and outliers, of those the
+  # member gets.
   defp section_param(params, assigns) do
     sections = settings_sections(assigns)
     Enum.find(sections, List.first(sections), &(Atom.to_string(&1) == params["section"]))
@@ -243,15 +253,39 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp section_name(:health_status), do: "Health status"
   defp section_name(:flapping), do: "Flapping connections"
   defp section_name(:anomalies), do: "Anomalies"
+  defp section_name(:outliers), do: "Outliers"
 
   @doc false
-  def settings_sections(%{anomalies?: anomalies?, flapping?: flapping?, thresholds?: thresholds?}) do
+  # Outliers are kept to a member who sees every device, since every group
+  # is drawn from all of them, and stay listed when they're off so they can
+  # be turned back on.
+  def settings_sections(assigns) do
+    %{anomaly_settings?: anomalies?, flapping?: flapping?, thresholds?: thresholds?, outlier_settings?: outliers?} =
+      assigns
+
     Enum.concat([
       [:health_status],
       if(thresholds?, do: [:thresholds], else: []),
       if(flapping?, do: [:flapping], else: []),
-      if(anomalies?, do: [:anomalies], else: [])
+      if(anomalies?, do: [:anomalies], else: []),
+      if(outliers?, do: [:outliers], else: [])
     ])
+  end
+
+  @doc false
+  # What a section's link says beside its name.
+  def section_count(:flapping, product), do: if(product.flapping.enabled, do: "On", else: "Off")
+
+  def section_count(:anomalies, product) do
+    if product.anomalies == :off,
+      do: "Off",
+      else: count_noun(length(Anomalies.metrics(product)), "metric", "metrics")
+  end
+
+  def section_count(:outliers, product) do
+    if Outliers.enabled?(product),
+      do: count_noun(length(Outliers.rows(Outliers.metrics(product))), "metric", "metrics"),
+      else: "Off"
   end
 
   # The profile Thresholds shows, from the URL. Leaving Thresholds leaves
@@ -593,10 +627,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
-  def handle_info({AnomalySettings, :saved, product}, socket) do
+  def handle_info({AnomalySettings, :saved, product, message}, socket) do
     socket
-    |> assign(:product, product)
-    |> put_flash(:info, "Saved. Each device's usual ranges are being worked out again with the new list.")
+    |> assign_switched(product)
+    |> put_flash(:info, message)
     |> load()
     |> noreply()
   end
@@ -605,8 +639,18 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # the draft, and its Discard starts again from the product reloaded here.
   def handle_info({AnomalySettings, :stale}, socket) do
     socket
-    |> reload_product()
+    |> reload_switched()
     |> put_flash(:error, "Someone else saved changes to this list. Discard yours to see theirs.")
+    |> load()
+    |> noreply()
+  end
+
+  # The Settings tab saved the list, then the switch was refused. Reloading
+  # the product hands the tab the list it saved.
+  def handle_info({AnomalySettings, :switch_refused, message}, socket) do
+    socket
+    |> reload_switched()
+    |> put_flash(:error, message)
     |> load()
     |> noreply()
   end
@@ -676,6 +720,64 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     socket
     |> put_flash(kind, message)
     |> noreply()
+  end
+
+  # The outliers found were compared on the metrics saved before, so they're
+  # found again.
+  def handle_info({OutlierSettings, :saved, product}, socket) do
+    message =
+      if product.outliers_enabled,
+        do: "Saved. Devices are compared on these metrics from now on.",
+        else: "Saved. Outliers are off for this product."
+
+    socket
+    |> assign_switched(product)
+    |> find_outliers_again()
+    |> put_flash(:info, message)
+    |> load()
+    |> noreply()
+  end
+
+  # Someone else changed the switch or the metrics since the draft began,
+  # so the outliers found were compared on what they replaced too.
+  def handle_info({OutlierSettings, :stale}, socket) do
+    socket
+    |> reload_switched()
+    |> find_outliers_again()
+    |> put_flash(:error, "Someone else saved changes to these settings. Discard yours to see theirs.")
+    |> load()
+    |> noreply()
+  end
+
+  def handle_info({OutlierSettings, :flash, kind, message}, socket) do
+    socket
+    |> put_flash(kind, message)
+    |> noreply()
+  end
+
+  # A product saved from the Settings tab may have turned anomalies or
+  # outliers on or off, which brings their tabs and counts with it.
+  defp assign_switched(%{assigns: %{current_scope: scope}} = socket, product) do
+    scope = %{scope | product: product}
+
+    socket
+    |> assign(:product, product)
+    |> assign(:anomalies?, Anomalies.visible?(scope, product))
+    |> assign(:anomaly_settings?, anomaly_settings_shown?(scope, product))
+    |> assign(:outliers?, outliers_shown?(scope))
+  end
+
+  # The product as saved now, with the tabs its switches bring.
+  defp reload_switched(socket), do: socket |> reload_product() |> then(&assign_switched(&1, &1.assigns.product))
+
+  # A search under way was for what the save replaced, so it stops.
+  defp find_outliers_again(socket) do
+    socket
+    |> cancel_async(:outliers)
+    |> assign(:found, nil)
+    |> assign(:found_at, nil)
+    |> assign(:outlier_ids, MapSet.new())
+    |> find_outliers()
   end
 
   # So a save made elsewhere reaches the Settings tab and the status line. A
@@ -775,6 +877,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # period wanted now is found: one search at a time, since ClickHouse keeps
   # running a search nobody waits for, and a week of a product's readings
   # takes seconds.
+  # A search cancelled because outliers were turned off has nowhere to land.
+  def handle_async(:outliers, _result, %{assigns: %{found: nil}} = socket), do: noreply(socket)
+
   def handle_async(:outliers, {:ok, found}, %{assigns: assigns} = socket) do
     socket =
       socket
