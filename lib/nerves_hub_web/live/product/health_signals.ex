@@ -17,7 +17,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   `NervesHubWeb.Components.ThresholdSettings`, for a member who sees every
   device. The page adds a platform profile itself, and its links to other
   profiles ask first while the open one has unsaved changes. The product
-  settings' old Device health address opens it.
+  settings' old Device health address opens the Thresholds section.
 
   The Anomalies tab lists the open and ended anomalies (a device unlike its
   own usual range), where a member says whether an ended one was useful, and

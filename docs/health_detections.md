@@ -268,7 +268,7 @@ health profiles, Default first, each with how many devices it applies to,
 and edits the one picked as a draft that a member with `product:update`
 saves whole. Beside each metric is how many of its thresholds are open now.
 The product settings' old Device health address (`/settings/health`) opens
-it.
+the Thresholds section.
 
 ### What a row holds
 
