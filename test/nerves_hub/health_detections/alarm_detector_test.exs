@@ -1,0 +1,255 @@
+defmodule NervesHub.HealthDetections.AlarmDetectorTest do
+  use NervesHub.DataCase, async: true
+
+  alias NervesHub.Accounts.Scope
+  alias NervesHub.AuditLogs.AuditLog
+  alias NervesHub.DeviceLink.DeviceInfo
+  alias NervesHub.Devices
+  alias NervesHub.Devices.Alarms
+  alias NervesHub.Devices.DeviceAlarm
+  alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.AlarmDetector
+  alias NervesHub.HealthDetections.Detection
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    owner = Fixtures.user_fixture()
+    org = Fixtures.org_fixture(owner)
+    product = Fixtures.product_fixture(owner, org)
+    org_key = Fixtures.org_key_fixture(org, owner, tmp_dir)
+    firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+    device = Fixtures.device_fixture(org, product, firmware)
+    info = %DeviceInfo{device_id: device.id, product_id: product.id, org_id: org.id}
+
+    %{owner: owner, org: org, product: product, device: device, info: info, now: DateTime.utc_now(:second)}
+  end
+
+  defp ago(now, minutes), do: DateTime.add(now, -minutes, :minute)
+  defp later(now, minutes), do: DateTime.add(now, minutes, :minute)
+
+  defp alarms(device) do
+    Detection
+    |> where([f], f.device_id == ^device.id and f.kind == :alarm)
+    |> order_by([f], asc: f.id)
+    |> Repo.all()
+  end
+
+  defp scope(user, org), do: user |> Repo.reload!() |> Scope.for_user() |> Scope.put_org(org)
+
+  defp count_as(product, owner, rules, default \\ :none) do
+    {:ok, product} =
+      HealthDetections.save_alarms(
+        product,
+        %{default: default, rules: Enum.map(rules, fn {pattern, level} -> %{pattern: pattern, counts_as: level} end)},
+        owner
+      )
+
+    product
+  end
+
+  describe "raising" do
+    test "opens a suspected detection from when the alarm was raised", %{device: device, info: info, now: now} do
+      :ok = Alarms.raise_alarm(info, "Elixir.SoilProbe.SensorTimeout", "no reading", ago(now, 2))
+
+      assert [
+               %Detection{
+                 kind: :alarm,
+                 key: "SoilProbe.SensorTimeout",
+                 detector: "alarm",
+                 stage: :suspected,
+                 latest: 1.0,
+                 ended_at: nil
+               } = detection
+             ] = alarms(device)
+
+      assert detection.started_at == ago(now, 2)
+      assert Detection.raised?(detection)
+      assert Detection.description(detection) == "no reading"
+      assert Detection.edges(detection) == [{ago(now, 2), :raised}]
+    end
+
+    test "opens one confirmed already when it was raised long enough ago", %{device: device, info: info, now: now} do
+      :ok = Alarms.sync(info, %{"BatteryLow" => "3.1 V"}, ago(now, 30))
+
+      assert [%Detection{stage: :confirmed} = detection] = alarms(device)
+      assert detection.confirmed_at == ago(now, 20)
+    end
+
+    test "confirms at once with no minutes to wait", context do
+      %{owner: owner, product: product, device: device, info: info, now: now} = context
+      {:ok, _product} = HealthDetections.save_alarms(product, %{confirm_minutes: 0}, owner)
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, now)
+
+      assert [%Detection{stage: :confirmed, confirmed_at: ^now}] = alarms(device)
+    end
+
+    test "carries an episode on through a gap, and its third raise confirms it", context do
+      %{device: device, info: info, now: now} = context
+
+      :ok = Alarms.raise_alarm(info, "PumpStalled", nil, ago(now, 6))
+      :ok = Alarms.clear_alarm(info, "PumpStalled", ago(now, 5))
+      :ok = Alarms.raise_alarm(info, "PumpStalled", nil, ago(now, 4))
+
+      assert [%Detection{stage: :suspected, latest: 2.0}] = alarms(device)
+
+      :ok = Alarms.clear_alarm(info, "PumpStalled", ago(now, 3))
+      :ok = Alarms.raise_alarm(info, "PumpStalled", nil, ago(now, 2))
+
+      assert [%Detection{stage: :confirmed, latest: 3.0, ended_at: nil} = detection] = alarms(device)
+      assert detection.confirmed_at == ago(now, 2)
+      assert length(Detection.edges(detection)) == 5
+    end
+
+    test "starts a new episode once the last has been clear long enough", context do
+      %{device: device, info: info, now: now} = context
+
+      :ok = Alarms.raise_alarm(info, "PumpStalled", nil, ago(now, 40))
+      :ok = Alarms.clear_alarm(info, "PumpStalled", ago(now, 30))
+      :ok = Alarms.raise_alarm(info, "PumpStalled", nil, ago(now, 1))
+
+      assert [first, second] = alarms(device)
+      assert first.end_reason == :recovered
+      assert first.ended_at == ago(now, 15)
+      assert second.ended_at == nil and second.started_at == ago(now, 1)
+    end
+
+    test "never stamps a raise later than now", %{device: device, info: info, now: now} do
+      :ok = Alarms.raise_alarm(info, "Ahead", nil, later(now, 30))
+
+      assert [%Detection{started_at: started_at}] = alarms(device)
+      refute DateTime.after?(started_at, DateTime.utc_now())
+    end
+  end
+
+  describe "check/1" do
+    test "confirms one still raised once its minutes have passed", %{device: device, info: info, now: now} do
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 2))
+
+      assert {:ok, %{confirmed: 0}} = AlarmDetector.check(now)
+      assert {:ok, %{confirmed: 1}} = AlarmDetector.check(later(now, 10))
+
+      assert [%Detection{stage: :confirmed} = detection] = alarms(device)
+      assert detection.confirmed_at == later(now, 8)
+    end
+
+    test "ends one once its alarm has stayed clear, stamped when it was due", context do
+      %{device: device, info: info, now: now} = context
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 3))
+      :ok = Alarms.clear_alarm(info, "BatteryLow", ago(now, 2))
+
+      assert {:ok, %{ended: 0}} = AlarmDetector.check(now)
+      assert {:ok, %{ended: 1}} = AlarmDetector.check(later(now, 20))
+
+      assert [%Detection{end_reason: :recovered} = detection] = alarms(device)
+      assert detection.ended_at == later(now, 13)
+      refute Detection.raised?(detection)
+    end
+
+    test "leaves an alarm raised on a device that went offline open", %{device: device, info: info, now: now} do
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 30))
+
+      assert {:ok, %{ended: 0}} = AlarmDetector.check(later(now, 600))
+      assert [%Detection{ended_at: nil, stage: :confirmed}] = alarms(device)
+    end
+  end
+
+  describe "health status" do
+    test "a confirmed alarm counts as its rule says", context do
+      %{owner: owner, product: product, device: device, info: info, now: now} = context
+      count_as(product, owner, [{"SoilProbe.SensorTimeout", :unhealthy}, {"SoilProbe.*", :warning}])
+
+      :ok = Alarms.sync(info, %{"SoilProbe.BatteryLow" => nil}, ago(now, 20))
+
+      assert %DeviceHealth{status: :warning, causes: [%{"kind" => "alarm", "key" => "SoilProbe.BatteryLow"}]} =
+               Repo.get_by(DeviceHealth, device_id: device.id)
+
+      :ok = Alarms.sync(info, %{"SoilProbe.BatteryLow" => nil, "SoilProbe.SensorTimeout" => nil}, ago(now, 20))
+
+      assert %DeviceHealth{status: :unhealthy, causes: [_, _]} = Repo.get_by(DeviceHealth, device_id: device.id)
+    end
+
+    test "a suspected alarm and one no rule counts don't", context do
+      %{owner: owner, product: product, device: device, info: info, now: now} = context
+      count_as(product, owner, [{"BatteryLow", :unhealthy}])
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, now)
+      :ok = Alarms.raise_alarm(info, "disk_almost_full", nil, ago(now, 60))
+
+      assert Repo.get_by(DeviceHealth, device_id: device.id) == nil
+
+      {:ok, _counts} = AlarmDetector.check(later(now, 10))
+
+      assert %DeviceHealth{status: :unhealthy, causes: [%{"key" => "BatteryLow"}]} =
+               Repo.get_by(DeviceHealth, device_id: device.id)
+    end
+
+    test "keeps counting through a gap, and stops when it ends", context do
+      %{owner: owner, product: product, device: device, info: info, now: now} = context
+      count_as(product, owner, [], :warning)
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 30))
+      :ok = Alarms.clear_alarm(info, "BatteryLow", ago(now, 5))
+
+      assert %DeviceHealth{status: :warning} = Repo.get_by(DeviceHealth, device_id: device.id)
+
+      {:ok, %{ended: 1}} = AlarmDetector.check(later(now, 10))
+
+      assert %DeviceHealth{status: :unknown, causes: []} = Repo.get_by(DeviceHealth, device_id: device.id)
+    end
+  end
+
+  describe "dismissing" do
+    test "ends the detection, not the alarm, and keeps the alarm quiet until it stays clear", context do
+      %{owner: owner, org: org, product: product, device: device, info: info, now: now} = context
+      count_as(product, owner, [{"BatteryLow", :warning}])
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 30))
+      [detection] = alarms(device)
+
+      assert {:ok, %Detection{end_reason: :dismissed}} =
+               HealthDetections.dismiss(scope(owner, org), detection.id, :expected, "Swapping batteries")
+
+      assert [%DeviceAlarm{alarm: "BatteryLow"}] = Repo.all(where(DeviceAlarm, device_id: ^device.id))
+      assert %DeviceHealth{status: :unknown} = Repo.get_by(DeviceHealth, device_id: device.id)
+
+      assert [entry] = Repo.all(where(AuditLog, resource_id: ^device.id, kind: :alarm_dismissed))
+      assert entry.description =~ "dismissed the BatteryLow alarm on device #{device.identifier}"
+
+      # Raised again while quiet: nothing new opens, and the dismissed row keeps
+      # the edges.
+      :ok = Alarms.clear_alarm(info, "BatteryLow", ago(now, 20))
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 10))
+      assert [%Detection{end_reason: :dismissed, cleared_at: nil}] = alarms(device)
+
+      :ok = Alarms.clear_alarm(info, "BatteryLow", ago(now, 5))
+      assert {:ok, %{cleared: 0}} = AlarmDetector.check(now)
+      assert {:ok, %{cleared: 1}} = AlarmDetector.check(later(now, 10))
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, later(now, 11))
+      assert [%Detection{cleared_at: %DateTime{}}, %Detection{ended_at: nil}] = alarms(device)
+    end
+  end
+
+  describe "moving a device" do
+    test "ends its alarms there and opens them in the new product", context do
+      %{owner: owner, org: org, device: device, info: info, now: now} = context
+      new_product = Fixtures.product_fixture(owner, org, %{name: "Elsewhere"})
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", "3.1 V", ago(now, 30))
+
+      {:ok, _moved} = Devices.move(device, new_product, owner)
+
+      assert [moved, reopened] = alarms(device)
+      assert moved.end_reason == :moved
+      assert reopened.product_id == new_product.id and reopened.ended_at == nil
+      assert Detection.description(reopened) == "3.1 V"
+      assert [%DeviceAlarm{product_id: product_id}] = Repo.all(where(DeviceAlarm, device_id: ^device.id))
+      assert product_id == new_product.id
+    end
+  end
+end

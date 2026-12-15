@@ -18,6 +18,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.Devices.AdvancedQuery
   alias NervesHub.Devices.Certificates
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceAlarm
   alias NervesHub.Devices.DeviceCertificate
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Devices.DeviceFiltering
@@ -1446,6 +1447,14 @@ defmodule NervesHub.Devices do
       :components,
       from(c in DeviceComponent, where: c.device_id == ^device.id),
       set: [product_id: product.id, updated_at: DateTime.utc_now()]
+    )
+    # Raised alarms carry their product for the product's alarm filters and
+    # counts, so they go with the device too, and open as detections in the
+    # new product below (`HealthDetections.end_for_move/2`).
+    |> Multi.update_all(
+      :alarms,
+      from(a in DeviceAlarm, where: a.device_id == ^device.id),
+      set: [product_id: product.id]
     )
     # Its open anomalies end, from the device as it was before the move, so
     # their Activity entries stay with the organization they were raised in.

@@ -1,0 +1,53 @@
+defmodule NervesHub.HealthDetections.AlarmRule do
+  @moduledoc """
+  What alarms with a name, or with names that start the same way, count as
+  toward a device's health status once confirmed. One of a product's
+  `NervesHub.HealthDetections.AlarmSettings` rules.
+
+  `pattern` is an alarm's name as it's stored (without the `Elixir.` prefix
+  the alarm handler adds), or the start of names followed by `*`, such as
+  `SoilProbe.*`. A `*` anywhere else is part of the name.
+  """
+  use Ecto.Schema
+
+  import Ecto.Changeset
+
+  @type t :: %__MODULE__{pattern: String.t(), counts_as: :none | :warning | :unhealthy}
+
+  # An alarm name is at most 255 characters, and a prefix is shorter.
+  @max_length 255
+
+  @primary_key false
+  embedded_schema do
+    field(:pattern, :string)
+    field(:counts_as, Ecto.Enum, values: [:none, :warning, :unhealthy])
+  end
+
+  @doc "Checks a rule: a name or a prefix with something before its `*`, and what it counts as."
+  @spec changeset(t(), map()) :: Ecto.Changeset.t()
+  def changeset(%__MODULE__{} = rule, attrs) do
+    rule
+    |> cast(attrs, [:pattern, :counts_as])
+    |> update_change(:pattern, &String.trim/1)
+    |> validate_required([:pattern, :counts_as])
+    |> validate_length(:pattern, max: @max_length)
+    |> validate_change(:pattern, fn :pattern, pattern ->
+      if pattern == "*", do: [pattern: "needs a name before the *"], else: []
+    end)
+  end
+
+  @doc "Whether `rule` is a prefix (it ends in `*`)."
+  @spec prefix?(t()) :: boolean()
+  def prefix?(%__MODULE__{pattern: pattern}) when is_binary(pattern), do: String.ends_with?(pattern, "*")
+  def prefix?(%__MODULE__{}), do: false
+
+  @doc "Whether `rule` is a prefix that `name` starts with."
+  @spec prefix_of?(t(), String.t()) :: boolean()
+  def prefix_of?(%__MODULE__{pattern: pattern} = rule, name) when is_binary(name) do
+    prefix?(rule) and String.starts_with?(name, String.trim_trailing(pattern, "*"))
+  end
+
+  @doc "Whether `rule` decides what `name` counts as on its own: an exact rule for it, or a prefix it starts with."
+  @spec matches?(t(), String.t()) :: boolean()
+  def matches?(%__MODULE__{pattern: pattern} = rule, name), do: pattern == name or prefix_of?(rule, name)
+end

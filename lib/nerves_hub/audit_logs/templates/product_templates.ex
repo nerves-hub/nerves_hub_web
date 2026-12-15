@@ -7,6 +7,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.ErrorReports.ErrorGroup
   alias NervesHub.Firmwares.Firmware
+  alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.HealthDetections.HealthStatusSettings
   alias NervesHub.HealthDetections.UpdateFailureSettings
@@ -232,6 +233,45 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
     |> Outliers.metrics()
     |> Outliers.rows()
     |> Enum.map_join(", ", fn {_kind, name} -> name end)
+  end
+
+  @doc """
+  Records a change to how a product's devices' alarms are kept as
+  detections and what each counts as. Writes nothing when nothing changed.
+  """
+  @spec audit_alarm_settings_saved(AuditLogs.actor(), Product.t(), AlarmSettings.t(), AlarmSettings.t()) :: :ok
+  def audit_alarm_settings_saved(actor, product, %AlarmSettings{} = was, %AlarmSettings{} = now) do
+    changes =
+      Enum.reject(
+        [
+          alarm_rules(was) != alarm_rules(now) &&
+            "changed what alarms count as from #{alarm_rules(was)} to #{alarm_rules(now)}",
+          alarm_minutes(was) != alarm_minutes(now) &&
+            "changed when alarm detections confirm and end from #{alarm_minutes(was)} to #{alarm_minutes(now)}"
+        ],
+        &(&1 == false)
+      )
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} #{Enum.join(changes, " and ")} in product #{product.name}"
+      )
+    end
+  end
+
+  # "SoilProbe.* Warning, disk_almost_full nothing, any other nothing"
+  defp alarm_rules(%AlarmSettings{} = settings) do
+    rules = Enum.map(settings.rules, &"#{&1.pattern} #{counted_as(&1.counts_as)}")
+    Enum.join(rules ++ ["any other #{counted_as(settings.default)}"], ", ")
+  end
+
+  # "confirmed 10 minutes after it's raised, ended 15 minutes after it clears"
+  defp alarm_minutes(%AlarmSettings{} = settings) do
+    "confirmed #{settings.confirm_minutes} minutes after it's raised, ended #{settings.clear_minutes} minutes after it clears"
   end
 
   @spec audit_health_status_saved(AuditLogs.actor(), Product.t(), HealthStatusSettings.t(), HealthStatusSettings.t()) ::

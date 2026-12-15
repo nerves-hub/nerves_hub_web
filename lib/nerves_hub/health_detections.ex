@@ -9,7 +9,10 @@ defmodule NervesHub.HealthDetections do
   which health evaluation keeps (`HealthDetections.ThresholdDetector`), and
   failing updates, a device that keeps failing to take the firmware it's
   sent, kept as each update's outcome is recorded
-  (`HealthDetections.UpdateFailureDetector`, `save_update_failures/3`). Flapping
+  (`HealthDetections.UpdateFailureDetector`, `save_update_failures/3`), and
+  alarms, kept as each device raises and clears them
+  (`HealthDetections.AlarmDetector`), which members set with
+  `save_alarms/3`. Flapping
   needs analytics, since drops are read from connection history
   (`available?/0`), and nothing else: it doesn't follow a product's anomalies
   mode. It's on for every product until the product's members turn it off,
@@ -19,8 +22,8 @@ defmodule NervesHub.HealthDetections do
   Every read for a person takes their scope and goes through
   `NervesHub.Devices.Visibility.where_visible/2`, so a member who sees only
   some devices sees only theirs. Dismissing a flapping connection, a
-  threshold or failing updates needs `health_detection:dismiss`, checked by
-  the caller in the scope's organization.
+  threshold, failing updates or an alarm needs `health_detection:dismiss`,
+  checked by the caller in the scope's organization.
 
   A device's health status is worked out from its detections
   (`HealthDetections.Status`), by what each kind counts as in its product
@@ -41,6 +44,8 @@ defmodule NervesHub.HealthDetections do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.Visibility
+  alias NervesHub.HealthDetections.AlarmDetector
+  alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.FlappingDetector
   alias NervesHub.HealthDetections.FlappingRules
@@ -60,7 +65,7 @@ defmodule NervesHub.HealthDetections do
   @open_limit 500
 
   # The platform's own kinds, which `dismiss/4` dismisses and a move ends.
-  @dismissible [:flapping, :threshold, :update_failure]
+  @dismissible [:flapping, :threshold, :update_failure, :alarm]
 
   @doc "Whether flapping connections are looked for on this instance: only where analytics is on."
   @spec available?() :: boolean()
@@ -206,6 +211,36 @@ defmodule NervesHub.HealthDetections do
   end
 
   @doc """
+  Saves how a product's devices' alarms are kept as detections and what
+  each counts as, from `attrs` as `AlarmSettings.changeset/2` takes them.
+
+  Saved under a lock on the product, with an audit log entry naming `actor`
+  when anything changed. A change to what any alarm counts as queues a job
+  that works out again the status of every device it could change
+  (`Workers.RefreshHealthStatus`), in the same transaction. New minutes
+  apply from the next check (`AlarmDetector.check/1`).
+  """
+  @spec save_alarms(Product.t(), map(), AuditLogs.actor()) ::
+          {:ok, Product.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def save_alarms(%Product{} = product, attrs, actor) when is_map(attrs) do
+    Repo.transact(fn ->
+      with {:ok, locked} <- lock_product(product),
+           {:ok, saved} <- locked |> Product.alarms_changeset(attrs) |> Repo.update(),
+           was = alarm_settings(locked),
+           now = alarm_settings(saved),
+           :ok <- RefreshHealthStatus.enqueue_if(saved.id, {was.default, was.rules} != {now.default, now.rules}) do
+        :ok = ProductTemplates.audit_alarm_settings_saved(actor, saved, was, now)
+        {:ok, saved}
+      end
+    end)
+  end
+
+  @doc "How a product's devices' alarms are kept as detections, and what each counts as."
+  @spec alarm_settings(Product.t()) :: AlarmSettings.t()
+  def alarm_settings(%Product{alarms: %AlarmSettings{} = settings}), do: settings
+  def alarm_settings(%Product{}), do: %AlarmSettings{}
+
+  @doc """
   How many detections of each kind `HealthStatusSettings` sets are open in
   the product now, on the devices `scope` sees: thresholds by the level
   they're at, and flapping connections, anomalies and outliers once
@@ -320,17 +355,20 @@ defmodule NervesHub.HealthDetections do
   end
 
   @doc """
-  Ends a device's open flapping, threshold and failing updates detections
-  as `:moved`, from `NervesHub.Devices.move/3` inside its transaction.
+  Ends a device's open flapping, threshold, failing updates and alarm
+  detections as `:moved`, from `NervesHub.Devices.move/3` inside its
+  transaction.
 
   The new product judges the device afresh: flapping from the drops it has
-  there, thresholds from its next report, and failing updates from its next
-  update. A move within the same product ends nothing.
+  there, thresholds from its next report, failing updates from its next
+  update, and each alarm it has raised as if raised at the move
+  (`AlarmDetector.reopen_for_move/3`). A move within the same product ends
+  nothing.
   """
   @spec end_for_move(Device.t(), Product.t()) :: {:ok, non_neg_integer()}
   def end_for_move(%Device{product_id: product_id}, %Product{id: product_id}), do: {:ok, 0}
 
-  def end_for_move(%Device{} = device, %Product{}) do
+  def end_for_move(%Device{} = device, %Product{} = product) do
     now = DateTime.utc_now(:second)
 
     {count, _ended} =
@@ -338,14 +376,22 @@ defmodule NervesHub.HealthDetections do
       |> where([f], f.device_id == ^device.id and f.kind in @dismissible and is_nil(f.ended_at))
       |> Repo.update_all(set: [ended_at: now, end_reason: :moved, updated_at: DateTime.to_naive(now)])
 
+    :ok =
+      AlarmDetector.reopen_for_move(
+        %{device_id: device.id, product_id: device.product_id, org_id: device.org_id},
+        product,
+        now
+      )
+
     {:ok, count}
   end
 
   @doc """
-  Dismisses an open flapping connection, threshold or failing updates
-  detection as `:expected` (it was meant to happen) or `:not_a_problem`,
-  with an optional note of up to `Detection.note_max_length/0` characters.
-  It stops counting toward the device's health status at once.
+  Dismisses an open flapping connection, threshold, failing updates or
+  alarm detection as `:expected` (it was meant to happen) or
+  `:not_a_problem`, with an optional note of up to
+  `Detection.note_max_length/0` characters. It stops counting toward the
+  device's health status at once.
 
   After a flapping connection, the detector raises nothing new for the
   device until it has held one connection for the product's `hold_hours`.
@@ -353,7 +399,9 @@ defmodule NervesHub.HealthDetections do
   back within its warning threshold (`ThresholdDetector`). After failing
   updates, nothing opens until the device takes firmware or is sent
   different firmware (`UpdateFailureDetector`), or failing updates are
-  turned off.
+  turned off. After an alarm, nothing opens for it on that device until it
+  has stayed clear for the product's `clear_minutes` (`AlarmDetector`).
+  Dismissing one never clears the alarm itself.
 
   Writes an Activity entry on the device naming who dismissed it, in the
   same transaction. Finds the detection through `scope`, among the devices
@@ -410,6 +458,9 @@ defmodule NervesHub.HealthDetections do
   defp audit_dismissed(user, device, %Detection{kind: :update_failure} = detection),
     do: DeviceTemplates.audit_update_failure_dismissed(user, device, detection)
 
+  defp audit_dismissed(user, device, %Detection{kind: :alarm} = detection),
+    do: DeviceTemplates.audit_alarm_dismissed(user, device, detection)
+
   defp fetch_open_visible(scope, org_id, id) do
     Device
     |> where([d], d.org_id == ^org_id and is_nil(d.deleted_at))
@@ -429,9 +480,9 @@ defmodule NervesHub.HealthDetections do
   ## What a person sees
 
   @doc """
-  The device's open thresholds, flapping connections and failing updates,
-  the ones that can be dismissed, oldest first, for its Health tab. None
-  for a device `scope` doesn't see.
+  The device's open thresholds, flapping connections, failing updates and
+  alarms, the ones that can be dismissed, oldest first, for its Health tab.
+  None for a device `scope` doesn't see.
   """
   @spec open_on_device(Scope.t(), Device.t()) :: [Detection.t()]
   def open_on_device(%Scope{} = scope, %Device{id: device_id}) do

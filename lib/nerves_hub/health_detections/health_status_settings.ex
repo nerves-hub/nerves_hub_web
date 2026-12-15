@@ -11,12 +11,18 @@ defmodule NervesHub.HealthDetections.HealthStatusSettings do
   defaults: thresholds as Warning and Unhealthy, flapping and failing
   updates as Warning, and anomalies and outliers as nothing.
 
+  An alarm counts once confirmed too, as its name's rule says in the
+  product's `AlarmSettings`, which aren't kept here. `alarms` carries them
+  for `NervesHub.HealthDetections.Status.counting/1`, and is never stored.
+
   Stored in `products.health_status`, which changes through
   `NervesHub.HealthDetections.save_health_status/3` alone.
   """
   use Ecto.Schema
 
   import Ecto.Changeset
+
+  alias NervesHub.HealthDetections.AlarmSettings
 
   @type level() :: :warning | :unhealthy
   @type t :: %__MODULE__{
@@ -25,7 +31,8 @@ defmodule NervesHub.HealthDetections.HealthStatusSettings do
           flapping: level() | :none,
           update_failure: level() | :none,
           anomaly: level() | :none,
-          outlier: level() | :none
+          outlier: level() | :none,
+          alarms: AlarmSettings.t() | nil
         }
 
   @typedoc "A setting's name: the kind of detection it's for, as `kinds/0` lists them."
@@ -41,6 +48,7 @@ defmodule NervesHub.HealthDetections.HealthStatusSettings do
     field(:update_failure, Ecto.Enum, values: [:none, :warning, :unhealthy], default: :warning)
     field(:anomaly, Ecto.Enum, values: [:none, :warning, :unhealthy], default: :none)
     field(:outlier, Ecto.Enum, values: [:none, :warning, :unhealthy], default: :none)
+    field(:alarms, :any, virtual: true)
   end
 
   @doc "Each setting, in the order the settings page lists them."

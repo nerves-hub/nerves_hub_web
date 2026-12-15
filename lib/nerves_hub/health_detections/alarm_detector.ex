@@ -1,0 +1,436 @@
+defmodule NervesHub.HealthDetections.AlarmDetector do
+  @moduledoc """
+  Keeps an `:alarm` detection for each alarm a device raises, from its first
+  raise until the alarm has stayed clear.
+
+  `NervesHub.Devices.Alarms` records each raise and clear here (`record/4`)
+  in the transaction that changes `device_alarms`, after locking the
+  device's health row (`Status.lock_all/1`), and works out the device's
+  status in that transaction too. With its product's `AlarmSettings`:
+
+    * a raise opens a detection, suspected, or confirmed already when the
+      alarm was raised `confirm_minutes` ago (0 confirms it at once);
+    * a raise while one is open carries it on, and its third raise confirms
+      it;
+    * a clear leaves it open, still counting;
+    * `NervesHub.Workers.CheckAlarms` checks every minute (`check/1`),
+      confirming a suspected one whose alarm has stayed raised for
+      `confirm_minutes`, and ending `:recovered` one whose alarm has stayed
+      clear for `clear_minutes`. A raise that comes after that, before the
+      check has run, ends it first and opens a new one.
+
+  Times are the device's own where it gave a believable one
+  (`NervesHub.Extensions.Alarms`), never later than now, and no raise or
+  clear is earlier than the one before it on the same row. One the check
+  confirms or ends is stamped when it was due, not when the check ran.
+
+  A dismissed one keeps its alarm quiet on that device: its raises and
+  clears go on the dismissed row, and nothing new opens for it until the
+  alarm has stayed clear for `clear_minutes`, when the check clears it
+  (`cleared_at`).
+
+  A device that's offline keeps the alarms it had raised, so their
+  detections stay open and counting until it's back and sends its alarms.
+  """
+
+  import Ecto.Query
+
+  alias NervesHub.Devices.DeviceAlarm
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.AlarmSettings
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Status
+  alias NervesHub.Products.Product
+  alias NervesHub.Repo
+
+  @detector "alarm"
+  @version "1"
+
+  # The raises and clears a detection keeps, the latest ones.
+  @kept_edges 200
+
+  # Devices settled in one transaction by the minute check.
+  @devices_per_transaction 500
+
+  @typedoc "The device whose alarms changed."
+  @type device() :: %{
+          required(:device_id) => pos_integer(),
+          required(:product_id) => pos_integer(),
+          required(:org_id) => pos_integer(),
+          optional(atom()) => any()
+        }
+
+  @typedoc "An alarm raised: its name, what the device said about it, and when."
+  @type raise() :: {String.t(), String.t() | nil, DateTime.t()}
+
+  @typedoc "An alarm cleared: its name and when."
+  @type clear() :: {String.t(), DateTime.t()}
+
+  @type counts() :: %{confirmed: non_neg_integer(), ended: non_neg_integer(), cleared: non_neg_integer()}
+
+  @doc "The detector's name, as its detections store it."
+  @spec detector() :: String.t()
+  def detector(), do: @detector
+
+  ## Raises and clears
+
+  @doc """
+  Records that `device` raised the alarms in `raised` and cleared those in
+  `cleared`, as of `now`, on its alarm detections.
+
+  Runs in the transaction that changed the device's alarms, after
+  `Status.lock_all/1` locked its health row. The caller works out the
+  device's status afterwards (`Status.update/1`).
+  """
+  @spec record(device(), [raise()], [clear()], DateTime.t()) :: :ok
+  def record(_device, [], [], _now), do: :ok
+
+  def record(device, raised, cleared, %DateTime{} = now) when is_list(raised) and is_list(cleared) do
+    now = DateTime.truncate(now, :second)
+    settings = settings(device.product_id)
+    {open, quiet} = [device.device_id] |> read() |> split()
+
+    writes =
+      Enum.flat_map(raised, fn {name, description, at} ->
+        on_raise(device, name, description, clamp(at, now), open, quiet, settings, now)
+      end) ++
+        Enum.flat_map(cleared, fn {name, at} -> on_clear(name, clamp(at, now), open, quiet) end)
+
+    write(writes, now)
+  end
+
+  defp on_raise(device, name, description, at, open, quiet, settings, now) do
+    case {Map.get(open, name), Map.get(quiet, name)} do
+      {%Detection{} = detection, _quiet} ->
+        if not Detection.raised?(detection) and not DateTime.after?(ends_at(detection, settings), at) do
+          [
+            {:end, detection, ends_at(detection, settings)},
+            {:insert, new_row(device, name, description, at, settings, now)}
+          ]
+        else
+          [{:update, detection, raise_changes(detection, description, later(at, detection.latest_at), settings, now)}]
+        end
+
+      {nil, %Detection{} = detection} ->
+        at = later(at, detection.latest_at)
+        [{:quiet, detection, %{latest_at: at, metadata: edge(detection.metadata, at, :raised, description)}}]
+
+      {nil, nil} ->
+        [{:insert, new_row(device, name, description, at, settings, now)}]
+    end
+  end
+
+  defp on_clear(name, at, open, quiet) do
+    case {Map.get(open, name), Map.get(quiet, name)} do
+      {%Detection{} = detection, _quiet} ->
+        at = later(at, detection.latest_at)
+        [{:update, detection, %{latest_at: at, metadata: edge(detection.metadata, at, :cleared, nil)}}]
+
+      {nil, %Detection{} = detection} ->
+        at = later(at, detection.latest_at)
+        [{:quiet, detection, %{latest_at: at, metadata: edge(detection.metadata, at, :cleared, nil)}}]
+
+      {nil, nil} ->
+        []
+    end
+  end
+
+  # A raise carries the episode on, and confirms it at its third raise or
+  # once it was raised `confirm_minutes` ago.
+  defp raise_changes(detection, description, at, settings, now) do
+    raises = round(detection.latest || 0) + 1
+
+    changes = %{
+      latest: raises / 1,
+      latest_at: at,
+      last_outside_at: at,
+      metadata: edge(detection.metadata, at, :raised, description)
+    }
+
+    cond do
+      detection.stage == :confirmed ->
+        changes
+
+      raises >= 3 ->
+        Map.merge(changes, %{stage: :confirmed, confirmed_at: at})
+
+      due?(confirms_at(at, settings), now) ->
+        Map.merge(changes, %{stage: :confirmed, confirmed_at: confirms_at(at, settings)})
+
+      true ->
+        changes
+    end
+  end
+
+  defp new_row(device, name, description, at, settings, now) do
+    naive_now = DateTime.to_naive(now)
+    confirmed? = due?(confirms_at(at, settings), now)
+
+    %{
+      org_id: device.org_id,
+      product_id: device.product_id,
+      device_id: device.device_id,
+      kind: :alarm,
+      key: name,
+      direction: :up,
+      detector: @detector,
+      detector_version: @version,
+      stage: if(confirmed?, do: :confirmed, else: :suspected),
+      started_at: at,
+      detected_at: at,
+      confirmed_at: if(confirmed?, do: confirms_at(at, settings)),
+      latest: 1.0,
+      latest_at: at,
+      last_outside_at: at,
+      metadata: edge(%{}, at, :raised, description),
+      inserted_at: naive_now,
+      updated_at: naive_now
+    }
+  end
+
+  # The metadata with one more raise or clear, the latest `@kept_edges`
+  # kept. A raise keeps what the device said about it.
+  defp edge(metadata, at, edge, description) do
+    edges = Enum.take((metadata["edges"] || []) ++ [[DateTime.to_unix(at), Atom.to_string(edge)]], -@kept_edges)
+    metadata = Map.merge(metadata, %{"edges" => edges, "raised" => edge == :raised})
+    if edge == :raised, do: Map.put(metadata, "description", description), else: metadata
+  end
+
+  ## The minute check
+
+  @doc """
+  Confirms the suspected alarm detections whose alarm has stayed raised for
+  their product's `confirm_minutes`, ends `:recovered` the open ones whose
+  alarm has stayed clear for `clear_minutes`, and clears the dismissed ones
+  whose alarm has stayed clear that long, as of `now`.
+
+  Reads what could be due without a lock, then settles the devices that
+  are, a few hundred at a time, each in a transaction that locks their
+  health rows first (`Status.lock_all/1`) and reads their detections again,
+  as a raise or clear arriving meanwhile would have changed them. Works out
+  their status again in that transaction, announced once it commits.
+  """
+  @spec check(DateTime.t()) :: {:ok, counts()}
+  def check(%DateTime{} = now \\ DateTime.utc_now()) do
+    now = DateTime.truncate(now, :second)
+
+    counts =
+      candidates()
+      |> read()
+      |> due(now)
+      |> Enum.chunk_every(@devices_per_transaction)
+      |> Enum.reduce(%{confirmed: 0, ended: 0, cleared: 0}, fn device_ids, counts ->
+        {:ok, settled} = device_ids |> settle(now) |> Status.announced()
+        Map.merge(counts, settled, fn _key, a, b -> a + b end)
+      end)
+
+    {:ok, counts}
+  end
+
+  # The devices with an alarm detection that could be due: open and
+  # suspected, open with its alarm clear, or dismissed and not cleared.
+  defp candidates() do
+    open =
+      from(f in Detection,
+        where: f.kind == :alarm and f.detector == @detector and is_nil(f.ended_at),
+        where: f.stage == :suspected or fragment("(?->>'raised')::boolean IS NOT TRUE", f.metadata),
+        select: f.device_id
+      )
+
+    quiet =
+      from(f in Detection,
+        where: f.kind == :alarm and f.detector == @detector,
+        where: f.end_reason == :dismissed and is_nil(f.cleared_at),
+        select: f.device_id
+      )
+
+    open |> union(^quiet) |> Repo.all()
+  end
+
+  # The devices with something due, from their detections.
+  defp due(detections, now) do
+    settings = products_settings(detections)
+
+    detections
+    |> Enum.filter(&(settle_one(&1, Map.get(settings, &1.product_id, %AlarmSettings{}), now) != nil))
+    |> Enum.map(& &1.device_id)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp settle(device_ids, now) do
+    Repo.transact(fn ->
+      :ok = Status.lock_all(device_ids)
+      detections = read(device_ids)
+      settings = products_settings(detections)
+
+      writes =
+        detections
+        |> Enum.map(&settle_one(&1, Map.get(settings, &1.product_id, %AlarmSettings{}), now))
+        |> Enum.reject(&is_nil/1)
+
+      :ok = write(writes, now)
+
+      counts = %{
+        confirmed: Enum.count(writes, &match?({:update, _detection, _changes}, &1)),
+        ended: Enum.count(writes, &match?({:end, _detection, _at}, &1)),
+        cleared: Enum.count(writes, &match?({:clear, _detection, _at}, &1))
+      }
+
+      changed = for {event, detection, _} <- writes, event in [:update, :end], uniq: true, do: detection.device_id
+      {:ok, {counts, Status.update(changed)}}
+    end)
+  end
+
+  # What's due for one detection as of `now`, or nil.
+  defp settle_one(%Detection{ended_at: nil} = detection, settings, now) do
+    raised? = Detection.raised?(detection)
+
+    cond do
+      raised? and detection.stage == :suspected and due?(confirms_at(detection.last_outside_at, settings), now) ->
+        {:update, detection, %{stage: :confirmed, confirmed_at: confirms_at(detection.last_outside_at, settings)}}
+
+      not raised? and due?(ends_at(detection, settings), now) ->
+        {:end, detection, ends_at(detection, settings)}
+
+      true ->
+        nil
+    end
+  end
+
+  defp settle_one(%Detection{} = detection, settings, now) do
+    if not Detection.raised?(detection) and due?(ends_at(detection, settings), now),
+      do: {:clear, detection, ends_at(detection, settings)}
+  end
+
+  ## Moves
+
+  @doc """
+  Opens an alarm detection in `product` for each alarm `device` has raised,
+  as if raised `now`, and clears the dismissed ones it had, once its move
+  there has ended its open ones (`HealthDetections.end_for_move/2`). In the
+  move's transaction.
+  """
+  @spec reopen_for_move(device(), Product.t(), DateTime.t()) :: :ok
+  def reopen_for_move(device, %Product{} = product, %DateTime{} = now) do
+    now = DateTime.truncate(now, :second)
+    settings = HealthDetections.alarm_settings(product)
+    device = %{device | product_id: product.id, org_id: product.org_id}
+
+    {_count, _cleared} =
+      Detection
+      |> where([f], f.device_id == ^device.device_id and f.kind == :alarm and f.detector == @detector)
+      |> where([f], f.end_reason == :dismissed and is_nil(f.cleared_at))
+      |> Repo.update_all(set: [cleared_at: now, updated_at: DateTime.to_naive(now)])
+
+    DeviceAlarm
+    |> where([a], a.device_id == ^device.device_id)
+    |> select([a], {a.alarm, a.description})
+    |> Repo.all()
+    |> Enum.map(fn {name, description} -> {:insert, new_row(device, name, description, now, settings, now)} end)
+    |> write(now)
+  end
+
+  ## Reading and writing
+
+  # The alarm detections of `device_ids` that can still change: open, or
+  # dismissed and not cleared yet.
+  defp read([]), do: []
+
+  defp read(device_ids) do
+    Detection
+    |> where([f], f.device_id in ^device_ids and f.kind == :alarm and f.detector == @detector)
+    |> where([f], is_nil(f.ended_at) or (f.end_reason == :dismissed and is_nil(f.cleared_at)))
+    |> order_by([f], asc: f.id)
+    |> Repo.all()
+  end
+
+  # Open by name, and dismissed by name, the latest where there's more than
+  # one.
+  defp split(detections) do
+    {open, quiet} = Enum.split_with(detections, &is_nil(&1.ended_at))
+    {Map.new(open, &{&1.key, &1}), Map.new(quiet, &{&1.key, &1})}
+  end
+
+  defp settings(product_id) do
+    case Repo.get(Product, product_id) do
+      %Product{} = product -> HealthDetections.alarm_settings(product)
+      nil -> %AlarmSettings{}
+    end
+  end
+
+  defp products_settings(detections) do
+    product_ids = detections |> Enum.map(& &1.product_id) |> Enum.uniq()
+
+    Product
+    |> where([p], p.id in ^product_ids)
+    |> Repo.all()
+    |> Map.new(&{&1.id, HealthDetections.alarm_settings(&1)})
+  end
+
+  # Ends before opens, so a new episode can open beside the one it follows.
+  # An update or an end touches a detection still open, and a change to a
+  # dismissed one only while it's quiet.
+  defp write(writes, now) do
+    naive_now = DateTime.to_naive(now)
+
+    for {:end, detection, at} <- writes do
+      open_row(detection.id)
+      |> Repo.update_all(set: [ended_at: at, end_reason: :recovered, updated_at: naive_now])
+    end
+
+    case for({:insert, row} <- writes, do: row) do
+      [] ->
+        :ok
+
+      rows ->
+        {_count, _rows} =
+          Repo.insert_all(Detection, rows,
+            on_conflict: :nothing,
+            conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
+          )
+
+        :ok
+    end
+
+    for {:update, detection, changes} <- writes do
+      open_row(detection.id)
+      |> Repo.update_all(set: Map.to_list(Map.put(changes, :updated_at, naive_now)))
+    end
+
+    for {:quiet, detection, changes} <- writes do
+      detection.id
+      |> quiet_row()
+      |> Repo.update_all(set: Map.to_list(Map.put(changes, :updated_at, naive_now)))
+    end
+
+    for {:clear, detection, at} <- writes do
+      detection.id
+      |> quiet_row()
+      |> Repo.update_all(set: [cleared_at: at, updated_at: naive_now])
+    end
+
+    :ok
+  end
+
+  defp open_row(id), do: where(Detection, [f], f.id == ^id and is_nil(f.ended_at))
+
+  defp quiet_row(id) do
+    where(Detection, [f], f.id == ^id and f.end_reason == :dismissed and is_nil(f.cleared_at))
+  end
+
+  ## Times
+
+  defp confirms_at(raised_at, %AlarmSettings{confirm_minutes: minutes}), do: DateTime.add(raised_at, minutes, :minute)
+
+  defp ends_at(%Detection{latest_at: cleared_at}, %AlarmSettings{clear_minutes: minutes}),
+    do: DateTime.add(cleared_at, minutes, :minute)
+
+  defp due?(at, now), do: not DateTime.after?(at, now)
+
+  defp clamp(at, now), do: at |> DateTime.truncate(:second) |> earlier(now)
+
+  defp earlier(a, b), do: if(DateTime.after?(a, b), do: b, else: a)
+  defp later(a, nil), do: a
+  defp later(a, b), do: if(DateTime.before?(a, b), do: b, else: a)
+end

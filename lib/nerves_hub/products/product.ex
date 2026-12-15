@@ -12,6 +12,7 @@ defmodule NervesHub.Products.Product do
   alias NervesHub.Extensions.ProductExtensionsSetting
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.UpdateTool
+  alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.HealthDetections.HealthStatusSettings
   alias NervesHub.HealthDetections.UpdateFailureSettings
@@ -26,6 +27,7 @@ defmodule NervesHub.Products.Product do
   # `defaults_to_struct` reads FlappingSettings' struct as this compiles, but
   # records no dependency on it, so a new field there would leave a stale
   # default here.
+  require AlarmSettings, warn: false
   require FlappingSettings, warn: false
   require HealthStatusSettings, warn: false
   require UpdateFailureSettings, warn: false
@@ -132,6 +134,13 @@ defmodule NervesHub.Products.Product do
     # works out again the status of every device it could change.
     embeds_one(:health_status, HealthStatusSettings, on_replace: :update, defaults_to_struct: true)
 
+    # How the product's devices' alarms are kept as detections, and what each
+    # counts as. Empty until its members change it, which reads as the
+    # defaults. Changes through `NervesHub.HealthDetections.save_alarms/3`
+    # alone, which works out again the status of every device a rule change
+    # could change.
+    embeds_one(:alarms, AlarmSettings, on_replace: :update, defaults_to_struct: true)
+
     embeds_one(:extensions, ProductExtensionsSetting, on_replace: :update)
 
     field(:device_count, :integer, virtual: true)
@@ -196,6 +205,17 @@ defmodule NervesHub.Products.Product do
     product
     |> cast(%{health_status: attrs}, [])
     |> cast_embed(:health_status, with: &HealthStatusSettings.changeset/2, required: true)
+  end
+
+  @doc """
+  Changes how the product's devices' alarms are kept as detections and what
+  each counts as, from `attrs` as `AlarmSettings.changeset/2` takes them.
+  """
+  @spec alarms_changeset(t(), map()) :: Ecto.Changeset.t()
+  def alarms_changeset(%__MODULE__{} = product, attrs) when is_map(attrs) do
+    product
+    |> cast(%{alarms: attrs}, [])
+    |> cast_embed(:alarms, with: &AlarmSettings.changeset/2, required: true)
   end
 
   @doc """
