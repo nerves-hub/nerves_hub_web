@@ -494,7 +494,19 @@ when adding or removing one.
   a threshold of its health profile (`ThresholdDetector`), opening, moving
   its `level` and ending it in the transaction that saves the verdict. A
   dismissed threshold keeps its metric quiet until the metric is back within
-  its warning threshold.
+  its warning threshold. The Settings tab's Thresholds section lists the
+  product's health profiles under it, for a member who sees every device,
+  and edits the one picked in its URL (`profile`) as a draft
+  (`Components.ThresholdSettings`), saved whole by
+  `HealthProfiles.save_metrics/2`, with how many thresholds are open on each
+  metric. The page adds a platform profile itself, and its links to other
+  profiles ask first while there are unsaved changes. While there are some,
+  it shows what saving would do to the profile's devices: today's
+  `device_health` counts, moved by the difference between ClickHouse previews
+  of the saved and edited metrics (`HealthProfiles.preview_counts/5`), which
+  judge every device the way `HealthEvaluation` does but leave out readings
+  still in the analytics buffer. The product settings' old Device health
+  address (`/settings/health`) opens the Thresholds section.
   A device's health status is worked out from its detections
   (`HealthDetections.Status`): the worst level among those that count, by
   what each kind counts as in the product (`products.health_status`,
@@ -843,9 +855,8 @@ when adding or removing one.
   recalculation after the queueing settles it, and the group's orchestrator
   settles any left behind on its two-minute tick
   (`ManagedDeployments.settle_delta_statuses/1`).
-  A product's settings are three LiveViews, General (`live/product/settings.ex`),
-  Device health (`live/product/health_profiles.ex`) and API keys
-  (`live/product/api_keys.ex`), sharing their title and tabs from
+  A product's settings are two LiveViews, General (`live/product/settings.ex`)
+  and API keys (`live/product/api_keys.ex`), sharing their title and tabs from
   `components/product_settings.ex`. General is titled cards in two columns,
   like the device page's Settings tab, and draws its toggles with
   `components/switch.ex`. Anything there that changes every device, or can't
@@ -857,13 +868,8 @@ when adding or removing one.
   `dismissible` to false: no Cancel, and Escape and a click outside do
   nothing, so a stray click can't throw the key away. The dialog must not
   clip, because the API keys role picker is a popover that hangs past the
-  footer. Device health edits one profile at a time as a draft, saved whole by
-  `HealthProfiles.save_metrics/2`. While there are unsaved changes it shows
-  what saving would do to the profile's devices: today's `device_health`
-  counts, moved by the difference between ClickHouse previews of the saved
-  and edited metrics (`HealthProfiles.preview_counts/5`), which judge every
-  device the way `HealthEvaluation` does but leave out readings still in the
-  analytics buffer.
+  footer. Health profiles are edited on the Health signals page's Settings
+  tab, under Thresholds (see `health_detections.ex` above).
 - `controllers/` — JSON API (`controllers/api/`) and others. The API's
   devices list casts its filters with `DeviceFiltering.cast_filters/1`, as
   the web UI casts them with `parse_filters/1`, but answers a key that isn't

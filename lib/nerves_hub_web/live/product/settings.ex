@@ -14,7 +14,6 @@ defmodule NervesHubWeb.Live.Product.Settings do
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.ApiKeys
-  alias NervesHub.Products.HealthProfiles
   alias NervesHub.Products.Product
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.EarlyRelease
@@ -66,7 +65,6 @@ defmodule NervesHubWeb.Live.Product.Settings do
     |> assign(:shared_secrets, sort_secrets(product.shared_secret_auths))
     |> assign(:shared_auth_enabled, DeviceLink.shared_secrets_enabled?())
     |> assign(:new_secret_id, nil)
-    |> assign(:profile_count, HealthProfiles.count_for_product(product))
     |> assign(:api_key_count, ApiKeys.active_count(product))
     |> assign(:metric_labels, Products.custom_health_metrics_labels(product))
     |> assign(:extensions, extensions())

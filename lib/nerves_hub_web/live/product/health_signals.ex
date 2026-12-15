@@ -12,7 +12,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   every device where analytics is on. The Settings tab opens on what each
   kind of detection counts as toward a device's health status
   (`NervesHubWeb.Components.HealthStatusSection`), then each signal's
-  settings.
+  settings. Thresholds lists the product's health profiles under it, and
+  edits the one picked (`?profile=`) in
+  `NervesHubWeb.Components.ThresholdSettings`, for a member who sees every
+  device. The page adds a platform profile itself, and its links to other
+  profiles ask first while the open one has unsaved changes. The product
+  settings' old Device health address opens the Thresholds section.
 
   The Anomalies tab lists the open and ended anomalies (a device unlike its
   own usual range), where a member says whether an ended one was useful, and
@@ -61,6 +66,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Anomalies.BasicDetector
   alias NervesHub.Devices.Device
+  alias NervesHub.Firmwares
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.History
@@ -69,6 +75,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHub.HealthSignals
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
+  alias NervesHub.Products.HealthProfiles
   alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.AnomalySettings
   alias NervesHubWeb.Components.DeviceSleep
@@ -81,6 +88,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHubWeb.Components.HealthStatusSection
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.ProductList
+  alias NervesHubWeb.Components.ThresholdSettings
   alias Phoenix.LiveView.AsyncResult
 
   @page_sizes [25, 50, 100]
@@ -125,6 +133,16 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   @decorate requires_membership()
+  def mount(params, _session, %{assigns: %{current_scope: scope, live_action: :thresholds}} = socket) do
+    # The old Device health address; its links land on Thresholds.
+    query = compact(%{"tab" => "settings", "section" => "thresholds", "profile" => params["profile"]})
+
+    socket
+    |> push_navigate(to: ~p"/org/#{scope.org}/#{scope.product}/health?#{query}")
+    |> ok()
+  end
+
+  @decorate requires_membership()
   def mount(params, _session, %{assigns: %{current_scope: scope}} = socket) do
     if connected?(socket), do: schedule_refresh()
 
@@ -135,6 +153,14 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:outliers?, outliers_shown?(scope))
     |> assign(:flapping?, HealthDetections.available?())
     |> assign(:history?, HealthDetections.available?() and not Scope.devices_limited?(scope))
+    |> assign(:thresholds?, not Scope.devices_limited?(scope))
+    |> assign(:threshold_profiles, [])
+    |> assign(:threshold_device_counts, %{})
+    |> assign(:threshold_platforms, [])
+    |> assign(:threshold_profile_id, nil)
+    |> assign(:threshold_profile, nil)
+    |> assign(:threshold_unsaved, 0)
+    |> assign(:threshold_select_resets, 0)
     |> assign(:product_labels, Products.custom_health_metrics_labels(scope.product))
     |> assign(:recent_days, @recent_days)
     |> assign(:dismissing, nil)
@@ -180,6 +206,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:outlier_filters, parse_outlier_filters(params, tab))
     |> assign(:interface, if(tab in @flapping_tabs, do: one_of(params["interface"], @interfaces)))
     |> assign(:settings_section, section_param(params, socket.assigns))
+    |> assign_threshold_profile_id(params)
     |> assign(:history_days, if(tab == :history, do: days_param(params), else: socket.assigns.history_days))
     |> assign(:page_number, integer_param(params, "page", 1))
     |> assign(:page_size, page_size_param(params))
@@ -218,11 +245,125 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp section_name(:anomalies), do: "Anomalies"
 
   @doc false
-  def settings_sections(%{anomalies?: anomalies?, flapping?: flapping?}) do
-    [:health_status] ++ if(flapping?, do: [:flapping], else: []) ++ if(anomalies?, do: [:anomalies], else: [])
+  def settings_sections(%{anomalies?: anomalies?, flapping?: flapping?, thresholds?: thresholds?}) do
+    Enum.concat([
+      [:health_status],
+      if(thresholds?, do: [:thresholds], else: []),
+      if(flapping?, do: [:flapping], else: []),
+      if(anomalies?, do: [:anomalies], else: [])
+    ])
   end
 
+  # The profile Thresholds shows, from the URL. Leaving Thresholds leaves
+  # its draft behind, so no link asks about it any more.
+  defp assign_threshold_profile_id(%{assigns: %{tab: :settings, settings_section: :thresholds}} = socket, params),
+    do: assign(socket, :threshold_profile_id, params["profile"])
+
+  defp assign_threshold_profile_id(socket, _params) do
+    socket
+    |> assign(:threshold_profile_id, nil)
+    |> assign(:threshold_unsaved, 0)
+  end
+
+  # The product's health profiles, with the devices each applies to and the
+  # platforms that could have one, for the Settings tab. Read again with
+  # every visit and refresh, so a profile added or deleted elsewhere shows.
+  defp assign_thresholds(%{assigns: %{tab: :settings, thresholds?: true} = assigns} = socket) do
+    %{product: product, current_scope: scope} = assigns
+    profiles = HealthProfiles.all_for_product(product)
+    taken = profiles |> Enum.map(& &1.platform) |> Enum.reject(&is_nil/1)
+
+    platforms =
+      product
+      |> Firmwares.get_unique_platforms()
+      |> Enum.reject(&(is_nil(&1) or &1 in taken))
+      |> Enum.sort()
+
+    socket
+    |> assign(:threshold_profiles, profiles)
+    |> assign(:threshold_device_counts, HealthProfiles.device_counts(product, scope.user, profiles))
+    |> assign(:threshold_platforms, platforms)
+    |> assign(:threshold_profile, threshold_profile(profiles, assigns.threshold_profile_id))
+    |> leave_deleted_profile(assigns.threshold_profile)
+  end
+
+  defp assign_thresholds(socket), do: socket
+
+  # The profile open was deleted elsewhere, and a refresh has found it gone:
+  # say so rather than swap Default in under its draft.
+  defp leave_deleted_profile(%{assigns: %{threshold_profile: %{id: id}}} = socket, %{id: id}), do: socket
+
+  defp leave_deleted_profile(socket, %{id: id, platform: platform}) do
+    if socket.assigns.threshold_profile_id == to_string(id) do
+      socket
+      |> assign(:threshold_unsaved, 0)
+      |> put_flash(:error, "The #{platform} profile was deleted by someone else. Its devices use Default again.")
+      |> push_patch(to: threshold_path(socket.assigns, nil))
+    else
+      socket
+    end
+  end
+
+  defp leave_deleted_profile(socket, nil), do: socket
+
+  # The profile Thresholds shows: the one asked for, else Default.
+  defp threshold_profile(profiles, id) do
+    Enum.find(profiles, &(to_string(&1.id) == id)) || Enum.find(profiles, &is_nil(&1.platform)) || List.first(profiles)
+  end
+
+  defp create_platform_profile(socket, platform) when platform in [nil, ""], do: socket
+
+  # Creating a profile opens it, which would drop the draft, so with unsaved
+  # changes it doesn't, and its select is put back as the profile select is.
+  defp create_platform_profile(%{assigns: %{threshold_unsaved: unsaved}} = socket, _platform) when unsaved > 0 do
+    socket
+    |> update(:threshold_select_resets, &(&1 + 1))
+    |> put_flash(:error, "Save or discard your changes before adding a profile.")
+  end
+
+  defp create_platform_profile(socket, platform) do
+    case HealthProfiles.create_platform_profile(socket.assigns.product, platform) do
+      {:ok, profile} ->
+        socket
+        |> put_flash(:info, "A health profile for #{profile.platform} was created, starting as a copy of Default.")
+        |> push_patch(to: threshold_path(socket.assigns, profile.id))
+
+      {:error, changeset} ->
+        message = changeset |> ThresholdSettings.error_messages() |> Enum.join(" ")
+
+        socket
+        |> update(:threshold_select_resets, &(&1 + 1))
+        |> put_flash(:error, "The profile wasn't created: #{message}")
+    end
+  end
+
+  # Where the page is too narrow for the Settings list's profiles, they're a
+  # select. A select can't ask first as the links do, so with unsaved changes
+  # it doesn't switch, and is put back by giving it a new id.
   @impl Phoenix.LiveView
+  @decorate requires_membership()
+  def handle_event("select-profile", %{"profile" => profile_id}, socket) do
+    if socket.assigns.threshold_unsaved > 0 and profile_id != to_string(socket.assigns.threshold_profile.id) do
+      socket
+      |> update(:threshold_select_resets, &(&1 + 1))
+      |> put_flash(:error, "Save or discard your changes before switching profiles.")
+      |> noreply()
+    else
+      socket
+      |> push_patch(to: threshold_path(socket.assigns, profile_id))
+      |> noreply()
+    end
+  end
+
+  # A member who sees only some devices can't hold `product:update` (see
+  # `OrgRole`), so whoever gets here sees every device a profile would judge.
+  @decorate requires_permission(:"product:update")
+  def handle_event("create-platform-profile", params, socket) do
+    socket
+    |> create_platform_profile(params["platform"])
+    |> noreply()
+  end
+
   @decorate requires_membership()
   def handle_event("filter", params, socket) do
     filters = socket.assigns.filters
@@ -484,6 +625,35 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   def handle_info({HealthStatusSection, :flash, kind, message}, socket) do
+    socket
+    |> put_flash(kind, message)
+    |> noreply()
+  end
+
+  def handle_info({ThresholdSettings, :unsaved, count}, socket) do
+    socket
+    |> assign(:threshold_unsaved, count)
+    |> noreply()
+  end
+
+  def handle_info({ThresholdSettings, :saved, message}, socket) do
+    socket
+    |> put_flash(:info, message)
+    |> assign_thresholds()
+    |> noreply()
+  end
+
+  # The profile shown is gone: deleted here, or by someone else under an
+  # edit. Default takes its place.
+  def handle_info({ThresholdSettings, :deleted, kind, message}, socket) do
+    socket
+    |> assign(:threshold_unsaved, 0)
+    |> put_flash(kind, message)
+    |> push_patch(to: threshold_path(socket.assigns, nil))
+    |> noreply()
+  end
+
+  def handle_info({ThresholdSettings, :flash, kind, message}, socket) do
     socket
     |> put_flash(kind, message)
     |> noreply()
@@ -773,6 +943,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign_signals()
     |> assign(:ranges, if(assigns.anomalies?, do: Anomalies.ranges_status(assigns.product, now)))
     |> assign(:recently_updated, [])
+    |> assign_thresholds()
     |> start_last_day(now)
   end
 
@@ -1194,6 +1365,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     do: list_path(assigns, %{"tab" => "settings", "section" => Atom.to_string(section)})
 
   @doc false
+  # A health profile under Thresholds; nil for Default.
+  def threshold_path(assigns, profile_id),
+    do: list_path(assigns, %{"tab" => "settings", "section" => "thresholds", "profile" => to_param(profile_id)})
+
+  @doc false
   def list_path(assigns, params) do
     scope = assigns.current_scope
     ~p"/org/#{scope.org}/#{scope.product}/health?#{compact(params)}"
@@ -1246,7 +1422,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     do: %{"tab" => "history", "days" => Integer.to_string(assigns.history_days)}
 
   defp current_params(%{tab: :settings} = assigns) do
-    %{"tab" => "settings", "section" => to_param(assigns.settings_section)}
+    %{"tab" => "settings", "section" => to_param(assigns.settings_section), "profile" => assigns.threshold_profile_id}
   end
 
   defp current_params(%{tab: tab} = assigns) when tab in @flapping_tabs do
@@ -1272,7 +1448,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   defp to_param(nil), do: nil
-  defp to_param(atom), do: Atom.to_string(atom)
+  defp to_param(atom) when is_atom(atom), do: Atom.to_string(atom)
+  defp to_param(value), do: to_string(value)
 
   defp compact(params) do
     params
@@ -1331,6 +1508,61 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   def firmware_options(versions, selected) do
     versions = if selected != "" and selected not in versions, do: [selected | versions], else: versions
     [{"Any firmware", ""} | Enum.map(versions, &{&1, &1})]
+  end
+
+  attr(:id, :string, required: true)
+  attr(:look, :atom, required: true, values: [:link, :button])
+  attr(:platforms, :list, required: true)
+  attr(:profile_count, :integer, required: true)
+  attr(:resets, :integer, required: true)
+
+  # A health profile is for a platform the product's firmware reports, picked
+  # from those without one. With none left it stays, disabled, saying why.
+  # A link under Thresholds in the Settings list, a button over the editor
+  # where the list is too narrow for profiles.
+  defp add_platform_profile(assigns) do
+    ~H"""
+    <form id={@id} phx-change="create-platform-profile">
+      <%= if @platforms != [] do %>
+        <label class={[
+          "relative flex cursor-pointer items-center",
+          if(@look == :link,
+            do: "gap-1.5 py-1.5 pr-2.5 pl-6.5 text-xs/4 font-medium text-primary hover:text-primary-hover",
+            else: "h-9 justify-center gap-2 rounded border border-line-control bg-surface-raised text-ui font-medium text-content-strong hover:bg-surface-muted"
+          )
+        ]}>
+          <span class={["lucide-plus", if(@look == :link, do: "size-3", else: "size-3.5")]} aria-hidden="true"></span>
+          Add a platform profile <%!-- A new id puts the select back when the server refuses a pick. --%>
+          <select
+            id={"#{@id}-platform-#{@resets}"}
+            name="platform"
+            aria-label="Add a platform profile"
+            class="absolute inset-0 cursor-pointer opacity-0"
+          >
+            <option value="">Choose a platform</option>
+            {Phoenix.HTML.Form.options_for_select(@platforms, nil)}
+          </select>
+        </label>
+      <% else %>
+        <span
+          title={
+            if @profile_count > 1,
+              do: "Every platform in this product's firmware has a profile.",
+              else: "No firmware uploaded to this product reports a platform yet."
+          }
+          class={[
+            "flex cursor-not-allowed items-center text-content-faint",
+            if(@look == :link,
+              do: "gap-1.5 py-1.5 pr-2.5 pl-6.5 text-xs/4 font-medium",
+              else: "h-9 justify-center gap-2 rounded border border-line-default text-ui font-medium"
+            )
+          ]}
+        >
+          <span class={["lucide-plus", if(@look == :link, do: "size-3", else: "size-3.5")]} aria-hidden="true"></span> Add a platform profile
+        </span>
+      <% end %>
+    </form>
+    """
   end
 
   attr(:id, :string, required: true)

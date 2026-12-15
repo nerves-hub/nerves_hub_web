@@ -88,10 +88,10 @@ defmodule NervesHub.Products.HealthProfileMetric do
         changeset
 
       operator == :gte and alert < warning ->
-        add_error(changeset, :alert_threshold, "must be at or above the warning threshold when high is unhealthy")
+        add_error(changeset, :alert_threshold, "must be at or above the warning level")
 
       operator == :lte and alert > warning ->
-        add_error(changeset, :alert_threshold, "must be at or below the warning threshold when low is unhealthy")
+        add_error(changeset, :alert_threshold, "must be at or below the warning level")
 
       true ->
         changeset

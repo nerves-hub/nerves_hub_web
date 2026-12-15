@@ -150,34 +150,73 @@
             class="flex w-55 shrink-0 flex-col gap-0.5 border-r border-line-default px-3 py-5 @max-4xl:w-auto @max-4xl:flex-row @max-4xl:gap-1 @max-4xl:border-r-0 @max-4xl:border-b @max-4xl:px-4 @max-4xl:py-2.5"
           >
             <span class="px-2.5 pb-1.5 text-label text-content-muted uppercase @max-4xl:hidden">Settings</span>
-            <.link
-              :for={section <- settings_sections(assigns)}
-              id={"settings-section-#{section}"}
-              patch={settings_path(assigns, section)}
-              aria-current={if @settings_section == section, do: "page"}
-              class="flex items-center gap-2 rounded px-2.5 py-1.75 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong aria-[current=page]:bg-surface-muted aria-[current=page]:font-semibold aria-[current=page]:text-content-strong"
-            >
-              <span
-                :if={section != :health_status}
-                class={["size-2 shrink-0 rounded-xs", if(section == :flapping, do: "bg-flapping", else: "bg-anomaly")]}
-                aria-hidden="true"
-              ></span>
-              <span class="flex-1 whitespace-nowrap">{section_name(section)}</span>
-              <span :if={section != :health_status} class="text-xs font-normal text-content-muted @max-4xl:hidden">
-                {if section == :flapping,
-                  do: if(@product.flapping.enabled, do: "On", else: "Off"),
-                  else: count_noun(length(Anomalies.metrics(@product)), "metric", "metrics")}
-              </span>
-            </.link>
-            <.link
-              id="settings-section-thresholds"
-              navigate={~p"/org/#{@current_scope.org}/#{@product}/settings/health"}
-              class="flex items-center gap-2 rounded px-2.5 py-1.75 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong"
-            >
-              <span class="size-2 shrink-0 rounded-xs bg-warning" aria-hidden="true"></span>
-              <span class="flex-1 whitespace-nowrap">Thresholds</span>
-              <span class="lucide-arrow-up-right size-3.5 text-content-muted" aria-hidden="true"></span>
-            </.link>
+            <%= for section <- settings_sections(assigns) do %>
+              <%= if section == :thresholds do %>
+                <%!-- The profiles are listed under it, and the open one takes
+                     aria-current=page, so this takes "true"; narrower, they're
+                     a select over the editor. --%>
+                <.link
+                  id="settings-section-thresholds"
+                  patch={threshold_path(assigns, @threshold_profile_id)}
+                  aria-current={if @settings_section == :thresholds, do: "true"}
+                  class="flex items-center gap-2 rounded px-2.5 py-1.75 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong aria-current:font-semibold aria-current:text-content-strong @max-4xl:aria-current:bg-surface-muted"
+                >
+                  <span class="size-2 shrink-0 rounded-xs bg-warning" aria-hidden="true"></span>
+                  <span class="flex-1 whitespace-nowrap">Thresholds</span>
+                  <span class="text-xs font-normal text-content-muted @max-4xl:hidden">
+                    {count_noun(Enum.sum(Map.values(@threshold_device_counts)), "device", "devices")}
+                  </span>
+                </.link>
+                <div id="health-profiles" class="flex flex-col gap-0.5 pb-1.5 @max-4xl:hidden">
+                  <.link
+                    :for={profile <- @threshold_profiles}
+                    id={"health-profile-#{profile.id}"}
+                    patch={threshold_path(assigns, profile.id)}
+                    aria-current={if @settings_section == :thresholds && profile.id == @threshold_profile.id, do: "page"}
+                    data-confirm={
+                      @threshold_unsaved > 0 && profile.id != @threshold_profile.id &&
+                        "Leave this profile? #{ThresholdSettings.changes(@threshold_unsaved)} will be lost."
+                    }
+                    class="group flex items-center justify-between gap-2 rounded py-1.5 pr-2.5 pl-6.5 hover:bg-surface-muted aria-[current=page]:bg-surface-muted"
+                  >
+                    <span class={[
+                      "truncate text-content-body group-aria-[current=page]:font-semibold group-aria-[current=page]:text-content-strong",
+                      if(profile.platform, do: "font-mono text-xs/4.5", else: "text-ui/4.5")
+                    ]}>
+                      {ThresholdSettings.profile_name(profile)}
+                    </span>
+                    <span class="text-xs text-content-muted">{delimited(@threshold_device_counts[profile.platform] || 0)}</span>
+                  </.link>
+                  <.add_platform_profile
+                    :if={authorized?(:"product:update", @current_scope)}
+                    id="add-platform-profile"
+                    look={:link}
+                    platforms={@threshold_platforms}
+                    profile_count={length(@threshold_profiles)}
+                    resets={@threshold_select_resets}
+                  />
+                </div>
+              <% else %>
+                <.link
+                  id={"settings-section-#{section}"}
+                  patch={settings_path(assigns, section)}
+                  aria-current={if @settings_section == section, do: "page"}
+                  class="flex items-center gap-2 rounded px-2.5 py-1.75 text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong aria-[current=page]:bg-surface-muted aria-[current=page]:font-semibold aria-[current=page]:text-content-strong"
+                >
+                  <span
+                    :if={section != :health_status}
+                    class={["size-2 shrink-0 rounded-xs", if(section == :flapping, do: "bg-flapping", else: "bg-anomaly")]}
+                    aria-hidden="true"
+                  ></span>
+                  <span class="flex-1 whitespace-nowrap">{section_name(section)}</span>
+                  <span :if={section != :health_status} class="text-xs font-normal text-content-muted @max-4xl:hidden">
+                    {if section == :flapping,
+                      do: if(@product.flapping.enabled, do: "On", else: "Off"),
+                      else: count_noun(length(Anomalies.metrics(@product)), "metric", "metrics")}
+                  </span>
+                </.link>
+              <% end %>
+            <% end %>
           </nav>
 
           <div class="min-w-0 flex-1">
@@ -190,6 +229,41 @@
                 flapping?={@flapping?}
                 anomalies?={@anomalies?}
                 outliers?={@outliers?}
+              />
+            <% end %>
+            <%= if @settings_section == :thresholds do %>
+              <div class="flex flex-col gap-2 px-6 pt-5 max-sm:px-4 max-sm:pt-3 @4xl:hidden">
+                <form id={"select-health-profile-#{@threshold_select_resets}"} phx-change="select-profile" class="flex flex-col gap-1.5">
+                  <label for="health-profile-select" class="text-label text-content-muted uppercase">Profile</label>
+                  <select
+                    id="health-profile-select"
+                    name="profile"
+                    class="h-10 w-full rounded-card border border-line-default bg-surface-raised pr-9 pl-3 text-ui font-semibold text-content-strong focus:border-primary focus:ring-0"
+                  >
+                    <option :for={option <- @threshold_profiles} value={option.id} selected={option.id == @threshold_profile.id}>
+                      {ThresholdSettings.profile_name(option)} · {count_noun(@threshold_device_counts[option.platform] || 0, "device", "devices")}
+                    </option>
+                  </select>
+                </form>
+                <.add_platform_profile
+                  :if={authorized?(:"product:update", @current_scope)}
+                  id="add-platform-profile-narrow"
+                  look={:button}
+                  platforms={@threshold_platforms}
+                  profile_count={length(@threshold_profiles)}
+                  resets={@threshold_select_resets}
+                />
+              </div>
+              <.live_component
+                :if={@threshold_profile}
+                module={ThresholdSettings}
+                id="threshold-settings"
+                product={@product}
+                current_scope={@current_scope}
+                profile={@threshold_profile}
+                profiles={@threshold_profiles}
+                device_count={@threshold_device_counts[@threshold_profile.platform] || 0}
+                health_status_path={settings_path(assigns, :health_status)}
               />
             <% end %>
             <%= if @settings_section == :flapping do %>

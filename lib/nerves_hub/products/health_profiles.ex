@@ -33,6 +33,7 @@ defmodule NervesHub.Products.HealthProfiles do
   alias NervesHub.Devices.HealthStatus
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.Visibility
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.Products.HealthProfile
   alias NervesHub.Products.HealthProfileMetric
   alias NervesHub.Products.HealthProfiles.Cache
@@ -80,17 +81,6 @@ defmodule NervesHub.Products.HealthProfiles do
   end
 
   @doc """
-  How many health profiles a product has, default included.
-  """
-  @spec count_for_product(Product.t()) :: non_neg_integer()
-  def count_for_product(%Product{id: product_id}) do
-    HealthProfile
-    |> where(product_id: ^product_id)
-    |> select([p], count(p.id))
-    |> Repo.one!()
-  end
-
-  @doc """
   How many of the product's devices each of its profiles applies to, keyed
   by the profile's platform (`nil` for the default profile).
 
@@ -135,6 +125,27 @@ defmodule NervesHub.Products.HealthProfiles do
     Enum.reduce(counts, %{healthy: 0, warning: 0, unhealthy: 0, unknown: 0}, fn {status, count}, acc ->
       Map.update!(acc, status || :unknown, &(&1 + count))
     end)
+  end
+
+  @doc """
+  How many threshold detections are open on the devices `profile` applies
+  to, by metric key.
+
+  A key with none open is left out. `profiles` is every profile of the
+  product, as for `health_counts/4`. Counts only the devices `user` can see.
+  """
+  @spec open_threshold_counts(Product.t(), User.t(), HealthProfile.t(), [HealthProfile.t()]) ::
+          %{String.t() => pos_integer()}
+  def open_threshold_counts(%Product{id: product_id} = product, %User{} = user, %HealthProfile{} = profile, profiles) do
+    devices = product |> profile_devices_query(user, profile, profiles) |> select([d], d.id)
+
+    Detection
+    |> where([t], t.product_id == ^product_id and t.kind == :threshold and is_nil(t.ended_at))
+    |> where([t], t.device_id in subquery(devices))
+    |> group_by([t], t.key)
+    |> select([t], {t.key, count(t.id)})
+    |> Repo.all()
+    |> Map.new()
   end
 
   @doc """

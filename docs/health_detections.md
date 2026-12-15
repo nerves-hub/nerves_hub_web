@@ -259,6 +259,17 @@ The migration that added them opened one for each threshold a device's
 stored status named then, started when that status was saved, so a device
 that doesn't report again still has them.
 
+### Where the thresholds are set
+
+The Health signals page's Settings tab has a Thresholds section, under
+Health status, for a member who sees every device: a profile's thresholds
+are judged against every device it applies to. It lists the product's
+health profiles, Default first, each with how many devices it applies to,
+and edits the one picked as a draft that a member with `product:update`
+saves whole. Beside each metric is how many of its thresholds are open now.
+The product settings' old Device health address (`/settings/health`) opens
+the Thresholds section.
+
 ### What a row holds
 
 Threshold rows have `kind` `threshold`, `detector` `threshold` and `key` the

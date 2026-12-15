@@ -1,6 +1,7 @@
 defmodule NervesHub.Products.HealthProfilesTest do
   use NervesHub.DataCase, async: true
 
+  alias NervesHub.Accounts
   alias NervesHub.Devices.Device
   alias NervesHub.Fixtures
   alias NervesHub.Products
@@ -45,14 +46,6 @@ defmodule NervesHub.Products.HealthProfilesTest do
     test "a product cannot get a second default profile", %{product: product} do
       assert {:error, changeset} = HealthProfiles.create_default_profile(product.id)
       assert %{platform: ["already has a health profile"]} = errors_on(changeset)
-    end
-
-    test "count_for_product/1 counts the default and each platform profile", %{product: product} do
-      assert HealthProfiles.count_for_product(product) == 1
-
-      {:ok, _profile} = HealthProfiles.create_platform_profile(product, "rpi4")
-
-      assert HealthProfiles.count_for_product(product) == 2
     end
   end
 
@@ -219,6 +212,53 @@ defmodule NervesHub.Products.HealthProfilesTest do
       {:ok, _} = HealthProfiles.delete_profile(esp32_profile)
       assert HealthProfiles.device_counts(product, user, HealthProfiles.all_for_product(product)) == %{nil => 3}
     end
+
+    test "open_threshold_counts/4 counts each metric's open thresholds on the profile's devices", context do
+      %{user: user, org: org, product: product, firmware: firmware} = context
+
+      [support, other_support] =
+        for _ <- 1..2, do: Fixtures.device_fixture(org, product, firmware, %{tags: ["support"]})
+
+      untagged = Fixtures.device_fixture(org, product, firmware)
+      esp32 = Fixtures.device_fixture(org, product, firmware, %{platform: "esp32"})
+      {:ok, esp32_profile} = HealthProfiles.create_platform_profile(product, "esp32")
+      profiles = HealthProfiles.all_for_product(product)
+      default = Enum.find(profiles, &is_nil(&1.platform))
+
+      for device <- [support, other_support, untagged, esp32], do: threshold_fixture(device, "cpu_usage_percent")
+
+      # Ended, and of another kind: neither counts.
+      threshold_fixture(support, "mem_used_percent", %{ended_at: DateTime.utc_now(:second), end_reason: :recovered})
+      Fixtures.flapping_detection_fixture(other_support)
+
+      assert HealthProfiles.open_threshold_counts(product, user, default, profiles) == %{"cpu_usage_percent" => 3}
+      assert HealthProfiles.open_threshold_counts(product, user, esp32_profile, profiles) == %{"cpu_usage_percent" => 1}
+
+      # A member who sees only the support devices counts only theirs.
+      role =
+        Fixtures.org_role_fixture(org, %{name: "Support", device_tags: ["support"], permissions: ["device:update"]})
+
+      {:ok, org_user} = Accounts.get_org_user(org, user)
+      {:ok, _} = Accounts.change_org_user_role(org_user, role)
+
+      assert HealthProfiles.open_threshold_counts(product, user, default, profiles) == %{"cpu_usage_percent" => 2}
+    end
+  end
+
+  defp threshold_fixture(device, key, attrs \\ %{}) do
+    Fixtures.flapping_detection_fixture(
+      device,
+      Map.merge(
+        %{
+          kind: :threshold,
+          key: key,
+          detector: "threshold",
+          level: :warning,
+          metadata: %{"warning" => 80.0, "alert" => 90.0}
+        },
+        attrs
+      )
+    )
   end
 
   describe "resolve/2" do
@@ -304,7 +344,7 @@ defmodule NervesHub.Products.HealthProfilesTest do
 
       assert {:error, changeset} = HealthProfiles.add_metric(profile, inverted)
 
-      assert %{alert_threshold: ["must be at or below the warning threshold when low is unhealthy"]} =
+      assert %{alert_threshold: ["must be at or below the warning level"]} =
                errors_on(changeset)
     end
 
@@ -316,12 +356,12 @@ defmodule NervesHub.Products.HealthProfilesTest do
       assert %{key: ["is already in this profile"]} = errors_on(changeset)
     end
 
-    test "the alert threshold cannot sit below the warning threshold", %{profile: profile} do
+    test "the alert level cannot sit below the warning level", %{profile: profile} do
       attrs = Map.merge(valid_metric_attrs("cpu_temp"), %{"warning_threshold" => "80", "alert_threshold" => "70"})
 
       assert {:error, changeset} = HealthProfiles.add_metric(profile, attrs)
       assert %{alert_threshold: [error]} = errors_on(changeset)
-      assert error =~ "warning threshold"
+      assert error =~ "warning level"
     end
 
     test "measurement periods stay between 1 minute and 24 hours", %{profile: profile} do
