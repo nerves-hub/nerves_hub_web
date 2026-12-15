@@ -1,4 +1,6 @@
-defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
+defmodule NervesHubWeb.Live.Product.HealthSignalsThresholdsTest do
+  # Not async: the fleet's readings and the previews read the AnalyticsRepo
+  # (ClickHouse).
   use NervesHubWeb.ConnCase.Browser, async: false
   use Mimic
 
@@ -12,6 +14,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
+  alias NervesHub.Products.HealthProfileMetric
   alias NervesHub.Products.HealthProfiles
   alias NervesHub.Repo
 
@@ -20,13 +23,16 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
     org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
     firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
 
-    {:ok, %{product: product, firmware: firmware, path: "/org/#{org.name}/#{product.name}/settings/health"}}
+    # The order the page writes its query in, so a patch can be matched.
+    path = "/org/#{org.name}/#{product.name}/health?section=thresholds&tab=settings"
+
+    {:ok, %{product: product, firmware: firmware, path: path}}
   end
 
   test "shows the default profile with its metrics", %{conn: conn, path: path} do
     conn
     |> visit(path)
-    |> assert_has("h1", text: "Product settings")
+    |> assert_has("#settings-section-thresholds", text: "Thresholds")
     |> assert_has("#profile-name", text: "Default")
     |> assert_has("#metric-cpu_usage_percent", text: "cpu_usage_percent")
     |> assert_has("#metric-mem_used_percent", text: "mem_used_percent")
@@ -55,20 +61,71 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
     |> assert_has("#metric-mem_used_percent", text: "No readings yet")
   end
 
-  test "is a tab of the product settings page", %{conn: conn, org: org, product: product, path: path} do
-    conn
-    |> visit("/org/#{org.name}/#{product.name}/settings")
-    |> click_link("Device health")
-    |> assert_path(path)
-    |> assert_has("#profile-name", text: "Default")
-  end
+  test "lists the profiles under Thresholds, with the devices each covers", %{
+    conn: conn,
+    path: path,
+    product: product,
+    firmware: firmware
+  } do
+    org = Repo.get!(Org, product.org_id)
+    for _ <- 1..2, do: Fixtures.device_fixture(org, product, firmware)
+    {:ok, platform_profile} = HealthProfiles.create_platform_profile(product, firmware.platform)
+    default = HealthProfiles.resolve(product.id, nil)
 
-  test "the tab leads back to the general settings", %{conn: conn, org: org, product: product, path: path} do
     conn
     |> visit(path)
-    |> click_link("General")
-    |> assert_path("/org/#{org.name}/#{product.name}/settings")
-    |> assert_has("#general-settings h2", text: "General")
+    |> assert_has("#settings-section-thresholds", text: "2 devices")
+    |> assert_has("#health-profile-#{default.id}[aria-current=page]", text: "Default")
+    |> assert_has("#health-profile-#{default.id}", text: "0")
+    |> assert_has("#health-profile-#{platform_profile.id}", text: firmware.platform)
+    |> assert_has("#health-profile-#{platform_profile.id}", text: "2")
+  end
+
+  test "the product settings' old Device health address opens it", %{
+    conn: conn,
+    org: org,
+    product: product,
+    firmware: firmware
+  } do
+    {:ok, profile} = HealthProfiles.create_platform_profile(product, firmware.platform)
+
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/settings/health?profile=#{profile.id}")
+    |> assert_path("/org/#{org.name}/#{product.name}/health",
+      query_params: %{profile: "#{profile.id}", section: "thresholds", tab: "settings"}
+    )
+    |> assert_has("#profile-name", text: firmware.platform)
+  end
+
+  test "says how many of each metric's thresholds are open", %{
+    conn: conn,
+    path: path,
+    product: product,
+    firmware: firmware
+  } do
+    device = Fixtures.device_fixture(Repo.get!(Org, product.org_id), product, firmware)
+
+    Fixtures.flapping_detection_fixture(device, %{
+      kind: :threshold,
+      key: "cpu_usage_percent",
+      detector: "threshold",
+      level: :warning,
+      metadata: %{"warning" => 80.0, "alert" => 90.0}
+    })
+
+    conn
+    |> visit(path)
+    |> assert_has("#metric-cpu_usage_percent-open", text: "1 open")
+    |> refute_has("#metric-mem_used_percent-open")
+  end
+
+  test "points at Health status for what the levels count as", %{conn: conn, path: path} do
+    conn
+    |> visit(path)
+    |> assert_has("#counts-toward-health", text: "Warning at its warning level")
+    |> assert_has("#counts-toward-health", text: "Unhealthy at its alert level")
+    |> click_link("Change in Health status")
+    |> assert_has("#settings-section-health_status[aria-current=page]")
   end
 
   describe "editing a profile" do
@@ -89,9 +146,9 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       assert html =~ "If you save"
       assert default_metric(product, "cpu_usage_percent").warning_threshold == 80.0
 
-      html = view |> form("#profile-metrics") |> render_submit()
+      view |> form("#profile-metrics") |> render_submit()
 
-      assert html =~ "The Default profile was saved."
+      assert render(view) =~ "The Default profile was saved."
       refute has_element?(view, "#unsaved-changes")
 
       metric = default_metric(product, "cpu_usage_percent")
@@ -119,10 +176,10 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       |> form("#profile-metrics", %{"metrics" => %{"#{cpu}" => %{"warning_threshold" => "10"}}})
       |> render_change()
 
-      render_click(view, "remove-metric", %{"index" => "#{index_of(view, "mem_used_percent")}"})
+      render_click(editor(view), "remove-metric", %{"index" => "#{index_of(view, "mem_used_percent")}"})
       assert has_element?(view, "#unsaved-changes", "2 unsaved changes")
 
-      render_click(view, "discard")
+      render_click(editor(view), "discard")
 
       refute has_element?(view, "#unsaved-changes")
       assert has_element?(view, "#metric-mem_used_percent")
@@ -146,7 +203,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       assert has_element?(view, "#metric-fps", "new")
 
       fps = index_of(view, "fps")
-      render_click(view, "flip-operator", %{"index" => "#{fps}"})
+      render_click(editor(view), "flip-operator", %{"index" => "#{fps}"})
 
       view
       |> form("#profile-metrics", %{
@@ -154,7 +211,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       })
       |> render_change()
 
-      render_click(view, "toggle-featured", %{"index" => "#{fps}"})
+      render_click(editor(view), "toggle-featured", %{"index" => "#{fps}"})
       view |> form("#profile-metrics") |> render_submit()
 
       metric = default_metric(product, "fps")
@@ -183,7 +240,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       assert {mem.warning_threshold, mem.alert_threshold} == {0.00005, 0.00007}
     end
 
-    test "the phone's profile select won't switch away from unsaved changes", %{
+    test "the narrow profile select won't switch away from unsaved changes", %{
       conn: conn,
       path: path,
       product: product,
@@ -192,7 +249,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       {:ok, platform_profile} = HealthProfiles.create_platform_profile(product, firmware.platform)
       {:ok, view, _html} = live(conn, path)
 
-      render_click(view, "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
+      render_click(editor(view), "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
       html = render_change(view, "select-profile", %{"profile" => "#{platform_profile.id}"})
 
       assert html =~ "Save or discard your changes before switching profiles."
@@ -200,27 +257,44 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       assert has_element?(view, "#unsaved-changes", "1 unsaved change")
       assert has_element?(view, "#select-health-profile-1")
 
-      render_click(view, "discard")
+      render_click(editor(view), "discard")
       render_change(view, "select-profile", %{"profile" => "#{platform_profile.id}"})
-      assert_patch(view, "#{path}?profile=#{platform_profile.id}")
+      assert_patch(view, profile_path(path, platform_profile.id))
     end
 
     test "the current profile's own link keeps unsaved changes", %{conn: conn, path: path, product: product} do
       default = HealthProfiles.resolve(product.id, nil)
       {:ok, view, _html} = live(conn, path)
 
-      render_click(view, "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
+      render_click(editor(view), "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
       view |> element("#health-profile-#{default.id}") |> render_click()
 
-      assert_patch(view, "#{path}?profile=#{default.id}")
+      assert_patch(view, profile_path(path, default.id))
       assert has_element?(view, "#unsaved-changes", "1 unsaved change")
       refute has_element?(view, "#metric-cpu_usage_percent")
+    end
+
+    test "the Thresholds link keeps the open profile and its unsaved changes", %{
+      conn: conn,
+      path: path,
+      product: product,
+      firmware: firmware
+    } do
+      {:ok, profile} = HealthProfiles.create_platform_profile(product, firmware.platform)
+      {:ok, view, _html} = live(conn, profile_path(path, profile.id))
+
+      render_click(editor(view), "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
+      view |> element("#settings-section-thresholds") |> render_click()
+
+      assert_patch(view, profile_path(path, profile.id))
+      assert has_element?(view, "#profile-name", firmware.platform)
+      assert has_element?(view, "#unsaved-changes", "1 unsaved change")
     end
 
     test "adds only a metric the picker offers", %{conn: conn, path: path} do
       {:ok, view, _html} = live(conn, path)
 
-      render_change(view, "edit", %{"add_key" => "not_reported_by_anything"})
+      render_change(editor(view), "edit", %{"add_key" => "not_reported_by_anything"})
 
       refute has_element?(view, "#metric-not_reported_by_anything")
       refute has_element?(view, "#unsaved-changes")
@@ -233,37 +307,67 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       firmware: firmware
     } do
       {:ok, profile} = HealthProfiles.create_platform_profile(product, firmware.platform)
-      {:ok, view, _html} = live(conn, "#{path}?profile=#{profile.id}")
+      {:ok, view, _html} = live(conn, profile_path(path, profile.id))
 
-      render_click(view, "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
+      render_click(editor(view), "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
       {:ok, _} = HealthProfiles.delete_profile(profile)
 
-      html = view |> form("#profile-metrics") |> render_submit()
+      view |> form("#profile-metrics") |> render_submit()
 
-      assert html =~ "The #{firmware.platform} profile was deleted by someone else"
+      assert render(view) =~ "The #{firmware.platform} profile was deleted by someone else"
       assert_patch(view, path)
       assert has_element?(view, "#profile-name", "Default")
     end
 
-    test "adds the disconnects built-in with a day's thresholds", %{conn: conn, path: path, product: product} do
+    test "a profile deleted by someone else is left when the page refreshes", %{
+      conn: conn,
+      path: path,
+      product: product,
+      firmware: firmware
+    } do
+      {:ok, profile} = HealthProfiles.create_platform_profile(product, firmware.platform)
+      {:ok, view, _html} = live(conn, profile_path(path, profile.id))
+
+      render_click(editor(view), "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
+      {:ok, _} = HealthProfiles.delete_profile(profile)
+      send(view.pid, :refresh)
+
+      assert_patch(view, path)
+      assert render(view) =~ "The #{firmware.platform} profile was deleted by someone else."
+      assert has_element?(view, "#profile-name", "Default")
+      refute has_element?(view, "#unsaved-changes")
+    end
+
+    # Flapping connections replaced it. A row a node on an earlier release
+    # added isn't shown or offered, and saving drops it.
+    test "leaves out Disconnects", %{conn: conn, path: path, product: product} do
+      profile = HealthProfiles.resolve(product.id, nil)
+
+      Repo.insert!(%HealthProfileMetric{
+        health_profile_id: profile.id,
+        key: "disconnects",
+        built_in: true,
+        operator: :gte,
+        warning_threshold: 3.0,
+        warning_period_seconds: 86_400,
+        alert_threshold: 10.0,
+        alert_period_seconds: 86_400
+      })
+
       {:ok, view, _html} = live(conn, path)
 
-      view |> form("#profile-metrics", %{"add_key" => "disconnects"}) |> render_change()
-      assert has_element?(view, "#metric-disconnects", "built-in")
+      refute has_element?(view, "#metric-disconnects")
+      refute has_element?(view, "#profile-metrics option[value='disconnects']")
 
       view |> form("#profile-metrics") |> render_submit()
 
-      metric = default_metric(product, "disconnects")
-      assert metric.built_in
-      assert metric.operator == :gte
-      assert {metric.warning_threshold, metric.alert_threshold} == {3.0, 10.0}
-      assert {metric.warning_period_seconds, metric.alert_period_seconds} == {86_400, 86_400}
+      refute default_metric(product, "disconnects")
     end
 
     test "removing a metric takes effect on save", %{conn: conn, path: path, product: product} do
       {:ok, view, _html} = live(conn, path)
 
-      render_click(view, "remove-metric", %{"index" => "#{index_of(view, "disk_used_percentage")}"})
+      render_click(editor(view), "remove-metric", %{"index" => "#{index_of(view, "disk_used_percentage")}"})
       refute has_element?(view, "#metric-disk_used_percentage")
       assert default_metric(product, "disk_used_percentage")
 
@@ -286,14 +390,14 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       })
       |> render_change()
 
-      html = view |> form("#profile-metrics") |> render_submit()
+      view |> form("#profile-metrics") |> render_submit()
 
-      assert html =~ "The profile wasn&#39;t saved. Check cpu_usage_percent."
+      assert render(view) =~ "The profile wasn&#39;t saved. Check cpu_usage_percent."
 
       assert has_element?(
                view,
                "#metric-cpu_usage_percent",
-               "Unhealthy must be at or above the warning threshold when high is unhealthy."
+               "The alert level must be at or above the warning level."
              )
 
       assert has_element?(view, "#unsaved-changes", "2 unsaved changes")
@@ -315,7 +419,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
 
       profile = HealthProfiles.resolve(product.id, firmware.platform)
       assert profile.platform == firmware.platform
-      assert_patch(view, "#{path}?profile=#{profile.id}")
+      assert_patch(view, profile_path(path, profile.id))
       assert has_element?(view, "#profile-name", firmware.platform)
       assert has_element?(view, "#metric-cpu_usage_percent")
 
@@ -326,10 +430,20 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       assert HealthProfiles.resolve(product.id, firmware.platform).platform == nil
     end
 
+    test "say why one wasn't created", %{conn: conn, path: path, product: product, firmware: firmware} do
+      {:ok, view, _html} = live(conn, path)
+      {:ok, _profile} = HealthProfiles.create_platform_profile(product, firmware.platform)
+
+      html = render_change(view, "create-platform-profile", %{"platform" => firmware.platform})
+
+      assert html =~ "The profile wasn&#39;t created: Platform already has a health profile."
+      assert has_element?(view, "#add-platform-profile-platform-1")
+    end
+
     test "aren't added over unsaved changes", %{conn: conn, path: path, product: product, firmware: firmware} do
       {:ok, view, _html} = live(conn, path)
 
-      render_click(view, "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
+      render_click(editor(view), "remove-metric", %{"index" => "#{index_of(view, "cpu_usage_percent")}"})
       html = view |> form("#add-platform-profile", %{"platform" => firmware.platform}) |> render_change()
 
       assert html =~ "Save or discard your changes before adding a profile."
@@ -343,15 +457,22 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       product = Fixtures.product_fixture(user, org, %{name: "NoFirmware"})
 
       conn
-      |> visit("/org/#{org.name}/#{product.name}/settings/health")
-      |> assert_has("#add-platform-profile button[disabled]", text: "Add a platform profile")
-      |> assert_has(~s(#add-platform-profile [title="No firmware uploaded to this product reports a platform yet."]))
+      |> visit("/org/#{org.name}/#{product.name}/health?tab=settings&section=thresholds")
+      |> refute_has("#add-platform-profile select")
+      |> assert_has(~s(#add-platform-profile [title="No firmware uploaded to this product reports a platform yet."]),
+        text: "Add a platform profile"
+      )
     end
 
-    test "can be added from a phone", %{conn: conn, path: path, product: product, firmware: firmware} do
+    test "can be added where the Settings list is narrow", %{
+      conn: conn,
+      path: path,
+      product: product,
+      firmware: firmware
+    } do
       {:ok, view, _html} = live(conn, path)
 
-      view |> form("#add-platform-profile-phone", %{"platform" => firmware.platform}) |> render_change()
+      view |> form("#add-platform-profile-narrow", %{"platform" => firmware.platform}) |> render_change()
 
       assert HealthProfiles.resolve(product.id, firmware.platform).platform == firmware.platform
     end
@@ -365,8 +486,8 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       conn
       |> visit(path)
       |> assert_has("#profile-name", text: "Default")
-      |> assert_has("#health-profile-#{platform_profile.id}", text: "2 devices")
-      |> visit("#{path}?profile=#{platform_profile.id}")
+      |> assert_has("#health-profile-#{platform_profile.id}", text: "2")
+      |> visit(profile_path(path, platform_profile.id))
       |> assert_has("#profile-name", text: firmware.platform)
       |> assert_has("p", text: "For the 2 devices whose firmware reports the #{firmware.platform} platform.")
       |> assert_has("#impact-unknown", text: "2 no data")
@@ -387,8 +508,9 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       |> visit(path)
       |> assert_has("#read-only-notice")
       |> assert_has("#metric-cpu_usage_percent")
-      |> refute_has("button", text: "Save profile")
+      |> refute_has("#save-profile")
       |> refute_has("#add-platform-profile")
+      |> refute_has("#add-platform-profile-narrow")
     end
 
     test "can't save", %{conn: conn, path: path, product: product} do
@@ -396,7 +518,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       Process.flag(:trap_exit, true)
 
       assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
-               catch_exit(render_submit(view, "save", %{"metrics" => %{"0" => %{"warning_threshold" => "1"}}}))
+               catch_exit(render_submit(editor(view), "save", %{"metrics" => %{"0" => %{"warning_threshold" => "1"}}}))
 
       assert default_metric(product, "cpu_usage_percent").warning_threshold == 80.0
     end
@@ -435,7 +557,7 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
       refute has_element?(view, "#metric-fps button", "Use suggested")
 
       # Flipped, the suggestion is the low-side fences, offered to use.
-      render_click(view, "flip-operator", %{"index" => "#{fps}"})
+      render_click(editor(view), "flip-operator", %{"index" => "#{fps}"})
       assert has_element?(view, "#metric-fps button", "Use suggested -5 / -20")
 
       view |> element("#metric-fps button", "Use suggested") |> render_click()
@@ -569,6 +691,10 @@ defmodule NervesHubWeb.Live.Product.HealthProfilesTest do
     assert has_element?(view, "#profile-impact", "If you save")
     refute has_element?(view, ~s(#profile-impact [title="Working out what the changes would do"]))
   end
+
+  defp editor(view), do: with_target(view, "#threshold-settings")
+
+  defp profile_path(path, id), do: String.replace(path, "?", "?profile=#{id}&")
 
   # The position of a metric's row in the draft, which its inputs and buttons
   # are named by.

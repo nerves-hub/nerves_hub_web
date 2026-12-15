@@ -96,7 +96,10 @@ defmodule NervesHubWeb.ExtensionsChannelTest do
 
     :ok = PubSub.subscribe_reports(device.id)
 
-    push(extensions_channel, "health:report", %{"value" => dummy_health_report()})
+    # A reading the default profile judges, so the report gives a verdict: a
+    # report that judges nothing leaves a device with no health row.
+    report = Map.put(dummy_health_report(), :metrics, %{"cpu_usage_percent" => 12.0})
+    push(extensions_channel, "health:report", %{"value" => report})
 
     # The report queues its evaluation, which saves and broadcasts later, in a
     # task of its own. Wait for it rather than for a fixed time.

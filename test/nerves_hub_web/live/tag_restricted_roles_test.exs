@@ -52,7 +52,7 @@ defmodule NervesHubWeb.Live.TagRestrictedRolesTest do
 
   test "pages built from all of a product's devices are closed", %{conn: conn, org: org, product: product} do
     for page <-
-          ~w(insights components firmware archives deployment_groups deployment_groups/new notifications settings settings/health scripts/runs scripts/runs/new) do
+          ~w(insights components firmware archives deployment_groups deployment_groups/new notifications settings scripts/runs scripts/runs/new) do
       conn
       |> visit("/org/#{org.name}/#{product.name}/#{page}")
       |> assert_path("/org/#{org.name}/#{product.name}/devices")
@@ -87,6 +87,16 @@ defmodule NervesHubWeb.Live.TagRestrictedRolesTest do
         get(conn, "/org/#{org.name}/#{product.name}/scripts/runs/#{run.id}/export")
       end
     end
+  end
+
+  # Thresholds are judged against every device a profile applies to.
+  test "Health signals settings leave out Thresholds", %{conn: conn, org: org, product: product} do
+    conn
+    |> visit("/org/#{org.name}/#{product.name}/settings/health")
+    |> assert_path("/org/#{org.name}/#{product.name}/health", query_params: %{section: "thresholds", tab: "settings"})
+    |> assert_has("#settings-section-health_status[aria-current=page]")
+    |> refute_has("#settings-section-thresholds")
+    |> refute_has("#threshold-settings")
   end
 
   test "the sidebar leaves those pages out", %{conn: conn, org: org, product: product} do

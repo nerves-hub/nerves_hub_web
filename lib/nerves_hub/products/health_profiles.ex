@@ -11,10 +11,12 @@ defmodule NervesHub.Products.HealthProfiles do
   A profile holds any number of metrics, each with a warning and an alert
   level: a level engages when the metric's median over that level's
   measurement period (a minute to 24 hours) reaches the level's threshold.
-  Most metrics read the values devices report; a metric flagged `built_in`
-  is a virtual one evaluated with its own query (e.g. "disconnects" counts
-  connectivity events). Evaluation happens as reports arrive, in
-  `NervesHub.Devices.HealthEvaluation`.
+  Each metric reads the values devices report. Evaluation happens as
+  reports arrive, in `NervesHub.Devices.HealthEvaluation`, and each metric
+  over a threshold is a threshold detection that counts toward the device's
+  status (`NervesHub.HealthDetections.Status`). A metric flagged `built_in`
+  (Disconnects, which only a node on an earlier release can still add) is
+  never offered, judged or shown.
 
   A metric can also be flagged `featured`, which is about display rather than
   status: featured metrics are the ones surfaced at the top of the device
@@ -25,13 +27,13 @@ defmodule NervesHub.Products.HealthProfiles do
 
   alias Ecto.Multi
   alias NervesHub.Accounts.User
-  alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Devices.HealthEvaluation
   alias NervesHub.Devices.HealthStatus
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.Visibility
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.Products.HealthProfile
   alias NervesHub.Products.HealthProfileMetric
   alias NervesHub.Products.HealthProfiles.Cache
@@ -39,20 +41,6 @@ defmodule NervesHub.Products.HealthProfiles do
   alias NervesHub.Repo
 
   @default_period_seconds 3600
-
-  @built_in_metrics %{
-    "disconnects" => %{
-      label: "Disconnects",
-      description: "How many times the device disconnected during the measurement period."
-    }
-  }
-
-  @doc """
-  The virtual metrics a profile can include besides device-reported ones, as
-  `%{key => %{label: ..., description: ...}}`.
-  """
-  @spec built_in_metrics() :: %{optional(String.t()) => %{label: String.t(), description: String.t()}}
-  def built_in_metrics(), do: @built_in_metrics
 
   @doc """
   The metrics a brand-new default profile starts with.
@@ -69,7 +57,6 @@ defmodule NervesHub.Products.HealthProfiles do
     |> Enum.map(fn {key, %{warning: warning, unhealthy: alert}} ->
       %{
         key: key,
-        built_in: false,
         featured: true,
         operator: :gte,
         warning_threshold: warning / 1,
@@ -91,17 +78,6 @@ defmodule NervesHub.Products.HealthProfiles do
     |> order_by([p], asc_nulls_first: p.platform)
     |> preload(:metrics)
     |> Repo.all()
-  end
-
-  @doc """
-  How many health profiles a product has, default included.
-  """
-  @spec count_for_product(Product.t()) :: non_neg_integer()
-  def count_for_product(%Product{id: product_id}) do
-    HealthProfile
-    |> where(product_id: ^product_id)
-    |> select([p], count(p.id))
-    |> Repo.one!()
   end
 
   @doc """
@@ -152,6 +128,27 @@ defmodule NervesHub.Products.HealthProfiles do
   end
 
   @doc """
+  How many threshold detections are open on the devices `profile` applies
+  to, by metric key.
+
+  A key with none open is left out. `profiles` is every profile of the
+  product, as for `health_counts/4`. Counts only the devices `user` can see.
+  """
+  @spec open_threshold_counts(Product.t(), User.t(), HealthProfile.t(), [HealthProfile.t()]) ::
+          %{String.t() => pos_integer()}
+  def open_threshold_counts(%Product{id: product_id} = product, %User{} = user, %HealthProfile{} = profile, profiles) do
+    devices = product |> profile_devices_query(user, profile, profiles) |> select([d], d.id)
+
+    Detection
+    |> where([t], t.product_id == ^product_id and t.kind == :threshold and is_nil(t.ended_at))
+    |> where([t], t.device_id in subquery(devices))
+    |> group_by([t], t.key)
+    |> select([t], {t.key, count(t.id)})
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  @doc """
   How many of the devices `profile` applies to `metrics` would judge
   healthy, warning, unhealthy or unknown right now.
 
@@ -168,24 +165,11 @@ defmodule NervesHub.Products.HealthProfiles do
       device_ids = product |> profile_devices_query(user, profile, profiles) |> select([d], d.id) |> Repo.all()
       now_minute = HealthEvaluation.minute(DateTime.utc_now())
 
-      {built_in, regular} = Enum.split_with(metrics, & &1.built_in)
+      regular = Enum.reject(metrics, & &1.built_in)
       reported = Metrics.fleet_health_levels(product.id, regular, now_minute)
-      disconnects = Enum.find(built_in, &(&1.key == "disconnects"))
-
-      disconnected =
-        if disconnects, do: Connections.fleet_disconnection_levels(product.org_id, product.id, disconnects), else: %{}
-
-      # The disconnects built-in judges every device, healthy when it
-      # hasn't disconnected enough, as `HealthEvaluation` does.
-      disconnects_default = if disconnects, do: 0
 
       Enum.reduce(device_ids, %{healthy: 0, warning: 0, unhealthy: 0, unknown: 0}, fn device_id, acc ->
-        level =
-          [Map.get(reported, device_id), Map.get(disconnected, device_id, disconnects_default)]
-          |> Enum.reject(&is_nil/1)
-          |> Enum.max(fn -> nil end)
-
-        Map.update!(acc, status_for_level(level), &(&1 + 1))
+        Map.update!(acc, status_for_level(Map.get(reported, device_id)), &(&1 + 1))
       end)
     end
   end
@@ -358,11 +342,9 @@ defmodule NervesHub.Products.HealthProfiles do
           default_metric_attrs()
 
         default ->
-          Enum.map(
-            default.metrics,
-            &Map.take(&1, [
+          for metric <- default.metrics, !metric.built_in do
+            Map.take(metric, [
               :key,
-              :built_in,
               :featured,
               :operator,
               :warning_threshold,
@@ -370,7 +352,7 @@ defmodule NervesHub.Products.HealthProfiles do
               :alert_threshold,
               :alert_period_seconds
             ])
-          )
+          end
       end
 
     create_profile_with_metrics(product_id, platform, metrics)
@@ -414,11 +396,7 @@ defmodule NervesHub.Products.HealthProfiles do
     {:ok, deleted}
   end
 
-  @doc """
-  Adds a metric to a profile. `built_in` is decided here from the key, never
-  taken from the caller: a key is a built-in exactly when it is registered in
-  `built_in_metrics/0`.
-  """
+  @doc "Adds a metric to a profile."
   @spec add_metric(HealthProfile.t(), map()) ::
           {:ok, HealthProfileMetric.t()} | {:error, Ecto.Changeset.t()}
   def add_metric(%HealthProfile{product_id: product_id} = profile, attrs) do
@@ -429,8 +407,8 @@ defmodule NervesHub.Products.HealthProfiles do
   end
 
   @doc """
-  Updates a metric's thresholds and periods. The key (and with it the
-  built-in flag) is fixed once added; remove and re-add to change it.
+  Updates a metric's thresholds and periods. The key is fixed once added;
+  remove and re-add to change it.
   """
   @spec update_metric(HealthProfileMetric.t(), map()) ::
           {:ok, HealthProfileMetric.t()} | {:error, Ecto.Changeset.t()}
@@ -535,31 +513,17 @@ defmodule NervesHub.Products.HealthProfiles do
 
   defp parse_id(_none), do: nil
 
-  # `built_in` is decided from the key, never taken from the caller: a key is
-  # a built-in exactly when it's registered in `built_in_metrics/0`.
   defp new_metric_changeset(%HealthProfile{id: profile_id}, attrs) do
-    built_in? = Map.has_key?(@built_in_metrics, String.trim(attrs["key"] || ""))
-
     attrs =
       attrs
       |> Map.delete("id")
       |> Map.put("health_profile_id", profile_id)
-      |> Map.put("built_in", built_in?)
-
-    # A built-in defines its own unhealthy direction (a disconnect count only
-    # goes bad high), so the operator is not the caller's to choose.
-    attrs = if built_in?, do: Map.put(attrs, "operator", "gte"), else: attrs
 
     HealthProfileMetric.changeset(%HealthProfileMetric{}, attrs)
   end
 
   defp edit_metric_changeset(%HealthProfileMetric{} = metric, attrs) do
-    fixed =
-      if metric.built_in,
-        do: ["id", "key", "built_in", "health_profile_id", "operator"],
-        else: ["id", "key", "built_in", "health_profile_id"]
-
-    HealthProfileMetric.changeset(metric, Map.drop(attrs, fixed))
+    HealthProfileMetric.changeset(metric, Map.drop(attrs, ["id", "key", "health_profile_id"]))
   end
 
   @spec delete_metric(HealthProfileMetric.t()) :: :ok

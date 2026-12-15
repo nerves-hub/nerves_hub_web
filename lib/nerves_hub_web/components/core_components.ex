@@ -319,6 +319,10 @@ defmodule NervesHubWeb.CoreComponents do
   With `enabled={false}` only the trigger renders, without the hook, for a
   tooltip that only sometimes has something to say.
 
+  `strategy="fixed"` places the tooltip against the viewport rather than its
+  nearest positioned ancestor, for a trigger inside something that clips its
+  overflow, such as a table with rounded corners.
+
   ## Examples
 
       <.tooltip id="firmware-versions-help" placement="top" content_class="w-64">
@@ -329,6 +333,7 @@ defmodule NervesHubWeb.CoreComponents do
   attr(:id, :string, required: true)
   attr(:placement, :string, default: "bottom", values: ~w(top right bottom left))
   attr(:enabled, :boolean, default: true)
+  attr(:strategy, :string, default: "absolute", values: ~w(absolute fixed))
   attr(:class, :any, default: "z-20")
   attr(:content_class, :any, default: "w-max")
   attr(:rest, :global)
@@ -338,7 +343,7 @@ defmodule NervesHubWeb.CoreComponents do
 
   def tooltip(assigns) do
     ~H"""
-    <div id={@id} class={["relative", @class]} phx-hook={@enabled && "ToolTip"} data-placement={@placement} {@rest}>
+    <div id={@id} class={["relative", @class]} phx-hook={@enabled && "ToolTip"} data-placement={@placement} data-strategy={@strategy} {@rest}>
       {render_slot(@inner_block)}
       <div
         :if={@enabled}

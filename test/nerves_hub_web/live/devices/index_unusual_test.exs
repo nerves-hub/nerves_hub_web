@@ -74,7 +74,7 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     product: product,
     busy: busy
   } do
-    {:ok, _} = Devices.Health.save_device_health(%{device_id: busy.id, status: :unhealthy})
+    {:ok, _} = Fixtures.device_health_fixture(%{device_id: busy.id, status: :unhealthy})
 
     conn
     |> visit(devices_path(org, product) <> "?state=attention")
@@ -110,11 +110,13 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     product: product,
     busy: busy
   } do
-    {:ok, _} = Devices.Health.save_device_health(%{device_id: busy.id, status: :unhealthy})
-
     for detector <- ["peers", "basic"], %{id: id} <- Anomalies.open_for_product(product.id, detector) do
       {:ok, _} = Anomalies.finish(id, :recovered, %{ended_at: DateTime.utc_now()})
     end
+
+    # After the anomalies end: ending one works the device's status out again
+    # from its detections, which would undo a status set before.
+    {:ok, _} = Fixtures.device_health_fixture(%{device_id: busy.id, status: :unhealthy})
 
     conn
     |> visit(devices_path(org, product) <> "?state=attention&section=unusual")
@@ -234,9 +236,13 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
   test "the peek says a metric below its usual range has been falling", %{
     conn: conn,
     org: org,
+    user: user,
     product: product,
     busy: busy
   } do
+    cpu_falls = %{key: "cpu_usage_percent", direction: :down, resolution: 1.0, min_change: 1.0}
+    {:ok, product} = Anomalies.save_metrics(product, [cpu_falls], user)
+
     attrs = %{episode(busy) | latest: 0.5, peak: 0.2}
     {:ok, _} = Anomalies.suspect(product.id, Map.put(attrs, :direction, :down))
 
@@ -300,7 +306,7 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     product: product,
     own: own
   } do
-    {:ok, _} = Devices.Health.save_device_health(%{device_id: own.id, status: :unhealthy})
+    {:ok, _} = Fixtures.device_health_fixture(%{device_id: own.id, status: :unhealthy})
 
     conn
     |> visit(devices_path(org, product) <> "?state=attention&reason=anomaly")
@@ -352,7 +358,7 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
       busy: busy
     } do
       {:ok, product} = Products.update_product(product, %{outliers_enabled: false})
-      {:ok, _} = Devices.Health.save_device_health(%{device_id: busy.id, status: :unhealthy})
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: busy.id, status: :unhealthy})
 
       conn
       |> visit(devices_path(org, product) <> "?state=attention")

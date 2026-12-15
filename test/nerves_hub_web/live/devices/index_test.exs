@@ -15,7 +15,6 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceUpdateAttempt
-  alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.Pinning
   alias NervesHub.FirmwareUpdates
@@ -527,14 +526,14 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       healthy = Fixtures.device_fixture(org, product, firmware)
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => healthy.id,
           "data" => %{"metrics" => %{"cpu_temp" => 41.2}},
           "status" => :healthy
         })
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "data" => %{"metrics" => %{"cpu_temp" => 41.2}},
           "status" => :warning,
@@ -544,8 +543,9 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices")
       |> assert_has("a", text: device.identifier, timeout: 1000)
-      # a problem is a chip, with its reasons from `status_reasons` on hover
-      |> assert_has("#health-#{device.id}[title*='Cpu Temp: 41.2 (threshold is 40)']", text: "Warning")
+      # a problem is a badge naming its threshold, from `status_reasons` for a
+      # row with no causes
+      |> assert_has("#health-#{device.id}", text: "Warning · CPU temperature over 40 °C")
       # healthy is plain text
       |> assert_has("#health-#{healthy.id}", text: "Healthy")
     end
@@ -561,7 +561,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       device2 = Fixtures.device_fixture(org, product, firmware)
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device2.id,
           "data" => %{},
           "status" => :healthy,
@@ -1193,8 +1193,8 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       Fixtures.device_connection_fixture(device, %{status: :connected})
       Fixtures.device_connection_fixture(healthy, %{status: :connected})
 
-      {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => "unhealthy"})
-      {:ok, _} = Health.save_device_health(%{"device_id" => healthy.id, "status" => "healthy"})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => device.id, "status" => "unhealthy"})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => healthy.id, "status" => "healthy"})
 
       %{healthy: healthy, unknown: unknown}
     end
@@ -1345,7 +1345,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
         last_seen_at: DateTime.add(DateTime.utc_now(), -20, :day)
       })
 
-      {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => "unhealthy"})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => device.id, "status" => "unhealthy"})
 
       %{device2: device2}
     end
@@ -1472,7 +1472,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
     test "say so when nothing needs attention", %{conn: conn, fixture: fixture} do
       %{device: device} = fixture
 
-      {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => "healthy"})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => device.id, "status" => "healthy"})
 
       conn
       |> visit(device_index_path(fixture) <> "?state=attention")
@@ -1494,7 +1494,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       })
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "status" => "unhealthy",
           "status_reasons" => %{"unhealthy" => %{"mem_used_percent" => %{"value" => 97, "threshold" => 90}}}
@@ -1514,7 +1514,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       |> assert_has("#peek-title", text: device.identifier)
       |> assert_has("#device-row-#{device.id}[data-peeked]")
       |> assert_has("#peek-why", text: "Unhealthy")
-      |> assert_has("#peek-why", text: "Mem Used: 97%")
+      |> assert_has("#peek-why", text: "Memory over 90%")
       |> assert_has(
         "#device-peek a[data-peek-open][href='/org/#{org.name}/#{product.name}/devices/#{device.identifier}']"
       )

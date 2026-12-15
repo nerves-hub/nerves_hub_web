@@ -13,6 +13,7 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.Deployments
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.Updates
   alias NervesHub.Extensions
@@ -608,11 +609,14 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
     |> halt()
   end
 
+  # A report, or a status that changed without one, as when a detection
+  # opens, ends or is dismissed.
   def hooked_info(%Broadcast{event: "health_check_report"}, %{assigns: %{device: device}} = socket) do
     latest_metrics = Metrics.get_latest_metric_set(device.id)
 
     socket
     |> assign(:latest_metrics, latest_metrics)
+    |> assign(:device, %{device | latest_health: Health.latest(device.id)})
     |> assign_metadata()
     |> halt()
   end
@@ -852,7 +856,14 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
 
     <.card :if={Enum.any?(@latest_metrics) && @product.extensions.health && @device.extensions.health} id="health-card">
       <.card_header title="Health">
-        <StatusBadge.render health={@device.latest_health} stale?={disconnected?(@device_connection)} />
+        <StatusBadge.render
+          id="details-health-status"
+          health={@device.latest_health}
+          stale?={disconnected?(@device_connection)}
+          labels={@custom_labels}
+          time_zone={@time_zone}
+          strategy="fixed"
+        />
         <:aside>
           <span>
             {if disconnected?(@device_connection), do: "Last reported", else: "Updated"}

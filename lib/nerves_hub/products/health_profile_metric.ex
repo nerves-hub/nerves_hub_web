@@ -28,11 +28,8 @@ defmodule NervesHub.Products.HealthProfileMetric do
 
     field(:key, :string)
 
-    # A built-in metric is not read from `device_metrics`: its key names a
-    # platform-provided signal (see `HealthProfiles.built_in_metrics/0`) that is
-    # evaluated with its own query, e.g. "disconnects" counts connectivity
-    # events. The flag is explicit so a device reporting a metric that happens
-    # to share a built-in's name can never change what an existing row means.
+    # Set only on Disconnects, which nothing here adds but a node on an
+    # earlier release still can, so readers leave out any row that has it.
     field(:built_in, :boolean, default: false)
 
     # Featured metrics are the ones surfaced at the top of the device details
@@ -56,7 +53,7 @@ defmodule NervesHub.Products.HealthProfileMetric do
 
   def changeset(struct, params) do
     struct
-    |> cast(params, @required ++ [:built_in, :featured, :operator])
+    |> cast(params, @required ++ [:featured, :operator])
     |> validate_required(@required)
     |> update_change(:key, &String.trim/1)
     |> validate_length(:key, min: 1, max: 255)
@@ -91,10 +88,10 @@ defmodule NervesHub.Products.HealthProfileMetric do
         changeset
 
       operator == :gte and alert < warning ->
-        add_error(changeset, :alert_threshold, "must be at or above the warning threshold when high is unhealthy")
+        add_error(changeset, :alert_threshold, "must be at or above the warning level")
 
       operator == :lte and alert > warning ->
-        add_error(changeset, :alert_threshold, "must be at or below the warning threshold when low is unhealthy")
+        add_error(changeset, :alert_threshold, "must be at or below the warning level")
 
       true ->
         changeset
