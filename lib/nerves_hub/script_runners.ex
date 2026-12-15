@@ -46,29 +46,49 @@ defmodule NervesHub.ScriptRunners do
   # At the output cap, at most about 16MB held per page.
   @export_page_size 500
 
+  # Each run keeps at least one device in flight, so without a cap one product
+  # could hold more than its share of the dispatch ceiling by starting many runs.
+  @max_active_runs 50
+
   @doc """
   Create a run, a row per targeted device, and its dispatch job, in one
   transaction.
 
-  Returns the run and any identifiers that matched no device.
+  Returns the run and any identifiers that matched no device. Refused with
+  `:too_many_active_runs` once the product has `max_active_runs/0` runs pending
+  or running. Two concurrent creates can each pass the check, so the cap can be
+  passed by a few.
   """
   @spec create(Scope.t(), User.t(), map()) ::
-          {:ok, ScriptRunner.t(), [String.t()]} | {:error, Changeset.t()} | {:error, :no_devices}
+          {:ok, ScriptRunner.t(), [String.t()]}
+          | {:error, Changeset.t()}
+          | {:error, :no_devices}
+          | {:error, :too_many_active_runs}
   def create(%Scope{product: %Product{} = product}, user, params) do
     create(product, user, params)
   end
 
   @spec create(Product.t(), User.t(), map()) ::
-          {:ok, ScriptRunner.t(), [String.t()]} | {:error, Changeset.t()} | {:error, :no_devices}
+          {:ok, ScriptRunner.t(), [String.t()]}
+          | {:error, Changeset.t()}
+          | {:error, :no_devices}
+          | {:error, :too_many_active_runs}
   def create(%Product{} = product, user, params) do
     product
     |> ScriptRunner.create_changeset(user, params)
     |> create_from(product, user)
   end
 
+  @doc """
+  How many runs a product may have pending or running at once.
+  """
+  @spec max_active_runs() :: 50
+  def max_active_runs(), do: @max_active_runs
+
   # Shared by `create/3` and `rerun/3`, which differ only in the changeset.
   defp create_from(changeset, product, user) do
-    with {:ok, runner} <- Changeset.apply_action(changeset, :insert),
+    with :ok <- ensure_run_capacity(product),
+         {:ok, runner} <- Changeset.apply_action(changeset, :insert),
          {device_ids, unmatched} = resolve_targets(product, runner.filter_type, runner.filter),
          :ok <- ensure_targets(device_ids) do
       insert(changeset, product, user, device_ids, unmatched)
@@ -77,6 +97,15 @@ defmodule NervesHub.ScriptRunners do
 
   defp ensure_targets([]), do: {:error, :no_devices}
   defp ensure_targets(_device_ids), do: :ok
+
+  defp ensure_run_capacity(%Product{id: product_id}) do
+    active =
+      ScriptRunner
+      |> where([sr], sr.product_id == ^product_id and sr.status in [:pending, :running])
+      |> Repo.aggregate(:count)
+
+    if active < @max_active_runs, do: :ok, else: {:error, :too_many_active_runs}
+  end
 
   # One transaction, or a run could exist with no dispatch job to work it.
   defp insert(changeset, product, user, device_ids, unmatched) do
@@ -242,6 +271,7 @@ defmodule NervesHub.ScriptRunners do
           | {:error, Changeset.t()}
           | {:error, :no_devices}
           | {:error, :not_completed}
+          | {:error, :too_many_active_runs}
   def rerun(%Scope{product: product}, user, runner), do: rerun(product, user, runner)
 
   def rerun(%Product{}, _user, %ScriptRunner{status: status}) when status != :completed do

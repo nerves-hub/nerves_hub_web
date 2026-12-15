@@ -35,7 +35,7 @@ defmodule NervesHub.Repo.Migrations.CreateScriptRunners do
     # Names are unique per product. Also serves product listing and delete cascade.
     create(unique_index(:script_runners, [:product_id, :name]))
 
-    # For `active_run_count/0`, read on every dispatch pass.
+    # For `ScriptRunners.active_run_counts/1`, read on every dispatch pass.
     create(index(:script_runners, [:status], where: "status IN ('pending', 'running')"))
 
     # For the nilify when a run is deleted.

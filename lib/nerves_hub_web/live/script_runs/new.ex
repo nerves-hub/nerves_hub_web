@@ -158,6 +158,12 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
         |> assign_form(params)
         |> noreply()
 
+      {:error, :too_many_active_runs} ->
+        socket
+        |> put_flash(:error, ScriptRuns.too_many_active_runs_message())
+        |> assign_form(params)
+        |> noreply()
+
       {:error, changeset} ->
         socket
         |> put_flash(:error, "There was an error starting the Script Run.")

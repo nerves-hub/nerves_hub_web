@@ -200,6 +200,12 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
         |> put_flash(:error, "A run can only be rerun once it has finished.")
         |> noreply()
 
+      {:error, :too_many_active_runs} ->
+        socket
+        |> assign(:rerun_preview, nil)
+        |> put_flash(:error, ScriptRuns.too_many_active_runs_message())
+        |> noreply()
+
       {:error, _changeset} ->
         socket
         |> assign(:rerun_preview, nil)

@@ -1270,6 +1270,54 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     end
   end
 
+  # Each run keeps a device in flight, so many runs could crowd other products.
+  describe "the cap on unfinished runs" do
+    defp fill_to_cap(ctx) do
+      Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{tags: ["at-cap"]})
+
+      for i <- 1..ScriptRunners.max_active_runs() do
+        {:ok, _run, []} =
+          ScriptRunners.create(ctx.product, ctx.user, %{
+            name: "Unfinished #{i}",
+            description: "A test run",
+            text: "IO.puts(:hi)",
+            filter_type: :tags,
+            filter: %{tags: ["at-cap"], tag_operator: :or}
+          })
+      end
+    end
+
+    test "a new run is refused once the product is at the cap", ctx do
+      fill_to_cap(ctx)
+
+      {:ok, view, _html} = live(ctx.conn, "#{runs_path(ctx)}/new")
+
+      submitted =
+        render_submit(view, "create-run", %{
+          "script_runner" => %{
+            "name" => "One too many",
+            "description" => "A test run",
+            "text" => "IO.puts(:hi)",
+            "filter_type" => "tags",
+            "filter" => %{"tags" => "at-cap", "tag_operator" => "or"}
+          }
+        })
+
+      assert submitted =~ "already has 50 runs in progress"
+      assert length(all_by_product(ctx.product)) == ScriptRunners.max_active_runs()
+    end
+
+    test "a rerun is refused once the product is at the cap", ctx do
+      run = ctx |> create_run(tag: "rerun-at-cap") |> complete()
+      fill_to_cap(ctx)
+
+      {:ok, view, _html} = live(ctx.conn, "#{runs_path(ctx)}/#{run.id}")
+
+      assert render_click(view, "rerun", %{}) =~ "already has 50 runs in progress"
+      assert length(all_by_product(ctx.product)) == ScriptRunners.max_active_runs() + 1
+    end
+  end
+
   describe "the description" do
     # Description is required now, but older rows may lack one.
     test "a run with no description says so", ctx do

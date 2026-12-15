@@ -178,6 +178,15 @@ defmodule NervesHubWeb.Components.ScriptRuns do
   def devices(count), do: "#{number(count)} devices"
 
   @doc """
+  Why a new run was refused when the product is at its cap of unfinished runs.
+  """
+  @spec too_many_active_runs_message() :: String.t()
+  def too_many_active_runs_message() do
+    "This product already has #{NervesHub.ScriptRunners.max_active_runs()} runs in progress. " <>
+      "Wait for one to finish before starting another."
+  end
+
+  @doc """
   How long a run took, or has been going: `"14 min"`, `"45 s"`, `"2 h 5 min"`.
   `nil` for a run that has not started.
   """
