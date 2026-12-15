@@ -152,8 +152,9 @@
             <span class="px-2.5 pb-1.5 text-label text-content-muted uppercase @max-4xl:hidden">Settings</span>
             <%= for section <- settings_sections(assigns) do %>
               <%= if section == :thresholds do %>
-                <%!-- The profiles are listed under it, and the one open is the
-                     page; narrower, they're a select over the editor. --%>
+                <%!-- The profiles are listed under it, and the open one takes
+                     aria-current=page, so this takes "true"; narrower, they're
+                     a select over the editor. --%>
                 <.link
                   id="settings-section-thresholds"
                   patch={threshold_path(assigns, @threshold_profile_id)}
