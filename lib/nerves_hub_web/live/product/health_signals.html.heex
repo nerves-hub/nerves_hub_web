@@ -79,6 +79,14 @@
           Failing updates <span class="font-mono text-xs font-normal text-content-muted">{delimited(@update_failure_count)}</span>
         </.link>
         <.link
+          id="signal-tab-alarms"
+          patch={tab_path(assigns, :alarms)}
+          aria-current={if @tab in [:alarms, :alarms_ended], do: "page"}
+          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
+        >
+          Alarms <span class="font-mono text-xs font-normal text-content-muted">{delimited(@alarm_count)}</span>
+        </.link>
+        <.link
           id="signal-tab-settings"
           patch={tab_path(assigns, :settings)}
           aria-current={if @tab == :settings, do: "page"}
@@ -94,7 +102,7 @@
         time_zone={@time_zone}
         class="pb-4 max-lg:hidden"
       />
-      <span :if={@tab in [:overview, :flapping, :failing]} id="health-updated-at" class="shrink-0 pb-4 text-xs text-content-muted max-lg:hidden">
+      <span :if={@tab in [:overview, :flapping, :failing, :alarms]} id="health-updated-at" class="shrink-0 pb-4 text-xs text-content-muted max-lg:hidden">
         Now · updated {to_local_string(@now, @time_zone, :time, false)}
       </span>
       <div :if={@tab == :history} class="shrink-0 pb-2.5 max-sm:hidden">
@@ -457,6 +465,53 @@
         <p id="failing-footnote" class="max-w-220 px-6 pt-4.5 pb-8 text-xs/4.5 text-content-muted max-sm:px-4">
           A failure is an update the device reported failed, one that timed out, or one it came back from still on other firmware. One it declined or put off doesn’t count. Its deployment group’s penalty box is separate: it still holds a device back after failed updates, dismissed or not.
         </p>
+      <% @tab in [:alarms, :alarms_ended] -> %>
+        <AlarmView.header
+          counts={@alarms.counts}
+          names={@alarms.names}
+          name={@alarm_name}
+          view={if @tab == :alarms, do: :open, else: :ended}
+          open_path={tab_path(assigns, :alarms)}
+          ended_path={tab_path(assigns, :alarms_ended)}
+          settings_path={settings_path(assigns, :alarms)}
+        />
+
+        <%= if @tab == :alarms do %>
+          <AlarmView.open_card
+            open={@alarms.open}
+            show_all={@alarms_show_all}
+            settings={@alarms.settings}
+            filtered?={!is_nil(@alarm_name)}
+            now={@now}
+            time_zone={@time_zone}
+            current_scope={@current_scope}
+          />
+          <AlarmView.recent_card
+            ended={@alarms.recent}
+            counts={@alarms.counts}
+            all_path={tab_path(assigns, :alarms_ended)}
+            settings={@alarms.settings}
+            now={@now}
+            time_zone={@time_zone}
+            current_scope={@current_scope}
+          />
+        <% else %>
+          <AlarmView.ended_card
+            ended={@alarms.recent}
+            settings={@alarms.settings}
+            filtered?={!is_nil(@alarm_name)}
+            now={@now}
+            time_zone={@time_zone}
+            current_scope={@current_scope}
+          />
+          <div :if={@total > @page_size} class="pt-4">
+            <ProductList.list_footer id="alarms" pager={pager(assigns)} label="Alarms" />
+          </div>
+        <% end %>
+
+        <p id="alarms-footnote" class="max-w-220 px-6 pt-4.5 pb-8 text-xs/4.5 text-content-muted max-sm:px-4">
+          A device raises an alarm itself, through the alarms extension or its health reports. What each alarm counts as toward health is set by name in Settings. Dismissing one stops it counting, and doesn’t clear it on the device.
+        </p>
       <% @tab == :outliers -> %>
         <HealthSignalsView.peers_banner
           :if={@found.result || !@found.failed}
@@ -742,4 +797,9 @@
   <.dialog :if={@dismissing} dismissing={@dismissing} />
   <FlappingView.dialog :if={@flapping_dismissing} dismissing={@flapping_dismissing} settings={@product.flapping} />
   <FailingView.dialog :if={@failing_dismissing} dismissing={@failing_dismissing} />
+  <AlarmView.dialog
+    :if={@alarm_dismissing}
+    dismissing={@alarm_dismissing}
+    settings={HealthDetections.alarm_settings(@product)}
+  />
 </NervesHubWeb.Layouts.sidebar>
