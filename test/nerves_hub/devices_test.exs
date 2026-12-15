@@ -4771,7 +4771,7 @@ defmodule NervesHub.DevicesTest do
 
   describe "state_counts/3" do
     # device: online and unhealthy; device2: online and installing an update;
-    # device3: last seen 15 days ago; failing: blocked after failed updates.
+    # device3: last seen 15 days ago; failing: confirmed failing updates.
     setup %{org: org, product: product, firmware: firmware, device: device, device2: device2, device3: device3} do
       Fixtures.device_connection_fixture(device, %{status: :connected})
       Fixtures.device_connection_fixture(device2, %{status: :connected})
@@ -4785,9 +4785,13 @@ defmodule NervesHub.DevicesTest do
       Fixtures.inflight_update(device2, firmware)
 
       failing = Fixtures.device_fixture(org, product, firmware, %{tags: ["field"]})
+      Fixtures.update_failure_detection_fixture(failing)
+
+      # In the penalty box with no detection, which isn't failing updates.
+      blocked = Fixtures.device_fixture(org, product, firmware, %{tags: ["field"]})
 
       Repo.update_all(
-        where(Device, id: ^failing.id),
+        where(Device, id: ^blocked.id),
         set: [updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour), consecutive_failed_updates: 3]
       )
 
@@ -4797,13 +4801,14 @@ defmodule NervesHub.DevicesTest do
     test "counts each tab's devices in one query", %{product: product, user: user} do
       opts = %{filters: DeviceFiltering.default_filters()}
 
-      # device3 hasn't been seen in 15 days, which doesn't need attention.
+      # device3 hasn't been seen in 15 days, and the blocked device has no
+      # detection, so neither needs attention.
       assert Devices.state_counts(product, user, opts) == %{
-               "all" => 4,
+               "all" => 5,
                "attention" => 2,
                "online" => 2,
                "updating" => 1,
-               "offline" => 2,
+               "offline" => 3,
                "unhealthy" => 1,
                "failing" => 1,
                "anomaly" => 0,
@@ -4818,11 +4823,11 @@ defmodule NervesHub.DevicesTest do
       filters = %{DeviceFiltering.default_filters() | tags: "field", state: "online", reason: "unhealthy"}
 
       assert Devices.state_counts(product, user, %{filters: filters}) == %{
-               "all" => 1,
+               "all" => 2,
                "attention" => 1,
                "online" => 0,
                "updating" => 0,
-               "offline" => 1,
+               "offline" => 2,
                "unhealthy" => 0,
                "failing" => 1,
                "anomaly" => 0,

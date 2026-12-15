@@ -6,8 +6,10 @@ defmodule NervesHub.HealthDetections.Detection do
   it is (`kind`). Anomalies and outliers are read through
   `NervesHub.Anomalies.Anomaly`; this schema is for the kinds the platform's
   own detectors in `NervesHub.HealthDetections` raise: `:flapping`, a device
-  that keeps dropping its connection and coming back, and `:threshold`, a
-  device's metric over a threshold of its health profile.
+  that keeps dropping its connection and coming back, `:threshold`, a
+  device's metric over a threshold of its health profile, and
+  `:update_failure`, a device that keeps failing to take the firmware it's
+  sent.
 
   A detection is raised as `:suspected` and becomes `:confirmed` once it has
   held. It ends `:recovered` when the device settled, `:dismissed` when a
@@ -54,6 +56,27 @@ defmodule NervesHub.HealthDetections.Detection do
   threshold, `:offline` when the device reports none of it in its window,
   `:switched_off` when the metric leaves the device's health profile, or
   `:moved`.
+
+  A failing updates detection (`NervesHub.HealthDetections.UpdateFailureDetector`)
+  opens at a device's first failed update and is confirmed once enough have
+  failed in a row (`UpdateFailureSettings`). It keeps:
+
+    * `started_at` and `detected_at`: when the first failure ended,
+      `confirmed_at` the one that confirmed it, and `latest_at` and
+      `last_outside_at` the latest;
+    * `latest`: how many updates have failed in a row since it opened;
+    * in `metadata`, `"failures"`, each failure's time as Unix seconds and
+      how it failed, oldest first (`update_failures/1`); `"counts"`, how
+      many failed each way; `"target"`, the firmware the latest failure was
+      to, and `"targets"` every one the run was sent; `"source"`, the
+      firmware the device was on; `"deployment_id"`, the group that sent
+      the latest; and `"reason"` and `"progress"`, what the device said
+      and how far it had got (`update_failure/1`).
+
+  It ends `:recovered` when the device takes firmware, `:reset` when its
+  group no longer has firmware for it to take, `:switched_off` or `:moved`.
+  A dismissed one keeps its device quiet until it takes firmware or is sent
+  different firmware.
   """
   use Ecto.Schema
 
@@ -174,4 +197,95 @@ defmodule NervesHub.HealthDetections.Detection do
   end
 
   def levels(%__MODULE__{}), do: []
+
+  @typedoc """
+  How an update failed: the device reported it `failed`, it timed out
+  (`expired`), the device came back still on other firmware (`abandoned`),
+  or it did after booting the new firmware, which reverted (`reverted`).
+  """
+  @type update_failure_how :: :failed | :expired | :abandoned | :reverted
+
+  @update_failure_hows %{
+    "failed" => :failed,
+    "expired" => :expired,
+    "abandoned" => :abandoned,
+    "reverted" => :reverted
+  }
+
+  @doc """
+  A failing updates detection's failures, oldest first: when each ended and
+  how. Only the latest are kept, so a long run has fewer than `latest`.
+  """
+  @spec update_failures(t()) :: [{DateTime.t(), update_failure_how()}]
+  def update_failures(%__MODULE__{metadata: %{"failures" => failures}}) when is_list(failures) do
+    for [seconds, how] when is_integer(seconds) and is_map_key(@update_failure_hows, how) <- failures do
+      {DateTime.from_unix!(seconds), Map.fetch!(@update_failure_hows, how)}
+    end
+  end
+
+  def update_failures(%__MODULE__{}), do: []
+
+  @doc """
+  Which failure in a row confirmed a failing updates detection, as in
+  "confirmed at the 3rd", or nil where that isn't known: one not confirmed,
+  or one that failed so often since that the failure which confirmed it is
+  no longer kept.
+  """
+  @spec confirmed_at_failure(t()) :: pos_integer() | nil
+  def confirmed_at_failure(
+        %__MODULE__{kind: :update_failure, confirmed_at: %DateTime{} = confirmed_at, latest: latest} = detection
+      )
+      when is_number(latest) do
+    failures = update_failures(detection)
+    since = Enum.count(failures, fn {at, _how} -> DateTime.after?(at, confirmed_at) end)
+
+    # The failures are kept from the latest back, so those since are all
+    # there only while one from before is too.
+    with true <- since < length(failures),
+         at when at > 0 <- trunc(latest) - since,
+         do: at,
+         else: (_unknown -> nil)
+  end
+
+  def confirmed_at_failure(%__MODULE__{}), do: nil
+
+  @typedoc """
+  What a failing updates detection says about its latest failure: the
+  firmware it was to and the device was on, each `%{uuid, version}` or nil,
+  how it failed, what the device said, how far it had got in percent, and
+  the deployment group that sent it.
+  """
+  @type update_failure :: %{
+          target: %{uuid: String.t(), version: String.t() | nil} | nil,
+          source: %{uuid: String.t(), version: String.t() | nil} | nil,
+          how: update_failure_how() | nil,
+          reason: String.t() | nil,
+          progress: non_neg_integer() | nil,
+          deployment_id: pos_integer() | nil,
+          counts: %{update_failure_how() => non_neg_integer()}
+        }
+
+  @doc "What a failing updates detection says about its latest failure, and how many failed each way."
+  @spec update_failure(t()) :: update_failure()
+  def update_failure(%__MODULE__{metadata: metadata}) do
+    metadata = metadata || %{}
+
+    %{
+      target: firmware_ref(metadata["target"]),
+      source: firmware_ref(metadata["source"]),
+      how: Map.get(@update_failure_hows, metadata["how"]),
+      reason: if(is_binary(metadata["reason"]), do: metadata["reason"]),
+      progress: if(is_integer(metadata["progress"]), do: metadata["progress"]),
+      deployment_id: if(is_integer(metadata["deployment_id"]), do: metadata["deployment_id"]),
+      counts:
+        Map.new(@update_failure_hows, fn {name, how} ->
+          {how, if(is_integer(metadata["counts"][name]), do: metadata["counts"][name], else: 0)}
+        end)
+    }
+  end
+
+  defp firmware_ref(%{"uuid" => uuid} = ref) when is_binary(uuid),
+    do: %{uuid: uuid, version: if(is_binary(ref["version"]), do: ref["version"])}
+
+  defp firmware_ref(_ref), do: nil
 end

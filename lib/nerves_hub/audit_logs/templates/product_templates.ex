@@ -9,6 +9,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.HealthDetections.UpdateFailureSettings
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products.ApiKey
   alias NervesHub.Products.Product
@@ -160,6 +161,44 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
     end
   end
 
+  @doc """
+  Records a change to how a product's devices are judged for failing
+  updates: turning it on or off, how many failures in a row confirm one, or
+  both. Records nothing when nothing changed.
+  """
+  @spec audit_update_failure_settings_saved(
+          AuditLogs.actor(),
+          Product.t(),
+          UpdateFailureSettings.t(),
+          UpdateFailureSettings.t()
+        ) :: :ok
+  def audit_update_failure_settings_saved(
+        actor,
+        product,
+        %UpdateFailureSettings{} = was,
+        %UpdateFailureSettings{} = now
+      ) do
+    changes =
+      Enum.reject(
+        [
+          was.enabled != now.enabled && "turned failing updates #{if now.enabled, do: "on", else: "off"}",
+          was.confirm_after != now.confirm_after &&
+            "changed when failing updates are confirmed from #{was.confirm_after} to #{now.confirm_after} failures in a row"
+        ],
+        &(&1 == false)
+      )
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} #{Enum.join(changes, " and ")} in product #{product.name}"
+      )
+    end
+  end
+
   @spec audit_outliers_saved(AuditLogs.actor(), Product.t(), Product.t()) :: :ok
   def audit_outliers_saved(actor, %Product{} = product, %Product{} = was) do
     changes =
@@ -216,6 +255,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   defp counted_kind(:threshold_warning), do: "a threshold at its warning level"
   defp counted_kind(:threshold_alert), do: "a threshold at its alert level"
   defp counted_kind(:flapping), do: "a flapping connection"
+  defp counted_kind(:update_failure), do: "failing updates"
   defp counted_kind(:anomaly), do: "an anomaly"
   defp counted_kind(:outlier), do: "an outlier"
 

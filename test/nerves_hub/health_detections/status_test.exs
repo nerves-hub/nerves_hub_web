@@ -357,11 +357,13 @@ defmodule NervesHub.HealthDetections.StatusTest do
       threshold(tagged, "cpu_usage_percent", :warning)
       Fixtures.flapping_detection_fixture(device)
       Fixtures.flapping_detection_fixture(tagged, %{stage: :suspected, confirmed_at: nil})
+      Fixtures.update_failure_detection_fixture(tagged)
 
       assert HealthDetections.open_counts(scope(owner, org), product) == %{
                threshold_warning: 2,
                threshold_alert: 1,
                flapping: 1,
+               update_failure: 1,
                anomaly: 0,
                outlier: 0
              }
@@ -370,7 +372,7 @@ defmodule NervesHub.HealthDetections.StatusTest do
       role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
       {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
 
-      assert %{threshold_warning: 1, threshold_alert: 0, flapping: 0} =
+      assert %{threshold_warning: 1, threshold_alert: 0, flapping: 0, update_failure: 1} =
                HealthDetections.open_counts(scope(member, org), product)
     end
   end

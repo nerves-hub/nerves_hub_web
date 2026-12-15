@@ -13,6 +13,7 @@ defmodule NervesHub.FirmwareUpdates do
   alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Devices.UpdateStats
   alias NervesHub.Firmwares.FirmwareMetadata
+  alias NervesHub.HealthDetections.UpdateFailureDetector
   alias NervesHub.Helpers.Logging
   alias NervesHub.Integrations
   alias NervesHub.ManagedDeployments.DeploymentGroup
@@ -522,6 +523,11 @@ defmodule NervesHub.FirmwareUpdates do
           ended_at: a.ended_at
         })
         |> Repo.update_all(set: [pause_ends_at: nil, recorded_at: DateTime.utc_now(:second)])
+
+      # Each outcome can move a failing updates detection, under locks that
+      # several taken one at a time could take in another's order.
+      attempts = Enum.sort_by(attempts, & &1.device_id)
+      :ok = UpdateFailureDetector.lock_for(attempts)
 
       Enum.each(attempts, fn attempt ->
         UpdateHistory.record(

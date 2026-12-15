@@ -72,6 +72,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHub.HealthDetections.History
   alias NervesHub.HealthDetections.Overview
   alias NervesHub.HealthDetections.Status
+  alias NervesHub.HealthDetections.UpdateFailures
   alias NervesHub.HealthSignals
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
@@ -81,6 +82,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.EarlyRelease
+  alias NervesHubWeb.Components.FailingUpdates, as: FailingView
   alias NervesHubWeb.Components.FlappingConnections, as: FlappingView
   alias NervesHubWeb.Components.FlappingSettings
   alias NervesHubWeb.Components.HealthOverview
@@ -90,6 +92,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHubWeb.Components.OutlierSettings
   alias NervesHubWeb.Components.ProductList
   alias NervesHubWeb.Components.ThresholdSettings
+  alias NervesHubWeb.Components.UpdateFailureSettings
   alias Phoenix.LiveView.AsyncResult
 
   @page_sizes [25, 50, 100]
@@ -101,10 +104,13 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     "outliers" => :outliers,
     "flapping" => :flapping,
     "flapping_ended" => :flapping_ended,
+    "failing" => :failing,
+    "failing_ended" => :failing_ended,
     "settings" => :settings
   }
 
   @flapping_tabs [:flapping, :flapping_ended]
+  @failing_tabs [:failing, :failing_ended]
 
   # The networks a flapping connection can be narrowed to.
   @interfaces ["wifi", "ethernet", "cellular"]
@@ -170,6 +176,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:flapping, nil)
     |> assign(:flapping_dismissing, nil)
     |> assign(:flapping_show_all?, false)
+    |> assign(:failing, nil)
+    |> assign(:failing_dismissing, nil)
+    |> assign(:failing_show_all?, false)
     |> assign(:last_day, %{})
     |> assign(:last_day_for, nil)
     |> assign(:found, nil)
@@ -214,6 +223,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:filters, parse_filters(params, tab))
     |> assign(:outlier_filters, parse_outlier_filters(params, tab))
     |> assign(:interface, if(tab in @flapping_tabs, do: one_of(params["interface"], @interfaces)))
+    |> assign_failing_params(params, tab)
     |> assign(:settings_section, section_param(params, socket.assigns))
     |> assign_threshold_profile_id(params)
     |> assign(:history_days, if(tab == :history, do: days_param(params), else: socket.assigns.history_days))
@@ -238,13 +248,14 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       if(anomalies?, do: [:open, :ended], else: []),
       if(outliers?, do: [:outliers], else: []),
       if(flapping?, do: @flapping_tabs, else: []),
+      @failing_tabs,
       [:settings]
     ])
   end
 
   # Which settings the Settings tab shows: health status first, then
-  # thresholds, flapping connections, anomalies and outliers, of those the
-  # member gets.
+  # thresholds, flapping connections, failing updates, anomalies and
+  # outliers, of those the member gets.
   defp section_param(params, assigns) do
     sections = settings_sections(assigns)
     Enum.find(sections, List.first(sections), &(Atom.to_string(&1) == params["section"]))
@@ -252,6 +263,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   defp section_name(:health_status), do: "Health status"
   defp section_name(:flapping), do: "Flapping connections"
+  defp section_name(:update_failures), do: "Failing updates"
   defp section_name(:anomalies), do: "Anomalies"
   defp section_name(:outliers), do: "Outliers"
 
@@ -267,6 +279,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       [:health_status],
       if(thresholds?, do: [:thresholds], else: []),
       if(flapping?, do: [:flapping], else: []),
+      [:update_failures],
       if(anomalies?, do: [:anomalies], else: []),
       if(outliers?, do: [:outliers], else: [])
     ])
@@ -275,6 +288,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   @doc false
   # What a section's link says beside its name.
   def section_count(:flapping, product), do: if(product.flapping.enabled, do: "On", else: "Off")
+
+  def section_count(:update_failures, product),
+    do: if(HealthDetections.update_failures(product).enabled, do: "On", else: "Off")
 
   def section_count(:anomalies, product) do
     if product.anomalies == :off,
@@ -557,6 +573,101 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
+  # The Failing updates tab's firmware, kept in the URL. Picking another
+  # drops a card's last-failure choice.
+  @decorate requires_membership()
+  def handle_event("failing-filter", params, socket) do
+    socket
+    |> patch_to(%{"firmware" => uuid_param(params["firmware"]), "last" => nil, "page" => "1"})
+    |> noreply()
+  end
+
+  @decorate requires_membership()
+  def handle_event("failing-group", _params, socket) do
+    socket
+    |> patch_to(%{"group" => if(!socket.assigns.failing_grouped?, do: "firmware"), "last" => nil})
+    |> noreply()
+  end
+
+  # A card's last-failure chip narrows it to those devices; picking it again
+  # shows them all.
+  @decorate requires_membership()
+  def handle_event("failing-last", %{"last" => key} = params, socket) do
+    picked = {params["firmware"], key}
+    last = if socket.assigns.failing_last != picked, do: "#{params["firmware"]}:#{key}"
+
+    socket
+    |> patch_to(%{"last" => last})
+    |> noreply()
+  end
+
+  @decorate requires_membership()
+  def handle_event("failing-show-all", _params, socket) do
+    socket
+    |> assign(:failing_show_all?, true)
+    |> noreply()
+  end
+
+  # Dismiss, on an open one's row, asks what it was.
+  @decorate requires_permission(:"health_detection:dismiss")
+  def handle_event("failing-dismiss-open", %{"id" => id}, socket) do
+    open = if socket.assigns.failing, do: socket.assigns.failing.open, else: []
+
+    case Enum.find(open, &(Integer.to_string(&1.id) == to_string(id))) do
+      nil ->
+        noreply(socket)
+
+      detection ->
+        socket
+        |> assign(:failing_dismissing, %{detection: detection, feedback: "expected", note: ""})
+        |> noreply()
+    end
+  end
+
+  @decorate requires_permission(:"health_detection:dismiss")
+  def handle_event("failing-dismiss-change", params, socket) do
+    with %{detection: %{id: id}} = dismissing <- socket.assigns.failing_dismissing,
+         true <- params["detection_id"] == Integer.to_string(id) do
+      socket
+      |> assign(:failing_dismissing, AnomalyDismissal.change(dismissing, params))
+      |> noreply()
+    else
+      _closed_or_another -> noreply(socket)
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("failing-dismiss-cancel", _params, socket) do
+    socket
+    |> assign(:failing_dismissing, nil)
+    |> noreply()
+  end
+
+  @decorate requires_permission(:"health_detection:dismiss")
+  def handle_event("failing-dismiss", %{"detection_id" => id, "feedback" => feedback} = params, socket) do
+    with {id, ""} <- Integer.parse(to_string(id)),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
+         {:ok, _detection} <- HealthDetections.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
+      socket
+      |> assign(:failing_dismissing, nil)
+      |> put_flash(:info, "Failing updates dismissed.")
+      |> load()
+      |> noreply()
+    else
+      {:error, %Ecto.Changeset{}} ->
+        socket
+        |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
+        |> noreply()
+
+      _not_found ->
+        socket
+        |> assign(:failing_dismissing, nil)
+        |> put_flash(:error, "Those failing updates have already ended.")
+        |> load()
+        |> noreply()
+    end
+  end
+
   # Dismiss, on an open one's row, asks what it was.
   @decorate requires_permission(:"health_detection:dismiss")
   def handle_event("flapping-dismiss-open", %{"id" => id}, socket) do
@@ -717,6 +828,25 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   def handle_info({FlappingSettings, :flash, kind, message}, socket) do
+    socket
+    |> put_flash(kind, message)
+    |> noreply()
+  end
+
+  def handle_info({UpdateFailureSettings, :saved, product}, socket) do
+    message =
+      if HealthDetections.update_failures(product).enabled,
+        do: "Saved. Devices are judged with the new number from their next update.",
+        else: "Saved. Failing updates are off for this product."
+
+    socket
+    |> assign(:product, product)
+    |> put_flash(:info, message)
+    |> load()
+    |> noreply()
+  end
+
+  def handle_info({UpdateFailureSettings, :flash, kind, message}, socket) do
     socket
     |> put_flash(kind, message)
     |> noreply()
@@ -1036,6 +1166,54 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> start_last_day(now)
   end
 
+  # The Failing updates tab: the open ones and the ones that ended in the
+  # last day, or a page of the ones that ended in the last 30 days. Grouped
+  # by firmware, each firmware's release stats too, for a member who sees
+  # every device.
+  defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in @failing_tabs do
+    %{current_scope: scope, product: product, failing_target: target} = assigns
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+
+    failing = %{
+      counts: UpdateFailures.counts(scope, product, target, now),
+      targets: UpdateFailures.open_targets(scope, product),
+      firmware_groups: [],
+      stats: %{}
+    }
+
+    failing =
+      if tab == :failing do
+        open = UpdateFailures.list_open(scope, product, target)
+        recent = UpdateFailures.list_ended(scope, product, target, DateTime.add(now, -1, :day), 1, 100)
+        Map.merge(failing, Map.merge(%{open: open, recent: recent}, by_firmware(assigns, open)))
+      else
+        page =
+          UpdateFailures.list_ended(
+            scope,
+            product,
+            target,
+            DateTime.add(now, -30, :day),
+            assigns.page_number,
+            assigns.page_size
+          )
+
+        Map.merge(failing, %{open: [], recent: page})
+      end
+
+    socket
+    |> assign(:now, now)
+    |> assign(:anomalies, [])
+    |> assign(:total, if(tab == :failing_ended, do: failing.counts.ended_month, else: 0))
+    |> assign(
+      :failing,
+      Map.put(failing, :groups, UpdateFailures.deployment_groups(product, failing.open ++ failing.recent))
+    )
+    |> assign_signals()
+    |> assign(:ranges, nil)
+    |> assign(:recently_updated, [])
+    |> start_last_day(now)
+  end
+
   # The Settings and Outliers tabs list no anomalies, but their tabs still
   # count them.
   defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in [:settings, :outliers] do
@@ -1085,8 +1263,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
-  # The devices by status, for the summary over every tab, the anomalies
-  # and flapping connections counted on the tabs, and which devices have an
+  # The devices by status, for the summary over every tab, the anomalies,
+  # flapping connections and failing updates counted on the tabs and
+  # settings, and which devices have an
   # anomaly open, which the Outliers tab marks.
   defp assign_signals(%{assigns: %{current_scope: scope, product: product}} = socket) do
     since = DateTime.add(DateTime.truncate(DateTime.utc_now(), :second), -@recent_days, :day)
@@ -1102,15 +1281,68 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:counts, Anomalies.page_counts(scope, product, since))
     |> assign(:anomaly_since, Anomalies.open_since_by_device(scope, product))
     |> assign(:flapping_count, flapping_count)
+    |> assign(:update_failure_count, UpdateFailures.open_count(scope, product))
   end
 
+  # The open ones split by firmware, when the tab is grouped, with each
+  # firmware's release stats for a member who sees every device.
+  defp by_firmware(%{failing_grouped?: true, current_scope: scope, product: product}, open) do
+    firmware_groups = FailingView.by_firmware(open)
+
+    stats =
+      if Scope.devices_limited?(scope) do
+        %{}
+      else
+        pairs = for %{target: %{uuid: uuid}, deployment_id: id} <- firmware_groups, is_integer(id), do: {uuid, id}
+        UpdateFailures.release_stats(product, pairs)
+      end
+
+    %{firmware_groups: firmware_groups, stats: stats}
+  end
+
+  defp by_firmware(_assigns, _open), do: %{}
+
+  # The Failing updates tab's firmware, whether it's grouped by firmware,
+  # and a card's last-failure choice, from the URL.
+  defp assign_failing_params(socket, params, tab) do
+    failing? = tab in @failing_tabs
+
+    socket
+    |> assign(:failing_target, if(failing?, do: uuid_param(params["firmware"])))
+    |> assign(:failing_grouped?, failing? and params["group"] == "firmware")
+    |> assign(:failing_last, if(failing? and params["group"] == "firmware", do: last_param(params["last"])))
+  end
+
+  defp uuid_param(value) when is_binary(value) do
+    case Ecto.UUID.cast(value) do
+      {:ok, uuid} -> uuid
+      :error -> nil
+    end
+  end
+
+  defp uuid_param(_value), do: nil
+
+  # "<firmware uuid>:<last_key>", a card's last-failure chip.
+  defp last_param(value) when is_binary(value) do
+    with [uuid, key] when key != "" <- String.split(value, ":", parts: 2),
+         uuid when is_binary(uuid) <- uuid_param(uuid) do
+      {uuid, key}
+    else
+      _other -> nil
+    end
+  end
+
+  defp last_param(_value), do: nil
+
   # The kinds of detection the member may see on the Overview and History
-  # tabs: thresholds always, flapping connections where they're looked for,
-  # anomalies where they're visible and outliers where they're shown.
+  # tabs: thresholds and failing updates always, flapping connections where
+  # they're looked for, anomalies where they're visible and outliers where
+  # they're shown.
   defp overview_kinds(assigns) do
     Enum.concat([
       [:threshold],
       if(assigns.flapping?, do: [:flapping], else: []),
+      [:update_failure],
       if(assigns.anomalies?, do: [:anomaly], else: []),
       if(assigns.outliers?, do: [:outlier], else: [])
     ])
@@ -1459,6 +1691,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     %{
       threshold: devices_path(assigns, %{"health_status" => "unhealthy,warning"}),
       flapping: tab_path(assigns, :flapping),
+      update_failure: tab_path(assigns, :failing),
       anomaly: tab_path(assigns, :open),
       outlier: tab_path(assigns, :outliers),
       settings: settings_path(assigns, :health_status)
@@ -1502,6 +1735,15 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     })
   end
 
+  defp tab_path(assigns, tab) when tab in @failing_tabs do
+    list_path(assigns, %{
+      "tab" => Atom.to_string(tab),
+      "firmware" => assigns[:failing_target],
+      "group" => if(tab == :failing and assigns[:failing_grouped?], do: "firmware"),
+      "page_size" => to_string(assigns.page_size)
+    })
+  end
+
   defp tab_path(assigns, :outliers), do: list_path(assigns, %{"tab" => "outliers", "period" => assigns.outliers_period})
 
   defp tab_path(assigns, tab) do
@@ -1534,6 +1776,17 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     %{
       "tab" => Atom.to_string(tab),
       "interface" => assigns.interface,
+      "page" => to_string(assigns.page_number),
+      "page_size" => to_string(assigns.page_size)
+    }
+  end
+
+  defp current_params(%{tab: tab} = assigns) when tab in @failing_tabs do
+    %{
+      "tab" => Atom.to_string(tab),
+      "firmware" => assigns.failing_target,
+      "group" => if(assigns.failing_grouped?, do: "firmware"),
+      "last" => with({uuid, key} <- assigns.failing_last, do: "#{uuid}:#{key}"),
       "page" => to_string(assigns.page_number),
       "page_size" => to_string(assigns.page_size)
     }

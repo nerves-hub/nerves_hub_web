@@ -4,6 +4,7 @@ alias NervesHub.Accounts.Scope
 alias NervesHub.Workers.CheckAnomalies
 alias NervesHub.Workers.CheckFlapping
 alias NervesHub.Workers.CheckPeers
+alias NervesHub.Workers.CheckUpdateFailures
 alias NervesHub.Workers.CleanStaleDeviceConnectionHistory
 alias NervesHub.Workers.CleanStaleDeviceConnections
 alias NervesHub.Workers.CleanUpSoftDeletedDevices
@@ -133,7 +134,8 @@ config :nerves_hub, Oban,
       {"0 3,15 * * *", ComputeAnomalyBands},
       {"5,20,35,50 * * * *", CheckAnomalies},
       {"10 * * * *", CheckPeers},
-      {"*/5 * * * *", CheckFlapping}
+      {"*/5 * * * *", CheckFlapping},
+      {"*/5 * * * *", CheckUpdateFailures}
     ]
   ],
   queues: [
@@ -157,7 +159,10 @@ config :nerves_hub, Oban,
     anomalies: 1,
     # Flapping connections, checked for every product every five minutes, on
     # a queue of their own so they never wait behind an anomaly check.
-    health_detections: 1
+    health_detections: 1,
+    # Health status changes saved inside a firmware update's outcome, each
+    # announced once its transaction commits.
+    health_status: 5
   ]
 
 # How much of a metric report NervesHub will store, and how many metric names

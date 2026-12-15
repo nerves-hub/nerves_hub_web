@@ -1061,6 +1061,44 @@ defmodule NervesHub.Fixtures do
     |> Repo.insert!()
   end
 
+  @doc """
+  A failing updates detection on `device`, confirmed and open unless
+  `attrs` says otherwise: four failures in a row to firmware 2.5.0, the
+  first an hour ago, confirmed at the third. Written as the detector writes
+  it, but without working out the device's status.
+  """
+  def update_failure_detection_fixture(%Devices.Device{} = device, attrs \\ %{}) do
+    now = DateTime.utc_now(:second)
+    started_at = DateTime.add(now, -3_600)
+    failures = for minutes <- [60, 40, 20, 5], do: [now |> DateTime.add(-minutes * 60) |> DateTime.to_unix(), "failed"]
+
+    %Detection{
+      org_id: device.org_id,
+      product_id: device.product_id,
+      device_id: device.id,
+      kind: :update_failure,
+      key: "firmware_update",
+      direction: :up,
+      detector: "update_failure",
+      detector_version: "1",
+      stage: :confirmed,
+      started_at: started_at,
+      detected_at: started_at,
+      confirmed_at: DateTime.add(now, -1_200),
+      latest: 4.0,
+      latest_at: DateTime.add(now, -300),
+      last_outside_at: DateTime.add(now, -300),
+      metadata: %{
+        "failures" => Enum.reverse(failures),
+        "counts" => %{"failed" => 4, "expired" => 0, "abandoned" => 0, "reverted" => 0},
+        "target" => %{"uuid" => Ecto.UUID.generate(), "version" => "2.5.0"},
+        "how" => "failed"
+      }
+    }
+    |> struct!(attrs)
+    |> Repo.insert!()
+  end
+
   def network_identity_fixture(%Devices.Device{} = device, params \\ %{}) do
     %NetworkIdentity{}
     |> NetworkIdentity.changeset(

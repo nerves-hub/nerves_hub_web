@@ -4,7 +4,7 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
   was (one of two answers), and a note.
 
   The device's Health tab asks it for every kind, and the Health signals
-  page for a flapping connection. The answers are those
+  page for a flapping connection or failing updates. The answers are those
   `NervesHub.Anomalies.parse_feedback/1` takes, in the words of what's
   dismissed, and `AnomalyDismissal.change/2` keeps them as they're changed.
   Its events are named for its `id`: `<id>-change` as it changes, `<id>`
@@ -116,7 +116,7 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
   Given a threshold detection, they say which way it's off and name its
   Warning value where it has one.
   """
-  @spec options(Detection.t() | :flapping | :threshold) :: [{String.t(), String.t(), String.t()}, ...]
+  @spec options(Detection.t() | :flapping | :threshold | :update_failure) :: [{String.t(), String.t(), String.t()}, ...]
   def options(%Detection{kind: :threshold, direction: direction} = detection) do
     {way, other_way} = if direction == :down, do: {"low", "high"}, else: {"high", "low"}
 
@@ -141,12 +141,34 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
     ]
   end
 
+  def options(%Detection{kind: :update_failure} = detection) do
+    firmware = Names.firmware_name(Detection.update_failure(detection).target)
+
+    too_few =
+      case Detection.confirmed_at_failure(detection) do
+        nil -> "a sign it may take too few failures in a row to confirm one"
+        count -> "a sign #{count} in a row may be too few"
+      end
+
+    [
+      {"expected", "Expected change", "We know why it can't take #{firmware}."},
+      {"not_a_problem", "Not a problem", "Nothing was wrong. It counts as a false alarm, #{too_few}."}
+    ]
+  end
+
   def options(%Detection{kind: kind}), do: options(kind)
 
   def options(:flapping) do
     [
       {"expected", "Expected change", "It was meant to drop, as when someone worked on it or moved it."},
       {"not_a_problem", "Not a problem", "Nothing was wrong. It was a false alarm."}
+    ]
+  end
+
+  def options(:update_failure) do
+    [
+      {"expected", "Expected change", "We know why it can't take this firmware."},
+      {"not_a_problem", "Not a problem", "Nothing was wrong. It counts as a false alarm."}
     ]
   end
 

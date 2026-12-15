@@ -130,10 +130,15 @@ defmodule NervesHubWeb.ProductSidebarTest do
     } do
       {:ok, _} = Fixtures.device_health_fixture(%{device_id: device.id, status: :unhealthy})
 
-      # Updates on hold after failing, the second of the list's problems.
+      # Failing updates, the second of the list's problems.
       failing = Fixtures.device_fixture(org, product, firmware)
+      Fixtures.update_failure_detection_fixture(failing)
 
-      failing
+      # Updates on hold after failing, with no failing updates detection,
+      # isn't one.
+      blocked = Fixtures.device_fixture(org, product, firmware)
+
+      blocked
       |> Ecto.Changeset.change(%{
         consecutive_failed_updates: 3,
         updates_blocked_until: DateTime.utc_now() |> DateTime.add(1, :hour) |> DateTime.truncate(:second)

@@ -59,7 +59,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     conn
     |> visit(page_path(org, product))
     |> assert_has("#health-drivers-empty", text: "Nothing open.")
-    |> assert_has("#health-drivers-empty", text: "clear of thresholds, flapping connections and the rest")
+    |> assert_has("#health-drivers-empty",
+      text: "clear of thresholds, flapping connections, failing updates and the rest"
+    )
     |> assert_has("#health-longest-empty")
   end
 
@@ -71,7 +73,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
 
     conn
     |> visit(page_path(org, product))
-    |> assert_has("#health-drivers-empty", text: "clear of thresholds and the rest")
+    |> assert_has("#health-drivers-empty", text: "clear of thresholds, failing updates and the rest")
     |> refute_has("#health-drivers-empty", text: "flapping connections")
   end
 

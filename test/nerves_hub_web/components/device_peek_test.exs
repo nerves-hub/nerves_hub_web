@@ -6,6 +6,7 @@ defmodule NervesHubWeb.Components.DevicePeekTest do
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.FirmwareMetadata
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.DeploymentRelease
   alias NervesHubWeb.Components.DevicePeek
@@ -28,17 +29,19 @@ defmodule NervesHubWeb.Components.DevicePeekTest do
 
   defp seen_days_ago(days), do: %DeviceConnection{last_seen_at: DateTime.add(DateTime.utc_now(), -days, :day)}
 
-  describe "reason/3" do
-    test "an update the device keeps failing comes first" do
-      device =
-        device(
-          updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour),
-          consecutive_failed_updates: 3,
-          latest_health: %DeviceHealth{status: :unhealthy},
-          latest_connection: seen_days_ago(20)
-        )
+  describe "reason/4" do
+    test "confirmed failing updates come first" do
+      device = device(latest_health: %DeviceHealth{status: :unhealthy}, latest_connection: seen_days_ago(20))
+      failing = %Detection{kind: :update_failure, stage: :confirmed, latest: 3.0, metadata: %{}}
 
-      assert DevicePeek.reason(device, "offline", nil) == {:failing, "2.4.0", 3}
+      assert DevicePeek.reason(device, "offline", nil, failing) == {:failing, failing}
+      assert {:health, _} = DevicePeek.reason(device, "offline", nil, %{failing | stage: :suspected})
+    end
+
+    test "the penalty box alone isn't failing updates" do
+      device = device(updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour), consecutive_failed_updates: 3)
+
+      assert DevicePeek.reason(device, "online", nil) == nil
     end
 
     test "then its health, when it's warning or unhealthy" do

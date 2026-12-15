@@ -18,6 +18,8 @@ defmodule NervesHubWeb.Components.DeviceList do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFiltering
   alias NervesHub.Devices.Updates
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Names
   alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Fleet
@@ -348,46 +350,40 @@ defmodule NervesHubWeb.Components.DeviceList do
   defp devices(1), do: "device"
   defp devices(_count), do: "devices"
 
-  @typedoc "Which problem a device has, from `attention_reason/2`."
+  @typedoc "Which problem a device has, from `attention_reason/3`."
   @type attention_reason ::
-          {:failing, String.t() | nil, pos_integer()}
+          {:failing, Detection.t()}
           | {:unhealthy, String.t()}
           | nil
 
   @doc """
   Which problem a device has, by the Needs attention tab's own rules (`DeviceFiltering.reason_dynamic/2`).
 
-  Updates on hold after repeated failures, then unhealthy. A device can have
-  both; `prefer` is the reason the list is filtered to, which comes first when
-  the device has it. nil is a device with no problem, which may still be
-  unusual (`attention_why/4`).
+  Failing updates, then unhealthy. `failing` is the device's open failing
+  updates detection, if it has one
+  (`NervesHub.HealthDetections.UpdateFailures.open_for_devices/3`), a problem
+  once it's confirmed. A device can have both; `prefer` is the reason the
+  list is filtered to, which comes first when the device has it. nil is a
+  device with no problem, which may still be unusual (`attention_why/5`).
   """
-  @spec attention_reason(Device.t(), String.t()) :: attention_reason()
-  def attention_reason(device, prefer \\ "") do
-    found = Enum.flat_map(["failing", "unhealthy"], &List.wrap(reason_for(&1, device)))
+  @spec attention_reason(Device.t(), String.t(), Detection.t() | nil) :: attention_reason()
+  def attention_reason(device, prefer \\ "", failing \\ nil) do
+    found = Enum.flat_map(["failing", "unhealthy"], &List.wrap(reason_for(&1, device, failing)))
     Enum.find(found, List.first(found), &(reason_key(&1) == prefer))
   end
 
-  defp reason_for(
-         "failing",
-         %Device{consecutive_failed_updates: failures, updates_blocked_until: %DateTime{} = until} = device
-       )
-       when failures > 0 do
-    if DateTime.after?(until, DateTime.utc_now()), do: {:failing, release_version(device), failures}
-  end
+  defp reason_for("failing", _device, %Detection{kind: :update_failure, stage: :confirmed, ended_at: nil} = failing),
+    do: {:failing, failing}
 
-  defp reason_for("unhealthy", %Device{latest_health: %{status: :unhealthy} = health}),
+  defp reason_for("unhealthy", %Device{latest_health: %{status: :unhealthy} = health}, _failing),
     do: {:unhealthy, health_summary(health)}
 
-  defp reason_for(_reason, _device), do: nil
+  defp reason_for(_reason, _device, _failing), do: nil
 
-  defp reason_key({:failing, _, _}), do: "failing"
-  defp reason_key({:unhealthy, _}), do: "unhealthy"
+  defp reason_key({:failing, _detection}), do: "failing"
+  defp reason_key({:unhealthy, _summary}), do: "unhealthy"
 
-  defp release_version(%Device{deployment_group: %{current_release: %{firmware: %{version: version}}}}), do: version
-  defp release_version(_device), do: nil
-
-  @typedoc "Why a device is on the Needs attention list, from `attention_why/4`."
+  @typedoc "Why a device is on the Needs attention list, from `attention_why/5`."
   @type attention_why :: attention_reason() | {:anomaly, Anomaly.t()} | {:peers, Anomaly.t()}
 
   @doc """
@@ -396,18 +392,19 @@ defmodule NervesHubWeb.Components.DeviceList do
   `anomalies` are its open episodes, as
   `NervesHub.Anomalies.open_for_devices/3` gives them, the furthest-out
   outlier metric first. `prefer` comes first when the device has it, as for
-  `attention_reason/2`, and `family` picks the outlier metric to show when
-  the device is out on one in it.
+  `attention_reason/3`, and `family` picks the outlier metric to show when
+  the device is out on one in it. `failing` is its open failing updates
+  detection, if any.
   """
-  @spec attention_why(Device.t(), [Anomaly.t()], String.t(), String.t()) :: attention_why()
-  def attention_why(device, anomalies, prefer \\ "", family \\ "") do
+  @spec attention_why(Device.t(), [Anomaly.t()], String.t(), String.t(), Detection.t() | nil) :: attention_why()
+  def attention_why(device, anomalies, prefer \\ "", family \\ "", failing \\ nil) do
     own = Enum.find(anomalies, &(not Anomalies.peers?(&1)))
     peers = peers_episode(anomalies, family)
 
     case {prefer, own, peers} do
       {"anomaly", %Anomaly{}, _peers} -> {:anomaly, own}
       {"peers", _own, %Anomaly{}} -> {:peers, peers}
-      _other -> attention_reason(device, prefer) || unusual_why(own, peers)
+      _other -> attention_reason(device, prefer, failing) || unusual_why(own, peers)
     end
   end
 
@@ -450,6 +447,7 @@ defmodule NervesHubWeb.Components.DeviceList do
   )
 
   attr(:anomalies, :list, default: [], doc: "the device's open anomaly episodes the viewer sees")
+  attr(:failing, :any, default: nil, doc: "the device's open failing updates detection, if any")
   attr(:reason, :string, default: "", doc: "the reason the list is filtered to, shown first")
   attr(:family, :string, default: "", doc: "the family of metrics Outliers is narrowed to, if any")
   attr(:peeked, :boolean, default: false)
@@ -458,14 +456,14 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   @doc """
   A row of the Needs attention list: the device and why it needs attention
-  (`attention_why/4`), and on the right how long an unusual reading has
+  (`attention_why/5`), and on the right how long an unusual reading has
   lasted, the firmware it runs and, for an outlier, the memory size it's
   compared on. A device listed for another reason that is also an outlier
   carries a chip saying so. Clicking it opens the peek; the identifier links
   to the device.
   """
   def attention_row(assigns) do
-    why = attention_why(assigns.device, assigns.anomalies, assigns.reason, assigns.family)
+    why = attention_why(assigns.device, assigns.anomalies, assigns.reason, assigns.family, assigns.failing)
 
     assigns =
       assign(assigns,
@@ -540,12 +538,12 @@ defmodule NervesHubWeb.Components.DeviceList do
   attr(:why, :any, required: true)
   attr(:now, DateTime, required: true)
 
-  defp why_line(%{why: {:failing, version, failures}} = assigns) do
-    assigns = assign(assigns, version: version, failures: failures)
+  defp why_line(%{why: {:failing, detection}} = assigns) do
+    assigns = assign(assigns, :line, Names.update_failure(detection, in_a_row: true))
 
     ~H"""
-    <span class="truncate text-xs/4 text-alert-content max-sm:text-ui/4 max-sm:font-medium max-sm:whitespace-normal">
-      Update<span :if={@version}> to <span class="font-mono">{@version}</span></span> failed {if @failures == 1, do: "once", else: "#{@failures} times"}
+    <span class="truncate text-xs/4 text-update-failure-content max-sm:text-ui/4 max-sm:font-medium max-sm:whitespace-normal">
+      <span class="font-medium">Failing updates</span> · {@line}
     </span>
     """
   end

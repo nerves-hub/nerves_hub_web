@@ -21,6 +21,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Firmwares
   alias NervesHub.FirmwareUpdates
+  alias NervesHub.HealthDetections.UpdateFailures
   alias NervesHub.Insights.Outliers
   alias NervesHub.ManagedDeployments
   alias NervesHub.Products
@@ -155,6 +156,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> assign(:peek_comparison, nil)
     |> assign(:peek_comparing, nil)
     |> assign(:anomalies, %{})
+    |> assign(:failing_updates, %{})
     |> assign(:sections, nil)
     |> assign(:section, "")
     |> assign(:family, "")
@@ -1365,7 +1367,9 @@ defmodule NervesHubWeb.Live.Devices.Index do
           do: Anomalies.open_for_devices(scope, scope.product, Enum.map(updated_devices, & &1.id)),
           else: %{}
 
-      {updated_devices, pager, state_counts, product_count, list_key, sections, anomalies}
+      failing = UpdateFailures.open_for_devices(scope, scope.product, Enum.map(updated_devices, & &1.id))
+
+      {updated_devices, pager, state_counts, product_count, list_key, sections, {anomalies, failing}}
     end)
   end
 
@@ -1458,7 +1462,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   def handle_async(
         :update_device_list,
-        {:ok, {updated_devices, pager, state_counts, product_count, list_key, sections, anomalies}},
+        {:ok, {updated_devices, pager, state_counts, product_count, list_key, sections, {anomalies, failing}}},
         socket
       ) do
     %{devices: old_devices, device_statuses: old_device_statuses, paginate_opts: paginate_opts} =
@@ -1479,6 +1483,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> assign(:state_counts, state_counts)
     |> assign(:sections, sections)
     |> assign(:anomalies, anomalies)
+    |> assign(:failing_updates, failing)
     |> assign(:product_device_count, product_count)
     |> assign(:list_key, list_key)
     |> assign(:list_loading?, false)
@@ -1925,7 +1930,17 @@ defmodule NervesHubWeb.Live.Devices.Index do
       device ->
         statuses = if assigns.device_statuses.ok?, do: assigns.device_statuses.result, else: %{}
         anomalies = Map.get(assigns.anomalies, id, [])
-        focus = DevicePeek.focus(device, anomalies, assigns.current_filters.reason, statuses[id], assigns.progress[id])
+        failing = assigns.failing_updates[id]
+
+        focus =
+          DevicePeek.focus(
+            device,
+            anomalies,
+            assigns.current_filters.reason,
+            statuses[id],
+            assigns.progress[id],
+            failing
+          )
 
         match?({:peers, _}, focus)
     end
@@ -2346,7 +2361,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     do: "Devices show here when their health is unhealthy."
 
   defp empty_tab_detail(%{state: "attention", reason: "failing"}),
-    do: "Devices show here when their updates are on hold after repeated failures."
+    do: "Devices show here when they fail to take firmware several times in a row."
 
   defp empty_tab_detail(%{state: "attention", reason: "anomaly"}),
     do: "Devices show here when a metric leaves the range it usually reads."

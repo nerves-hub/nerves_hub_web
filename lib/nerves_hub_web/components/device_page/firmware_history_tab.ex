@@ -8,7 +8,9 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
   with or one it fell back to; or a run of unsuccessful attempts at the same
   firmware, summed up with a chart of attempts a day and the reasons they
   ended. A run's attempts open under it, 25 at a time, and clicking one of
-  its reasons lists only the attempts that ended that way.
+  its reasons lists only the attempts that ended that way. A run that was
+  confirmed as failing updates carries a strip saying so, with Dismiss while
+  it's open (`NervesHub.HealthDetections.UpdateFailures.for_runs/3`).
 
   An update in progress shows how far it has got from the page's own progress
   assigns, and the timeline is read again shortly after an update moves on to
@@ -18,9 +20,15 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
 
   use NervesHubWeb, tab_component: :firmware_history
 
+  alias NervesHub.Anomalies
   alias NervesHub.Branding
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.FirmwareHistory
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.UpdateFailures
+  alias NervesHubWeb.Components.AnomalyDismissal
+  alias NervesHubWeb.Components.FailingUpdates
   alias NervesHubWeb.Components.Fleet
   alias NervesHubWeb.Components.Pager
   alias NervesHubWeb.Components.UpdateProgress
@@ -45,12 +53,20 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
     socket
     |> assign(:history_runs, %{})
     |> assign(:history_refresh_scheduled, false)
+    |> assign(:history_failing_dismissing, nil)
     |> load_history(page_number, page_size)
     |> cont()
   end
 
   def cleanup() do
-    [:history_entries, :history_pager, :history_runs, :history_refresh_scheduled]
+    [
+      :history_entries,
+      :history_pager,
+      :history_runs,
+      :history_refresh_scheduled,
+      :history_failing,
+      :history_failing_dismissing
+    ]
   end
 
   defp load_history(socket, page_number, page_size) do
@@ -58,9 +74,12 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
 
     {entries, pager} = FirmwareHistory.page(device, page_number, page_size, Timezone.resolve(time_zone))
 
+    runs = for %{kind: :run} = run <- entries, do: run
+
     socket
     |> assign(:history_entries, entries)
     |> assign(:history_pager, pager)
+    |> assign(:history_failing, UpdateFailures.for_runs(socket.assigns.current_scope, device, runs))
     |> reload_runs()
   end
 
@@ -152,12 +171,16 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
               progress={@firmware_update_progress}
               run={@history_runs[entry.key]}
               penalty_until={index == 0 && penalty_until(@device)}
+              failing={@history_failing[entry.key]}
+              current_scope={@current_scope}
             />
           </ol>
 
           <Pager.footer id="firmware-history-pager" pager={@history_pager} />
         </div>
       </div>
+
+      <FailingUpdates.dialog :if={@history_failing_dismissing} dismissing={@history_failing_dismissing} />
     </div>
     """
   end
@@ -173,6 +196,8 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
   attr(:progress, :any, required: true)
   attr(:run, :map, default: nil)
   attr(:penalty_until, :any, default: nil)
+  attr(:failing, Detection, default: nil, doc: "the failing updates detection a run is about")
+  attr(:current_scope, :any, default: nil)
 
   defp entry(%{entry: %{kind: :run}} = assigns) do
     ~H"""
@@ -197,6 +222,8 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
           Penalty box until <.local_datetime at={@penalty_until} time_zone={@time_zone} format={day_format(@penalty_until, @time_zone)} zone_label={false} />
         </span>
       </p>
+
+      <.failing_strip :if={@failing} detection={@failing} product={@product} time_zone={@time_zone} current_scope={@current_scope} />
 
       <div class="mt-1.5 flex flex-col rounded border border-line-subtle bg-surface sm:max-w-140">
         <.run_chart bars={@entry.bars} time_zone={@time_zone} />
@@ -288,6 +315,95 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
     </.rail_entry>
     """
   end
+
+  attr(:detection, Detection, required: true)
+  attr(:product, :any, required: true)
+  attr(:time_zone, :string, required: true)
+  attr(:current_scope, :any, required: true)
+
+  # The failing updates detection a run is about: when it was confirmed and
+  # what it counts as while it's open, or how it ended.
+  defp failing_strip(assigns) do
+    assigns =
+      assigns
+      |> assign(:open?, is_nil(assigns.detection.ended_at))
+      |> assign(:confirmed_at_failure, Detection.confirmed_at_failure(assigns.detection))
+
+    ~H"""
+    <div
+      id={"failing-strip-#{@detection.id}"}
+      class={[
+        "mt-1.5 flex items-center gap-2 rounded-card border px-2.5 py-1.5 sm:max-w-140",
+        if(@open?, do: "border-update-failure-line bg-update-failure-wash", else: "border-line-subtle bg-surface")
+      ]}
+    >
+      <span class={["size-2 shrink-0 rounded-xs", if(@open?, do: "bg-update-failure", else: "bg-update-failure-ended")]} aria-hidden="true"></span>
+      <p class={["min-w-0 grow text-xs", if(@open?, do: "text-update-failure-content", else: "text-content-muted")]}>
+        <span class="font-medium">Failing updates</span>
+        · confirmed {if @confirmed_at_failure, do: "at the #{figure_ordinal(@confirmed_at_failure)}, "}<.local_datetime
+          at={@detection.confirmed_at}
+          time_zone={@time_zone}
+          format={:short_datetime}
+          zone_label={false}
+        /> · <.failing_outcome detection={@detection} product={@product} time_zone={@time_zone} />
+      </p>
+      <button
+        :if={@open? && authorized?(HealthDetections.dismiss_permission(@detection), @current_scope)}
+        id={"failing-strip-#{@detection.id}-dismiss"}
+        type="button"
+        phx-click="failing-dismiss-open"
+        phx-value-id={@detection.id}
+        class="shrink-0 cursor-pointer text-xs font-medium text-primary hover:underline light:text-indigo-600"
+      >
+        Dismiss
+      </button>
+    </div>
+    """
+  end
+
+  attr(:detection, Detection, required: true)
+  attr(:product, :any, required: true)
+  attr(:time_zone, :string, required: true)
+
+  defp failing_outcome(%{detection: %Detection{ended_at: nil}} = assigns) do
+    ~H"""
+    {case @product.health_status.update_failure do
+      :unhealthy -> "counting as Unhealthy"
+      :warning -> "counting as Warning"
+      _none -> "not counting toward health"
+    end}
+    """
+  end
+
+  defp failing_outcome(%{detection: %Detection{end_reason: :dismissed}} = assigns) do
+    ~H"""
+    dismissed {if @detection.feedback_by, do: "by #{@detection.feedback_by.name}, "}<.local_datetime
+      at={@detection.ended_at}
+      time_zone={@time_zone}
+      format={:short_datetime}
+      zone_label={false}
+    />: {if @detection.feedback == :expected, do: "Expected change", else: "Not a problem"}{if @detection.note, do: " · “#{@detection.note}”"}
+    """
+  end
+
+  defp failing_outcome(assigns) do
+    ~H"""
+    ended <.local_datetime at={@detection.ended_at} time_zone={@time_zone} format={:short_datetime} zone_label={false} />{failing_end(@detection.end_reason)}
+    """
+  end
+
+  defp failing_end(:recovered), do: ", when it updated"
+  defp failing_end(:reset), do: ", with nothing left to take"
+  defp failing_end(:switched_off), do: ", when failing updates were turned off"
+  defp failing_end(:moved), do: ", when the device moved to another product"
+  defp failing_end(_other), do: nil
+
+  # "3rd", "11th", "22nd".
+  defp figure_ordinal(count) when rem(count, 100) in 11..13, do: "#{count}th"
+  defp figure_ordinal(count) when rem(count, 10) == 1, do: "#{count}st"
+  defp figure_ordinal(count) when rem(count, 10) == 2, do: "#{count}nd"
+  defp figure_ordinal(count) when rem(count, 10) == 3, do: "#{count}rd"
+  defp figure_ordinal(count), do: "#{count}th"
 
   attr(:id, :string, required: true)
   attr(:first?, :boolean, required: true)
@@ -804,6 +920,73 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
     socket
     |> update_run(key, fn state, _run -> %{state | limit: state.limit + @run_attempts_step} end)
     |> halt()
+  end
+
+  # Dismiss, on a run's failing updates strip, asks what it was.
+  @decorate requires_permission(:"health_detection:dismiss")
+  def hooked_event("failing-dismiss-open", %{"id" => id}, socket) do
+    case Enum.find(
+           Map.values(socket.assigns.history_failing),
+           &(is_nil(&1.ended_at) and to_string(&1.id) == to_string(id))
+         ) do
+      nil ->
+        halt(socket)
+
+      detection ->
+        dismissing = %{detection: %{detection | device: socket.assigns.device}, feedback: "expected", note: ""}
+
+        socket
+        |> assign(:history_failing_dismissing, dismissing)
+        |> halt()
+    end
+  end
+
+  # Keeps the answer and the note as they're changed, so a re-render while
+  # the dialog is open doesn't put back the answer it opened with.
+  @decorate requires_permission(:"health_detection:dismiss")
+  def hooked_event("failing-dismiss-change", params, socket) do
+    with %{detection: %{id: id}} = dismissing <- socket.assigns.history_failing_dismissing,
+         true <- params["detection_id"] == Integer.to_string(id) do
+      socket
+      |> assign(:history_failing_dismissing, AnomalyDismissal.change(dismissing, params))
+      |> halt()
+    else
+      _closed_or_another -> halt(socket)
+    end
+  end
+
+  @decorate requires_membership()
+  def hooked_event("failing-dismiss-cancel", _params, socket) do
+    socket
+    |> assign(:history_failing_dismissing, nil)
+    |> halt()
+  end
+
+  @decorate requires_permission(:"health_detection:dismiss")
+  def hooked_event("failing-dismiss", %{"detection_id" => id, "feedback" => feedback} = params, socket) do
+    %{history_pager: pager} = socket.assigns
+
+    with {id, ""} <- Integer.parse(to_string(id)),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
+         {:ok, _detection} <- HealthDetections.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
+      socket
+      |> assign(:history_failing_dismissing, nil)
+      |> load_history(pager.current_page, pager.page_size)
+      |> put_flash(:info, "Failing updates dismissed.")
+      |> halt()
+    else
+      {:error, %Ecto.Changeset{}} ->
+        socket
+        |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
+        |> halt()
+
+      _not_found ->
+        socket
+        |> assign(:history_failing_dismissing, nil)
+        |> load_history(pager.current_page, pager.page_size)
+        |> put_flash(:error, "Those failing updates have already ended.")
+        |> halt()
+    end
   end
 
   @decorate requires_membership()
