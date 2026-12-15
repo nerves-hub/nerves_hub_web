@@ -401,13 +401,10 @@ defmodule NervesHubWeb.Components.AnomalySettings do
     allowed? || raise NervesHubWeb.UnauthorizedError
   end
 
-  @doc """
-  Whether a product's anomalies can be switched on or off from here: not
-  while a server admin has it in preview, and not on a server without them
-  or without analytics, which their checks read.
-  """
-  @spec switchable?(Product.t()) :: boolean()
-  def switchable?(%Product{} = product), do: switch_shown?(product) and analytics?()
+  # Whether a product's anomalies can be switched on or off from here: not
+  # while a server admin has it in preview, and not on a server without them
+  # or without analytics, which their checks read.
+  defp switchable?(%Product{} = product), do: switch_shown?(product) and analytics?()
 
   # Without analytics the switch is still there, turned off, saying why.
   defp switch_shown?(product), do: Anomalies.enabled?() and product.anomalies != :preview

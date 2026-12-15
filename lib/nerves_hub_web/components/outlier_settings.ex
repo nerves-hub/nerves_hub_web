@@ -254,13 +254,10 @@ defmodule NervesHubWeb.Components.OutlierSettings do
 
   ## The draft
 
-  @doc """
-  What saving the draft would change: `{:enabled, boolean}` if it turns
-  outliers on or off, then `{:added, row}` for each row added and
-  `{:removed, row}` for each taken off.
-  """
-  @spec changes(map()) :: [tuple()]
-  def changes(%{saved: saved, enabled: enabled, rows: rows}) do
+  # What saving the draft would change: `{:enabled, boolean}` if it turns
+  # outliers on or off, then `{:added, row}` for each row added and
+  # `{:removed, row}` for each taken off.
+  defp changes(%{saved: saved, enabled: enabled, rows: rows}) do
     switched = if enabled == saved.enabled, do: [], else: [{:enabled, enabled}]
     added = for row <- rows, row not in saved.rows, do: {:added, row}
     removed = for row <- saved.rows, row not in rows, do: {:removed, row}
@@ -270,13 +267,12 @@ defmodule NervesHubWeb.Components.OutlierSettings do
 
   defp savable?(assigns), do: assigns.rows != [] and changes(assigns) != []
 
-  @doc false
-  def row_id({kind, name}), do: "#{kind}:#{name}"
+  defp row_id({kind, name}), do: "#{kind}:#{name}"
 
-  @doc "What a row of compared metrics is called: its family's name, or the metric's label."
-  @spec row_label(Outliers.row(), map()) :: String.t()
-  def row_label({:family, family}, _labels), do: Map.fetch!(@family_labels, family)
-  def row_label({:key, key}, labels), do: OutliersView.label(key, labels)
+  # What a row of compared metrics is called: its family's name, or the
+  # metric's label.
+  defp row_label({:family, family}, _labels), do: Map.fetch!(@family_labels, family)
+  defp row_label({:key, key}, labels), do: OutliersView.label(key, labels)
 
   # The rows reported last week that aren't in the draft, as
   # `{row, devices}`, most reported first: a family as one row, sent by as
@@ -311,7 +307,10 @@ defmodule NervesHubWeb.Components.OutlierSettings do
 
   ## ClickHouse
 
-  defp start_reported(%{assigns: %{reported: reported}} = socket) when is_map(reported), do: socket
+  # A week of readings, read once while the dialog is open however often it
+  # is opened.
+  defp start_reported(%{assigns: %{reported: reported}} = socket) when is_map(reported) or reported == :loading,
+    do: socket
 
   defp start_reported(%{assigns: %{product: product}} = socket) do
     socket
@@ -506,7 +505,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
         <CountsTowardHealth.card id="outliers-counts-toward-health" health_status_path={@health_status_path}>
           <CountsTowardHealth.level_chip level={@level} /> {if @level == :none, do: "even once confirmed", else: "once confirmed"}
           <:note :if={@level != :none && @product.anomalies != :on}>
-            Counts once anomalies are on for this product, since outliers are kept only then.
+            Counts once anomalies are on for this product, not while they’re off or in preview.
           </:note>
         </CountsTowardHealth.card>
       </div>

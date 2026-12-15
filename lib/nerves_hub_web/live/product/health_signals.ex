@@ -770,8 +770,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # The product as saved now, with the tabs its switches bring.
   defp reload_switched(socket), do: socket |> reload_product() |> then(&assign_switched(&1, &1.assigns.product))
 
+  # A search under way was for what the save replaced, so it stops.
   defp find_outliers_again(socket) do
     socket
+    |> cancel_async(:outliers)
     |> assign(:found, nil)
     |> assign(:found_at, nil)
     |> assign(:outlier_ids, MapSet.new())
@@ -875,6 +877,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # period wanted now is found: one search at a time, since ClickHouse keeps
   # running a search nobody waits for, and a week of a product's readings
   # takes seconds.
+  # A search cancelled because outliers were turned off has nowhere to land.
+  def handle_async(:outliers, _result, %{assigns: %{found: nil}} = socket), do: noreply(socket)
+
   def handle_async(:outliers, {:ok, found}, %{assigns: assigns} = socket) do
     socket =
       socket

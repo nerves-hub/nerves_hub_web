@@ -273,6 +273,22 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       refute Repo.reload!(product).outliers_enabled
     end
 
+    test "turning it off while the page is still finding outliers", %{conn: conn, org: org, product: product} do
+      stub(Outliers, :find, fn product, period ->
+        Process.sleep(300)
+        call_original(Outliers, :find, [product, period])
+      end)
+
+      conn
+      |> visit(outliers_path(org, product))
+      |> unwrap(&(&1 |> form("#outlier-settings-form", %{"outliers" => %{"enabled" => "false"}}) |> render_change()))
+      |> unwrap(&(&1 |> form("#outlier-settings-form") |> render_submit()))
+      |> click_button("#outliers-off-confirm-save", "Turn off outliers")
+      |> settled()
+      |> assert_has("[role=alert]", text: "Saved. Outliers are off for this product.")
+      |> refute_has("#signal-tab-outliers")
+    end
+
     test "turning it back on doesn't ask", %{conn: conn, org: org, product: product} do
       product = product |> Ecto.Changeset.change(outliers_enabled: false) |> Repo.update!()
 
