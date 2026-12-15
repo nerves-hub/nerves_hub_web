@@ -1,0 +1,124 @@
+<NervesHubWeb.Layouts.sidebar flash={@flash} current_scope={@current_scope} sidebar_tab={@sidebar_tab}>
+  <:header>
+    <h1 class="text-xl leading-[30px] font-semibold text-base-50">All Script Runs</h1>
+    <div class="mr-auto rounded-sm bg-base-800 px-1.5 py-0.5 text-xs text-base-300">
+      {@pager_meta.total_count}
+    </div>
+
+    <.button
+      :if={ScriptRuns.can_start_run?(@current_scope)}
+      type="link"
+      style="primary"
+      navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/new"}
+      aria-label="Run a script on many devices"
+    >
+      <.icon name="add" /> Run a script
+    </.button>
+  </:header>
+
+  <%!-- Separate LiveViews, so the tabs navigate. --%>
+  <:tabbed_nav path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts"} selected={@tab == :scripts} navigate={true} label="Support Scripts" />
+  <:tabbed_nav path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs"} selected={@tab == :runs} navigate={true} label="Script Runs" />
+
+  <div class="h-0 flex-1 overflow-y-auto">
+    <%!-- Chips (styled radio buttons) and search are one form, so each keeps the other. --%>
+    <form id="script-run-filters-form" class="flex flex-wrap items-center gap-2 px-6 py-4" phx-change="update-filters">
+      <label
+        :for={{value, label, count} <- outcome_chips(@outcome_counts)}
+        id={"outcome-#{if value == "", do: "all", else: value}"}
+        data-selected={to_string(@current_filters.outcome == value)}
+        class={[
+          "flex h-[30px] cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[13px]",
+          "border-line-default text-content-muted hover:text-content-body",
+          "data-[selected=true]:border-line-strong data-[selected=true]:bg-base-800 data-[selected=true]:font-medium data-[selected=true]:text-content-strong"
+        ]}
+      >
+        <input type="radio" name="outcome" value={value} checked={@current_filters.outcome == value} class="sr-only" />
+        {label}
+        <span class="font-normal text-content-faint">{ScriptRuns.number(count)}</span>
+      </label>
+
+      <div class="ml-auto grid grid-cols-1">
+        <input
+          type="text"
+          class="col-start-1 row-start-1 block h-8 w-60 rounded border border-line-strong bg-surface-muted py-1 pr-8 pl-3 text-[13px] text-content-body placeholder:text-content-faint"
+          name="search"
+          id="script_run_search_top"
+          placeholder="Search by name..."
+          title="Search"
+          aria-label="Search by name"
+          value={@current_filters[:search]}
+          phx-debounce="500"
+        />
+        <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-search size-4 self-center justify-self-end text-content-faint" aria-hidden="true"></span>
+      </div>
+    </form>
+
+    <div :if={Enum.any?(@script_runs)} id="script-runs" class="listing">
+      <table>
+        <thead>
+          <tr>
+            <th phx-click="sort" phx-value-sort="name" class="cursor-pointer">
+              <Sorting.sort_icon text="Run" field="name" selected_field={@current_sort} selected_direction={@sort_direction} />
+            </th>
+            <th class="w-72">Outcome</th>
+            <th class="w-44">Targeted by</th>
+            <th phx-click="sort" phx-value-sort="inserted_at" class="w-36 cursor-pointer">
+              <Sorting.sort_icon text={"Started (#{zone_abbr(@time_zone)})"} field="inserted_at" selected_field={@current_sort} selected_direction={@sort_direction} />
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={run <- @script_runs} id={"script-run-#{run.id}"} class="border-b border-base-800">
+            <td class="h-16">
+              <div class="flex flex-col gap-0.5">
+                <.link
+                  navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/#{run.id}"}
+                  class="text-sm font-medium text-content-strong hover:underline"
+                >
+                  {run.name}
+                </.link>
+                <span class="text-[13px] text-content-muted">
+                  {ScriptRuns.devices(run.device_count)} · {Script.language_label(run.language)}
+                </span>
+              </div>
+            </td>
+            <td>
+              <.outcome run={run} counts={Map.get(@status_counts, run.id, %{})} />
+            </td>
+            <td class="text-[13px]">{ScriptRunner.filter_type_label(run.filter_type)}</td>
+            <td class="text-[13px] text-content-muted">
+              <.local_datetime at={run.inserted_at} time_zone={@time_zone} zone_label={false} />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div :if={Enum.empty?(@script_runs) && @currently_filtering} id="no-matching-runs" class="flex flex-col items-center gap-2 py-24 text-center">
+      <span class="text-base font-medium text-content-strong">No runs match these filters.</span>
+      <.link patch={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs"} class="text-sm text-content-muted underline hover:text-content-body">
+        Clear filters
+      </.link>
+    </div>
+
+    <div :if={Enum.empty?(@script_runs) && !@currently_filtering} id="no-runs" class="flex flex-col items-center gap-3 py-24 text-center">
+      <span class="lucide-terminal--thin size-10 text-content-faint" aria-hidden="true"></span>
+      <span class="text-base font-medium text-content-strong">{@current_scope.product.name} doesn’t have any Script Runs yet.</span>
+      <span class="max-w-sm text-sm text-content-muted">
+        A run sends one script to many devices at once and records what each of them answered.
+      </span>
+      <.button
+        :if={ScriptRuns.can_start_run?(@current_scope)}
+        type="link"
+        style="primary"
+        navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/new"}
+        class="mt-2"
+      >
+        <.icon name="add" /> Run a script
+      </.button>
+    </div>
+  </div>
+
+  <:pagination pager={@pager_meta} page_sizes={[25, 50, 100]} />
+</NervesHubWeb.Layouts.sidebar>

@@ -22,8 +22,8 @@ defmodule NervesHub.DeviceLink.ScriptRefsTest do
     }
   end
 
-  defp run_script(session, text \\ "IO.puts(:hi)") do
-    {session, effects} = DeviceLink.device_notify(session, {:run_script, self(), text})
+  defp run_script(session, text \\ "IO.puts(:hi)", timeout \\ to_timeout(second: 30)) do
+    {session, effects} = DeviceLink.device_notify(session, {:run_script, self(), text, timeout})
 
     ref =
       Enum.find_value(effects, fn
@@ -40,10 +40,18 @@ defmodule NervesHub.DeviceLink.ScriptRefsTest do
     assert {:push, "scripts/run", %{"text" => "IO.puts(:hi)", "ref" => ^ref}} =
              Enum.find(effects, &match?({:push, _, _}, &1))
 
-    assert {:send_after, {:script_ref, ^ref}, {:clear_script_ref, ^ref}, 15_000} =
+    assert {:send_after, {:script_ref, ^ref}, {:clear_script_ref, ^ref}, 30_000} =
              Enum.find(effects, &match?({:send_after, _, _, _}, &1))
 
     assert Map.has_key?(session.script_refs, ref)
+  end
+
+  test "the caller's timeout is what the reference is held for" do
+    {_session, effects, ref} = run_script(session(), "IO.puts(:hi)", to_timeout(second: 90))
+
+    assert {:send_after, {:script_ref, ^ref}, {:clear_script_ref, ^ref}, 90_000} =
+             Enum.find(effects, &match?({:send_after, _, _, _}, &1)),
+           "a caller waiting 90s had its answer dropped at 15s"
   end
 
   test "a device that answers releases both the reference and the timeout" do
@@ -110,7 +118,8 @@ defmodule NervesHub.DeviceLink.ScriptRefsTest do
   test "a device too old for scripts is told so, and nothing is armed" do
     session = %{session() | device_api_version: "2.0.0"}
 
-    {session, effects} = DeviceLink.device_notify(session, {:run_script, self(), "IO.puts(:hi)"})
+    {session, effects} =
+      DeviceLink.device_notify(session, {:run_script, self(), "IO.puts(:hi)", to_timeout(second: 15)})
 
     assert_received {:error, :incompatible_version}
     assert effects == []

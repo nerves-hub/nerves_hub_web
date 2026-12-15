@@ -4,6 +4,7 @@ defmodule NervesHubWeb.DeviceChannelScriptsTest do
 
   alias NervesHub.DeviceLink
   alias NervesHub.Fixtures
+  alias NervesHub.Scripts.Runner
   alias NervesHubWeb.DeviceChannel
   alias NervesHubWeb.DeviceSocket
 
@@ -142,12 +143,35 @@ defmodule NervesHubWeb.DeviceChannelScriptsTest do
   end
 
   describe "scripts/run — arbitrary ref" do
+    # A timeout past the VM timer limit used to crash this connection. The runner
+    # now caps it first.
+    test "a timeout past the VM's timer limit leaves the connection up", %{tmp_dir: tmp_dir} do
+      {device_channel, device} = join_device_channel(tmp_dir, "2.1.0")
+
+      task = Task.async(fn -> Runner.send(device, %{text: "echo hello"}, 2 ** 53) end)
+
+      assert_push("scripts/run", %{"text" => "echo hello", "ref" => ref})
+
+      push(device_channel, "scripts/run", %{
+        "ref" => ref,
+        "output" => "hello",
+        "return" => "0",
+        "result" => "ok"
+      })
+
+      assert {:ok, output} = Task.await(task, 5_000)
+      assert output =~ "hello"
+      assert Process.alive?(device_channel.channel_pid)
+
+      close_cleanly(device_channel)
+    end
+
     test "sends assembled output to waiting pid when ref matches", %{tmp_dir: tmp_dir} do
       {device_channel, _device} = join_device_channel(tmp_dir, "2.1.0")
 
       waiting_pid = self()
 
-      send(device_channel.channel_pid, {:run_script, waiting_pid, "echo hello"})
+      send(device_channel.channel_pid, {:run_script, waiting_pid, "echo hello", to_timeout(second: 15)})
       socket_state = :sys.get_state(device_channel.channel_pid)
       [ref] = Map.keys(socket_state.assigns.session.script_refs)
 
@@ -189,7 +213,7 @@ defmodule NervesHubWeb.DeviceChannelScriptsTest do
       {device_channel, _device} = join_device_channel(tmp_dir, "2.1.0")
 
       waiting_pid = self()
-      send(device_channel.channel_pid, {:run_script, waiting_pid, "echo test"})
+      send(device_channel.channel_pid, {:run_script, waiting_pid, "echo test", to_timeout(second: 15)})
       socket_state = :sys.get_state(device_channel.channel_pid)
 
       assert map_size(socket_state.assigns.session.script_refs) == 1
@@ -204,7 +228,7 @@ defmodule NervesHubWeb.DeviceChannelScriptsTest do
       {device_channel, _device} = join_device_channel(tmp_dir, "2.0.0")
 
       waiting_pid = self()
-      send(device_channel.channel_pid, {:run_script, waiting_pid, "echo test"})
+      send(device_channel.channel_pid, {:run_script, waiting_pid, "echo test", to_timeout(second: 15)})
       _state = :sys.get_state(device_channel.channel_pid)
 
       assert_received {:error, :incompatible_version}
@@ -218,7 +242,7 @@ defmodule NervesHubWeb.DeviceChannelScriptsTest do
       {device_channel, _device} = join_device_channel(tmp_dir, "2.1.0")
 
       waiting_pid = self()
-      send(device_channel.channel_pid, {:run_script, waiting_pid, "echo test"})
+      send(device_channel.channel_pid, {:run_script, waiting_pid, "echo test", to_timeout(second: 15)})
       socket_state = :sys.get_state(device_channel.channel_pid)
       [ref] = Map.keys(socket_state.assigns.session.script_refs)
 

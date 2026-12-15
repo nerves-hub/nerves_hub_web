@@ -113,6 +113,22 @@ defmodule NervesHub.ManagedDeployments do
     |> Repo.all()
   end
 
+  @doc """
+  A product's deployment groups with the given ids, sorted by name.
+
+  Ids from another product, or that no longer exist, are skipped.
+  """
+  @spec get_deployment_groups_by_ids(Product.t(), [integer()]) :: [DeploymentGroup.t()]
+  def get_deployment_groups_by_ids(_product, []), do: []
+
+  def get_deployment_groups_by_ids(%Product{id: product_id}, ids) when is_list(ids) do
+    DeploymentGroup
+    |> where([d], d.product_id == ^product_id)
+    |> where([d], d.id in ^ids)
+    |> order_by([d], asc: d.name)
+    |> Repo.all()
+  end
+
   @spec get_device_counts_by_product(Product.t()) :: %{integer() => integer()}
   def get_device_counts_by_product(%Product{id: product_id}) do
     Device

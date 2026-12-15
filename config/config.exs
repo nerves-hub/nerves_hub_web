@@ -11,8 +11,10 @@ alias NervesHub.Workers.ComputeAnomalyBands
 alias NervesHub.Workers.DeleteEndedUpdateAttempts
 alias NervesHub.Workers.DeleteExpiredCLISessionRecords
 alias NervesHub.Workers.ExpireInflightUpdates
+alias NervesHub.Workers.ExpireScriptRunnerOutput
 alias NervesHub.Workers.FirmwareDeltaTimeout
 alias NervesHub.Workers.QueueStrandedChatEvents
+alias NervesHub.Workers.RequeueStrandedScriptRunners
 alias NervesHub.Workers.ScheduleOrgAuditLogTruncation
 alias NervesHubWeb.API.ErrorJSON
 alias Phoenix.LiveView.Engine
@@ -119,6 +121,11 @@ config :nerves_hub, Oban,
   repo: {NervesHub.Repo, log: false},
   notifier: Oban.Notifiers.PG,
   pruner: [max_age: {1, :week}, interval: {3, :minutes}],
+  # Rescues jobs `executing` longer than `rescue_after` (back to `available` if
+  # attempts remain, else `discarded`), for jobs orphaned by a dead node. Purely
+  # time-based, in every queue: a job really running longer than this runs twice.
+  # Must exceed the 16 min firmware delta builds get (`FirmwareDeltaTimeout`).
+  lifeline: [rescue_after: {30, :minutes}],
   cron: [
     crontab: [
       {"0 * * * *", ScheduleOrgAuditLogTruncation},
@@ -127,6 +134,8 @@ config :nerves_hub, Oban,
       {"* * * * *", FirmwareDeltaTimeout},
       {"*/5 * * * *", ExpireInflightUpdates},
       {"45 * * * *", DeleteEndedUpdateAttempts},
+      {"*/5 * * * *", RequeueStrandedScriptRunners},
+      {"*/15 * * * *", ExpireScriptRunnerOutput},
       {"*/15 * * * *", CleanUpSoftDeletedDevices},
       {"* * * * *", QueueStrandedChatEvents},
       # `BasicDetector`'s `@range_hours` repeats these hours for the Anomalies page.
@@ -148,6 +157,12 @@ config :nerves_hub, Oban,
     device: 1,
     firmware_delta_builder: 2,
     firmware_delta_timeout: 1,
+    # Also the cluster-wide ceiling on device scripts in flight: see
+    # `NervesHub.Workers.ScriptRunnerDispatch.ceiling/0`. Large because jobs
+    # mostly wait on devices.
+    script_runners: 500,
+    # One short job per active run.
+    script_runner_dispatch: 10,
     truncate: 1,
     truncation: 1,
     slack: 5,

@@ -77,6 +77,7 @@ instead, and tells the device page when it attaches or detaches.
 | `device:<id>:extensions`, **web → device** (`health:check`, per-device `attach`/`detach`, a page's `:watching` announcement to the paced extensions, local shell connect, locate and input) | `Phoenix.PubSub` | The consumer is the device's own `ExtensionsChannel`, alive for the whole connection. `:group` would replicate a join per connect and a leave per disconnect across the fleet, to target a handful of operator-triggered messages. |
 | `product:<id>`, `firmware:<id>`, `product_notifications:<id>` | `:group` | Consumers are open LiveViews. |
 | `access:device/<id>` — "check your access again" | `:group` | Members are open consoles, shells, device event streams and device pages. Published when the device's tags change, which decides which custom roles see it. |
+| `script_runner/<id>` - bulk script run progress | `:group` | The only consumer is the run's own LiveView, usually none; a run publishes up to once per device. |
 | `orchestrator:deployment:<id>` | `:group` | A single consumer — the one orchestrator for that deployment group — fed by every device node. |
 | CLI-session cache | `:group`, `"web"` cluster | Web-only state that should not exist on device nodes at all. |
 | `product:<id>:extensions` | `Phoenix.PubSub` | One operator toggle must reach *every* online device in the product. Genuine dense fan-out. |

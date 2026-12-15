@@ -180,7 +180,13 @@ defmodule NervesHub.Accounts.Permissions do
        {:"support_script:run", :view, :optional, "Run support scripts on devices"},
        {:"support_script:create", :manage, :optional, "Create support scripts"},
        {:"support_script:update", :manage, :optional, "Edit support scripts"},
-       {:"support_script:delete", :manage, :optional, "Delete support scripts"}
+       {:"support_script:delete", :manage, :optional, "Delete support scripts"},
+       # A run's script is free text, so starting one also takes
+       # `support_script:create`.
+       {:"script_runner:create", :manage, :optional,
+        "Run a script across many devices (also needs Create support scripts)"},
+       {:"script_runner:update", :manage, :optional, "Edit a script run's description"},
+       {:"script_runner:delete", :manage, :optional, "Delete script runs"}
      ]}
   ]
 

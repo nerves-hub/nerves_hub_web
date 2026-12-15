@@ -434,9 +434,11 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
       %OpenApiSpex.Parameter{
         name: :timeout,
         in: :query,
-        description: "How long to wait for a device response in milliseconds",
+        description:
+          "How long to wait for a device response in milliseconds. Defaults to 30000. " <>
+            "Must be between 1 and 60000; anything else is refused with a 422.",
         required: false,
-        schema: %OpenApiSpex.Schema{type: :integer},
+        schema: %OpenApiSpex.Schema{type: :integer, minimum: 1, maximum: 60_000},
         example: "10000"
       }
     ]

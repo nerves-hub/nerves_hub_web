@@ -638,7 +638,7 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
           output
 
         {:ok, {:error, reason}} ->
-          "Error: #{reason}"
+          "Error: #{Scripts.Runner.error_message(reason)}"
 
         e ->
           inspect(e)

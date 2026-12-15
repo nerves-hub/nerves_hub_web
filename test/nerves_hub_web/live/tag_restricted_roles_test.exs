@@ -7,6 +7,7 @@ defmodule NervesHubWeb.Live.TagRestrictedRolesTest do
   alias NervesHub.Devices
   alias NervesHub.Fixtures
   alias NervesHub.Products
+  alias NervesHub.ScriptRunners
 
   setup %{org: org, product: product, firmware: firmware, user: user, device: hidden} do
     visible = Fixtures.device_fixture(org, product, firmware, %{tags: ["support"]})
@@ -51,11 +52,40 @@ defmodule NervesHubWeb.Live.TagRestrictedRolesTest do
 
   test "pages built from all of a product's devices are closed", %{conn: conn, org: org, product: product} do
     for page <-
-          ~w(insights components firmware archives deployment_groups deployment_groups/new notifications settings) do
+          ~w(insights components firmware archives deployment_groups deployment_groups/new notifications settings scripts/runs scripts/runs/new) do
       conn
       |> visit("/org/#{org.name}/#{product.name}/#{page}")
       |> assert_path("/org/#{org.name}/#{product.name}/devices")
       |> assert_has("div", text: "Your role only gives you access to some of this organization's devices.")
+    end
+  end
+
+  # A run's page and export include devices the role can't see, so both stay closed.
+  describe "a script run" do
+    setup %{product: product, user: user} do
+      {:ok, run, []} =
+        ScriptRunners.create(product, user, %{
+          description: "A test run",
+          name: "Fleet check",
+          text: "IO.puts(:hi)",
+          filter_type: :tags,
+          filter: %{tags: ["support"], tag_operator: :or}
+        })
+
+      %{run: run}
+    end
+
+    test "its page is closed", %{conn: conn, org: org, product: product, run: run} do
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/scripts/runs/#{run.id}")
+      |> assert_path("/org/#{org.name}/#{product.name}/devices")
+      |> assert_has("div", text: "Your role only gives you access to some of this organization's devices.")
+    end
+
+    test "its export is refused", %{conn: conn, org: org, product: product, run: run} do
+      assert_raise NervesHubWeb.UnauthorizedError, fn ->
+        get(conn, "/org/#{org.name}/#{product.name}/scripts/runs/#{run.id}/export")
+      end
     end
   end
 

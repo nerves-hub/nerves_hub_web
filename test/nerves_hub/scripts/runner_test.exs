@@ -17,7 +17,7 @@ defmodule NervesHub.Scripts.RunnerTest do
     # `:normal` once the call returns, which a linked runner ignores.
     task = Task.async(fn -> Runner.send(device, %{text: "IO.puts(:hi)"}, timeout) end)
 
-    assert_receive {:run_script, runner, "IO.puts(:hi)"}, 1_000
+    assert_receive {:run_script, runner, "IO.puts(:hi)", ^timeout}, 1_000
 
     {task, runner}
   end
@@ -37,8 +37,7 @@ defmodule NervesHub.Scripts.RunnerTest do
     {task, runner} = start_runner(device, 50)
     ref = Process.monitor(runner)
 
-    assert {:error, message} = Task.await(task, 5_000)
-    assert message =~ "did not respond"
+    assert {:error, {:timeout, 50}} = Task.await(task, 5_000)
 
     # Before the deadline was added the runner outlived its caller for the life
     # of the node, holding a console subscription and buffering device output.
@@ -69,7 +68,7 @@ defmodule NervesHub.Scripts.RunnerTest do
           Runner.send(device, command, 2_000)
         end)
 
-      assert_receive {:run_script, runner_pid, "echo fallback"}, 1_000
+      assert_receive {:run_script, runner_pid, "echo fallback", _timeout}, 1_000
 
       send(runner_pid, {:error, :incompatible_version})
       wait_for_console_subscription(runner_pid)
@@ -81,6 +80,24 @@ defmodule NervesHub.Scripts.RunnerTest do
       assert {:ok, result} = Task.await(task, 3_000)
       assert String.contains?(result, "line1")
       assert String.contains?(result, "line2")
+    end
+
+    test "a caller that declined the console fallback is told the device cannot run scripts" do
+      device = device()
+
+      Phoenix.PubSub.subscribe(NervesHub.PubSub, "device:#{device.id}")
+
+      task =
+        Task.async(fn ->
+          Runner.send(device, %{text: "echo nope"}, timeout: 2_000, console_fallback?: false)
+        end)
+
+      assert_receive {:run_script, runner_pid, "echo nope", _timeout}, 1_000
+
+      send(runner_pid, {:error, :incompatible_version})
+
+      # Answered at once, not after the full timeout.
+      assert {:error, :unsupported} = Task.await(task, 1_000)
     end
 
     test "buffers partial console output until [NERVESHUB:END] marker" do
@@ -95,7 +112,7 @@ defmodule NervesHub.Scripts.RunnerTest do
           Runner.send(device, command, 2_000)
         end)
 
-      assert_receive {:run_script, runner_pid, "echo partial"}, 1_000
+      assert_receive {:run_script, runner_pid, "echo partial", _timeout}, 1_000
 
       send(runner_pid, {:error, :incompatible_version})
       wait_for_console_subscription(runner_pid)

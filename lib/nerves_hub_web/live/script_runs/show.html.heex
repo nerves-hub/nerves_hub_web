@@ -1,0 +1,452 @@
+<NervesHubWeb.Layouts.sidebar flash={@flash} current_scope={@current_scope} sidebar_tab={@sidebar_tab}>
+  <:top_bar>
+    <.breadcrumb navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs"} root_label="All Script Runs">
+      <:crumb>{@script_run.name}</:crumb>
+    </.breadcrumb>
+  </:top_bar>
+
+  <:header>
+    <h1 class="text-xl leading-[30px] font-semibold text-base-50">{@script_run.name}</h1>
+    <ScriptRuns.run_status_badge id="run-status" status={@script_run.status} class="mr-auto" />
+
+    <.button :if={@script_run.status == :completed && ScriptRuns.can_start_run?(@current_scope)} id="rerun-button" phx-click="preview-rerun">
+      <.icon name="undo" /> Rerun
+    </.button>
+
+    <.button :if={authorized?(:"script_runner:delete", @current_scope)} id="delete-button" style="danger" phx-click="confirm-delete">
+      <.icon name="trash" /> Delete
+    </.button>
+  </:header>
+
+  <div class="h-0 flex-1 overflow-y-auto">
+    <section id="run-progress" class="flex flex-col gap-5 border-b border-line-subtle px-6 pt-8 pb-7">
+      <div class="flex flex-wrap items-end gap-x-14 gap-y-4">
+        <div class="flex flex-col gap-1.5">
+          <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">Finished</span>
+          <span id="finished-figure" class="text-[44px] leading-[44px] font-semibold tracking-tight text-content-strong">
+            {ScriptRuns.number(ScriptRuns.finished_count(@status_counts))}<span class="text-xl font-normal tracking-normal text-content-faint"> / {ScriptRuns.number(
+              ScriptRuns.total_count(@status_counts)
+            )}</span>
+          </span>
+        </div>
+
+        <%!-- Only statuses this run has. --%>
+        <div :for={status <- ScriptRuns.present_statuses(@status_counts)} id={"figure-#{status}"} class="flex flex-col gap-1.5">
+          <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">{ScriptRunnerDevice.status_label(status)}</span>
+          <span class={["text-[28px]/8 font-semibold tracking-tight", ScriptRuns.status_text(status)]}>
+            {ScriptRuns.number(Map.get(@status_counts, status, 0))}
+          </span>
+        </div>
+
+        <div :if={@script_run.status == :pending} class="flex flex-col gap-1.5">
+          <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">Status</span>
+          <span class="text-[28px]/8 font-light tracking-tight text-content-muted">Waiting to start</span>
+        </div>
+
+        <div :if={@script_run.started_at} id="run-duration" class="ml-auto flex flex-col items-end gap-1.5">
+          <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">
+            {if @script_run.status == :completed, do: "Took", else: "Running for"}
+          </span>
+          <span class="text-[28px]/8 font-light tracking-tight text-content-body">
+            {ScriptRuns.duration(@script_run.started_at, @script_run.finished_at)}
+          </span>
+        </div>
+      </div>
+
+      <ScriptRuns.outcome_bar counts={@status_counts} />
+    </section>
+
+    <div class="flex">
+      <section id="device-results-section" class="flex min-w-0 flex-1 flex-col border-r border-line-subtle">
+        <form id="device-results-filters-form" class="flex flex-wrap items-center gap-2 px-6 py-4" phx-change="update-filters">
+          <label
+            :for={{value, label, count} <- status_chips(@status_counts)}
+            id={"status-#{if value == "", do: "all", else: value}"}
+            data-selected={to_string(@current_filters.status == value)}
+            data-tone={if value == "", do: "neutral", else: ScriptRuns.device_tone(String.to_existing_atom(value))}
+            class={[
+              "flex h-[30px] cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[13px]",
+              "border-line-default text-content-muted hover:text-content-body",
+              "data-[selected=true]:border-line-strong data-[selected=true]:bg-base-800 data-[selected=true]:font-medium data-[selected=true]:text-content-strong",
+              "data-[selected=true]:data-[tone=warning]:border-warning/60 data-[selected=true]:data-[tone=warning]:bg-warning-soft data-[selected=true]:data-[tone=warning]:text-warning-content",
+              "data-[selected=true]:data-[tone=alert]:border-alert/60 data-[selected=true]:data-[tone=alert]:bg-alert-soft data-[selected=true]:data-[tone=alert]:text-alert-content",
+              "data-[selected=true]:data-[tone=success]:border-success/60 data-[selected=true]:data-[tone=success]:bg-success-soft data-[selected=true]:data-[tone=success]:text-success-content"
+            ]}
+          >
+            <input type="radio" name="status" value={value} checked={@current_filters.status == value} class="sr-only" />
+            {label}
+            <span class="font-normal opacity-70">{ScriptRuns.number(count)}</span>
+          </label>
+
+          <div class="ml-auto grid grid-cols-1">
+            <input
+              type="text"
+              class="col-start-1 row-start-1 block h-8 w-56 rounded border border-line-strong bg-surface-muted py-1 pr-8 pl-3 text-[13px] text-content-body placeholder:text-content-faint"
+              name="identifier"
+              id="device_result_search"
+              placeholder="Search by identifier..."
+              title="Search"
+              aria-label="Search by identifier"
+              value={@current_filters[:identifier]}
+              phx-debounce="500"
+            />
+            <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-search size-4 self-center justify-self-end text-content-faint" aria-hidden="true"></span>
+          </div>
+        </form>
+
+        <div :if={Enum.any?(@device_results)} id="device-results" class="listing">
+          <table>
+            <thead>
+              <tr>
+                <th phx-click="sort" phx-value-sort="identifier" class="w-48 cursor-pointer">
+                  <Sorting.sort_icon text="Device" field="identifier" selected_field={@current_sort} selected_direction={@sort_direction} />
+                </th>
+                <th phx-click="sort" phx-value-sort="status" class="w-32 cursor-pointer">
+                  <Sorting.sort_icon text="Status" field="status" selected_field={@current_sort} selected_direction={@sort_direction} />
+                </th>
+                <th>Output</th>
+                <th phx-click="sort" phx-value-sort="finished_at" class="w-28 cursor-pointer">
+                  <Sorting.sort_icon text={"Finished (#{zone_abbr(@time_zone)})"} field="finished_at" selected_field={@current_sort} selected_direction={@sort_direction} />
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <%!-- Two rows per result: the result, and its output when open. --%>
+              <%= for result <- @device_results do %>
+                <tr id={"device-result-#{result.id}"} class={["border-b border-base-800", @expanded_device_id == result.id && "bg-primary/6"]}>
+                  <td class="h-[52px]">
+                    <%!-- New tab, so this page keeps its filters. --%>
+                    <.link
+                      href={~p"/org/#{@current_scope.org}/#{@current_scope.product}/devices/#{result.device.identifier}"}
+                      target="_blank"
+                      rel="noopener"
+                      class="font-mono text-[13px] text-content-strong underline decoration-line-strong decoration-dashed underline-offset-[3px] hover:decoration-solid"
+                    >
+                      {result.device.identifier}<span class="ml-1 text-content-faint" aria-hidden="true">↗</span>
+                    </.link>
+                  </td>
+                  <td>
+                    <ScriptRuns.device_status_badge status={result.status} />
+                  </td>
+                  <td class="max-w-0">
+                    <button
+                      type="button"
+                      phx-click="toggle-output"
+                      phx-value-id={result.id}
+                      aria-expanded={to_string(@expanded_device_id == result.id)}
+                      aria-label={"Show the output of #{result.device.identifier}"}
+                      class="flex w-full cursor-pointer items-center gap-2 text-left"
+                    >
+                      <span class={[
+                        "size-4 shrink-0 text-content-muted",
+                        if(@expanded_device_id == result.id, do: "lucide-chevron-up", else: "lucide-chevron-down")
+                      ]}></span>
+                      <span class="truncate font-mono text-xs text-content-muted">{output_line(result)}</span>
+                    </button>
+                  </td>
+                  <td class="text-[13px] text-content-muted">
+                    <.local_datetime :if={result.finished_at} at={result.finished_at} time_zone={@time_zone} zone_label={false} format={:time} />
+                    <span :if={is_nil(result.finished_at)} class="text-content-faint">-</span>
+                  </td>
+                </tr>
+
+                <tr :if={@expanded_device_id == result.id} id={"device-output-#{result.id}"} class="border-b border-base-800 bg-primary/6">
+                  <td colspan="4" class="pt-1 pb-4">
+                    <pre :if={@expanded_output} class="overflow-x-auto rounded border border-line-subtle bg-base-950 px-4 py-3 font-mono text-xs/[18px] whitespace-pre-wrap text-content-body">{@expanded_output}</pre>
+                    <span :if={is_nil(@expanded_output) && result.output_expired_at} class="text-sm text-content-muted">
+                      Output was removed after the retention period, on <.local_datetime at={result.output_expired_at} time_zone={@time_zone} zone_label={false} />.
+                    </span>
+                    <span :if={is_nil(@expanded_output) && is_nil(result.output_expired_at)} class="text-sm text-content-muted">
+                      {no_output_explanation(result.status)}
+                    </span>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+
+        <div :if={Enum.empty?(@device_results) && @currently_filtering} id="no-matching-devices" class="flex flex-col items-center gap-2 py-16 text-center">
+          <span class="text-base font-medium text-content-strong">No devices match the current filters.</span>
+          <.link patch={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/#{@script_run.id}"} class="text-sm text-content-muted underline hover:text-content-body">
+            Clear filters
+          </.link>
+        </div>
+
+        <div :if={Enum.empty?(@device_results) && !@currently_filtering} class="flex items-center justify-center py-16">
+          <span class="text-base font-medium text-content-muted">This run has no devices.</span>
+        </div>
+
+        <div class="flex h-[52px] items-center justify-between px-6 text-[13px] text-content-muted">
+          <span id="device-results-count">{results_summary(@pager_meta, @current_filters, @status_counts)}</span>
+          <%!-- Exports the whole run, not the filtered page. --%>
+          <.link
+            href={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/#{@script_run.id}/export"}
+            aria-label="Export the device results as a CSV"
+            title="Export the device results as a CSV"
+            class="flex items-center gap-1.5 font-medium text-content-body hover:text-content-strong"
+          >
+            <span class="lucide-download size-4" aria-hidden="true"></span> Export CSV
+          </.link>
+        </div>
+      </section>
+
+      <aside id="run-details" class="flex w-[360px] shrink-0 flex-col gap-7 p-6">
+        <%!-- Only while the original still exists. --%>
+        <div :if={@script_run.rerun_of} id="rerun-of" class="flex flex-col gap-1.5 rounded border border-line-default px-3.5 py-3">
+          <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">Rerun of</span>
+          <div class="flex items-baseline justify-between gap-3 text-[13px]">
+            <.link
+              navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/#{@script_run.rerun_of.id}"}
+              class="truncate font-medium text-content-strong underline decoration-line-strong decoration-dashed underline-offset-[3px] hover:decoration-solid"
+            >
+              {@script_run.rerun_of.name}
+            </.link>
+            <span class="shrink-0 text-content-muted">{ScriptRuns.devices(@script_run.rerun_of.device_count)}</span>
+          </div>
+        </div>
+
+        <div id="run-description" class="flex flex-col gap-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">Description</span>
+            <button
+              :if={!@editing_description? && authorized?(:"script_runner:update", @current_scope)}
+              type="button"
+              class="cursor-pointer text-xs text-content-muted hover:text-content-body"
+              title="Edit the description"
+              aria-label="Edit the description"
+              phx-click="edit-description"
+            >
+              Edit
+            </button>
+          </div>
+
+          <.form :if={@editing_description?} for={@description_form} id="description-form" class="flex flex-col gap-2" phx-submit="save-description">
+            <.input
+              field={@description_form[:description]}
+              type="textarea"
+              rows="4"
+              placeholder="Why this was run, and what to make of the results..."
+              phx-mounted={JS.focus()}
+            />
+            <div class="flex items-center gap-2">
+              <.button style="primary" type="submit" size="sm"><.icon name="save" /> Save</.button>
+              <.button type="button" size="sm" phx-click="cancel-description">Cancel</.button>
+            </div>
+          </.form>
+
+          <%!-- Kept on one line: `whitespace-pre-wrap` would keep template indentation. --%>
+          <p :if={!@editing_description? && present?(@script_run.description)} class="text-sm leading-[22px] whitespace-pre-wrap text-content-body">{@script_run.description}</p>
+          <p :if={!@editing_description? && !present?(@script_run.description)} class="text-sm text-content-faint">None</p>
+        </div>
+
+        <dl id="run-facts" class="flex flex-col gap-3 text-[13px]/5">
+          <div class="flex justify-between gap-3">
+            <dt class="shrink-0 text-content-muted">Targeted by</dt>
+            <dd :if={@script_run.filter_type == :tags} id="targeted-tags" class="flex flex-wrap justify-end gap-1">
+              <.tag :for={tag <- @script_run.filter.tags}>{tag}</.tag>
+            </dd>
+            <dd :if={@script_run.filter_type != :tags} class="text-right text-content-body">
+              {ScriptRunner.filter_type_label(@script_run.filter_type)}
+            </dd>
+          </div>
+
+          <div :if={@script_run.filter_type == :tags} class="flex justify-between gap-3">
+            <dt class="shrink-0 text-content-muted">Matches devices with</dt>
+            <dd class="text-right text-content-body">{tag_operator_short(@script_run.filter.tag_operator)}</dd>
+          </div>
+
+          <div :if={@script_run.filter_type == :identifiers} class="flex justify-between gap-3">
+            <dt class="shrink-0 text-content-muted">Identifiers</dt>
+            <dd class="text-right text-content-body">{ScriptRuns.number(length(@script_run.filter.identifiers))} named</dd>
+          </div>
+
+          <%!-- Links to each group; falls back to a count if none still exist. --%>
+          <div :if={@script_run.filter_type == :deployment_groups} class="flex justify-between gap-3">
+            <dt class="shrink-0 text-content-muted">Groups</dt>
+            <dd :if={Enum.any?(@targeted_deployment_groups)} class="flex flex-wrap justify-end gap-1">
+              <.link
+                :for={group <- @targeted_deployment_groups}
+                href={~p"/org/#{@current_scope.org}/#{@current_scope.product}/deployment_groups/#{group}"}
+                target="_blank"
+                class="inline-flex items-center gap-1 rounded border border-line-default bg-base-800 px-1.5 py-0.5 text-xs text-content-body hover:text-content-strong"
+              >
+                {group.name} <span class="lucide-external-link size-3 text-content-faint" aria-hidden="true"></span>
+              </.link>
+            </dd>
+            <dd :if={Enum.empty?(@targeted_deployment_groups)} class="text-right text-content-body">
+              {length(@script_run.filter.deployment_group_ids)} selected
+            </dd>
+          </div>
+
+          <div class="flex justify-between gap-3">
+            <dt class="shrink-0 text-content-muted">Language</dt>
+            <dd class="text-right text-content-body">{Script.language_label(@script_run.language)}</dd>
+          </div>
+
+          <div class="flex justify-between gap-3">
+            <dt class="shrink-0 text-content-muted">Started</dt>
+            <dd class="text-right text-content-body">
+              <.local_datetime :if={@script_run.started_at} at={@script_run.started_at} time_zone={@time_zone} />
+              <span :if={is_nil(@script_run.started_at)} class="text-content-faint">Not yet</span>
+            </dd>
+          </div>
+
+          <div class="flex justify-between gap-3">
+            <dt class="shrink-0 text-content-muted">Finished</dt>
+            <dd class="text-right text-content-body">
+              <.local_datetime :if={@script_run.finished_at} at={@script_run.finished_at} time_zone={@time_zone} />
+              <span :if={is_nil(@script_run.finished_at) && @script_run.status == :running} class="text-content-faint">Still running</span>
+              <span :if={is_nil(@script_run.finished_at) && @script_run.status == :pending} class="text-content-faint">Not yet</span>
+            </dd>
+          </div>
+
+          <%!-- A deleted user no longer loads. --%>
+          <div id="created-by" class="flex justify-between gap-3">
+            <dt class="shrink-0 text-content-muted">Created by</dt>
+            <dd :if={@script_run.created_by} class="flex items-center gap-2 text-content-body">
+              <NervesHubWeb.CoreComponents.user_avatar user={@script_run.created_by} class="size-5" />
+              {@script_run.created_by.name}
+            </dd>
+            <dd :if={is_nil(@script_run.created_by)} class="text-content-faint">A removed user</dd>
+          </div>
+        </dl>
+
+        <div id="run-script" class="flex flex-col gap-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">Script</span>
+            <button
+              id="copy-script"
+              type="button"
+              phx-hook="CopyToClipboard"
+              data-copy-value={@script_run.text}
+              aria-label="Copy the script"
+              title="Copy the script"
+              class="inline-flex cursor-pointer items-center gap-1 text-xs text-content-muted hover:text-content-body"
+            >
+              <span data-icon="copy" class="lucide-copy size-3.5"></span>
+              <span data-icon="check" class="lucide-check hidden size-3.5 text-success"></span> Copy
+            </button>
+          </div>
+          <pre class="overflow-x-auto rounded border border-line-subtle bg-base-950 p-3 font-mono text-xs/[18px] text-content-body">{@script_run.text}</pre>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <%!-- Rendered only once the preview is resolved. --%>
+  <NervesHubWeb.CoreComponents.modal :if={@rerun_preview} id="rerun-modal" show={true} on_cancel={JS.push("cancel-rerun")} close_button_class="top-5 right-5">
+    <div class="flex flex-col gap-5">
+      <div class="flex flex-col gap-1.5 pr-8">
+        <div id="rerun-modal-title" class="text-base font-semibold text-content-strong">Rerun “{@script_run.name}”?</div>
+        <div id="rerun-modal-description" class="text-[13px]/5 text-content-muted">
+          This creates an entirely new script run with the same settings as this one. This run is left as it is.
+        </div>
+      </div>
+
+      <div class="flex items-end gap-7 rounded border border-line-subtle bg-surface-raised p-4">
+        <div class="flex flex-col gap-1">
+          <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">This run targeted</span>
+          <span class="text-2xl/7 font-light text-content-body">{ScriptRuns.devices(@rerun_preview.previous_device_count)}</span>
+        </div>
+        <span class="text-lg/7 text-content-faint" aria-hidden="true">→</span>
+        <div class="flex flex-col gap-1">
+          <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">A rerun would target</span>
+          <span id="rerun-target" class="text-2xl/7 font-semibold text-content-strong">
+            {ScriptRuns.devices(@rerun_preview.new_device_count)}
+            <span class={["text-[13px] font-medium", difference_class(@rerun_preview)]}>{target_difference(@rerun_preview)}</span>
+          </span>
+        </div>
+      </div>
+
+      <dl class="flex flex-col gap-2.5 text-[13px]/5">
+        <div class="flex justify-between gap-3">
+          <dt class="text-content-muted">New run's name</dt>
+          <dd class="text-content-body">{@rerun_name}</dd>
+        </div>
+        <div class="flex justify-between gap-3">
+          <dt class="text-content-muted">Targeted by</dt>
+          <dd class="flex flex-wrap items-center justify-end gap-1 text-content-body">
+            {rerun_targeted_by(@rerun_preview)}
+            <.tag :for={tag <- (@rerun_preview.filter_type == :tags && @rerun_preview.filter.tags) || []}>{tag}</.tag>
+          </dd>
+        </div>
+
+        <%!-- Per-group counts, so the total's change can be traced. --%>
+        <div :if={@rerun_preview.filter_type == :deployment_groups} class="flex flex-col gap-1.5">
+          <dt class="text-content-muted">Deployment groups</dt>
+          <dd :for={group <- @rerun_preview.deployment_groups} class="flex justify-between gap-3 pl-4">
+            <span :if={!group.missing?} class="text-content-body">{group.name}</span>
+            <span :if={group.missing?} class="text-content-faint">Deployment group no longer exists</span>
+            <span :if={!group.missing?} class="text-content-body">{ScriptRuns.devices(group.device_count)}</span>
+          </dd>
+        </div>
+
+        <div :if={Enum.any?(@rerun_preview.unmatched_identifiers)} class="flex justify-between gap-3">
+          <dt class="text-content-muted">Matching no device</dt>
+          <dd class="text-warning-content">
+            {length(@rerun_preview.unmatched_identifiers)} of the named {identifiers(length(@rerun_preview.filter.identifiers))}
+          </dd>
+        </div>
+
+        <div class="flex justify-between gap-3">
+          <dt class="text-content-muted">Script</dt>
+          <dd class="text-content-body">{Script.language_label(@script_run.language)} · same code as this run</dd>
+        </div>
+      </dl>
+
+      <div class="rounded bg-surface-raised px-3 py-2.5 text-xs/4 text-content-muted">
+        The device filter is checked again now, so devices that have matched it since are included, and those that no longer match are left out.
+      </div>
+
+      <div :if={@rerun_preview.new_device_count == 0} id="rerun-nothing" class="text-sm text-warning-content">
+        Nothing matches the filter any more, so there is nothing to run.
+      </div>
+
+      <div class="flex items-center justify-end gap-2 border-t border-line-subtle pt-4">
+        <.button phx-click={JS.exec("data-cancel", to: "#rerun-modal")}>Cancel</.button>
+        <.button id="start-rerun" style="primary" phx-click="rerun" disabled={@rerun_preview.new_device_count == 0}>
+          <.icon name="undo" />
+          {if @rerun_preview.new_device_count == 0, do: "Start the new run", else: "Start rerun on #{ScriptRuns.devices(@rerun_preview.new_device_count)}"}
+        </.button>
+      </div>
+    </div>
+  </NervesHubWeb.CoreComponents.modal>
+
+  <NervesHubWeb.CoreComponents.modal :if={@confirming_delete?} id="delete-modal" show={true} on_cancel={JS.push("cancel-delete")} close_button_class="top-5 right-5">
+    <div class="flex flex-col gap-5">
+      <div class="flex flex-col gap-2 pr-8">
+        <div id="delete-modal-title" class="text-base font-semibold text-content-strong">Delete “{@script_run.name}”?</div>
+        <div id="delete-modal-description" class="text-[13px]/5 text-content-muted">
+          This removes the run and the recorded output of all <span class="font-medium text-content-body">{ScriptRuns.devices(@script_run.device_count)}</span>. It can't be undone. Scripts that already ran on devices are not reversed.
+        </div>
+      </div>
+
+      <dl class="flex flex-col gap-2 rounded border border-line-subtle bg-surface-raised px-3.5 py-3 text-[13px]">
+        <div class="flex justify-between gap-3">
+          <dt class="text-content-muted">Created by</dt>
+          <dd class="text-content-body">
+            {(@script_run.created_by && @script_run.created_by.name) || "A removed user"} · <.local_datetime at={@script_run.inserted_at} time_zone={@time_zone} zone_label={false} />
+          </dd>
+        </div>
+        <div class="flex justify-between gap-3">
+          <dt class="text-content-muted">Output</dt>
+          <dd class="text-right text-content-body">{delete_summary(@status_counts)}</dd>
+        </div>
+      </dl>
+
+      <div class="flex items-center gap-2 border-t border-line-subtle pt-4">
+        <.link
+          href={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/#{@script_run.id}/export"}
+          class="flex items-center gap-1.5 text-[13px] font-medium text-content-body hover:text-content-strong"
+        >
+          <span class="lucide-download size-4" aria-hidden="true"></span> Export CSV first
+        </.link>
+        <.button class="ml-auto" phx-click={JS.exec("data-cancel", to: "#delete-modal")}>Cancel</.button>
+        <.button id="confirm-delete" style="danger-solid" phx-click="delete-run"><.icon name="trash" /> Delete run</.button>
+      </div>
+    </div>
+  </NervesHubWeb.CoreComponents.modal>
+
+  <:pagination pager={@pager_meta} page_sizes={[25, 50, 100]} />
+</NervesHubWeb.Layouts.sidebar>

@@ -17,6 +17,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
   alias NervesHub.Accounts.User
   alias NervesHub.AuditLogs.DeploymentGroupTemplates
   alias NervesHub.ComponentUpdates
+  alias NervesHub.Devices
   alias NervesHub.Devices.BulkActions
   alias NervesHub.Devices.Deployments
   alias NervesHub.Firmwares
@@ -33,7 +34,6 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
   alias NervesHubWeb.Components.DeploymentGroupPage.Stats, as: StatsTab
   alias NervesHubWeb.Components.DeploymentGroups
   alias NervesHubWeb.Mounts.RequireEveryDevice
-  alias NimbleCSV.RFC4180, as: CSV
   alias Phoenix.Socket.Broadcast
 
   on_mount(RequireEveryDevice)
@@ -232,7 +232,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
 
     result =
       consume_uploaded_entry(socket, entry, fn %{path: path} ->
-        {:ok, parse_identifiers_from_csv(path)}
+        {:ok, Devices.parse_identifier_csv(path)}
       end)
 
     socket =
@@ -629,26 +629,6 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
       assign(socket, :delta_target_firmware_ids, firmware_ids)
     else
       socket
-    end
-  end
-
-  defp parse_identifiers_from_csv(path) do
-    path
-    |> File.stream!()
-    |> CSV.parse_stream(skip_headers: false)
-    |> Enum.reduce({nil, []}, fn
-      [header], {nil, []} ->
-        if String.trim(header) == "identifier", do: {:ok, []}, else: {:error, :bad_header}
-
-      [id], {:ok, acc} ->
-        {:ok, [String.trim(id) | acc]}
-
-      _, {:error, _} = err ->
-        err
-    end)
-    |> case do
-      {:ok, ids} -> {:ok, Enum.reverse(ids)}
-      _ -> {:error, :invalid_csv}
     end
   end
 

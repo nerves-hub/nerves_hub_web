@@ -398,7 +398,7 @@ defmodule NervesHub.DeviceLink do
     {session, []}
   end
 
-  defp do_device_notify(session, {:run_script, pid, text}) do
+  defp do_device_notify(session, {:run_script, pid, text, timeout}) do
     if safe_to_run_scripts?(session) do
       ref = Base.encode64(:crypto.strong_rand_bytes(4), padding: false)
       session = %{session | script_refs: Map.put(session.script_refs, ref, pid)}
@@ -406,7 +406,8 @@ defmodule NervesHub.DeviceLink do
       {session,
        [
          {:push, "scripts/run", %{"text" => text, "ref" => ref}},
-         {:send_after, {:script_ref, ref}, {:clear_script_ref, ref}, 15_000}
+         # The caller's own timeout, so a late-but-in-time answer isn't dropped.
+         {:send_after, {:script_ref, ref}, {:clear_script_ref, ref}, timeout}
        ]}
     else
       send(pid, {:error, :incompatible_version})

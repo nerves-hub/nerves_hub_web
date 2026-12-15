@@ -19,31 +19,77 @@ defmodule NervesHub.Scripts.Runner do
 
   @default_timeout to_timeout(second: 30)
 
+  # Cap on any caller's timeout. It is also armed as a timer in the device's
+  # connection process, where one past the VM's timer limit crashes it.
+  @max_timeout to_timeout(minute: 5)
+
   # The runner outlives the caller's deadline by this much, so a caller that is
   # still waiting always ends the call on its own `GenServer.call` timeout. The
   # deadline below is a backstop for the runner itself, not the usual path.
   @deadline_grace to_timeout(second: 1)
 
   defmodule State do
-    defstruct [:buffer, :device_channel, :device_id, :from, :text, :timeout]
+    defstruct [:buffer, :console_fallback?, :device_channel, :device_id, :from, :text, :timeout]
   end
 
-  def send(device, command, timeout \\ @default_timeout) do
-    {:ok, pid} = start_link(device, timeout)
-    {:ok, GenServer.call(pid, {:send, command.text}, timeout)}
+  @doc """
+  Run `command`'s text on `device` and wait for its output.
+
+  ## Options
+
+    * `:timeout` - how long the device has to answer, capped at five minutes.
+      Defaults to 30 seconds.
+    * `:console_fallback?` - for a client too old to run scripts, type the
+      script into its console and scrape the output. Defaults to `true`. When
+      `false`, such a device returns `{:error, :unsupported}`.
+  """
+  @spec send(map(), map(), timeout() | keyword()) ::
+          {:ok, String.t()} | {:error, {:timeout, pos_integer()} | :unsupported}
+  def send(device, command, opts \\ [])
+
+  # The original `send(device, command, timeout)` form.
+  def send(device, command, timeout) when is_integer(timeout) do
+    send(device, command, timeout: timeout)
+  end
+
+  def send(device, command, opts) when is_list(opts) do
+    timeout = timeout(opts)
+
+    {:ok, pid} = start_link(device, opts)
+
+    # Output replies are bare binaries; only `:unsupported` is a tuple.
+    case GenServer.call(pid, {:send, command.text}, timeout) do
+      {:error, reason} -> {:error, reason}
+      output -> {:ok, output}
+    end
   catch
-    :exit, _ -> {:error, "device did not respond in #{timeout} milliseconds"}
+    :exit, _ ->
+      {:error, {:timeout, timeout(opts)}}
   end
 
-  def start_link(device, timeout \\ @default_timeout) do
-    GenServer.start_link(__MODULE__, {device.id, timeout})
+  @doc """
+  A `send/3` error as a sentence, for showing to a person.
+  """
+  @spec error_message({:timeout, pos_integer()} | :unsupported) :: String.t()
+  def error_message({:timeout, ms}), do: "device did not respond in #{ms} milliseconds"
+  def error_message(:unsupported), do: "device's client is too old to run scripts"
+
+  def start_link(device, opts \\ [])
+
+  def start_link(device, timeout) when is_integer(timeout) do
+    start_link(device, timeout: timeout)
   end
 
-  def init({device_id, timeout}) do
+  def start_link(device, opts) when is_list(opts) do
+    GenServer.start_link(__MODULE__, {device.id, opts})
+  end
+
+  def init({device_id, opts}) do
     state = %State{
       buffer: <<>>,
       from: nil,
-      timeout: timeout,
+      timeout: timeout(opts),
+      console_fallback?: Keyword.get(opts, :console_fallback?, true),
       device_channel: "device:#{device_id}",
       device_id: device_id
     }
@@ -56,7 +102,7 @@ defmodule NervesHub.Scripts.Runner do
       NervesHub.PubSub,
       self(),
       state.device_channel,
-      {:run_script, self(), text}
+      {:run_script, self(), text, state.timeout}
     )
 
     # Nothing is guaranteed to answer: the device may be offline, so the
@@ -72,6 +118,12 @@ defmodule NervesHub.Scripts.Runner do
 
   def handle_info({:output, response}, state) do
     GenServer.reply(state.from, response)
+    {:stop, :normal, state}
+  end
+
+  # A client too old to run scripts, and the caller declined the console fallback.
+  def handle_info({:error, :incompatible_version}, %State{console_fallback?: false} = state) do
+    GenServer.reply(state.from, {:error, :unsupported})
     {:stop, :normal, state}
   end
 
@@ -110,4 +162,6 @@ defmodule NervesHub.Scripts.Runner do
   def handle_info(:deadline, state), do: {:stop, :normal, state}
 
   def handle_info(_, state), do: {:noreply, state}
+
+  defp timeout(opts), do: opts |> Keyword.get(:timeout, @default_timeout) |> min(@max_timeout)
 end

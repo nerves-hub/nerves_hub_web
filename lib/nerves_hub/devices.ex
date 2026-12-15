@@ -40,6 +40,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Types.Tag
+  alias NimbleCSV.RFC4180, as: CSV
 
   @doc """
   Pair counted analytics results with their devices, in the order given.
@@ -1523,6 +1524,78 @@ defmodule NervesHub.Devices do
     |> select([d], fragment("distinct unnest(?)", d.tags))
     |> Repo.all()
     |> Enum.sort()
+  end
+
+  @doc """
+  Up to `limit` of a product's device tags containing `query`, closest match
+  first by trigram similarity.
+
+  A blank query returns `[]`. For autocomplete on products with thousands of tags.
+  """
+  # Devices are narrowed first with the `string_array_to_string` predicate that
+  # `devices_tags_index` serves, then the unnested tags are matched again, since
+  # that predicate also admits devices whose *other* tags matched.
+  @spec search_tags_for_product(Product.t(), String.t(), pos_integer()) :: [String.t()]
+  def search_tags_for_product(product, query, limit \\ 5)
+
+  def search_tags_for_product(%Product{}, query, _limit) when not is_binary(query), do: []
+
+  def search_tags_for_product(%Product{} = product, query, limit) do
+    case String.trim(query) do
+      "" ->
+        []
+
+      trimmed ->
+        tags =
+          Device
+          |> where([d], d.product_id == ^product.id)
+          |> where([d], not is_nil(d.tags))
+          |> where([d], fragment("string_array_to_string(?, ' ', ' ') ILIKE ?", d.tags, ^"%#{trimmed}%"))
+          |> select([d], %{tag: fragment("distinct unnest(?)", d.tags)})
+
+        from(t in subquery(tags),
+          where: ilike(t.tag, ^"%#{trimmed}%"),
+          order_by: [desc: fragment("similarity(?, ?)", t.tag, ^trimmed), asc: t.tag],
+          limit: ^limit,
+          select: t.tag
+        )
+        |> Repo.all()
+    end
+  end
+
+  @doc """
+  Read device identifiers from an uploaded CSV.
+
+  One column, headed `identifier`. Values are trimmed, and blanks and repeats
+  dropped. Any other header, or a row with more than one column, is
+  `{:error, :invalid_csv}`. A header-only file is `{:ok, []}`.
+  """
+  @spec parse_identifier_csv(Path.t()) :: {:ok, [String.t()]} | {:error, :invalid_csv}
+  def parse_identifier_csv(path) do
+    path
+    |> File.stream!()
+    |> CSV.parse_stream(skip_headers: false)
+    |> Enum.reduce({nil, []}, fn
+      [header], {nil, []} ->
+        if String.trim(header) == "identifier", do: {:ok, []}, else: {:error, :bad_header}
+
+      [id], {:ok, acc} ->
+        {:ok, [String.trim(id) | acc]}
+
+      _unexpected_row, {:error, _reason} = error ->
+        error
+
+      # A row with more than one column, the header included.
+      _unexpected_row, _acc ->
+        {:error, :bad_row}
+    end)
+    |> case do
+      {:ok, ids} ->
+        {:ok, ids |> Enum.reverse() |> Enum.reject(&(&1 == "")) |> Enum.uniq()}
+
+      _invalid ->
+        {:error, :invalid_csv}
+    end
   end
 
   @spec add_tag(Device.t(), User.t(), String.t()) :: {:ok, Device.t()} | {:error, any()} | {:error, any(), any(), any()}

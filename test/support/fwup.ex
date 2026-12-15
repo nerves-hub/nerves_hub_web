@@ -48,7 +48,19 @@ defmodule NervesHub.Support.Fwup do
   def gen_key_pair(key_name, dir \\ System.tmp_dir()) do
     key_path_no_extension = Path.join([dir, key_name])
 
-    _ = System.cmd("fwup", ["-g", "-o", key_path_no_extension], stderr_to_stdout: true, env: [])
+    # `fwup -g` won't overwrite, and names can collide with keys left in the shared
+    # temp dir by earlier runs (`counter/0` restarts per VM). A leftover `.pub` would
+    # let the org key be created and fail later at signing. The `File.rm` results are
+    # ignored: gone or never there are both fine.
+    _ = File.rm(key_path_no_extension <> ".pub")
+    _ = File.rm(key_path_no_extension <> ".priv")
+
+    {output, status} =
+      System.cmd("fwup", ["-g", "-o", key_path_no_extension], stderr_to_stdout: true, env: [])
+
+    if status != 0 do
+      raise "fwup could not generate a key pair at #{key_path_no_extension}: #{output}"
+    end
 
     :ok
   end

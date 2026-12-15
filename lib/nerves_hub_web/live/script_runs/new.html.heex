@@ -1,0 +1,345 @@
+<NervesHubWeb.Layouts.sidebar flash={@flash} current_scope={@current_scope} sidebar_tab={@sidebar_tab}>
+  <:top_bar>
+    <.breadcrumb navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs"} root_label="All Script Runs">
+      <:crumb>Run a Script</:crumb>
+    </.breadcrumb>
+  </:top_bar>
+
+  <:header>
+    <h1 class="text-xl leading-[30px] font-semibold text-base-50">Run a Script</h1>
+  </:header>
+
+  <div class="h-0 flex-1 overflow-y-auto">
+    <.form id="new-script-run-form" for={@form} class="flex min-h-full" phx-change="validate" phx-submit="create-run">
+      <div class="flex min-w-0 flex-1 flex-col border-r border-line-subtle">
+        <section id="script-section" class="flex flex-col gap-5 border-b border-line-subtle px-8 pt-7 pb-8">
+          <h2 class="flex items-baseline gap-3">
+            <span class="text-[28px]/8 font-light text-content-faint">1</span>
+            <span class="text-base font-semibold text-content-strong">Script</span>
+          </h2>
+
+          <div class="flex gap-4">
+            <div class="flex-1">
+              <.input field={@form[:name]} label="Name" placeholder="Reboot the cellular fleet" phx-debounce="blur" />
+            </div>
+
+            <fieldset class="flex w-52 shrink-0 flex-col gap-2">
+              <legend class="mb-2 text-sm font-medium text-content-body">Language</legend>
+              <div class="flex h-9 gap-0.5 rounded-md border border-line-subtle bg-surface-muted p-0.5 text-[13px]">
+                <label
+                  :for={language <- Script.languages()}
+                  data-selected={to_string(@language == language)}
+                  class="flex flex-1 cursor-pointer items-center justify-center rounded text-content-muted data-[selected=true]:bg-base-800 data-[selected=true]:font-medium data-[selected=true]:text-content-strong"
+                >
+                  <input
+                    type="radio"
+                    name={@form[:language].name}
+                    value={language}
+                    checked={@language == language}
+                    class="sr-only"
+                  />
+                  {Script.language_label(language)}
+                </label>
+              </div>
+            </fieldset>
+          </div>
+
+          <div class="flex flex-col gap-2">
+            <div class="flex items-baseline justify-between gap-4">
+              <.core_label for={@form[:text].id}>Code</.core_label>
+              <%!-- Copies the code in; later edits to the script don't affect the run. --%>
+              <label :if={Enum.any?(@scripts)} for="copy-from-script" class="flex items-center gap-2 text-[13px] text-content-muted">
+                Start from a support script:
+                <select
+                  name="script_id"
+                  id="copy-from-script"
+                  phx-change="copy-script"
+                  class="h-7 rounded border border-line-strong bg-surface-muted py-0 pr-7 pl-2 text-[13px] font-medium text-content-body"
+                >
+                  <option value="">Choose</option>
+                  <option :for={script <- @scripts} value={script.id} selected={to_string(script.id) == @copied_script_id}>
+                    {script.name}
+                  </option>
+                </select>
+              </label>
+            </div>
+            <.input
+              field={@form[:text]}
+              type="textarea"
+              rows="10"
+              class="font-mono"
+              placeholder={"# #{Script.language_label(@language)} code to run on each device"}
+              phx-debounce="2000"
+            />
+            <span class="text-xs text-content-muted">{syntax_hint(@language)}</span>
+          </div>
+
+          <.input
+            field={@form[:description]}
+            label="Description *"
+            type="textarea"
+            rows="3"
+            placeholder="Why this is being run, and what to make of the results..."
+            hint="Editable later from the run's own page."
+            phx-debounce="blur"
+          />
+        </section>
+
+        <section id="devices-section" class="flex flex-col gap-5 px-8 pt-7 pb-10">
+          <h2 class="flex items-baseline gap-3">
+            <span class="text-[28px]/8 font-light text-content-faint">2</span>
+            <span class="text-base font-semibold text-content-strong">Devices</span>
+          </h2>
+
+          <fieldset class="flex flex-col gap-2">
+            <legend class="mb-2 text-sm font-medium text-content-body">Choose devices by</legend>
+            <div id="filter-type" class="flex h-9 w-[480px] max-w-full gap-0.5 rounded-md border border-line-subtle bg-surface-muted p-0.5 text-[13px]">
+              <label
+                :for={type <- ScriptRunner.filter_types()}
+                data-selected={to_string(@filter_type == type)}
+                class="flex flex-1 cursor-pointer items-center justify-center rounded text-content-muted data-[selected=true]:bg-base-800 data-[selected=true]:font-medium data-[selected=true]:text-content-strong"
+              >
+                <input type="radio" name={@form[:filter_type].name} value={type} checked={@filter_type == type} class="sr-only" />
+                {ScriptRunner.filter_type_label(type)}
+              </label>
+            </div>
+            <span :if={is_nil(@filter_type)} class="text-[13px] text-content-muted">
+              Pick one to choose which devices this runs on.
+            </span>
+          </fieldset>
+
+          <.inputs_for :let={filter} field={@form[:filter]}>
+            <%!-- Only the chosen filter type's fields are shown and required. --%>
+            <div :if={@filter_type == :tags} class="flex flex-col gap-5">
+              <.tag_input field={filter[:tags]} label="Device tags" placeholder="production, cellular" search_event="search-device-tags" />
+
+              <fieldset id="tag-operator" class="flex flex-col gap-2">
+                <legend class="mb-2 text-sm font-medium text-content-body">Which devices match</legend>
+                <div class="flex gap-3">
+                  <label
+                    :for={operator <- ScriptRunner.tag_operators()}
+                    id={"tag-operator-#{operator}"}
+                    data-selected={to_string(to_string(filter[:tag_operator].value) == to_string(operator))}
+                    class="flex flex-1 cursor-pointer gap-3 rounded border border-line-default px-4 py-3.5 data-[selected=true]:border-primary data-[selected=true]:bg-primary/8"
+                  >
+                    <input
+                      type="radio"
+                      name={filter[:tag_operator].name}
+                      value={operator}
+                      checked={to_string(filter[:tag_operator].value) == to_string(operator)}
+                      class="mt-0.5 shrink-0 border-line-strong bg-transparent text-primary focus:ring-focus-ring"
+                    />
+                    <span class="flex flex-col gap-2">
+                      <span class="text-sm font-medium text-content-strong">{ScriptRunner.tag_operator_label(operator)}</span>
+                      <span class="text-[13px] leading-[18px] text-content-muted">
+                        <.tag_description operator={operator} tags={@tags} />
+                      </span>
+                      <span class="flex flex-col gap-1 font-mono text-xs">
+                        <span :for={{tags, matches?} <- tag_examples(operator, @tags)} class={if matches?, do: "text-success-content", else: "text-content-faint"}>
+                          {if matches?, do: "✓", else: "✕"} {Enum.join(tags, ", ")}
+                        </span>
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+            </div>
+
+            <div :if={@filter_type == :identifiers} class="flex flex-col gap-2">
+              <div class="flex items-center justify-between">
+                <.core_label for={filter[:identifiers].id}>Device identifiers</.core_label>
+                <div class="flex gap-5 text-[13px]">
+                  <button
+                    :for={{source, label} <- [{:typed, "Type them"}, {:csv, "Upload a CSV"}]}
+                    type="button"
+                    id={"identifier-source-#{source}"}
+                    data-selected={to_string(@identifier_source == source)}
+                    phx-click="identifier-source"
+                    phx-value-identifier_source={source}
+                    class="cursor-pointer border-b-2 border-transparent pb-0.5 text-content-muted data-[selected=true]:border-primary data-[selected=true]:font-medium data-[selected=true]:text-content-strong"
+                  >
+                    {label}
+                  </button>
+                </div>
+              </div>
+
+              <.input
+                :if={@identifier_source == :typed}
+                field={filter[:identifiers]}
+                type="textarea"
+                rows="8"
+                class="font-mono"
+                phx-debounce="1000"
+                hint={"One per line, or separated by commas.#{identifier_total(@params)}"}
+              />
+
+              <div :if={@identifier_source == :csv} class="flex flex-col gap-2">
+                <%!-- Not its own form (nested forms are invalid); its change event reaches the
+                      form above, which is enough for `auto_upload`. --%>
+                <div
+                  :if={@csv_identifiers == []}
+                  phx-drop-target={@uploads.identifiers_csv.ref}
+                  class="flex flex-col items-center gap-2 rounded border border-dashed border-line-strong px-6 py-8 text-center"
+                >
+                  <.button type="label" for={@uploads.identifiers_csv.ref}>
+                    <.icon name="add" /> Choose a CSV file
+                  </.button>
+                  <span class="text-xs text-content-muted">
+                    Or drop one here. A single column, named <span class="font-mono">identifier</span>.
+                  </span>
+                </div>
+                <.live_file_input upload={@uploads.identifiers_csv} class="hidden" />
+
+                <div :if={@csv_identifiers != []} id="csv-summary" class="flex items-center justify-between gap-2 rounded border border-line-default bg-surface-raised px-3 py-2">
+                  <span class="flex items-center gap-2 text-sm text-content-body">
+                    <span class="lucide-file-spreadsheet size-4 text-content-muted" aria-hidden="true"></span>
+                    {@csv_filename} - {ScriptRuns.number(length(@csv_identifiers))} {identifiers(length(@csv_identifiers))}
+                  </span>
+                  <.button type="button" phx-click="remove-csv" aria-label="Remove the uploaded CSV">Remove</.button>
+                </div>
+              </div>
+
+              <div
+                :if={@target_summary && @target_summary.unmatched != []}
+                id="unmatched-identifiers"
+                class="flex items-center gap-3 rounded bg-warning-soft px-3 py-2.5 text-[13px]"
+              >
+                <span class="shrink-0 font-medium text-warning-content">
+                  {ScriptRuns.number(length(@target_summary.unmatched))} {if length(@target_summary.unmatched) == 1, do: "matches", else: "match"} no device
+                </span>
+                <span class="min-w-0 truncate font-mono text-xs text-content-body">
+                  {Enum.join(Enum.take(@target_summary.unmatched, 10), ", ")}{if length(@target_summary.unmatched) > 10, do: " and #{length(@target_summary.unmatched) - 10} more"}
+                </span>
+                <button
+                  :if={@identifier_source == :typed}
+                  type="button"
+                  phx-click="remove-unmatched"
+                  class="ml-auto shrink-0 cursor-pointer font-medium text-content-body hover:text-content-strong"
+                >
+                  Remove them
+                </button>
+              </div>
+            </div>
+
+            <div :if={@filter_type == :deployment_groups} class="flex flex-col gap-2">
+              <div class="flex items-baseline justify-between gap-4">
+                <span class="text-sm font-medium text-content-body">Deployment groups</span>
+                <span class="text-xs text-content-muted">Every device in a chosen group is targeted.</span>
+              </div>
+
+              <div :if={@deployment_groups == []} id="no-deployment-groups" class="rounded border border-dashed border-line-strong px-4 py-6 text-center text-sm text-content-muted">
+                {@current_scope.product.name} has no deployment groups with a release yet.
+              </div>
+
+              <%!-- Filtering hides rows rather than removing them, so ticked groups stay. --%>
+              <input
+                :if={length(@deployment_groups) > 1}
+                type="text"
+                name="group_query"
+                id="group-query"
+                value={@group_query}
+                placeholder={"Filter #{length(@deployment_groups)} groups..."}
+                aria-label="Filter the deployment groups"
+                autocomplete="off"
+                phx-debounce="200"
+                class="block h-8 w-full rounded border border-line-strong bg-surface-muted py-1 pl-3 text-[13px] text-content-body placeholder:text-content-faint"
+              />
+
+              <div :if={@deployment_groups != []} id="deployment-groups" class="flex flex-col rounded border border-line-default text-[13px]">
+                <%!-- Lets unchecking every box clear the selection. --%>
+                <input type="hidden" name={"#{filter[:deployment_group_ids].name}[]"} value="" />
+                <label
+                  :for={group <- @deployment_groups}
+                  id={"deployment-group-#{group.id}"}
+                  data-selected={to_string(MapSet.member?(@selected_group_ids, group.id))}
+                  class={[
+                    !group_shown?(group, @group_query) && "hidden",
+                    "flex h-11 cursor-pointer items-center gap-3 border-b border-line-subtle px-3.5 last:border-b-0 data-[selected=true]:bg-primary/6"
+                  ]}
+                >
+                  <input
+                    type="checkbox"
+                    name={"#{filter[:deployment_group_ids].name}[]"}
+                    value={group.id}
+                    checked={MapSet.member?(@selected_group_ids, group.id)}
+                    class="rounded border-line-strong bg-transparent text-primary focus:ring-focus-ring"
+                  />
+                  <span class="flex-1 text-content-body">{group.name}</span>
+                  <span class="w-20 text-right text-content-muted">{ScriptRuns.number(group.device_count || 0)}</span>
+                  <span class="w-28 text-right font-mono text-xs text-content-faint">{group.current_release.firmware.version}</span>
+                </label>
+                <div
+                  :if={Enum.all?(@deployment_groups, &(!group_shown?(&1, @group_query)))}
+                  id="no-matching-groups"
+                  class="px-3.5 py-3 text-content-muted"
+                >
+                  No group matches “{@group_query}”.
+                </div>
+              </div>
+              <span :if={@groups_chosen} id="groups-chosen" class="text-xs text-content-muted">
+                {@groups_chosen}
+              </span>
+            </div>
+          </.inputs_for>
+
+          <%!-- Errors on the filter as a whole. --%>
+          <.error :for={message <- filter_errors(@form)}>{message}</.error>
+        </section>
+      </div>
+
+      <aside id="targeting" class="flex w-[360px] shrink-0 flex-col gap-6 px-6 py-7">
+        <div class="flex flex-col gap-2">
+          <span class="text-[11px] font-medium tracking-[0.08em] text-content-muted uppercase">Targeting</span>
+          <span
+            id="target-count"
+            class={["text-[44px] leading-[44px] font-semibold tracking-tight", target_count(@target_summary) == 0 && "text-content-faint", target_count(@target_summary) > 0 && "text-content-strong"]}
+          >
+            {ScriptRuns.number(target_count(@target_summary))}
+            <span class="text-xl font-normal tracking-normal text-content-faint">{if target_count(@target_summary) == 1, do: "device", else: "devices"}</span>
+          </span>
+          <div :if={@target_summary && @target_summary.device_count > 0} class="mt-2 flex h-1 gap-0.5 overflow-hidden rounded-full bg-base-800">
+            <div class="bg-success" style={"flex: #{@target_summary.online_count}"}></div>
+            <div class="bg-status-offline" style={"flex: #{@target_summary.device_count - @target_summary.online_count}"}></div>
+          </div>
+          <div :if={@target_summary && @target_summary.device_count > 0} id="target-connections" class="flex gap-4 text-[13px] text-content-muted">
+            <span class="flex items-center gap-1.5"><.status_dot class="bg-status-online" />{ScriptRuns.number(@target_summary.online_count)} online</span>
+            <span class="flex items-center gap-1.5">
+              <.status_dot class="bg-status-offline" />{ScriptRuns.number(@target_summary.device_count - @target_summary.online_count)} offline now
+            </span>
+          </div>
+          <span :if={is_nil(@target_summary)} class="mt-2 h-1 rounded-full bg-base-800"></span>
+          <span :if={is_nil(@target_summary)} class="text-[13px] text-content-muted">{targeting_hint(@filter_type)}</span>
+          <span :if={@target_summary && @target_summary.device_count == 0} class="text-[13px] text-content-muted">No devices match yet.</span>
+        </div>
+
+        <dl class="flex flex-col gap-3 border-t border-line-subtle pt-5 text-[13px]/5">
+          <div class="flex justify-between gap-3">
+            <dt class="text-content-muted">Language</dt>
+            <dd class="text-content-body">{Script.language_label(@language)}</dd>
+          </div>
+          <div class="flex justify-between gap-3">
+            <dt class="text-content-muted">Targeted by</dt>
+            <dd class={if @filter_type, do: "text-right text-content-body", else: "text-content-faint"}>{targeted_by(@filter_type, @form, @target_summary)}</dd>
+          </div>
+          <div class="flex justify-between gap-3">
+            <dt class="text-content-muted">Copied from</dt>
+            <dd class={if copied_script(@scripts, @copied_script_id), do: "text-content-body", else: "text-content-faint"}>
+              {copied_script(@scripts, @copied_script_id) || "Nothing"}
+            </dd>
+          </div>
+        </dl>
+
+        <div class="flex flex-col gap-2.5">
+          <.button id="run-script" style="primary" type="submit" class="w-full justify-center" disabled={target_count(@target_summary) == 0}>
+            {if target_count(@target_summary) == 0, do: "Run script", else: "Run on #{ScriptRuns.devices(target_count(@target_summary))}"}
+          </.button>
+          <span class="text-xs/4 text-content-muted">
+            {if target_count(@target_summary) == 0,
+              do: "Add a name, code, description and devices to run.",
+              else: "Only the description can change once the run starts."}
+          </span>
+        </div>
+      </aside>
+    </.form>
+  </div>
+</NervesHubWeb.Layouts.sidebar>
