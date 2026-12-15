@@ -1,9 +1,10 @@
 defmodule NervesHubWeb.Components.CountsTowardHealth do
   @moduledoc """
-  What a kind of detection counts as toward a device's health status, as
-  the Health signals page's Settings sections show it beside their own
-  settings: a chip for each level, and a card that links to the Health
-  status section, where it's changed.
+  What a kind of detection counts as toward a device's health status.
+
+  The Health signals page's Settings sections show it beside their own
+  settings: a `level_chip/1` for each level, inside a `card/1` that links to
+  the Health status section, where it's changed.
   """
   use NervesHubWeb, :component
 

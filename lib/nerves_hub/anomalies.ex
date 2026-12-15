@@ -848,10 +848,11 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  A product's open outliers (the peers detector's episodes), each as
-  `%{device_id, key, stage}`: what saving the metrics outliers compare, or
-  turning them off, would end (`save_outliers/3`). None for a member who
-  sees only some devices, since every group is drawn from all of them.
+  A product's open outliers, the peers detector's episodes.
+
+  What saving the metrics outliers compare, or turning them off, would end
+  (`save_outliers/3`). None for a member who sees only some devices, since
+  every group is drawn from all of them.
   """
   @spec open_outliers(Scope.t(), Product.t()) :: [
           %{device_id: pos_integer(), key: String.t(), stage: :suspected | :confirmed}

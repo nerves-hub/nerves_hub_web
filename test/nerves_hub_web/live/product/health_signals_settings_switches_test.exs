@@ -280,6 +280,30 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       assert Repo.reload!(product).anomalies == :on
     end
 
+    test "keeps the list it saved when the switch is then refused", %{conn: conn, org: org, product: product} do
+      session =
+        conn
+        |> visit(anomalies_path(org, product))
+        |> settled()
+        |> unwrap(&(&1 |> element("#anomaly-metric-4 button[aria-label='Remove Disk']") |> render_click()))
+        |> unwrap(&(&1 |> form("#anomalies-switch-form", %{"anomalies" => %{"on" => "true"}}) |> render_change()))
+        |> unwrap(&(&1 |> form("#anomaly-metrics") |> render_submit()))
+
+      # A server admin tries the product in preview meanwhile.
+      {:ok, _preview} = Anomalies.set_preview(product, :preview)
+
+      session
+      |> click_button("#anomaly-metrics-save-confirm", "Turn on")
+      |> assert_has("[role=alert]", text: "Anomalies couldn't be turned on.")
+      |> assert_has("#anomaly-metric-3", text: "Memory")
+      |> refute_has("#anomaly-metric-4")
+      |> refute_has("#anomaly-metrics-save")
+
+      product = Repo.reload!(product)
+      assert product.anomalies == :preview
+      refute "disk_used_percentage" in Enum.map(Anomalies.metrics(product), & &1.key)
+    end
+
     test "turning it off asks first, and Cancel leaves it on", %{conn: conn, org: org, product: product} do
       product = set_mode(product, :on)
 

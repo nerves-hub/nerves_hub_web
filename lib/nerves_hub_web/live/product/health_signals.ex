@@ -640,6 +640,17 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
+  # The Settings tab saved the list, then the switch was refused. Reloading
+  # the product hands the tab the list it saved.
+  def handle_info({AnomalySettings, :switch_refused, message}, socket) do
+    socket
+    |> reload_product()
+    |> then(&assign_switched(&1, &1.assigns.product))
+    |> put_flash(:error, message)
+    |> load()
+    |> noreply()
+  end
+
   def handle_info({AnomalySettings, :flash, kind, message}, socket) do
     socket
     |> put_flash(kind, message)

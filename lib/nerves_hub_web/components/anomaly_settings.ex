@@ -292,8 +292,8 @@ defmodule NervesHubWeb.Components.AnomalySettings do
     switch = switched_to(assigns)
 
     with true <- savable?(assigns),
-         {:ok, product} <- save_list(product, assigns),
-         {:ok, product} <- save_switch(product, switch) do
+         {:list, {:ok, product}} <- {:list, save_list(product, assigns)},
+         {:switch, {:ok, product}} <- {:switch, save_switch(product, switch)} do
       send(self(), {__MODULE__, :saved, product, saved_message(switch)})
 
       socket
@@ -307,32 +307,47 @@ defmodule NervesHubWeb.Components.AnomalySettings do
 
       # The page reloads the product, so Discard starts from what they
       # saved rather than refusing the next save too.
-      {:error, :stale} ->
+      {:list, {:error, :stale}} ->
         send(self(), {__MODULE__, :stale})
 
         socket
         |> assign(:confirm, nil)
         |> noreply()
 
-      {:error, %Ecto.Changeset{}} ->
+      {:list, {:error, %Ecto.Changeset{}}} ->
         flash(:error, "These metrics couldn't be saved. Check each minimum change is a number above zero.")
 
         socket
         |> assign(:confirm, nil)
         |> noreply()
 
-      {:error, _switch_refused} ->
-        flash(:error, "Anomalies couldn't be turned #{switch}. Please contact support if this problem persists.")
+      {:list, {:error, _reason}} ->
+        flash(:error, "These metrics couldn't be saved. Try again in a moment.")
 
         socket
         |> assign(:confirm, nil)
-        |> reset_draft(Products.get_product!(product.id))
+        |> noreply()
+
+      # Any list saved before it is kept. The page reloads the product, or
+      # it would hand this the one from before the list was saved.
+      {:switch, {:error, _reason}} ->
+        product = Products.get_product!(product.id)
+
+        send(
+          self(),
+          {__MODULE__, :switch_refused,
+           "Anomalies couldn't be turned #{switch}. Please contact support if this problem persists."}
+        )
+
+        socket
+        |> assign(:confirm, nil)
+        |> assign(:product, product)
+        |> reset_draft(product)
         |> noreply()
     end
   end
 
-  # The list, if it changed. A list saved before the switch is refused is
-  # kept: the page says so and shows what was saved.
+  # The list, if it changed.
   defp save_list(product, %{rows: rows, saved_version: version} = assigns) do
     if changes(assigns) == [],
       do: {:ok, product},

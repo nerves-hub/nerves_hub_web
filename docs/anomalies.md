@@ -482,8 +482,7 @@ it can be added, and one no group of ten reported can't be. Saving
 a metric no longer compared as `switched_off`, clears its dismissals, and
 writes the product's audit log. Each hourly run ends any still open on such a
 metric the same way before it judges (`Anomalies.end_peers_not_compared/1`), so
-one a save raced, or one raised before the product listed its own metrics, when
-every metric was compared, doesn't end as recovered.
+one a save raced doesn't end as recovered.
 
 It follows the product's anomaly mode like the basic detector, rather than the
 Outliers section of Insights, which shows outliers whatever the mode. It also
