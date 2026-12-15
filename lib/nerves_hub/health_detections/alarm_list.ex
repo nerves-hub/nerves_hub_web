@@ -102,31 +102,40 @@ defmodule NervesHub.HealthDetections.AlarmList do
   """
   @spec list_open(Scope.t(), Product.t(), String.t() | nil, AlarmSettings.t()) :: [Detection.t()]
   def list_open(%Scope{} = scope, %Product{} = product, name, %AlarmSettings{} = settings) do
-    scope
-    |> product_query(product)
-    |> where_name(name)
-    |> where([alarm: f], is_nil(f.ended_at))
-    |> order_by([alarm: f], asc: f.stage, asc: f.confirmed_at, asc: f.started_at, asc: f.id)
+    open =
+      scope
+      |> product_query(product)
+      |> where_name(name)
+      |> where([alarm: f], is_nil(f.ended_at))
+
+    names = open |> distinct(true) |> select([alarm: f], f.key) |> Repo.all()
+    ranks = Enum.map(names, &rank(AlarmSettings.counts_as(settings, &1)))
+
+    open
+    |> join(
+      :left,
+      [alarm: f],
+      m in fragment("SELECT * FROM unnest(?::text[], ?::integer[]) AS m(name, rank)", ^names, ^ranks),
+      as: :ranks,
+      on: m.name == f.key
+    )
+    |> order_by([alarm: f, ranks: m],
+      asc: fragment("CASE WHEN ? = 'suspected' THEN 3 ELSE coalesce(?, 2) END", f.stage, m.rank),
+      asc: f.confirmed_at,
+      asc: f.started_at,
+      asc: f.id
+    )
     |> limit(@open_limit)
     |> select([d, alarm: f], {f, d})
     |> Repo.all()
     |> Enum.map(fn {detection, device} -> %{detection | device: device} end)
-    |> Enum.with_index()
-    |> Enum.sort_by(fn {detection, index} -> {rank(detection, settings), index} end)
-    |> Enum.map(&elem(&1, 0))
   end
 
-  # Confirmed ones by what they count as, worst first; the suspected after
-  # them all, in the order read.
-  defp rank(%Detection{stage: :confirmed, key: key}, settings) do
-    case AlarmSettings.counts_as(settings, key) do
-      :unhealthy -> 0
-      :warning -> 1
-      :none -> 2
-    end
-  end
-
-  defp rank(%Detection{}, _settings), do: 3
+  # Where a confirmed one goes by what it counts as, worst first. The
+  # suspected go after them all.
+  defp rank(:unhealthy), do: 0
+  defp rank(:warning), do: 1
+  defp rank(:none), do: 2
 
   @doc """
   A page of the alarm detections of `product` that `scope` sees that ended

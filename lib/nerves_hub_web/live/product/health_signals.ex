@@ -1333,8 +1333,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> start_last_day(now)
   end
 
-  # The Settings and Outliers tabs list no anomalies, but their tabs still
-  # count them.
   # The Alarms tab: the open ones and the ones that ended in the last day,
   # or a page of the ones that ended in the last 30 days.
   defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in @alarm_tabs do
@@ -1371,6 +1369,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> start_last_day(now)
   end
 
+  # The Settings and Outliers tabs list no anomalies, but their tabs still
+  # count them.
   defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in [:settings, :outliers] do
     now = DateTime.truncate(DateTime.utc_now(), :second)
 

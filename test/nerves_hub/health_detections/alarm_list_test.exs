@@ -7,6 +7,7 @@ defmodule NervesHub.HealthDetections.AlarmListTest do
   alias NervesHub.HealthDetections.AlarmList
   alias NervesHub.HealthDetections.AlarmRule
   alias NervesHub.HealthDetections.AlarmSettings
+  alias NervesHub.HealthDetections.Detection
 
   @moduletag :tmp_dir
 
@@ -118,6 +119,44 @@ defmodule NervesHub.HealthDetections.AlarmListTest do
 
       assert [%{id: id, device: %{id: device_id}}] = AlarmList.list_open(scope, product, "disk_full", @settings)
       assert {id, device_id} == {warning.id, two.id}
+    end
+
+    test "puts one that counts for most first even when 500 were confirmed before it", context do
+      %{scope: scope, product: product, one: one} = context
+      now = NaiveDateTime.utc_now(:second)
+
+      rows =
+        for index <- 1..500 do
+          at = DateTime.add(ago(600), index, :second)
+
+          %{
+            org_id: one.org_id,
+            product_id: one.product_id,
+            device_id: one.id,
+            kind: :alarm,
+            key: "disk.#{index}",
+            direction: :up,
+            detector: "alarm",
+            detector_version: "1",
+            stage: :confirmed,
+            started_at: at,
+            detected_at: at,
+            confirmed_at: at,
+            latest: 1.0,
+            latest_at: at,
+            last_outside_at: at,
+            metadata: %{"raised" => true},
+            inserted_at: now,
+            updated_at: now
+          }
+        end
+
+      {500, _rows} = Repo.insert_all(Detection, rows)
+      unhealthy = alarm(one, "Probe.Timeout", %{confirmed_at: ago(1)})
+
+      assert [first | _rest] = open = AlarmList.list_open(scope, product, nil, @settings)
+      assert first.id == unhealthy.id
+      assert length(open) == 500
     end
   end
 
