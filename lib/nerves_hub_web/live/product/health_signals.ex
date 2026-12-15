@@ -1,19 +1,18 @@
 defmodule NervesHubWeb.Live.Product.HealthSignals do
   @moduledoc """
-  A product's health: on the Overview tab, which it opens on, how many
-  devices are at each status, what drives them and the devices unhealthy
-  longest (`NervesHub.HealthDetections.Overview`, from PostgreSQL, through
-  the member's scope), with the change since yesterday from ClickHouse in a
-  task for a member who sees every device; on the History tab, how it went
-  over 7, 30 or 90 days (`NervesHub.HealthDetections.History`, in a task),
-  for a member who sees every device where analytics is on; on the
-  Anomalies tab, the open and ended anomalies (a device unlike its own usual
-  range), where a member says whether an ended one was useful; on the
-  Outliers tab, the devices unlike the others on their firmware and memory
-  size; and on the Settings tab, what each kind of detection counts as
-  toward a device's health status (`NervesHubWeb.Components.HealthStatusSection`),
-  which it opens on, then the metrics anomalies watch
-  (`NervesHubWeb.Components.AnomalySettings`).
+  A product's health, each part on its own tab: Overview, which it opens
+  on, History, Anomalies, Outliers, Flapping connections and Settings.
+
+  The Overview tab counts the devices at each status, what drives them and
+  the devices unhealthy longest (`NervesHub.HealthDetections.Overview`, from
+  PostgreSQL, through the member's scope), with the change since yesterday
+  from ClickHouse in a task for a member who sees every device. The History
+  tab is how it went over 7, 30 or 90 days
+  (`NervesHub.HealthDetections.History`, in a task), for a member who sees
+  every device where analytics is on. The Settings tab opens on what each
+  kind of detection counts as toward a device's health status
+  (`NervesHubWeb.Components.HealthStatusSection`), then each signal's
+  settings.
 
   The Anomalies tab lists the open and ended anomalies (a device unlike its
   own usual range), where a member says whether an ended one was useful, and
