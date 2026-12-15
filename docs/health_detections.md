@@ -4,8 +4,7 @@ A health detection is something about a device that someone may need to
 look at, raised by a detector and kept as one row of `device_health_detections`
 from when it starts until it ends. Anomalies and outliers are detections
 already (see [anomalies.md](anomalies.md)). This document covers the ones
-`NervesHub.HealthDetections` keeps, which so far is one kind: flapping
-connections.
+`NervesHub.HealthDetections` keeps: flapping connections and thresholds.
 
 Detections count toward nothing yet. A device's health status is still
 worked out from its health profile's thresholds by
@@ -98,3 +97,54 @@ only to a member who sees every device.
 
 Every read for a person goes through `Visibility.where_visible/2`, so a
 member who sees only some devices sees only theirs.
+
+## Thresholds
+
+A threshold detection is a device's metric over a threshold of its health
+profile. Health evaluation keeps them as it judges each report
+(`HealthDetections.ThresholdDetector`), so they're event based, not a
+scheduled check: each metric it finds over a threshold has one open, and
+the rest have none. Disconnects, the built-in threshold, is left out, since
+it's to be removed.
+
+They're kept beside the status `HealthEvaluation` stores in `device_health`,
+and change nothing it does, until status is worked out from detections.
+
+### How one opens and ends
+
+- **Open:** a metric's warning or alert level engages. It's confirmed from
+  the start, since it opens on the evaluation's verdict, which has already
+  judged the metric over a threshold: from a window of readings, or from the
+  report alone for the legacy check.
+- **Level:** `warning` or `unhealthy`, moved on the same row as the alert
+  level engages and lets go.
+- **End:** `recovered` when the metric is back under its warning threshold,
+  `offline` when the device reports none of it in its window,
+  `switched_off` when the metric leaves the device's health profile, and
+  `moved` when the device moves to another product. Each is judged at the
+  device's next report, so a device that stops reporting keeps what it has
+  open, as it keeps its status.
+
+An evaluation reads the device's open threshold detections, and writes only
+what its verdict changes, in the transaction that saves the verdict. Nearly
+every evaluation changes nothing.
+
+The migration that added them opened one for each threshold a device's
+stored status named then, started when that status was saved, so a device
+that doesn't report again still has them.
+
+### What a row holds
+
+Threshold rows have `kind` `threshold`, `detector` `threshold` and `key` the
+metric's.
+
+| Column | For a threshold |
+| --- | --- |
+| `direction` | `up` when high is unhealthy, `down` when low is. |
+| `level` | `warning` or `unhealthy`, now or when it ended. |
+| `stage` | Always `confirmed`. |
+| `started_at`, `detected_at`, `confirmed_at` | When it engaged. |
+| `latest_at` | When its level or thresholds last changed. |
+| `metadata` | `levels`, its level changes as `[unix_seconds, level]`, oldest first (the last 100), and `warning` and `alert`, the metric's thresholds when it last changed. |
+
+It has no usual range, latest reading or peak, so those columns are empty.

@@ -13,6 +13,7 @@ defmodule NervesHub.Devices.HealthEvaluationTest do
   alias NervesHub.Devices.Metrics
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.Products.HealthProfile
   alias NervesHub.Products.HealthProfileMetric
   alias NervesHub.Products.HealthProfiles
@@ -303,6 +304,79 @@ defmodule NervesHub.Devices.HealthEvaluationTest do
     end
   end
 
+  describe "threshold detections" do
+    defp detections(device) do
+      Detection
+      |> where([f], f.device_id == ^device.id and f.kind == :threshold)
+      |> order_by([f], f.id)
+      |> Repo.all()
+    end
+
+    test "open with the verdict, move its level on the same row, and end when it's back under", %{
+      device: device,
+      device_info: device_info
+    } do
+      insert_metric(device, "cpu_usage_percent", 85.0, 3)
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+
+      assert [%Detection{key: "cpu_usage_percent", level: :warning, direction: :up, stage: :confirmed} = opened] =
+               detections(device)
+
+      assert %{"warning" => 80.0, "alert" => 90.0} = opened.metadata
+
+      # The same verdict writes nothing.
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+      assert [%Detection{updated_at: updated_at}] = detections(device)
+      assert updated_at == opened.updated_at
+
+      insert_metric(device, "cpu_usage_percent", 95.0, 2)
+      insert_metric(device, "cpu_usage_percent", 95.0, 1)
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+
+      assert [%Detection{id: id, level: :unhealthy} = moved] = detections(device)
+      assert id == opened.id
+      assert [{_engaged, :warning}, {_moved, :unhealthy}] = Detection.levels(moved)
+      assert Repo.get_by(DeviceHealth, device_id: device.id).status == :unhealthy
+
+      # Four readings under, in hand, outvote the three over.
+      under = for seconds <- 1..4, do: {"cpu_usage_percent", DateTime.add(DateTime.utc_now(), -seconds), 20.0}
+      :ok = HealthEvaluation.evaluate_and_save(device_info, under)
+
+      assert [%Detection{id: ^id, end_reason: :recovered, ended_at: %DateTime{}, level: :unhealthy}] =
+               detections(device)
+
+      assert Repo.get_by(DeviceHealth, device_id: device.id).status == :healthy
+    end
+
+    test "end when the metric leaves the profile", %{product: product, device: device, device_info: device_info} do
+      insert_metric(device, "cpu_usage_percent", 85.0)
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+
+      cpu =
+        product.id |> HealthProfiles.resolve(nil) |> Map.fetch!(:metrics) |> Enum.find(&(&1.key == "cpu_usage_percent"))
+
+      :ok = HealthProfiles.delete_metric(cpu)
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+
+      assert [%Detection{end_reason: :switched_off}] = detections(device)
+    end
+
+    test "are kept by the legacy check too", %{device: device, device_info: device_info} do
+      original = Application.get_env(:nerves_hub, :analytics_enabled)
+      Application.put_env(:nerves_hub, :analytics_enabled, false)
+      on_exit(fn -> Application.put_env(:nerves_hub, :analytics_enabled, original) end)
+
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [{"cpu_usage_percent", DateTime.utc_now(), 95}])
+
+      assert [%Detection{key: "cpu_usage_percent", level: :unhealthy, metadata: %{"warning" => 80, "alert" => 90}}] =
+               detections(device)
+
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [{"cpu_usage_percent", DateTime.utc_now(), 20}])
+
+      assert [%Detection{end_reason: :recovered}] = detections(device)
+    end
+  end
+
   describe "the disconnects built-in" do
     setup %{product: product} do
       AnalyticsRepo.query!("TRUNCATE TABLE device_connection_history")
@@ -360,6 +434,16 @@ defmodule NervesHub.Devices.HealthEvaluationTest do
 
       assert {:unhealthy, reasons} = HealthEvaluation.evaluate(device_info, [])
       assert %{"disconnects" => %{value: 6}} = reasons.unhealthy
+    end
+
+    # It's to be removed, so it's left out of threshold detections.
+    test "opens no threshold detection", %{device: device, device_info: device_info} do
+      insert_disconnects(device, 6)
+
+      :ok = HealthEvaluation.evaluate_and_save(device_info, [])
+
+      assert Repo.get_by(DeviceHealth, device_id: device.id).status == :unhealthy
+      assert Repo.all(from(f in Detection, where: f.device_id == ^device.id)) == []
     end
 
     test "disconnects outside the window are ignored", %{device: device, device_info: device_info} do

@@ -3,8 +3,10 @@ defmodule NervesHub.HealthDetections do
   Health detections the platform raises itself, beside the anomalies and
   outliers in `NervesHub.Anomalies`.
 
-  So far that's flapping connections: a device that keeps dropping its
-  connection and coming back (`HealthDetections.FlappingDetector`). Flapping
+  So far that's flapping connections, a device that keeps dropping its
+  connection and coming back (`HealthDetections.FlappingDetector`), and
+  thresholds, a device's metric over a threshold of its health profile,
+  which health evaluation keeps (`HealthDetections.ThresholdDetector`). Flapping
   needs analytics, since drops are read from connection history
   (`available?/0`), and nothing else: it doesn't follow a product's anomalies
   mode. It's on for every product until the product's members turn it off,
@@ -13,7 +15,7 @@ defmodule NervesHub.HealthDetections do
 
   Every read for a person takes their scope and goes through
   `NervesHub.Devices.Visibility.where_visible/2`, so a member who sees only
-  some devices sees only theirs. Dismissing one needs
+  some devices sees only theirs. Dismissing a flapping connection needs
   `health_detection:dismiss`, checked by the caller in the scope's
   organization.
 
@@ -169,11 +171,12 @@ defmodule NervesHub.HealthDetections do
   end
 
   @doc """
-  Ends a device's open flapping detections as `:moved`, from
+  Ends a device's open flapping and threshold detections as `:moved`, from
   `NervesHub.Devices.move/3` inside its transaction.
 
-  The new product judges the device afresh, from the drops it has there. A
-  move within the same product ends nothing.
+  The new product judges the device afresh: flapping from the drops it has
+  there, and thresholds from its next report. A move within the same
+  product ends nothing.
   """
   @spec end_for_move(Device.t(), Product.t()) :: {:ok, non_neg_integer()}
   def end_for_move(%Device{product_id: product_id}, %Product{id: product_id}), do: {:ok, 0}
@@ -183,7 +186,7 @@ defmodule NervesHub.HealthDetections do
 
     {count, _ended} =
       Detection
-      |> where([f], f.device_id == ^device.id and f.kind == :flapping and is_nil(f.ended_at))
+      |> where([f], f.device_id == ^device.id and f.kind in [:flapping, :threshold] and is_nil(f.ended_at))
       |> Repo.update_all(set: [ended_at: now, end_reason: :moved, updated_at: DateTime.to_naive(now)])
 
     {:ok, count}

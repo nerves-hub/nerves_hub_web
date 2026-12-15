@@ -463,8 +463,9 @@ when adding or removing one.
   (`anomaly_useful`, `anomaly_not_useful`) without announcing it. Both detectors'
   episodes are reasons a device needs attention in the devices list (see
   `components/device_list.ex` below). See [docs/anomalies.md](docs/anomalies.md).
-- `health_detections.ex` / `health_detections/` - flapping connections: a
-  device that keeps dropping its connection and coming back, kept as a
+- `health_detections.ex` / `health_detections/` - detections the platform
+  raises itself. Flapping connections: a device that keeps dropping its
+  connection and coming back, kept as a
   `flapping` row of `device_health_detections` (`Detection`), which
   `NervesHub.Anomalies` never reads. Needs analytics alone
   (`available?/0`), not the anomalies mode, and is on for every product
@@ -479,7 +480,10 @@ when adding or removing one.
   The Health signals page shows them on its Flapping connections tab
   (`Components.FlappingConnections`) and edits the numbers in a section of
   its Settings tab (`Components.FlappingSettings`), beside the anomalies'.
-  They count toward no health status yet. See
+  Health evaluation also keeps a `threshold` detection for each metric over
+  a threshold of its health profile (`ThresholdDetector`), opening, moving
+  its `level` and ending it in the transaction that saves the verdict;
+  Disconnects has none. They count toward no health status yet. See
   [docs/health_detections.md](docs/health_detections.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).
