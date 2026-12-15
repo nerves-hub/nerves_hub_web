@@ -299,7 +299,7 @@ defmodule NervesHub.Insights.Outliers do
       length(rows) > @max_metrics ->
         {:error, "should have at most #{@max_metrics} metrics"}
 
-      Enum.flat_map(rows, &row_metrics/1) |> Enum.sort() != Enum.sort(metrics) ->
+      rows |> Enum.flat_map(&row_metrics/1) |> Enum.sort() != Enum.sort(metrics) ->
         {:error, "has part of a family"}
 
       true ->
@@ -417,7 +417,7 @@ defmodule NervesHub.Insights.Outliers do
         product |> outlying_metrics(since, metrics: metrics) |> Enum.uniq_by(& &1.device_id) |> length()
       end
 
-    %{groups: length(compared), devices: compared |> Enum.map(& &1.devices) |> Enum.sum(), flagged: flagged}
+    %{groups: length(compared), devices: Enum.sum_by(compared, & &1.devices), flagged: flagged}
   end
 
   @doc """

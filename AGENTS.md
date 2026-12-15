@@ -403,8 +403,8 @@ when adding or removing one.
   or `on`: `visible?/2` shows preview only to server admins, and every read for
   a person takes their scope and goes through `where_visible/2`. Members with
   `product:update` switch it on and off at the top of the Health signals
-  page's Anomalies settings section, saved with its metrics, which asks
-  first either way; server admins put a product in
+  page's Anomalies settings section; the switch is saved with its metrics and
+  asks first either way. Server admins put a product in
   preview at `/status/anomalies` (`live/status/anomalies.ex`, its socket
   guarded by `Mounts.RequireServerRole`), and dismissing one needs
   `anomaly:dismiss`, checked in the scope's organization. The dialogs that

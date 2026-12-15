@@ -120,6 +120,37 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       assert Repo.reload!(product).outlier_metrics == Outliers.default_metrics() ++ ["wifi_rssi"]
     end
 
+    # The task that fails logs its exit.
+    @tag :capture_log
+    test "reads a metric's last week once, however often it's picked, and again only to retry a failed check",
+         %{conn: conn, org: org, product: product} do
+      expect(Outliers, :last_week, fn _product, _metrics, _now -> raise "ClickHouse is away" end)
+
+      expect(Outliers, :last_week, fn product, metrics, now ->
+        call_original(Outliers, :last_week, [product, metrics, now])
+      end)
+
+      # A third read would fail too, showing it couldn't be checked.
+      conn
+      |> visit(outliers_path(org, product))
+      |> settled()
+      |> click_button("#outliers-add-metric", "Add metric")
+      |> settled()
+      |> click_button("[id='outliers-pick-key:wifi_rssi']", "wifi_rssi")
+      |> settled()
+      |> assert_has("#outliers-add-check", text: "It couldn’t be checked")
+      |> click_button("#outliers-add-check button", "Try again")
+      |> settled()
+      |> assert_has("#outliers-add-check", text: "Its devices can be compared")
+      |> unwrap(&(&1 |> with_target("#outlier-settings") |> render_click("retry-check", %{})))
+      |> click_button("#outliers-add-picker-toggle", "")
+      |> click_button("[id='outliers-pick-key:wifi_rssi']", "wifi_rssi")
+      |> settled()
+      |> assert_has("#outliers-add-check", text: "Its devices can be compared")
+
+      verify!()
+    end
+
     test "won't add a metric no group of ten reported", %{conn: conn, org: org, product: product, weak: weak, now: now} do
       Fixtures.hourly_metrics_fixture(weak, "other-build", now, 8, %{"soil_moisture" => 40.0})
 

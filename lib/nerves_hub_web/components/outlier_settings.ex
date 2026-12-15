@@ -154,7 +154,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
       {row, _devices} when not is_nil(socket.assigns.adding) ->
         socket
         |> assign(:adding, %{socket.assigns.adding | row: row, picking?: false})
-        |> start_check(row)
+        |> check_once(row)
         |> noreply()
 
       _not_offered ->
@@ -165,7 +165,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
   @decorate requires_permission(:"product:update")
   def handle_event("retry-check", _params, socket) do
     case socket.assigns.adding do
-      %{row: row} when not is_nil(row) -> socket |> start_check(row) |> noreply()
+      %{row: row} when not is_nil(row) -> socket |> retry_check(row) |> noreply()
       _adding -> noreply(socket)
     end
   end
@@ -317,6 +317,20 @@ defmodule NervesHubWeb.Components.OutlierSettings do
     socket
     |> assign(:reported, :loading)
     |> start_async(:reported, fn -> MetricStats.reported(product, DateTime.utc_now()) end)
+  end
+
+  # Each check reads a week of the product's readings, so a row that's
+  # checked, or being checked, isn't read again however often it's picked,
+  # and Retry runs only once a check has failed.
+  defp check_once(socket, row) do
+    case socket.assigns.checks[row] do
+      check when check == :loading or is_map(check) -> socket
+      _not_checked_or_failed -> start_check(socket, row)
+    end
+  end
+
+  defp retry_check(socket, row) do
+    if socket.assigns.checks[row] == :failed, do: start_check(socket, row), else: socket
   end
 
   defp start_check(%{assigns: %{product: product}} = socket, row) do
@@ -600,7 +614,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
   # compared hold.
   defp flagged(%AsyncResult{result: %{groups: groups, devices: devices}}) do
     %{
-      compared: groups |> Enum.filter(& &1.compared?) |> Enum.map(& &1.devices) |> Enum.sum(),
+      compared: groups |> Enum.filter(& &1.compared?) |> Enum.sum_by(& &1.devices),
       devices: Enum.map(devices, fn device -> Enum.map(device.metrics, & &1.key) end)
     }
   end
@@ -657,8 +671,8 @@ defmodule NervesHubWeb.Components.OutlierSettings do
   # be turned.
   defp switch_line(false, _enabled, _open) do
     if Application.get_env(:nerves_hub, :analytics_enabled),
-      do: "Turned off for this server, so no product compares its devices.",
-      else: "Needs analytics, which this server doesn’t have."
+      do: "Turned off for this platform, so no product compares its devices. Ask whoever runs it.",
+      else: "Needs analytics, which isn't enabled for your platform."
   end
 
   defp switch_line(true, false, _open), do: "Turning it on compares devices again at the next hourly check."

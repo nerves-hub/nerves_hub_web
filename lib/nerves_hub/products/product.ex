@@ -240,9 +240,10 @@ defmodule NervesHub.Products.Product do
   end
 
   @doc """
-  Changes whether the product's devices are compared with their peers, and
-  on which metrics: `metrics` as `NervesHub.Insights.Outliers.check_metrics/1`
-  takes them, already turned into what's stored (empty for the defaults).
+  Changes whether the product's devices are compared with their peers, and on which metrics.
+
+  `metrics` are as `NervesHub.Insights.Outliers.check_metrics/1` takes them,
+  already turned into what's stored (empty for the defaults).
   """
   @spec outliers_changeset(t(), boolean(), [String.t()]) :: Ecto.Changeset.t()
   def outliers_changeset(%__MODULE__{} = product, enabled, metrics) when is_boolean(enabled) and is_list(metrics) do
