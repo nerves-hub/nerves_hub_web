@@ -106,6 +106,75 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert %Anomaly{end_reason: :recovered, ended_at: ^ended_at} = Repo.get!(Anomaly, id)
     end
 
+    test "raises nothing for a dismissed outlier while its device is still unlike its peers", context do
+      %{owner: owner, org: org, product: product, now: now} = context
+      {:ok, %{raised: 1}} = PeersDetector.check(product.id, now)
+      [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
+      {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :not_a_problem, nil)
+
+      assert {:ok, %{raised: 0, cleared: 0}} = PeersDetector.check(product.id, now)
+      assert Anomalies.open_for_product(product.id, "peers") == []
+      assert [%{id: ^id}] = Anomalies.dismissed_outliers(product.id)
+    end
+
+    test "clears a dismissed outlier once its device is back with its peers", context do
+      %{owner: owner, org: org, product: product, firmware: firmware, now: now} = context
+      [settled] = devices(context, 1, %{tags: ["fleet"]})
+      Fixtures.hourly_metrics_fixture(settled, firmware.uuid, now, @hours, %{"cpu_temp" => 46.0})
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(settled, firmware, now))
+      {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :expected, nil)
+
+      assert {:ok, %{cleared: 1}} = PeersDetector.check(product.id, now)
+      cleared_at = DateTime.truncate(now, :second)
+      assert %Anomaly{cleared_at: ^cleared_at} = Repo.get!(Anomaly, id)
+      assert Anomalies.dismissed_outliers(product.id) == []
+    end
+
+    test "clears a dismissed outlier found on other firmware, and judges it afresh", context do
+      %{owner: owner, org: org, product: product, busy: busy, other_firmware: other_firmware, now: now} = context
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(busy, other_firmware, now))
+      {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :expected, nil)
+
+      assert {:ok, %{cleared: 1, raised: 1}} = PeersDetector.check(product.id, now)
+      assert %Anomaly{cleared_at: %DateTime{}} = Repo.get!(Anomaly, id)
+      assert [%{device_id: device_id}] = Anomalies.open_for_product(product.id, "peers")
+      assert device_id == busy.id
+    end
+
+    test "keeps a dismissed outlier quiet while its device isn't reporting", context do
+      %{owner: owner, org: org, product: product, firmware: firmware, now: now} = context
+      [quiet] = devices(context, 1, %{tags: ["fleet"]})
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(quiet, firmware, now))
+      {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :expected, nil)
+
+      assert {:ok, %{cleared: 0}} = PeersDetector.check(product.id, now)
+      assert [%{id: ^id}] = Anomalies.dismissed_outliers(product.id)
+    end
+
+    test "clears its dismissed outliers once outliers are switched off for the product", context do
+      %{owner: owner, org: org, product: product, now: now} = context
+      {:ok, %{raised: 1}} = PeersDetector.check(product.id, now)
+      [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
+      {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :not_a_problem, nil)
+
+      {:ok, product} = Anomalies.switch_outliers(product, false)
+
+      assert %Anomaly{cleared_at: %DateTime{}} = Repo.get!(Anomaly, id)
+      assert Anomalies.dismissed_outliers(product.id) == []
+    end
+
+    test "clears its dismissed outliers once the product's anomalies are switched off", context do
+      %{owner: owner, org: org, product: product, now: now} = context
+      {:ok, %{raised: 1}} = PeersDetector.check(product.id, now)
+      [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
+      {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :not_a_problem, nil)
+
+      {:ok, _product} = Anomalies.switch(product, :off)
+
+      assert %Anomaly{cleared_at: %DateTime{}} = Repo.get!(Anomaly, id)
+      assert Anomalies.dismissed_outliers(product.id) == []
+    end
+
     test "ends an episode as reset when the device's readings are on other firmware", context do
       %{product: product, firmware: firmware, now: now} = context
       [moved] = devices(context, 1)
@@ -219,10 +288,30 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert [_basic, _peers] = Anomalies.open_for_devices(scope(context.owner, org), product, [busy.id])[busy.id]
     end
 
-    test "can't dismiss a peers episode", %{owner: owner, org: org, product: product} do
+    test "dismiss a peers episode, with an Activity entry", %{owner: owner, org: org, product: product, busy: busy} do
       [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
 
-      assert {:error, :not_found} = Anomalies.dismiss(scope(owner, org), id, :expected, nil)
+      assert {:ok, %Anomaly{end_reason: :dismissed, feedback: :expected, cleared_at: nil}} =
+               Anomalies.dismiss(scope(owner, org), id, :expected, "a load test")
+
+      assert [%AuditLog{description: description}] =
+               Repo.all(from(a in AuditLog, where: a.resource_id == ^busy.id and a.kind == :outlier_dismissed))
+
+      assert description =~ "dismissed the outlier on"
+      assert description =~ "as an expected change: \"a load test\""
+
+      # A detector learning ranges has nothing to relearn from it.
+      assert Anomalies.dismissed_since(product.id, DateTime.add(DateTime.utc_now(), -1, :hour)) == []
+    end
+
+    test "can't dismiss a peers episode for a member who sees only some devices", context do
+      %{org: org, product: product} = context
+      member = Fixtures.user_fixture()
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["fleet"]})
+      {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
+      [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
+
+      assert {:error, :not_found} = Anomalies.dismiss(scope(member, org, role), id, :expected, nil)
     end
 
     test "show nothing while the product is in preview", %{owner: owner, org: org, product: product, busy: busy} do

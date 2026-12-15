@@ -77,8 +77,30 @@ names no other device, value or group.
 The Health tab's Now card lists why under the readings: each detection
 that counts, then the open ones that don't (not confirmed yet, or a kind
 that doesn't count in the product), then the device's confirmed anomalies
-that don't count. Thresholds and flapping connections can be dismissed
-there; anomalies from their callout.
+that don't count.
+
+Its History card draws the device's status over the span its charts show,
+from `device_health_history`, above its connection and a table of its
+detections over the same span (`HealthDetections.Timeline`). A device that
+is offline or asleep keeps its last status. The band draws time asleep as
+a pale tint of it, and other time offline as a neutral hatch, and hovering
+either names the status it kept.
+Each stretch of the band names the detections that made it that status,
+and hovering one lights their rows. Each row says what the detection did
+toward the status (a threshold by level, with when it was Unhealthy; any
+other kind while confirmed, if it counts in the product) and where it is
+now, with a bar for when it was open: striped while suspected, or for a
+threshold, coloured by the level it counted at. The table lists thresholds and
+flapping connections, anomalies where they're visible, and outliers where
+they're on too, for a member who sees every device. If the history can't
+be read, the band is left out and the rest stands.
+
+Any open detection can be dismissed from its row, from the Now card, or
+for an anomaly from its callout. All of them open one dialog, which asks
+whether it was expected or not a problem, with an optional note, and says
+what the device's status becomes. A threshold or a flapping connection
+needs `health_detection:dismiss`, an anomaly or an outlier
+`anomaly:dismiss`.
 
 Every product's Health signals page opens on its Overview tab: how many
 devices are at each status, with what drives each count; each kind and

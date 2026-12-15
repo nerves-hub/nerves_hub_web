@@ -388,9 +388,11 @@ defmodule NervesHub.Anomalies do
   # Nothing judges a product that's off, so an anomaly left open would never
   # end, and would come back still open, from before, once the product was
   # judged again. Switching off ends them, with Activity entries if the
-  # product was on, other than for the peers detector's, which write none.
+  # product was on, other than for the peers detector's, which write none,
+  # and clears its dismissed outliers (`clear_dismissed_outliers/2`).
   defp end_open(%Product{anomalies: :off} = product, was) do
     now = DateTime.utc_now(:second)
+    _cleared = clear_dismissed_outliers(product.id, now)
 
     {_count, ended} =
       episodes()
@@ -459,8 +461,9 @@ defmodule NervesHub.Anomalies do
   end, and would come back from before once they were on again. An outlier
   can count toward health status, so ending any queues the status of the
   product's devices to be worked out again (`Workers.RefreshHealthStatus`).
-  Writes no Activity entries and announces nothing, as no peers episode
-  does.
+  It also clears the product's dismissed outliers, which nothing could
+  clear while they're off. Writes no Activity entries and announces
+  nothing, as no peers episode does.
   """
   @spec end_peers(Product.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def end_peers(%Product{} = product) do
@@ -472,8 +475,25 @@ defmodule NervesHub.Anomalies do
         |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
         |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
 
+      _cleared = clear_dismissed_outliers(product.id, now)
+
       with :ok <- RefreshHealthStatus.enqueue_if(product.id, count > 0), do: {:ok, count}
     end)
+  end
+
+  # Nothing judges a dismissed outlier while outliers are off for its
+  # product, so it could only be cleared by a check long after the device
+  # was back with its peers, or had left and returned. Clearing it as they
+  # go off lets a device that stands out once they're back on be raised
+  # afresh, as a dismissed flapping connection is once flapping is back on.
+  defp clear_dismissed_outliers(product_id, now) do
+    {count, _cleared} =
+      episodes()
+      |> where([a], a.product_id == ^product_id and a.detector == ^@peers and a.end_reason == :dismissed)
+      |> where([a], is_nil(a.cleared_at))
+      |> Repo.update_all(set: [cleared_at: now, updated_at: now])
+
+    count
   end
 
   @doc """
@@ -883,13 +903,15 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  Dismisses an open anomaly as `:expected` (it changed on purpose) or `:not_a_problem` (a false alarm).
+  Dismisses an open anomaly or outlier as `:expected` (it changed on purpose) or `:not_a_problem` (a false alarm).
 
-  Either way its usual range is relearned from after the dismissal
-  (`dismissed_since/2`), and the optional note is up to
-  `Anomaly.note_max_length/0` characters. Finds the anomaly through `scope`,
-  and only among the devices of the scope's organization, where its caller
-  checked `anomaly:dismiss`: one the scope can't see, one in another of the
+  Either way an anomaly's usual range is relearned from after the dismissal
+  (`dismissed_since/2`), and an outlier keeps its device and metric quiet
+  until the device is back with its peers or on other firmware
+  (`dismissed_outliers/1`). The optional note is up to `Anomaly.note_max_length/0` characters. Finds it
+  through `scope`, and only among the devices of the scope's organization,
+  where its caller checked `anomaly:dismiss`: one the scope can't see, an
+  outlier for a scope that sees only some devices, one in another of the
   user's organizations, or one that has already ended, is
   `{:error, :not_found}`.
   """
@@ -928,12 +950,14 @@ defmodule NervesHub.Anomalies do
 
   def parse_feedback(_feedback), do: :error
 
+  # A device's peers are drawn from all of the product's devices, so an
+  # outlier is only for a scope that sees every one, as everywhere it shows.
   defp fetch_open_visible(%Scope{org: %Org{id: org_id}} = scope, id) do
     Device
     |> where([d], d.org_id == ^org_id)
     |> visible_anomalies(scope)
     |> where([_d, a], a.id == ^id and is_nil(a.ended_at))
-    |> where([_d, a], a.detector != ^PeersDetector.detector())
+    |> maybe_without_peers(Scope.devices_limited?(scope))
     |> Repo.fetch()
   end
 
@@ -1625,10 +1649,50 @@ defmodule NervesHub.Anomalies do
   def dismissed_since(product_id, %DateTime{} = since) do
     episodes()
     |> where(product_id: ^product_id, end_reason: :dismissed)
+    # The peers detector learns no range, so its dismissals aren't asked for.
+    |> where([a], a.detector != ^@peers)
     |> where([a], a.feedback_at >= ^since)
     |> order_by(desc: :feedback_at)
     |> select([a], %{device_id: a.device_id, key: a.key, detector: a.detector, feedback_at: a.feedback_at})
     |> Repo.all()
+  end
+
+  @doc """
+  The outliers people dismissed in a product that haven't been cleared, as `%{id, device_id, key, firmware_uuid}`.
+
+  `firmware_uuid` is the firmware it was dismissed on. The peers detector
+  raises nothing new for these, and clears each once its device is back
+  with its peers on that metric or on other firmware (`clear_outliers/2`).
+  Switching the product's outliers or anomalies off clears them all.
+  """
+  @spec dismissed_outliers(pos_integer()) :: [
+          %{id: pos_integer(), device_id: pos_integer(), key: String.t(), firmware_uuid: Ecto.UUID.t() | nil}
+        ]
+  def dismissed_outliers(product_id) do
+    episodes()
+    |> where(product_id: ^product_id, detector: ^@peers, end_reason: :dismissed)
+    |> where([a], is_nil(a.cleared_at))
+    |> select([a], %{id: a.id, device_id: a.device_id, key: a.key, firmware_uuid: a.firmware_uuid})
+    |> Repo.all()
+  end
+
+  @doc """
+  Clears the dismissed outliers `ids` at `now`, once their devices are back
+  with their peers or on other firmware, so standing out again raises a new
+  one. Gives how many it cleared.
+  """
+  @spec clear_outliers([pos_integer()], DateTime.t()) :: non_neg_integer()
+  def clear_outliers([], _now), do: 0
+
+  def clear_outliers(ids, %DateTime{} = now) do
+    now = DateTime.truncate(now, :second)
+
+    {count, _rows} =
+      episodes()
+      |> where([a], a.id in ^ids and a.detector == ^@peers and a.end_reason == :dismissed and is_nil(a.cleared_at))
+      |> Repo.update_all(set: [cleared_at: now, updated_at: DateTime.to_naive(now)])
+
+    count
   end
 
   @doc """
@@ -1917,10 +1981,11 @@ defmodule NervesHub.Anomalies do
   end
 
   # Activity entries only when the product is on: in preview they'd show its
-  # members what preview hides from them. The peers detector's write none: a
-  # device's peers change every hour, and its Activity would fill with them.
+  # members what preview hides from them. The peers detector's episodes come
+  # and go without one, since a device's peers change every hour and its
+  # Activity would fill with them, but a person dismissing one writes one.
   defp audit(nil, _anomaly, _user), do: :ok
-  defp audit(_event, %Anomaly{detector: @peers}, _user), do: :ok
+  defp audit(event, %Anomaly{detector: @peers}, _user) when event != :dismissed, do: :ok
 
   defp audit(event, anomaly, user) do
     %Anomaly{device: device, product: product} = Repo.preload(anomaly, [:device, :product])
@@ -1929,6 +1994,7 @@ defmodule NervesHub.Anomalies do
       case event do
         :confirmed -> DeviceTemplates.audit_anomaly_confirmed(device, anomaly)
         :ended -> DeviceTemplates.audit_anomaly_ended(device, anomaly)
+        :dismissed when anomaly.detector == @peers -> DeviceTemplates.audit_outlier_dismissed(user, device, anomaly)
         :dismissed -> DeviceTemplates.audit_anomaly_dismissed(user, device, anomaly)
         :rated -> DeviceTemplates.audit_anomaly_rated(user, device, anomaly)
       end

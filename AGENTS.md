@@ -453,9 +453,13 @@ when adding or removing one.
   hour (`Workers.CheckPeers`) and confirmed once it has lasted a day. It
   follows the same mode, and also needs outliers on for
   the product and the platform (`Outliers.enabled?/1`), ending its open
-  episodes as switched off when they're turned off. It writes no Activity entry, announces
-  nothing, can't be dismissed, and is left out of the Health tab, which
-  compares the device with its peers itself. A detector writes through
+  episodes as switched off when they're turned off. It announces nothing
+  and writes no Activity entry, except when a person dismisses one
+  (`anomaly:dismiss`, `outlier_dismissed`), which keeps that device and
+  metric quiet until the device is back with its peers or on other
+  firmware (`Anomalies.dismissed_outliers/1`). On the Health tab it's a row of the
+  History card's detections, with no callout, chip or Usual line, since the
+  tab compares the device with its peers itself. A detector writes through
   `suspect/2`, `record_check/2` (or `record_checks/1`, which both detectors
   use to record a run's checks in one read and one write per 1,000),
   `confirm/2`, `finish/3` and `record_ranges/3`, and reads through
@@ -575,15 +579,32 @@ when adding or removing one.
   - User-facing counterparts: `UserConsoleChannel`, `UserLocalShellChannel`.
 - `live/` — LiveViews (the dashboard). `live/devices/show.ex` is the device
   page; its tabs live in `components/device_page/*` as tab components that hook
-  into the LiveView. The Health tab's History card opens with a connection lane
-  (`components/device_page/connection_lane.ex`) over the span its charts show,
-  drawn from `Devices.ConnectionTimeline`: time offline with why it began and
-  where the device came back, and reconnects too quick to count as offline.
-  Hovering or tapping an offline span darkens the charts' matching Offline
-  bands (the `ConnectionLane` hook). Its Now card lists why the device is
-  Warning or Unhealthy, then what's open that doesn't count, and a member
-  with `health_detection:dismiss` dismisses a threshold or a flapping
-  connection there. The Health tab also sets the device
+  into the LiveView. The Health tab's History card opens with a timeline over
+  the span its charts show (`components/device_page/health_timeline.ex`),
+  read in one task as the tab opens, when the span changes, every minute and
+  on `anomalies:updated`. Every row of it shares one time axis
+  (`ConnectionLane.columns/0`) from `@4xl` up. Its Health row is the device's
+  status from ClickHouse's `device_health_history`
+  (`HealthDetections.Timeline.statuses/4`), each stretch naming the
+  detections behind it, with time asleep drawn as a pale tint of the status
+  it kept and other time offline hatched; hovering or tapping a stretch
+  lights those detections' rows (the `HealthTimeline` hook). Its Connection
+  row (`components/device_page/connection_lane.ex`) is drawn from
+  `Devices.ConnectionTimeline`: time asleep, time offline with why it began
+  and where the device came back, and reconnects too quick to count as
+  offline. Hovering or tapping an offline span darkens the charts' matching
+  Offline bands (the `ConnectionLane` hook). Under them is a table of the
+  device's detections over the span (`HealthDetections.Timeline.detections/4`):
+  thresholds and flapping connections, anomalies where they're visible, and
+  outliers where they're on too, for a member who sees every device. Each
+  row says what it did toward the status and where it is, with a bar for
+  when it was open (a threshold's, when it counted at each level). Its Now
+  card lists why the device is Warning or
+  Unhealthy, then what's open that doesn't count. Dismissing any kind, from
+  a row of the table, the Now card or an anomaly's callout, opens one dialog
+  (`Components.DetectionDismissal`), which says what the status becomes; the
+  permission it needs depends on the kind
+  (`HealthDetections.dismiss_permission/1`). The Health tab also sets the device
   beside its peers (`Outliers.compare/3`, once as the tab opens): a peers
   line under each reading, a row naming what it's unlike them on, and the
   peers' band behind each chart (the `healthPeers` plugin in the `Chart`
@@ -593,9 +614,8 @@ when adding or removing one.
   show, as it opens, when the span changes and on `anomalies:updated`: each
   open one gets a callout above Now (with Expected change and Not a problem
   for a member with `anomaly:dismiss`), a chip beside the health badge and a
-  Usual line on its reading, every one in the span gets a bar in the Anomalies
-  lane under the connection lane (`components/device_page/anomaly_lane.ex`),
-  and its chart draws the usual range and where the metric left it (the
+  Usual line on its reading, every one in the span gets a row in the
+  detections table, and its chart draws the usual range and where the metric left it (the
   `healthAnomalies` plugin in the `Chart` hook). The Firmware History tab draws
   `Devices.FirmwareHistory` down a rail; a run's attempts open under it 25 at
   a time and filter by the reason clicked, held per run in the tab's

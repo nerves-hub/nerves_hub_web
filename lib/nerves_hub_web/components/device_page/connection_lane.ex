@@ -1,32 +1,44 @@
 defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
   @moduledoc """
-  The connection lane at the top of the Health tab's History card, drawn from a
-  `NervesHub.Devices.ConnectionTimeline` over the span the charts show.
+  The Connection row of the Health tab's History card, drawn from a
+  `NervesHub.Devices.ConnectionTimeline` over the span the charts show, on
+  the time axis the Health band and the detections table share
+  (`NervesHubWeb.Components.DevicePage.HealthTimeline`).
 
-  It shows when the device was online, when it was offline and why, and where
-  it reconnected without being gone long enough to count as offline, over the
-  time frame or the zoom. On a pointer, hovering an offline span shows what
-  happened in a tooltip; a phone has no hover, so tapping one opens the same
-  detail under the lane. Either way the `ConnectionLane` hook darkens the
-  charts' matching Offline bands while it's open.
+  It shows when the device was online, asleep (offline because it said it
+  was going to sleep) or offline and why, and where it reconnected without
+  being gone long enough to count as offline, over the time frame or the
+  zoom. On a pointer, hovering an offline span shows what happened in a
+  tooltip; a phone has no hover, so tapping one opens the same detail under
+  the row. Either way the `ConnectionLane` hook darkens the charts' matching
+  Offline bands while it's open.
   """
 
   use NervesHubWeb, :component
   use Gettext, backend: NervesHubWeb.Gettext
 
   alias NervesHub.Devices.ConnectionTimeline
+  alias NervesHub.Devices.DisconnectReason
   alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Helpers.Timezone
 
-  # The spacing between the labels under the lane, in minutes. The first that
-  # leaves room for every label is used: half-hours across three hours, every
-  # four hours across a day, days across a week, as the charts' axes have them.
+  # The spacing between the labels on the time axis, in minutes. The first
+  # that leaves room for every label is used: half-hours across three hours,
+  # every four hours across a day, days across a week, as the charts' axes
+  # have them.
   @label_steps [5, 10, 15, 30, 60, 120, 240, 360, 720, 1440, 2880]
   @most_labels 7
 
-  # Where a tooltip would run off the lane's right edge, it hangs left from
+  # Where a tooltip would run off the row's right edge, it hangs left from
   # the end of its span instead.
   @tooltip_flip_percent 70
+
+  @doc """
+  The columns every row of the History card's timeline shares from the
+  `@4xl` container width up: what the row is, then the time axis.
+  """
+  @spec columns() :: String.t()
+  def columns(), do: "@4xl:grid-cols-[minmax(0,55fr)_minmax(0,59fr)]"
 
   attr(:id, :string, required: true)
   attr(:timeline, ConnectionTimeline, required: true)
@@ -34,11 +46,6 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
   attr(:until, DateTime, required: true)
   attr(:time_zone, :string, required: true)
   attr(:now, DateTime, default: nil, doc: "when the timeline was read, for how long an open span has lasted")
-
-  attr(:axis, :boolean,
-    default: true,
-    doc: "whether to label the times under the lane, which a lane under it can do instead"
-  )
 
   def lane(assigns) do
     %{timeline: timeline, from: from, until: until} = assigns
@@ -49,37 +56,27 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
         summary: ConnectionTimeline.summary(timeline, from, until),
         segments: segments(timeline, from, until),
         ticks: ticks(timeline.reconnects, from, until),
-        zoom_in: "Zoom in on the charts to see each one",
-        labels: if(assigns.axis, do: axis_labels(from, until, assigns.time_zone), else: [])
+        zoom_in: "Zoom in on the charts to see each one"
       )
 
     ~H"""
-    <div id={@id} phx-hook="ConnectionLane" class="relative flex flex-col gap-2 border-t border-line-subtle px-4 pt-3.5 pb-3 max-sm:gap-1.5 max-sm:py-3">
-      <div class="flex h-5 shrink-0 items-center justify-between gap-3">
-        <div class="flex min-w-0 items-baseline gap-2.5">
-          <h3 class="text-ui/5 font-medium text-content-strong max-sm:text-sm/4.5">Connection</h3>
-          <p class="truncate text-xs text-content-muted max-sm:hidden">
-            Online <span class="font-medium text-content-strong">{@summary.online_percent}%</span> of this period · <span class="font-medium text-content-strong">{@summary.disconnects}</span>
-            {ngettext("disconnect", "disconnects", @summary.disconnects)} · <span class="font-medium text-content-strong">{@summary.reconnects}</span>
-            {ngettext("reconnect", "reconnects", @summary.reconnects)}
-          </p>
-        </div>
-        <span class="text-sm/4.5 font-medium text-content-strong sm:hidden">{@summary.online_percent}% online</span>
-        <div class="flex shrink-0 items-center gap-3.5 max-sm:hidden" aria-hidden="true">
-          <span class="flex items-center gap-1.5 text-xs text-content-muted">
-            <span class="size-2.5 shrink-0 rounded-xs bg-status-online"></span> Online
+    <div id={@id} phx-hook="ConnectionLane" class={["relative grid grid-cols-1 gap-x-5 gap-y-1.5 @4xl:items-center", columns()]}>
+      <div class="flex min-w-0 items-baseline gap-2.5">
+        <h3 class="text-ui/5 font-medium text-content-strong max-sm:text-sm/4.5">Connection</h3>
+        <p class="truncate text-xs text-content-muted max-sm:hidden">
+          Online
+          <span class="font-medium text-content-strong">{@summary.online_percent}%</span><span :if={@summary.asleep_seconds > 0}>
+            · asleep <span class="font-medium text-content-strong">{duration(@summary.asleep_seconds)}</span>
           </span>
-          <span class="flex items-center gap-1.5 text-xs text-content-muted">
-            <span class="size-2.5 shrink-0 rounded-xs inset-ring inset-ring-offline-edge offline-hatch"></span> Offline
-          </span>
-          <span class="flex items-center gap-1.5 text-xs text-content-muted">
-            <span class="h-3.5 w-[1.5px] shrink-0 bg-reconnect-tick"></span> Reconnected
-          </span>
-        </div>
+          · <span class="font-medium text-content-strong">{@summary.disconnects}</span>
+          {ngettext("disconnect", "disconnects", @summary.disconnects)} · <span class="font-medium text-content-strong">{@summary.reconnects}</span>
+          {ngettext("reconnect", "reconnects", @summary.reconnects)}
+        </p>
+        <span class="ml-auto text-sm/4.5 font-medium text-content-strong sm:hidden">{@summary.online_percent}% online</span>
       </div>
 
-      <div class={["relative shrink-0", if(@axis, do: "h-10", else: "h-6")]}>
-        <div class="absolute inset-x-0 top-1.5 h-3 max-sm:h-3.5">
+      <div class="relative h-5 shrink-0">
+        <div class="absolute inset-x-0 top-1.25 h-2.5 max-sm:h-3">
           <%= for segment <- @segments do %>
             <div :if={segment.kind == :online} class="absolute inset-y-0 rounded-xs bg-status-online" style={span_style(segment)}></div>
             <div :if={segment.kind == :offline} class="group/offline absolute inset-y-0" style={span_style(segment)}>
@@ -90,7 +87,10 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
                 data-until={segment.until_ms}
                 aria-pressed="false"
                 aria-label={"#{headline(segment, @now)}, #{time_span(segment.span, @time_zone)}"}
-                class="absolute inset-0 cursor-pointer border border-offline-edge offline-hatch aria-pressed:border-[1.5px] aria-pressed:border-content-strong"
+                class={[
+                  "absolute inset-0 cursor-pointer border aria-pressed:border-[1.5px] aria-pressed:border-content-strong",
+                  if(segment.asleep?, do: "border-status-asleep bg-success-soft", else: "border-offline-edge offline-hatch")
+                ]}
               ></button>
               <div
                 role="tooltip"
@@ -112,19 +112,10 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
           <% end %>
           <span
             :for={left <- @ticks}
-            class="absolute -inset-y-1 w-[1.5px] -translate-x-1/2 bg-reconnect-tick shadow-[0_0_0_1px_var(--color-surface-raised)]"
+            class="absolute -inset-y-0.5 w-px -translate-x-1/2 bg-reconnect-tick shadow-[0_0_0_1px_var(--color-surface-raised)]"
             style={"left: #{left}%"}
             aria-hidden="true"
           ></span>
-        </div>
-        <div :if={@axis} class="absolute inset-x-0 bottom-0 h-4" aria-hidden="true">
-          <span
-            :for={{label, index} <- Enum.with_index(@labels)}
-            class={["absolute -translate-x-1/2 text-2xs/4 whitespace-nowrap text-content-faint", rem(index, 2) == 1 && "max-sm:hidden"]}
-            style={"left: #{label.left}%"}
-          >
-            {label.text}
-          </span>
         </div>
       </div>
 
@@ -132,7 +123,7 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
         :for={segment <- @segments}
         :if={segment.kind == :offline}
         data-offline-detail={segment.key}
-        class="flex flex-col gap-0.5 rounded-sm bg-surface-muted px-3 py-2.5 sm:hidden"
+        class="col-span-full flex flex-col gap-0.5 rounded-sm bg-surface-muted px-3 py-2.5 sm:hidden"
         style="display: none"
       >
         <div class="flex items-baseline justify-between gap-3">
@@ -186,10 +177,21 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
   """
   @spec reason(String.t() | nil) :: String.t() | nil
   def reason(nil), do: nil
-  def reason("Stale connection"), do: "Stopped sending heartbeats"
-  def reason("Reconnected"), do: "Dropped without closing the connection"
+  def reason(stale) when stale in ["Stale connection", "stale_connection"], do: "Stopped sending heartbeats"
+
+  def reason(duplicate) when duplicate in ["Reconnected", "duplicate_connection"],
+    do: "Dropped without closing the connection"
+
   def reason(""), do: "Closed the connection"
-  def reason(other), do: other
+  def reason("light_sleep"), do: "Said it was going into light sleep"
+  def reason("deep_sleep"), do: "Said it was going into deep sleep"
+
+  def reason(other) do
+    case DisconnectReason.cast(other) do
+      {:ok, reason} -> DisconnectReason.label(reason)
+      :error -> other
+    end
+  end
 
   # The lane in order: online stretches between the offline spans, each with
   # where it sits as a percentage of the span shown.
@@ -202,6 +204,7 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
           kind: :offline,
           key: "#{DateTime.to_unix(span.from, :millisecond)}",
           span: span,
+          asleep?: ConnectionTimeline.asleep?(span),
           count: 1,
           start: start,
           stop: stop,
@@ -252,11 +255,16 @@ defmodule NervesHubWeb.Components.DevicePage.ConnectionLane do
       | stop: next.stop,
         until_ms: next.until_ms,
         count: first.count + next.count,
+        asleep?: first.asleep? and next.asleep?,
         span: %{first.span | until: next.span.until, interface: next.span.interface, ip_address: next.span.ip_address}
     }
   end
 
+  defp headline(%{count: 1, asleep?: true, span: span}, now),
+    do: "Asleep for #{duration(DateTime.diff(span.until || now, span.from))}"
+
   defp headline(%{count: 1, span: span}, now), do: offline_for(span, now)
+  defp headline(%{count: count, asleep?: true}, _now), do: "Asleep #{count} times"
   defp headline(%{count: count}, _now), do: "Offline #{count} times"
 
   defp online(start, stop) do

@@ -31,6 +31,26 @@ defmodule NervesHub.HealthDetections.Names do
   def metric(key, labels \\ %{}), do: Map.get(@metric_names, key) || Map.get(labels || %{}, key) || key
 
   @doc """
+  A metric's name inside a sentence: "memory" for Memory, but "CPU" and
+  "CPU temperature" as they are, and a product's own label or a key as
+  written.
+  """
+  @spec in_sentence(String.t(), %{optional(String.t()) => String.t()}) :: String.t()
+  def in_sentence(key, labels \\ %{}) do
+    case Map.get(@metric_names, key) do
+      nil -> metric(key, labels)
+      name -> if acronym?(name), do: name, else: lcfirst(name)
+    end
+  end
+
+  defp acronym?(name) do
+    [first_word | _rest] = String.split(name, " ")
+    first_word == String.upcase(first_word)
+  end
+
+  defp lcfirst(<<first::utf8, rest::binary>>), do: String.downcase(<<first::utf8>>) <> rest
+
+  @doc """
   A detection that counts toward a device's status, from the map
   `device_health.causes` keeps it as.
   """
@@ -86,6 +106,21 @@ defmodule NervesHub.HealthDetections.Names do
 
     if is_number(threshold), do: "#{named}, #{value(key, threshold)}", else: named
   end
+
+  @doc """
+  A flapping connection as a person reads it, by its drops: "14 drops in
+  7 h", every drop since it began over the time from the first to the
+  last.
+  """
+  @spec flapping(Detection.t()) :: String.t()
+  def flapping(%Detection{kind: :flapping, latest: latest, started_at: started_at, last_outside_at: last}) do
+    drops = round(latest || 0)
+    "#{drops} #{if drops == 1, do: "drop", else: "drops"} in #{span(DateTime.diff(last || started_at, started_at))}"
+  end
+
+  # "40 m" under an hour, "7 h" from one on.
+  defp span(seconds) when seconds < 3_600, do: "#{max(round(seconds / 60), 1)} m"
+  defp span(seconds), do: "#{round(seconds / 3_600)} h"
 
   @doc ~s(A reading of `key` with its unit, such as "85%", "1,240 MB" or "72 °C".)
   @spec value(String.t(), number()) :: String.t()

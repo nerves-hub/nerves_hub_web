@@ -72,8 +72,17 @@ While the product is on, every stage, ending, dismissal and rating of any
 detector but the peers detector is written to the device's Activity. In any
 mode, each but a rating is announced on the device's topic as
 `anomalies:updated` so an open Health tab reloads. The peers detector's
-anomalies do neither, and can't be dismissed: the device's peers decide when
-one ends.
+anomalies do neither, but a person can dismiss one from the device's Health
+tab, which writes an Activity
+entry (`outlier_dismissed`) while the product is on. A dismissed outlier
+relearns nothing. Instead the peers detector raises nothing new for that
+device and metric until a check doesn't find it while the device is
+reporting, when it's back with its peers, or finds it on other firmware
+than it was dismissed on, when its peers are other devices. Either way the
+dismissal is cleared (`cleared_at`). Switching outliers or the product's
+anomalies off clears every dismissal too, since nothing checks them while
+they're off. Dismissing one needs `anomaly:dismiss` and a member who sees
+every device, since its peers are drawn from all of them.
 
 ## Who sees them
 
@@ -93,8 +102,8 @@ server admin can't change a product that's on.
 
 What preview raised isn't hidden afterwards. Taking a product out of preview
 ends its open anomalies, and once its members turn it on, the Health tab's
-Anomalies lane shows those within the span its charts cover, with any note a
-server admin left when dismissing one. They have no Activity entries.
+detections table lists those within the span its charts cover, with how a
+server admin dismissed any. They have no Activity entries.
 
 An instance can have anomalies off altogether, with `ANOMALIES_ENABLED=false`
 (`Anomalies.enabled?/0`). Then no product's devices are judged and nobody sees
@@ -265,8 +274,8 @@ they're drawn from all of them:
   step is kept beside it (`step`), and raising the minimum change later gives
   the resolution back.
 
-Where a metric is watched for a fall, the device's Health tab, its Anomalies
-lane and the Ended tab say it fell, rather than climbed.
+Where a metric is watched for a fall, the device's Health tab, its
+detections table and the Ended tab say it fell, rather than climbed.
 
 ## The basic detector
 

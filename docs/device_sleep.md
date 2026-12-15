@@ -74,6 +74,10 @@ eleven hours.
   "Asleep back in 5 minutes" or "Overdue was due back 20 minutes ago", with
   the expected time in its tooltip. A device that has said it is going to
   sleep but not yet closed its connection reads "Online … going to sleep".
+- **Device Health tab**: on the History card, time asleep is green on the
+  Connection row rather than hatched as offline, with how long it slept in
+  the row's summary, and the Health row keeps the status the device went to
+  sleep with, tinted pale and marked "zz".
 - **Devices list**: the same z's in place of the dot, with the sentence in
   their tooltip, "Asleep, 5 minutes left" or "Overdue 20 minutes" in the
   Connection column, and an "Asleep" choice in the Connection filter

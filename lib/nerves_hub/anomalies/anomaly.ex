@@ -31,6 +31,11 @@ defmodule NervesHub.Anomalies.Anomaly do
   Only one episode is open per device, metric and detector, which a partial
   unique index on `(device_id, key, detector) WHERE ended_at IS NULL` keeps.
 
+  An outlier a person dismissed keeps its device and metric quiet: the peers
+  detector raises nothing new for them until the device is back with its
+  peers, is on other firmware, or its product's outliers or anomalies are
+  switched off, at `cleared_at`.
+
   Episodes are rows of `device_health_detections`, which is to keep other
   kinds of detection beside them. Each says which kind it is (`kind`): an
   `:anomaly`, or an `:outlier` from the peers detector. `kinds/0` is every
@@ -89,6 +94,7 @@ defmodule NervesHub.Anomalies.Anomaly do
 
     field(:ended_at, :utc_datetime)
     field(:end_reason, Ecto.Enum, values: @end_reasons)
+    field(:cleared_at, :utc_datetime)
 
     field(:feedback, Ecto.Enum, values: @feedback)
     belongs_to(:feedback_by, User)

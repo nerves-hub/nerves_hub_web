@@ -17,6 +17,7 @@ defmodule NervesHubWeb.Components.FlappingConnections do
 
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.FlappingSettings
+  alias NervesHub.HealthDetections.Names
   alias NervesHubWeb.Components.DetectionDismissal
   alias Phoenix.LiveView.JS
 
@@ -296,7 +297,7 @@ defmodule NervesHubWeb.Components.FlappingConnections do
       </div>
 
       <div role="cell" class="flex min-w-37.5 flex-1 flex-col gap-0.5 @max-4xl:order-1 @max-4xl:min-w-0">
-        <span class="text-xs font-medium text-content-strong">{drops_text(@detection)}</span>
+        <span class="text-xs font-medium text-content-strong">{Names.flapping(@detection)}</span>
         <span class="truncate text-2xs text-content-muted" title={drops_detail(@detection)}>{drops_detail(@detection)}</span>
       </div>
 
@@ -360,16 +361,6 @@ defmodule NervesHubWeb.Components.FlappingConnections do
   defp stage(%Detection{}, _settings, _time_zone) do
     {"Ended", "bg-surface-muted inset-ring inset-ring-line-strong", nil}
   end
-
-  # "14 drops in 7 h": every drop since it began, over the time from the
-  # first to the last.
-  defp drops_text(%Detection{latest: latest, started_at: started_at, last_outside_at: last}) do
-    "#{count_noun(round(latest), "drop", "drops")} in #{span(DateTime.diff(last, started_at))}"
-  end
-
-  # "40 m" under an hour, "7 h" from one on.
-  defp span(seconds) when seconds < 3_600, do: "#{max(round(seconds / 60), 1)} m"
-  defp span(seconds), do: "#{round(seconds / 3_600)} h"
 
   defp drops_detail(%Detection{end_reason: :dismissed, note: note}) when is_binary(note), do: "“#{note}”"
   defp drops_detail(%Detection{typical: typical}) when typical == 0, do: "usually none"
