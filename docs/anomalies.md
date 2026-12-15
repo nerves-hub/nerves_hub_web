@@ -13,9 +13,20 @@ The code is `NervesHub.Anomalies` (the records and who sees them),
 
 ## Records and their lifecycle
 
-Each anomaly is one row of `device_anomalies`: one device, one metric, one
-episode. A device has at most one open anomaly per metric and detector, which a
-partial unique index keeps.
+Each anomaly is one row of `device_health_detections`: one device, one metric,
+one episode. A device has at most one open anomaly per metric and detector,
+which a partial unique index keeps.
+
+The table is to keep other kinds of detection too, so each row has a `kind`: an
+`anomaly`, or an `outlier` for the peers detector's. Every read and write in
+`NervesHub.Anomalies` is limited to those two (`Anomaly.kinds/0`), and so are
+the devices list's reasons, so a detection of a kind this release doesn't know
+is never shown as an anomaly, ended with one, or given to a detector.
+
+Until December 2026 the table was `device_anomalies`. The migration that
+renamed it left a view by that name, of the anomalies and outliers only, for
+nodes still on the previous release, and a trigger that makes a peers episode
+they raise through it an outlier. A later release drops both.
 
 An anomaly is **suspected** when the detector first sees it, and **confirmed**
 once it has held long enough: 12 hours for the basic detector, a day for the

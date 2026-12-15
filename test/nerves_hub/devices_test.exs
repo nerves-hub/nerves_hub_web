@@ -5007,6 +5007,20 @@ defmodule NervesHub.DevicesTest do
       assert Devices.attention_count(product, user) == 3
     end
 
+    # Confirmed, on the device whose only episode is a suspected peers one,
+    # so counting it as its own anomaly would move the device to Held.
+    test "count no detection of another kind", %{product: product, user: user, device2: device2, device3: device3} do
+      _other = Fixtures.other_kind_detection_fixture(device3)
+      counts = Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters()})
+
+      assert %{"anomaly" => 2, "held" => 1, "pending" => 1} = counts
+
+      filters = %{DeviceFiltering.default_filters() | reason: "anomaly"}
+      {devices, _meta} = Devices.filter(product, user, %{sort: {:asc, :identifier}, filters: filters})
+      refute device3.id in Enum.map(devices, & &1.id)
+      assert device2.id in Enum.map(devices, & &1.id)
+    end
+
     test "narrow the peers reason to a family of metrics", %{product: product, user: user, device3: device3} do
       counts =
         Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters(), peer_families: ~w(memory cpu)})

@@ -102,6 +102,10 @@ defmodule NervesHub.Anomalies do
   # The peers detector's name, to match its episodes on in a function head.
   @peers PeersDetector.detector()
 
+  # The kinds of detection read and written here, of those
+  # `device_health_detections` keeps (`Anomaly.kinds/0`).
+  @kinds Anomaly.kinds()
+
   # The fields of an anomaly a detector is given back, as a plain map.
   @fields [
     :id,
@@ -386,7 +390,7 @@ defmodule NervesHub.Anomalies do
     now = DateTime.utc_now(:second)
 
     {_count, ended} =
-      Anomaly
+      episodes()
       |> where([a], a.product_id == ^product.id and is_nil(a.ended_at))
       |> select([a], a)
       |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
@@ -450,7 +454,7 @@ defmodule NervesHub.Anomalies do
     now = DateTime.utc_now(:second)
 
     {count, _ended} =
-      Anomaly
+      episodes()
       |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
       |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
 
@@ -474,7 +478,7 @@ defmodule NervesHub.Anomalies do
     now = DateTime.utc_now(:second)
 
     {_count, ended} =
-      Anomaly
+      episodes()
       |> where([a], a.device_id == ^device.id and is_nil(a.ended_at))
       |> select([a], a)
       |> Repo.update_all(set: [ended_at: now, end_reason: :moved, updated_at: now])
@@ -628,7 +632,7 @@ defmodule NervesHub.Anomalies do
     now = DateTime.utc_now(:second)
 
     unwatched =
-      Anomaly
+      episodes()
       |> where([a], a.product_id == ^product.id and is_nil(a.ended_at) and a.detector != ^@peers)
       |> select([a], {a.id, a.key, a.direction})
       |> Repo.all()
@@ -636,7 +640,7 @@ defmodule NervesHub.Anomalies do
       |> Enum.map(fn {id, _key, _direction} -> id end)
 
     {_count, ended} =
-      Anomaly
+      episodes()
       |> where([a], a.id in ^unwatched and is_nil(a.ended_at))
       |> select([a], a)
       |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
@@ -840,6 +844,11 @@ defmodule NervesHub.Anomalies do
     |> visible_anomalies(scope)
   end
 
+  # Every query here starts from these, or joins them with the same
+  # condition, so a detection of another kind is never shown as an anomaly,
+  # ended with them, or given to a detector.
+  defp episodes(), do: where(Anomaly, [a], a.kind in ^@kinds)
+
   # The anomalies of `devices` that `scope` can see: on devices it sees
   # (`where_visible/2` needs the device as the first binding), raised in the
   # device's organization, in a product whose mode shows them to it. A device
@@ -851,7 +860,7 @@ defmodule NervesHub.Anomalies do
 
     devices
     |> Visibility.where_visible(scope)
-    |> join(:inner, [d], a in Anomaly, on: a.device_id == d.id and a.org_id == d.org_id)
+    |> join(:inner, [d], a in Anomaly, on: a.device_id == d.id and a.org_id == d.org_id and a.kind in ^@kinds)
     |> join(:inner, [_d, a], p in Product, on: p.id == a.product_id)
     |> where([_d, _a, p], p.anomalies == :on or (p.anomalies == :preview and ^admin?))
     |> select([_d, a], a)
@@ -933,7 +942,7 @@ defmodule NervesHub.Anomalies do
              |> where([_d, a], a.id == ^id and not is_nil(a.ended_at) and a.end_reason != :dismissed)
              |> where([_d, a], a.detector != ^PeersDetector.detector())
              |> Repo.fetch(),
-           {:ok, anomaly} <- Anomaly |> where(id: ^visible.id) |> lock("FOR UPDATE") |> Repo.fetch(),
+           {:ok, anomaly} <- episodes() |> where(id: ^visible.id) |> lock("FOR UPDATE") |> Repo.fetch(),
            :ok <- if(is_nil(anomaly.rating), do: :ok, else: {:error, :already_rated}),
            {:ok, anomaly} <- anomaly |> Anomaly.rate_changeset(user, rating) |> Repo.update() do
         :ok = audit(:rated, anomaly, user)
@@ -1201,7 +1210,7 @@ defmodule NervesHub.Anomalies do
           select: %{version: fragment("?->>'version'", f.firmware_metadata)}
         )
 
-      from(a in Anomaly, as: :anomaly)
+      from(a in episodes(), as: :anomaly)
       |> where([a], a.id in ^reset)
       |> join(:inner_lateral, [a], f in subquery(installs), on: true)
       |> select([a, f], {a.id, f.version})
@@ -1397,7 +1406,7 @@ defmodule NervesHub.Anomalies do
   """
   @spec list_for_product(Product.t(), pos_integer()) :: %{open: [Anomaly.t()], ended: [Anomaly.t()]}
   def list_for_product(%Product{id: product_id}, limit \\ 50) do
-    base = Anomaly |> where(product_id: ^product_id) |> preload(:device)
+    base = episodes() |> where(product_id: ^product_id) |> preload(:device)
 
     %{
       open: base |> where([a], is_nil(a.ended_at)) |> order_by(desc: :started_at, desc: :id) |> Repo.all(),
@@ -1430,7 +1439,7 @@ defmodule NervesHub.Anomalies do
           }
         ]
   def counts_by_detector(%Product{id: product_id}) do
-    Anomaly
+    episodes()
     |> where(product_id: ^product_id)
     |> group_by([a], [a.detector, a.detector_version])
     |> order_by([a], [a.detector, desc: a.detector_version])
@@ -1575,7 +1584,7 @@ defmodule NervesHub.Anomalies do
   """
   @spec open_for_product(pos_integer(), String.t()) :: [map()]
   def open_for_product(product_id, detector) do
-    Anomaly
+    episodes()
     |> where(product_id: ^product_id, detector: ^detector)
     |> where([a], is_nil(a.ended_at))
     |> Repo.all()
@@ -1596,7 +1605,7 @@ defmodule NervesHub.Anomalies do
   """
   @spec dismissed_since(pos_integer(), DateTime.t()) :: [map()]
   def dismissed_since(product_id, %DateTime{} = since) do
-    Anomaly
+    episodes()
     |> where(product_id: ^product_id, end_reason: :dismissed)
     |> where([a], a.feedback_at >= ^since)
     |> order_by(desc: :feedback_at)
@@ -1732,7 +1741,7 @@ defmodule NervesHub.Anomalies do
     checks = Map.new(checks)
 
     {valid, invalid} =
-      Anomaly
+      episodes()
       |> where([a], a.id in ^Map.keys(checks) and is_nil(a.ended_at))
       |> Repo.all()
       |> Enum.map(&Anomaly.check_changeset(&1, Map.fetch!(checks, &1.id)))
@@ -1760,7 +1769,7 @@ defmodule NervesHub.Anomalies do
     |> Enum.flat_map(fn rows ->
       {_count, updated} =
         Repo.update_all(
-          from(a in Anomaly,
+          from(a in episodes(),
             join: v in values(rows, @check_types),
             on: a.id == v.id,
             where: is_nil(a.ended_at),
@@ -1847,7 +1856,7 @@ defmodule NervesHub.Anomalies do
   end
 
   defp lock_open(id) do
-    Anomaly
+    episodes()
     |> where([a], a.id == ^id and is_nil(a.ended_at))
     |> lock("FOR UPDATE")
     |> Repo.fetch()
