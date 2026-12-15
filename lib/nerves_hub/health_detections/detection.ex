@@ -66,7 +66,7 @@ defmodule NervesHub.HealthDetections.Detection do
 
   @type t :: %__MODULE__{}
 
-  @kinds [:anomaly, :outlier, :flapping, :threshold]
+  @kinds [:anomaly, :outlier, :flapping, :threshold, :update_failure]
   @stages [:suspected, :confirmed]
   @end_reasons [:recovered, :reset, :offline, :dismissed, :switched_off, :moved]
   @feedback [:expected, :not_a_problem]
