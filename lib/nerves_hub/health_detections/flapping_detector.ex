@@ -26,7 +26,9 @@ defmodule NervesHub.HealthDetections.FlappingDetector do
   for how often each dropped in the week before. Writes in one transaction,
   under a share lock on the product, so a check can't open a detection in a
   product whose members have just turned flapping off
-  (`HealthDetections.save_flapping/3`).
+  (`HealthDetections.save_flapping/3`). Confirming or ending one works out
+  its device's health status again in that transaction (`Status.update/1`),
+  announced once it commits.
   """
 
   import Ecto.Query
@@ -38,6 +40,7 @@ defmodule NervesHub.HealthDetections.FlappingDetector do
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.FlappingRules
   alias NervesHub.HealthDetections.FlappingSettings
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Products.Product
   alias NervesHub.Repo
 
@@ -129,10 +132,14 @@ defmodule NervesHub.HealthDetections.FlappingDetector do
            |> bursts(product, from, settings),
          {:ok, usual} <- usual_drops(product, candidates, from) do
       connections = latest_connections(Enum.map(open ++ quiet, & &1.device_id))
-      outcomes = Enum.map(open, &judge_open(&1, Map.get(drops, &1.device_id), connections, settings, now))
+
+      outcomes =
+        Enum.map(open, &{&1.device_id, judge_open(&1, Map.get(drops, &1.device_id), connections, settings, now)})
+
       cleared = for detection <- quiet, settled?(connections, detection.device_id, settings, now), do: detection.id
 
       Repo.transact(fn -> write(product, outcomes, cleared, raise_rows(product, candidates, usual, now), now) end)
+      |> Status.announced()
     end
   end
 
@@ -337,24 +344,31 @@ defmodule NervesHub.HealthDetections.FlappingDetector do
   # Under a share lock on the product, which waits out a save under way
   # (`HealthDetections.save_flapping/3`), and with nothing written once it
   # has turned flapping off.
+  #
+  # One confirmed or ended can change its device's status, which is worked
+  # out again in the same transaction, so those devices' health rows are
+  # locked before any detection (`Status.lock_all/1`). Raising one, adding
+  # drops or clearing a dismissed one changes nothing that counts.
   defp write(product, outcomes, cleared, raises, now) do
     case lock_product(product) do
       {:ok, %Product{flapping: %FlappingSettings{enabled: true}}} ->
-        writes = for {:write, row, event} <- outcomes, do: {row, event}
-        written = write_rows(Enum.map(writes, &elem(&1, 0)))
-        events = for {row, event} <- writes, MapSet.member?(written, row.id), do: event
+        writes = for {device_id, {:write, row, event}} <- outcomes, do: {device_id, row, event}
+        :ok = Status.lock_all(for {device_id, _row, event} <- writes, event != :updated, do: device_id)
+        written = write_rows(Enum.map(writes, &elem(&1, 1)))
+        events = for {device_id, row, event} <- writes, MapSet.member?(written, row.id), do: {device_id, event}
 
-        {:ok,
-         %{
-           raised: insert(product, raises),
-           confirmed: Enum.count(events, &(&1 == :confirmed)),
-           ended: Enum.count(events, &(&1 == :ended)),
-           updated: Enum.count(events, &(&1 == :updated)),
-           cleared: clear(cleared, now)
-         }}
+        counts = %{
+          raised: insert(product, raises),
+          confirmed: Enum.count(events, &match?({_device_id, :confirmed}, &1)),
+          ended: Enum.count(events, &match?({_device_id, :ended}, &1)),
+          updated: Enum.count(events, &match?({_device_id, :updated}, &1)),
+          cleared: clear(cleared, now)
+        }
+
+        {:ok, {counts, Status.update(for {device_id, event} <- events, event != :updated, do: device_id)}}
 
       _off_or_gone ->
-        {:ok, @nothing}
+        {:ok, {@nothing, []}}
     end
   end
 

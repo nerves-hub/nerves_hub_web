@@ -216,8 +216,9 @@ when adding or removing one.
 - `firmwares.ex` / `firmwares/` and `archives.ex` / `archives/` — firmware and
   archive artifacts, uploads, and firmware **delta** building.
 - `products.ex` / `products/` — products and product settings, including
-  health profiles (the per-product thresholds behind device health status,
-  evaluated in `devices/health_evaluation.ex`) and the device-managed updates
+  health profiles (the per-product thresholds each device's metrics are
+  judged against in `devices/health_evaluation.ex`, which open its threshold
+  detections) and the device-managed updates
   grant new devices start with (applied in `Device.create_changeset/2`). Changes
   to a setting on every device in a product, from product settings, live in
   `devices/bulk_actions.ex`.
@@ -372,7 +373,9 @@ when adding or removing one.
   its group or period changes, and `compare/3` when a device's Health tab or
   a peek in the devices list opens.
   All of it needs analytics on, and none of it is shown to a member who sees
-  only some devices, since every group is drawn from all of them. The
+  only some devices, since every group is drawn from all of them. The one
+  exception is an outlier that counts toward a device's health status: its
+  badge names it ("Unlike its peers") to anyone who sees the device. The
   platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`,
   switched from its General settings) can turn all of it off, and both are
   on unless they do. `Outliers.enabled?/1` says whether a product has it,
@@ -400,7 +403,9 @@ when adding or removing one.
   guarded by `Mounts.RequireServerRole`), and dismissing one needs
   `anomaly:dismiss`, checked in the scope's organization. The dialogs that
   dismiss one with a note share their two answers (`Components.AnomalyDismissal`),
-  and every dismissal reads its answer with `parse_feedback/1`. Saying whether one
+  and every dismissal reads its answer with `parse_feedback/1`. Flapping
+  connections and thresholds are dismissed through one dialog,
+  `Components.DetectionDismissal`. Saying whether an anomaly
   that ended was useful (`rate/3`, its own `rating` columns, once, never for a
   dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
   Health signals page (`live/product/health_signals.ex`, at `/health`;
@@ -482,8 +487,21 @@ when adding or removing one.
   its Settings tab (`Components.FlappingSettings`), beside the anomalies'.
   Health evaluation also keeps a `threshold` detection for each metric over
   a threshold of its health profile (`ThresholdDetector`), opening, moving
-  its `level` and ending it in the transaction that saves the verdict;
-  Disconnects has none. They count toward no health status yet. See
+  its `level` and ending it in the transaction that saves the verdict. A
+  dismissed threshold keeps its metric quiet until the metric is back within
+  its warning threshold.
+  A device's health status is worked out from its detections
+  (`HealthDetections.Status`): the worst level among those that count, by
+  what each kind counts as in the product (`products.health_status`,
+  `HealthStatusSettings`, saved only through `save_health_status/3`, on the
+  Settings tab's Health status section, `Components.HealthStatusSection`).
+  Whatever opens, confirms, moves or ends a detection works it out again in
+  the same transaction, locking the device's `device_health` row before
+  reading its detections (`Status.update/1`, or `Status.save/4` from health
+  evaluation), and announces it once committed (`Status.announce/1`); a
+  change to a whole product queues `Workers.RefreshHealthStatus`. The row
+  keeps the detections that count (`causes`) and when the status began
+  (`status_since`). See
   [docs/health_detections.md](docs/health_detections.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).
@@ -550,7 +568,10 @@ when adding or removing one.
   drawn from `Devices.ConnectionTimeline`: time offline with why it began and
   where the device came back, and reconnects too quick to count as offline.
   Hovering or tapping an offline span darkens the charts' matching Offline
-  bands (the `ConnectionLane` hook). The Health tab also sets the device
+  bands (the `ConnectionLane` hook). Its Now card lists why the device is
+  Warning or Unhealthy, then what's open that doesn't count, and a member
+  with `health_detection:dismiss` dismisses a threshold or a flapping
+  connection there. The Health tab also sets the device
   beside its peers (`Outliers.compare/3`, once as the tab opens): a peers
   line under each reading, a row naming what it's unlike them on, and the
   peers' band behind each chart (the `healthPeers` plugin in the `Chart`
@@ -690,6 +711,11 @@ when adding or removing one.
   (`Accounts.prove_pending_email/2`). A button that opens a menu points
   its chevron the way the menu opens (up in the footer, down for the product
   switcher) and flips it while open, read from its `aria-expanded`.
+  A device's health status is drawn by `components/device_health/status_badge.ex`
+  wherever it shows (the devices list, the peek, the Details and Health
+  tabs), naming the detection that drives it, with every one listed in a
+  tooltip. A tooltip inside something that clips, such as the devices
+  table, sets `strategy="fixed"`.
   Every detail, new and edit page draws its breadcrumb with
   `components/breadcrumb.ex` (the list's name, a chevron, then the item), so
   a new page uses it rather than writing its own. Asking before an action

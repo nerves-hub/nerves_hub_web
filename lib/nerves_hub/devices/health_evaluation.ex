@@ -45,31 +45,26 @@ defmodule NervesHub.Devices.HealthEvaluation do
   `NervesHub.Devices.HealthStatus` — as does a device whose product has no
   profile (backfill not run).
 
-  ## Threshold detections
+  ## Threshold detections and status
 
-  Each metric over a threshold also has an open threshold detection, which
+  Each metric over a threshold has an open threshold detection, which
   `NervesHub.HealthDetections.ThresholdDetector` opens, moves between levels
-  and ends as the verdicts change, written in the transaction that saves the
-  verdict. Disconnects, the built-in, has none. They count toward nothing
-  yet: the status stored here is still the one judged here.
+  and ends as the verdicts change. The device's status is then worked out
+  from all its detections (`NervesHub.HealthDetections.Status`), so a
+  confirmed flapping connection counts beside the thresholds, and a
+  dismissed threshold doesn't. Both are written in one transaction.
   """
 
-  alias NervesHub.Analytics.Buffer
-  alias NervesHub.Devices.Connections
-  alias NervesHub.Devices.DeviceHealth
-  alias NervesHub.Devices.DeviceHealthHistory
-  alias NervesHub.Devices.Health
   alias NervesHub.Devices.HealthStatus
   alias NervesHub.Devices.Metrics
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.HealthDetections.ThresholdDetector
   alias NervesHub.Helpers.Logging
-  alias NervesHub.Integrations
   alias NervesHub.Products.HealthProfile
   alias NervesHub.Products.HealthProfileMetric
   alias NervesHub.Products.HealthProfiles
   alias NervesHub.Repo
-  alias NervesHub.Webhooks.Payloads
 
   require Logger
 
@@ -101,7 +96,8 @@ defmodule NervesHub.Devices.HealthEvaluation do
   end
 
   # The verdict, and how each metric of the profile was judged, for its
-  # threshold detections. Built-ins have none.
+  # threshold detections. A built-in metric, written by a node on an earlier
+  # release, isn't judged.
   defp judge(device_info, in_hand_samples) do
     with true <- Application.get_env(:nerves_hub, :analytics_enabled, false),
          %HealthProfile{} = profile <- HealthProfiles.resolve(device_info) do
@@ -119,11 +115,7 @@ defmodule NervesHub.Devices.HealthEvaluation do
         )
 
       judgements = judge_metrics(regular, counts)
-
-      {status, reasons} =
-        judgements
-        |> Enum.concat(built_in_judgements(profile, device_info))
-        |> summarize()
+      {status, reasons} = summarize(judgements)
 
       {status, reasons, thresholds(regular, judgements)}
     else
@@ -132,43 +124,32 @@ defmodule NervesHub.Devices.HealthEvaluation do
   end
 
   @doc """
-  Evaluate, then persist the verdict as the device's `device_health` row and
-  broadcast it. The row is the current verdict alone — one per device,
-  replaced in place; alarms and metadata went to their own homes, and the
-  readings live in ClickHouse.
+  Evaluate, then keep the device's threshold detections in step with the
+  verdict and work its status out again (`Status`), then broadcast it.
 
-  The threshold detections the verdict opens, moves or ends are written in
-  the same transaction. A report that changes neither the verdict nor a
-  detection writes nothing: the steady state, which is nearly every report,
-  costs a read of the device's open threshold detections and one statement
-  that touches no rows.
+  A verdict that moves nothing writes nothing: the steady state, which is
+  nearly every report, costs a read of the device's detections and of its
+  health row, and of its product when something is open, with no
+  transaction. Anything else is written in one transaction, under a lock on
+  the device's health row, and announced once it commits.
   """
   @spec evaluate_and_save(struct() | map(), [sample()]) :: :ok | :error
   def evaluate_and_save(device_info, in_hand_samples) do
     {status, reasons, thresholds} = judge(device_info, in_hand_samples)
+    verdict = %{status_reasons: reasons, metrics_judged: status != :unknown}
 
-    device_health = %{
-      "device_id" => device_info.device_id,
-      "status" => status,
-      "status_reasons" => reasons
-    }
+    case save(device_info, verdict, thresholds) do
+      {:ok, change} ->
+        :ok = Status.announce(change)
 
-    previous = previous_status_if_wanted(device_info)
+        # `Status.announce/1` broadcasts a change; without one, broadcast
+        # anyway: this says a report landed, not that the status moved. It is
+        # what refreshes the readings, the charts and the metadata on an open
+        # device page, and those change on every report even when the status
+        # does not.
+        if is_nil(change), do: ExtensionsPubSub.broadcast_report(device_info.device_id, "health_check_report", %{})
 
-    case save(device_info, device_health, thresholds) do
-      {:ok, saved} ->
-        # A row rather than `:unchanged` means the verdict actually moved, or
-        # this is the device's first — which is exactly the edge the history
-        # records.
-        :ok = record_transition(device_info, saved)
-
-        :ok = dispatch_status_change(device_info, previous, saved)
-
-        # Broadcast either way: this says a report landed, not that the verdict
-        # moved. It is what refreshes the readings, the charts and the metadata
-        # on an open device page, and those change on every report even when
-        # the status does not.
-        :ok = ExtensionsPubSub.broadcast_report(device_info.device_id, "health_check_report", %{})
+        :ok
 
       {:error, error} ->
         Logger.warning("Failed to save health check data: #{inspect(error)}")
@@ -177,20 +158,33 @@ defmodule NervesHub.Devices.HealthEvaluation do
     end
   end
 
-  # A verdict that changes no threshold detection is saved alone, so the
-  # steady state opens no transaction.
-  defp save(device_info, device_health, thresholds) do
-    case ThresholdDetector.changes(device_info, thresholds) do
-      [] ->
-        Health.save_device_health(device_health)
+  # Read first without a lock: when nothing would change, nothing is
+  # written. Otherwise everything is read again under the lock, since a
+  # detector may have changed something in between.
+  defp save(device_info, verdict, thresholds) do
+    device_id = device_info.device_id
+    detections = Status.detections(device_id)
 
-      changes ->
-        Repo.transact(fn ->
-          with {:ok, saved} <- Health.save_device_health(device_health) do
-            :ok = ThresholdDetector.write(device_info, changes, DateTime.utc_now(:second))
-            {:ok, saved}
+    if ThresholdDetector.changes(device_info, detections, thresholds) == [] and
+         Status.unchanged?(device_info, Status.current(device_id), detections, verdict) do
+      {:ok, nil}
+    else
+      Repo.transact(fn ->
+        previous = Status.lock(device_id)
+        detections = Status.detections(device_id)
+
+        detections =
+          case ThresholdDetector.changes(device_info, detections, thresholds) do
+            [] ->
+              detections
+
+            changes ->
+              :ok = ThresholdDetector.write(device_info, changes, DateTime.utc_now(:second))
+              Status.detections(device_id)
           end
-        end)
+
+        Status.save(device_info, previous, detections, verdict)
+      end)
     end
   end
 
@@ -345,98 +339,6 @@ defmodule NervesHub.Devices.HealthEvaluation do
 
   defp boolint(true), do: 1
   defp boolint(false), do: 0
-
-  # Gated explicitly rather than relying on a cast to a missing buffer quietly
-  # succeeding, the same way `NervesHub.Devices.Alarms` gates its history: a
-  # deployment without analytics is a decision this code made.
-  defp record_transition(_device_info, :unchanged), do: :ok
-
-  defp record_transition(device_info, %DeviceHealth{} = health) do
-    if Application.get_env(:nerves_hub, :analytics_enabled) do
-      Buffer.insert(
-        DeviceHealthHistory,
-        DeviceHealthHistory.changeset(%{
-          # The moment the verdict was recorded, taken from the row itself so
-          # the two stores agree rather than nearly agree.
-          timestamp: health.updated_at,
-          org_id: device_info.org_id,
-          product_id: device_info.product_id,
-          device_id: device_info.device_id,
-          status: to_string(health.status),
-          status_reasons: encode_reasons(health.status_reasons)
-        })
-      )
-    end
-
-    :ok
-  end
-
-  # The save replaces the row and says only that it did, so the status it
-  # replaced has to be read first. Only for a product with an integration
-  # that wants to know: every other product would pay a query per report to
-  # learn nothing. `:not_wanted` is distinct from `{:ok, nil}`, a device with no
-  # verdict yet.
-  defp previous_status_if_wanted(device_info) do
-    if Integrations.subscribed?(device_info.product_id, "device.health_status_changed") do
-      {:ok, Health.current_status(device_info.device_id)}
-    else
-      :not_wanted
-    end
-  end
-
-  # The row is also rewritten when only the reasons move (warning on one
-  # metric, then warning on another), which is not a change of status.
-  defp dispatch_status_change(_device_info, :not_wanted, _saved), do: :ok
-  defp dispatch_status_change(_device_info, _previous, :unchanged), do: :ok
-  defp dispatch_status_change(_device_info, {:ok, status}, %DeviceHealth{status: status}), do: :ok
-
-  defp dispatch_status_change(device_info, {:ok, previous}, %DeviceHealth{} = health) do
-    Integrations.dispatch(device_info.product_id, "device.health_status_changed", fn ->
-      Payloads.health_status_changed(device_info, previous, health)
-    end)
-  end
-
-  defp encode_reasons(nil), do: ""
-  defp encode_reasons(reasons), do: Jason.encode!(reasons)
-
-  # Built-ins move independently of what the device reports — each has its
-  # own query.
-  defp built_in_judgements(%HealthProfile{} = profile, device_info) do
-    for metric <- profile.metrics, metric.built_in do
-      judge_built_in(metric, device_info)
-    end
-  end
-
-  # Only reached with analytics enabled: `evaluate/2` gates on it before
-  # anything is judged.
-  defp judge_built_in(%{key: "disconnects"} = metric, device_info) do
-    {warning_count, alert_count} =
-      Connections.disconnection_counts(
-        device_info.org_id,
-        device_info.product_id,
-        device_info.device_id,
-        {metric.warning_period_seconds, metric.alert_period_seconds}
-      )
-
-    cond do
-      alert_count >= metric.alert_threshold ->
-        {:unhealthy, metric.key, count_reason(alert_count, metric.alert_threshold, metric.alert_period_seconds)}
-
-      warning_count >= metric.warning_threshold ->
-        {:warning, metric.key, count_reason(warning_count, metric.warning_threshold, metric.warning_period_seconds)}
-
-      true ->
-        :healthy
-    end
-  end
-
-  # A built-in this release doesn't know how to evaluate: rows written by a
-  # newer node during a rolling deploy. No opinion beats a wrong one.
-  defp judge_built_in(_metric, _device_info), do: :unknown
-
-  defp count_reason(count, threshold, period_seconds) do
-    %{value: count, threshold: threshold, period_seconds: period_seconds, aggregation: :count}
-  end
 
   # The latest in-hand value per key, judged instantaneously — all the
   # legacy check ever looked at.

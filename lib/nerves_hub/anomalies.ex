@@ -87,11 +87,13 @@ defmodule NervesHub.Anomalies do
   alias NervesHub.Devices.Visibility
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Firmwares.Firmware
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Insights.Outliers
   alias NervesHub.ListQuery
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Workers.ComputeAnomalyBands
+  alias NervesHub.Workers.RefreshHealthStatus
 
   @type mode() :: :off | :preview | :on
 
@@ -364,7 +366,8 @@ defmodule NervesHub.Anomalies do
 
         {:ok, current} ->
           with {:ok, product} <- %{product | anomalies: current} |> Product.anomalies_changeset(mode) |> Repo.update(),
-               :ok <- queue_ranges(product, current) do
+               :ok <- queue_ranges(product, current),
+               :ok <- RefreshHealthStatus.enqueue_if(product.id, counting_changed?(current, product.anomalies)) do
             {:ok, {product, end_open(product, current)}}
           end
 
@@ -428,16 +431,23 @@ defmodule NervesHub.Anomalies do
   Turning them off ends the product's open peers episodes (`end_peers/1`) in
   the same transaction, so turning them back on before the next hourly check
   starts every device over rather than bringing its episode back as it was.
+  Either way, the status of its devices is worked out again
+  (`Workers.RefreshHealthStatus`), since an outlier can count toward it.
   """
   @spec switch_outliers(Product.t(), boolean()) :: {:ok, Product.t()} | {:error, Ecto.Changeset.t()}
   def switch_outliers(%Product{} = product, enabled) when is_boolean(enabled) do
     Repo.transact(fn ->
-      with {:ok, product} <- product |> Product.changeset(%{outliers_enabled: enabled}) |> Repo.update() do
-        _ended = if not enabled, do: end_peers(product)
-        {:ok, product}
+      with {:ok, saved} <- product |> Product.changeset(%{outliers_enabled: enabled}) |> Repo.update(),
+           :ok <- RefreshHealthStatus.enqueue_if(saved.id, saved.outliers_enabled != product.outliers_enabled),
+           {:ok, _ended} <- if(enabled, do: {:ok, 0}, else: end_peers(saved)) do
+        {:ok, saved}
       end
     end)
   end
+
+  # Anomalies count toward health status only while the product is on, so
+  # only a switch into or out of `:on` changes what counts.
+  defp counting_changed?(was, now), do: was != now and :on in [was, now]
 
   @doc """
   Ends a product's open peers episodes (`:switched_off`) and returns how many.
@@ -446,19 +456,24 @@ defmodule NervesHub.Anomalies do
   the hourly check (`Workers.CheckPeers`, `PeersDetector.check/2`) once
   outliers are off for the product or the platform (`Outliers.enabled?/1`):
   nothing compares its devices then, so an episode left open would never
-  end, and would come back from before once they were on again. Writes no Activity entries and announces nothing, as no
-  peers episode does.
+  end, and would come back from before once they were on again. An outlier
+  can count toward health status, so ending any queues the status of the
+  product's devices to be worked out again (`Workers.RefreshHealthStatus`).
+  Writes no Activity entries and announces nothing, as no peers episode
+  does.
   """
-  @spec end_peers(Product.t()) :: non_neg_integer()
+  @spec end_peers(Product.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def end_peers(%Product{} = product) do
     now = DateTime.utc_now(:second)
 
-    {count, _ended} =
-      episodes()
-      |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
-      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+    Repo.transact(fn ->
+      {count, _ended} =
+        episodes()
+        |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
+        |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
 
-    count
+      with :ok <- RefreshHealthStatus.enqueue_if(product.id, count > 0), do: {:ok, count}
+    end)
   end
 
   @doc """
@@ -608,8 +623,9 @@ defmodule NervesHub.Anomalies do
     stored = if same_metrics?(chosen, default_metrics()), do: [], else: chosen
 
     with {:ok, product} <- product |> Product.put_anomaly_metrics_changeset(stored) |> Repo.update(),
-         :ok <- queue_ranges_for(product) do
-      ended = end_unwatched(product, chosen)
+         :ok <- queue_ranges_for(product),
+         ended = end_unwatched(product, chosen),
+         :ok <- RefreshHealthStatus.enqueue_if(product.id, ended != []) do
       :ok = ProductTemplates.audit_anomaly_metrics_saved(actor, product, was, chosen)
       {:ok, {product, ended}}
     end
@@ -883,13 +899,15 @@ defmodule NervesHub.Anomalies do
       when feedback in [:expected, :not_a_problem] do
     Repo.transact(fn ->
       with {:ok, visible} <- fetch_open_visible(scope, id),
+           :ok <- Status.lock_all([visible.device_id]),
            {:ok, anomaly} <- lock_open(visible.id),
            {:ok, anomaly} <-
              anomaly |> Anomaly.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
         :ok = audit(:dismissed, anomaly, user)
-        {:ok, anomaly}
+        {:ok, {anomaly, Status.update([anomaly.device_id])}}
       end
     end)
+    |> Status.announced()
     |> tap(fn
       {:ok, anomaly} -> broadcast(anomaly)
       _error -> :ok
@@ -1835,16 +1853,22 @@ defmodule NervesHub.Anomalies do
   end
 
   # Locks the open anomaly, so a dismissal and a check can't both end it, and
-  # records the change as an Activity entry when the product is on.
+  # records the change as an Activity entry when the product is on. A stage
+  # change can change what counts toward the device's health status, which
+  # is worked out again in the same transaction, so the device's health row
+  # is locked first (`Status.lock_all/1`). A check (no `event`) changes no
+  # stage, so it takes neither.
   defp update_open(id, change, event) do
     Repo.transact(fn ->
-      with {:ok, anomaly} <- lock_open(id),
+      with :ok <- if(event, do: Status.lock_all(device_of(id)), else: :ok),
+           {:ok, anomaly} <- lock_open(id),
            %Ecto.Changeset{} = changeset <- change.(anomaly),
            {:ok, anomaly} <- Repo.update(changeset) do
         :ok = audit(event, anomaly, nil)
-        {:ok, anomaly}
+        {:ok, {anomaly, if(event, do: Status.update([anomaly.device_id]), else: [])}}
       end
     end)
+    |> Status.announced()
     |> case do
       {:ok, anomaly} ->
         if event, do: broadcast(anomaly)
@@ -1854,6 +1878,8 @@ defmodule NervesHub.Anomalies do
         error
     end
   end
+
+  defp device_of(id), do: Anomaly |> where([a], a.id == ^id) |> select([a], a.device_id) |> Repo.all()
 
   defp lock_open(id) do
     episodes()

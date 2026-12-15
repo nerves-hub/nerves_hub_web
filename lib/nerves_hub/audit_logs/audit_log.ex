@@ -44,6 +44,7 @@ defmodule NervesHub.AuditLogs.AuditLog do
     :shared_secret_created,
     :shared_secret_deactivated,
     :tags_changed,
+    :threshold_dismissed,
     :update_attempted,
     :update_failed,
     :update_ignored,

@@ -1,12 +1,10 @@
 defmodule NervesHub.Devices.HealthEvaluationTest do
-  # Not async: the disconnects tests read/write the AnalyticsRepo (ClickHouse).
+  # Not async: the tests truncate ClickHouse's device_metrics.
   use NervesHub.DataCase, async: false
 
   alias NervesHub.Analytics.Buffer
   alias NervesHub.AnalyticsRepo
   alias NervesHub.DeviceLink.DeviceInfo
-  alias NervesHub.Devices.DeviceConnection
-  alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.HealthEvaluation
@@ -377,102 +375,29 @@ defmodule NervesHub.Devices.HealthEvaluationTest do
     end
   end
 
-  describe "the disconnects built-in" do
-    setup %{product: product} do
-      AnalyticsRepo.query!("TRUNCATE TABLE device_connection_history")
-      on_exit(fn -> AnalyticsRepo.query!("TRUNCATE TABLE device_connection_history") end)
-
+  # Disconnects was a built-in metric until flapping connections replaced it.
+  # A node on an earlier release can still add one during a rolling deploy.
+  describe "a built-in metric" do
+    test "is left out of the evaluation", %{product: product, device: device, device_info: device_info} do
       profile = HealthProfiles.resolve(product.id, nil)
 
-      {:ok, _} =
-        HealthProfiles.add_metric(profile, %{
-          "key" => "disconnects",
-          "warning_threshold" => "3",
-          "warning_period_seconds" => "3600",
-          "alert_threshold" => "5",
-          "alert_period_seconds" => "3600"
-        })
+      Repo.insert!(%HealthProfileMetric{
+        health_profile_id: profile.id,
+        key: "disconnects",
+        built_in: true,
+        operator: :gte,
+        warning_threshold: 3.0,
+        warning_period_seconds: 3600,
+        alert_threshold: 5.0,
+        alert_period_seconds: 3600
+      })
 
-      :ok
-    end
-
-    # Each row gets a distinct `established_at`: the ReplacingMergeTree dedupes
-    # on (org_id, product_id, device_id, established_at).
-    defp insert_disconnects(device, count, minutes_ago \\ 5) do
-      base = DateTime.add(DateTime.utc_now(), -minutes_ago, :minute)
-
-      for offset <- 1..count do
-        connection = %DeviceConnection{
-          id: Ecto.UUID.generate(version: 7),
-          org_id: device.org_id,
-          product_id: device.product_id,
-          device_id: device.id,
-          established_at: DateTime.add(base, -offset, :second),
-          last_seen_at: base,
-          disconnected_at: base
-        }
-
-        {:ok, _} =
-          connection
-          |> DeviceConnectionHistory.from_device_connection_changeset()
-          |> AnalyticsRepo.insert()
-      end
-
-      :ok
-    end
-
-    test "enough disconnects in the window engage the levels", %{device: device, device_info: device_info} do
-      insert_disconnects(device, 4)
-
-      assert {:warning, reasons} = HealthEvaluation.evaluate(device_info, [])
-
-      assert reasons.warning == %{
-               "disconnects" => %{value: 4, threshold: 3.0, period_seconds: 3600, aggregation: :count}
-             }
-
-      insert_disconnects(device, 2, 10)
-
-      assert {:unhealthy, reasons} = HealthEvaluation.evaluate(device_info, [])
-      assert %{"disconnects" => %{value: 6}} = reasons.unhealthy
-    end
-
-    # It's to be removed, so it's left out of threshold detections.
-    test "opens no threshold detection", %{device: device, device_info: device_info} do
-      insert_disconnects(device, 6)
+      assert {:unknown, nil} = HealthEvaluation.evaluate(device_info, [])
 
       :ok = HealthEvaluation.evaluate_and_save(device_info, [])
 
-      assert Repo.get_by(DeviceHealth, device_id: device.id).status == :unhealthy
+      assert Repo.get_by(DeviceHealth, device_id: device.id) == nil
       assert Repo.all(from(f in Detection, where: f.device_id == ^device.id)) == []
-    end
-
-    test "disconnects outside the window are ignored", %{device: device, device_info: device_info} do
-      insert_disconnects(device, 10, 90)
-
-      # Zero disconnects in the window is a real observation, so the metric
-      # counts as healthy rather than as having no opinion.
-      assert {:healthy, nil} = HealthEvaluation.evaluate(device_info, [])
-    end
-
-    test "an unknown built-in key contributes no opinion", %{product: product, device_info: device_info} do
-      profile = HealthProfiles.resolve(product.id, nil)
-
-      # A row written by a newer release that knows more built-ins.
-      %HealthProfileMetric{}
-      |> HealthProfileMetric.changeset(%{
-        health_profile_id: profile.id,
-        key: "some_future_built_in",
-        built_in: true,
-        warning_threshold: 1.0,
-        warning_period_seconds: 3600,
-        alert_threshold: 2.0,
-        alert_period_seconds: 3600
-      })
-      |> Repo.insert!()
-
-      # The unknown built-in contributes nothing; the disconnects metric from
-      # the setup still evaluates (zero disconnects -> healthy).
-      assert {:healthy, nil} = HealthEvaluation.evaluate(device_info, [])
     end
   end
 end

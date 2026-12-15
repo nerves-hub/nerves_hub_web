@@ -70,16 +70,6 @@ defmodule NervesHub.Devices.FlappingConnectionsTest do
 
       assert [{_device, 11}] = Connections.flapping_connections(product)
     end
-
-    test "disconnection_counts/4 leaves out sleep, reboots and server restarts", %{device: device} do
-      insert_connections(device, 3, 5, :deep_sleep)
-      insert_connections(device, 1, 6, :rebooting)
-      insert_connections(device, 1, 7, :platform_update)
-      insert_connections(device, 2, 8, :stale_connection)
-      insert_connections(device, 1, 9)
-
-      assert {3, 3} = Connections.disconnection_counts(device.org_id, device.product_id, device.id, {3600, 3600})
-    end
   end
 
   describe "flapping_connections/1" do

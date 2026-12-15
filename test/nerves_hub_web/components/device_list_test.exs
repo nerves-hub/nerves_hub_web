@@ -90,8 +90,15 @@ defmodule NervesHubWeb.Components.DeviceListTest do
       )
     end
 
-    defp unhealthy(),
-      do: %DeviceHealth{status: :unhealthy, status_reasons: %{"unhealthy" => %{"cpu_temp" => %{"value" => 82}}}}
+    defp unhealthy() do
+      %DeviceHealth{
+        status: :unhealthy,
+        status_reasons: %{"unhealthy" => %{"cpu_temp" => %{"value" => 82, "threshold" => 80}}},
+        causes: [
+          %{"kind" => "threshold", "key" => "cpu_temp", "level" => "unhealthy", "direction" => "up", "threshold" => 80}
+        ]
+      }
+    end
 
     defp seen_days_ago(days), do: %DeviceConnection{last_seen_at: DateTime.add(DateTime.utc_now(), -days, :day)}
 
@@ -101,7 +108,8 @@ defmodule NervesHubWeb.Components.DeviceListTest do
     end
 
     test "says what made the device unhealthy" do
-      assert DeviceList.attention_reason(device(latest_health: unhealthy())) == {:unhealthy, "temperature at 82 °C"}
+      assert DeviceList.attention_reason(device(latest_health: unhealthy())) ==
+               {:unhealthy, "CPU temperature over 80 °C"}
     end
 
     test "finds no problem in a device that hasn't been seen for a while" do
@@ -140,25 +148,49 @@ defmodule NervesHubWeb.Components.DeviceListTest do
   end
 
   describe "health_summary/1" do
-    test "names the metric and its reading" do
+    test "names the detection that has counted longest at the status's level" do
+      causes = [
+        %{"kind" => "flapping", "key" => "connection", "level" => "warning"},
+        %{
+          "kind" => "threshold",
+          "key" => "mem_used_percent",
+          "level" => "unhealthy",
+          "direction" => "up",
+          "threshold" => 95
+        },
+        %{
+          "kind" => "threshold",
+          "key" => "disk_used_percentage",
+          "level" => "unhealthy",
+          "direction" => "up",
+          "threshold" => 90
+        }
+      ]
+
+      assert DeviceList.health_summary(%{status: :unhealthy, causes: causes}) == "Memory over 95%, +1 more"
+      assert DeviceList.health_summary(%{status: :warning, causes: Enum.take(causes, 1)}) == "Flapping connections"
+    end
+
+    test "names a threshold from the reasons of a row with no causes" do
       reasons = %{"unhealthy" => %{"mem_used_percent" => %{"value" => 94.4, "threshold" => 90}}}
 
-      assert DeviceList.health_summary(%{status: :unhealthy, status_reasons: reasons}) == "memory at 94%"
+      assert DeviceList.health_summary(%{status: :unhealthy, causes: [], status_reasons: reasons}) == "Memory over 90%"
     end
 
-    test "names a share reason's threshold, since its value is a share of the window" do
-      reasons = %{"warning" => %{"cpu_usage_percent" => %{"aggregation" => "share", "value" => 40, "threshold" => 80}}}
+    test "names a falling metric's threshold as under it" do
+      reasons = %{"warning" => %{"cpu_temp" => %{"value" => 2, "threshold" => 5, "operator" => "lte"}}}
 
-      assert DeviceList.health_summary(%{status: :warning, status_reasons: reasons}) == "CPU over 80%"
+      assert DeviceList.health_summary(%{status: :warning, status_reasons: reasons}) == "CPU temperature under 5 °C"
     end
 
-    test "counts the other metrics" do
+    test "counts the others at that level" do
       reasons = %{"unhealthy" => %{"disk_used_percentage" => %{"value" => 97}, "load_15min" => %{"value" => 6}}}
 
-      assert DeviceList.health_summary(%{status: :unhealthy, status_reasons: reasons}) == "disk at 97%, +1 more"
+      assert DeviceList.health_summary(%{status: :unhealthy, status_reasons: reasons}) ==
+               "Disk over its threshold, +1 more"
     end
 
-    test "says so when the device gave no reason" do
+    test "says so when nothing says why" do
       assert DeviceList.health_summary(%{status: :unhealthy, status_reasons: nil}) == "the device didn't say why"
     end
   end

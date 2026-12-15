@@ -144,7 +144,7 @@ defmodule NervesHub.Accounts.Permissions do
      [
        # Dismissing one ends it and keeps its device quiet until it settles,
        # so it takes more than seeing the device.
-       {:"health_detection:dismiss", :manage, :optional, "Dismiss flapping connections"}
+       {:"health_detection:dismiss", :manage, :optional, "Dismiss flapping connections and thresholds"}
      ]},
     {"Firmware and archives",
      [

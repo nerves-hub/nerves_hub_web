@@ -12,6 +12,7 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
   alias NervesHub.Devices.SharedSecretAuth
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Names
   alias NervesHub.Helpers.RelativeTime
   alias NervesHub.ManagedDeployments.DeploymentGroup
 
@@ -109,18 +110,30 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
 
   @spec audit_flapping_dismissed(AuditLogs.actor(), Device.t(), Detection.t()) :: :ok
   def audit_flapping_dismissed(actor, device, %Detection{} = detection) do
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the flapping connection on device #{device.identifier} as #{dismissed_as(detection)}"
+
+    AuditLogs.audit!(actor, device, description, kind: :flapping_dismissed)
+  end
+
+  @spec audit_threshold_dismissed(AuditLogs.actor(), Device.t(), Detection.t()) :: :ok
+  def audit_threshold_dismissed(actor, device, %Detection{kind: :threshold} = detection) do
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the threshold \"#{Names.detection(detection)}\" on device #{device.identifier} as #{dismissed_as(detection)}"
+
+    AuditLogs.audit!(actor, device, description, kind: :threshold_dismissed)
+  end
+
+  # How a dismissed detection was answered, with its note: "not a problem:
+  # \"rebooting it\"".
+  defp dismissed_as(%Detection{feedback: feedback, note: note}) do
     what =
-      case detection.feedback do
+      case feedback do
         :expected -> "an expected change"
         :not_a_problem -> "not a problem"
       end
 
-    note = if detection.note in [nil, ""], do: "", else: ": \"#{detection.note}\""
-
-    description =
-      "#{AuditLogs.actor_name(actor)} dismissed the flapping connection on device #{device.identifier} as #{what}#{note}"
-
-    AuditLogs.audit!(actor, device, description, kind: :flapping_dismissed)
+    if note in [nil, ""], do: what, else: "#{what}: \"#{note}\""
   end
 
   @spec audit_anomaly_rated(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok

@@ -89,14 +89,16 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       |> assert_has("h1", text: "Health signals")
       |> assert_has("#signal-tab-outliers[aria-current=page]")
       |> refute_has("#signal-tab-anomalies")
-      |> refute_has("#signal-tab-settings")
       |> refute_has("#health-signals-early-release")
     end
 
-    test "a link to the Settings tab opens the Outliers tab", %{conn: conn, org: org, product: product} do
+    test "its Settings tab holds health status alone", %{conn: conn, org: org, product: product} do
       conn
-      |> visit(page_path(org, product) <> "?tab=settings")
-      |> assert_has("#signal-tab-outliers[aria-current=page]")
+      |> visit(page_path(org, product) <> "?tab=settings&section=anomalies")
+      |> assert_has("#settings-section-health_status[aria-current=page]")
+      |> assert_has("#health-status-settings", text: "An outlier, once confirmed,")
+      |> refute_has("#health-status-settings", text: "An anomaly")
+      |> refute_has("#settings-section-anomalies")
       |> refute_has("#anomaly-settings")
     end
   end

@@ -6,18 +6,18 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
   profile as its reports arrive. Every metric it finds over a threshold has
   one open detection here (`kind: :threshold`, one per metric, `key` the
   metric's), whose `level` moves between `:warning` and `:unhealthy` on the
-  same row. When the metric is back under, or the device reports none of it,
-  or it leaves the profile, the detection ends. See
-  `NervesHub.HealthDetections.Detection` for what each row keeps.
+  same row. When the metric is back within its warning threshold, or the
+  device reports none of it, or it leaves the profile, the detection ends.
+  See `NervesHub.HealthDetections.Detection` for what each row keeps.
 
-  `changes/2` reads the device's open ones and says what an evaluation
-  changes, and the evaluation writes them with `write/3` in the transaction
-  that saves its verdict. Nearly every evaluation changes nothing, and then
-  writes nothing.
+  `changes/3` says what an evaluation changes about the device's
+  detections, and the evaluation writes them with `write/3` in the
+  transaction that works out its status (`NervesHub.HealthDetections.Status`).
+  Nearly every evaluation changes nothing, and then writes nothing.
 
-  Disconnects, the built-in threshold, isn't kept as a detection: it's to be
-  removed. Detections count toward nothing yet: the device's status is still
-  the one `HealthEvaluation` stores in `device_health`.
+  A dismissed one keeps its metric quiet: nothing opens for it again until
+  the metric has been back within its warning threshold, which clears it
+  (`cleared_at`).
   """
 
   import Ecto.Query
@@ -51,6 +51,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
           {:open, String.t(), breach()}
           | {:update, Detection.t(), breach()}
           | {:end, Detection.t(), :recovered | :offline | :switched_off | :moved}
+          | {:clear, Detection.t()}
 
   @typedoc "The device an evaluation judged."
   @type device() :: %{
@@ -65,28 +66,35 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
   def detector(), do: @detector
 
   @doc """
-  What `judged` changes about the device's open threshold detections: one to
-  open for each metric over a threshold without one, one to update for each
-  whose level or thresholds moved, and one to end for each metric back under,
-  without readings or out of the profile.
+  What `judged` changes about the device's threshold detections, from its
+  `detections` as `Status.detections/1` reads them: one to open for each
+  metric over a threshold without one, one to update for each whose level or
+  thresholds moved, and one to end for each metric back within, without
+  readings or out of the profile.
 
-  One left open in another product, as when the device moved while its
-  evaluation waited, ends `:moved`, and the device's product gets its own.
+  A dismissed one is cleared once its metric is back within or out of the
+  profile, and until then nothing opens for its metric. One left open in
+  another product, as when the device moved while its evaluation waited,
+  ends `:moved`, and the device's product gets its own.
   """
-  @spec changes(device(), judged()) :: [change()]
-  def changes(%{device_id: device_id, product_id: product_id}, judged) when is_map(judged) do
-    {here, elsewhere} =
-      Detection
-      |> where([f], f.device_id == ^device_id and f.kind == :threshold and is_nil(f.ended_at))
-      |> Repo.all()
-      |> Enum.split_with(&(&1.product_id == product_id))
+  @spec changes(device(), [Detection.t()], judged()) :: [change()]
+  def changes(%{product_id: product_id}, detections, judged) when is_list(detections) and is_map(judged) do
+    {open, dismissed} =
+      detections
+      |> Enum.filter(&(&1.kind == :threshold))
+      |> Enum.split_with(&is_nil(&1.ended_at))
 
-    open_keys = MapSet.new(here, & &1.key)
+    {here, elsewhere} = Enum.split_with(open, &(&1.product_id == product_id))
+    {dismissed_here, dismissed_elsewhere} = Enum.split_with(dismissed, &(&1.product_id == product_id))
+
+    {cleared, quiet} = Enum.split_with(dismissed_here, &(Map.get(judged, &1.key) in [:healthy, nil]))
+    quiet_keys = MapSet.new(here ++ quiet, & &1.key)
 
     Enum.concat([
       for(detection <- elsewhere, do: {:end, detection, :moved}),
+      for(detection <- cleared ++ dismissed_elsewhere, do: {:clear, detection}),
       here |> Enum.map(&change(&1, Map.get(judged, &1.key))) |> Enum.reject(&is_nil/1),
-      for({key, %{} = breach} <- judged, not MapSet.member?(open_keys, key), do: {:open, key, breach})
+      for({key, %{} = breach} <- judged, not MapSet.member?(quiet_keys, key), do: {:open, key, breach})
     ])
   end
 
@@ -114,6 +122,28 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
   def write(device, changes, %DateTime{} = now) when is_list(changes) do
     naive_now = DateTime.to_naive(now)
 
+    :ok = write_clears(changes, now, naive_now)
+    :ok = write_ends(changes, now, naive_now)
+    :ok = write_updates(changes, now, naive_now)
+    :ok = write_opens(device, changes, now, naive_now)
+  end
+
+  defp write_clears(changes, now, naive_now) do
+    case for({:clear, detection} <- changes, do: detection.id) do
+      [] ->
+        :ok
+
+      ids ->
+        {_count, _cleared} =
+          Detection
+          |> where([f], f.id in ^ids and is_nil(f.cleared_at))
+          |> Repo.update_all(set: [cleared_at: now, updated_at: naive_now])
+
+        :ok
+    end
+  end
+
+  defp write_ends(changes, now, naive_now) do
     changes
     |> Enum.filter(&match?({:end, _detection, _reason}, &1))
     |> Enum.group_by(fn {:end, _detection, reason} -> reason end, fn {:end, detection, _reason} -> detection.id end)
@@ -122,7 +152,9 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
       |> where([f], f.id in ^ids and is_nil(f.ended_at))
       |> Repo.update_all(set: [ended_at: now, end_reason: reason, updated_at: naive_now])
     end)
+  end
 
+  defp write_updates(changes, now, naive_now) do
     changes
     |> Enum.filter(&match?({:update, _detection, _breach}, &1))
     |> Enum.each(fn {:update, detection, breach} ->
@@ -138,7 +170,9 @@ defmodule NervesHub.HealthDetections.ThresholdDetector do
         ]
       )
     end)
+  end
 
+  defp write_opens(device, changes, now, naive_now) do
     case for({:open, key, breach} <- changes, do: new_row(device, key, breach, now, naive_now)) do
       [] ->
         :ok

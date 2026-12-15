@@ -133,6 +133,7 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
     shared_secret_created: "lucide-key-round--bold",
     shared_secret_deactivated: "lucide-key-round--bold",
     tags_changed: "lucide-tag--bold",
+    threshold_dismissed: "lucide-circle-x--bold",
     update_attempted: "lucide-hard-drive-download--bold",
     update_failed: "lucide-triangle-exclamation-point--bold",
     update_ignored: "lucide-circle-slash--bold",

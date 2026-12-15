@@ -12,6 +12,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
   alias NervesHub.Fixtures
   alias NervesHub.Products
   alias NervesHub.Products.Product
+  alias NervesHub.Workers.RefreshHealthStatus
 
   @moduletag :tmp_dir
 
@@ -177,10 +178,12 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
 
       {:ok, _product} = Products.update_product(product, %{outliers_enabled: false})
+      refute_enqueued(worker: RefreshHealthStatus)
 
       assert {:ok, %{raised: 0, ended: 1}} = PeersDetector.check(product.id, context.now)
       assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, id)
       assert Anomalies.open_for_product(product.id, "peers") == []
+      assert_enqueued(worker: RefreshHealthStatus, args: %{product_id: product.id})
     end
   end
 

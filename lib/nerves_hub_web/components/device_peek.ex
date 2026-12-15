@@ -26,12 +26,13 @@ defmodule NervesHubWeb.Components.DevicePeek do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFiltering
+  alias NervesHub.HealthDetections.Names
   alias NervesHubWeb.Components.DateTimes
+  alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DeviceList
   alias NervesHubWeb.Components.DevicePage.ActivityTab
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Fleet
-  alias NervesHubWeb.Components.HealthStatus
   alias NervesHubWeb.Components.Outliers
   alias Phoenix.LiveView.AsyncResult
   alias Phoenix.LiveView.JS
@@ -239,6 +240,8 @@ defmodule NervesHubWeb.Components.DevicePeek do
             <span :if={@online?}><span class="font-medium text-success-content">Online</span> {DeviceList.connected_for(@device.latest_connection)}</span>
             <DeviceSleep.sleep_summary :if={@online? or @sleeping?} id="peek-sleep-status" connection={@device.latest_connection} compact />
             <span :if={!@online? and !@sleeping?} class="font-medium text-content-body">Offline</span>
+            <.dot_separator :if={StatusBadge.concerning?(@device.latest_health)} />
+            <StatusBadge.render :if={StatusBadge.concerning?(@device.latest_health)} health={@device.latest_health} />
             <.dot_separator :if={@device.firmware_metadata} />
             <span :if={@device.firmware_metadata} class="font-mono text-xs">{@device.firmware_metadata.platform}</span>
             <.dot_separator :if={@device.deployment_group} />
@@ -255,7 +258,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
           comparison={@comparison || AsyncResult.loading()}
         />
         <.anomaly :if={match?({:anomaly, _}, @focus)} anomaly={elem(@focus, 1)} time_zone={@time_zone} current_scope={@current_scope} />
-        <.why reason={@reason} device={@device} data={@data} />
+        <.why reason={@reason} device={@device} data={@data} time_zone={@time_zone} />
         <.also :if={@also != [] or @problem} anomalies={@also} problem={@problem} device={@device} />
 
         <div class="flex flex-wrap items-center gap-2 border-b border-line-default px-6 py-4">
@@ -497,6 +500,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
   attr(:reason, :any, required: true)
   attr(:device, Device, required: true)
   attr(:data, AsyncResult, required: true)
+  attr(:time_zone, :string, default: "Etc/UTC")
 
   defp why(%{reason: nil} = assigns), do: ~H""
 
@@ -534,12 +538,16 @@ defmodule NervesHubWeb.Components.DevicePeek do
     """
   end
 
+  # Leads with the detection the badge names, and how long it has counted,
+  # then the others that count, each with when it began.
   defp why(%{reason: {:health, health}} = assigns) do
+    lead = StatusBadge.lead_cause(health)
+
     assigns =
       assign(assigns,
         health: health,
-        summary: upcase_first(DeviceList.health_summary(health)),
-        lines: HealthStatus.reason_lines(health)
+        summary: health_title(health, lead),
+        lines: for(cause <- StatusBadge.causes(health), cause != lead, do: cause)
       )
 
     ~H"""
@@ -551,7 +559,9 @@ defmodule NervesHubWeb.Components.DevicePeek do
         {if @health.status == :unhealthy, do: "Unhealthy", else: "Warning"}
       </p>
       <p class="mt-1.5 text-base/5.5 font-semibold text-content-strong">{@summary}</p>
-      <p :for={line <- @lines} class="mt-1 text-ui/5 text-content-muted">{line}</p>
+      <p :for={cause <- @lines} class="mt-1 text-ui/5 text-content-muted">
+        {Names.cause(cause)}{StatusBadge.since(cause["since"], @time_zone, ", ")}
+      </p>
       <div :if={!@data.ok?} class="mt-4 h-15 animate-pulse rounded-card bg-surface-muted" aria-hidden="true"></div>
       <dl :if={@data.ok? && metrics(@data.result.metrics) != []} class="mt-4 grid grid-cols-4 overflow-hidden rounded-card border border-line-default">
         <div :for={{label, value} <- metrics(@data.result.metrics)} class="border-l border-line-subtle px-3 py-2.5 first:border-l-0">
@@ -689,6 +699,17 @@ defmodule NervesHubWeb.Components.DevicePeek do
   defp outcome_colour(:succeeded), do: "text-success-content"
   defp outcome_colour(:rescheduled), do: "text-content-muted"
   defp outcome_colour(_status), do: "text-alert-content"
+
+  # "Memory over 85% for 26 h", or what the list says when nothing does.
+  defp health_title(_health, %{"since" => since} = lead) when is_binary(since) do
+    case DateTime.from_iso8601(since) do
+      {:ok, at, _offset} -> "#{Names.cause(lead)} for #{Fleet.duration(max(DateTime.diff(DateTime.utc_now(), at), 0))}"
+      _not_a_time -> Names.cause(lead)
+    end
+  end
+
+  defp health_title(_health, %{} = lead), do: Names.cause(lead)
+  defp health_title(health, nil), do: upcase_first(DeviceList.health_summary(health))
 
   defp upcase_first(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
   defp upcase_first(text), do: text

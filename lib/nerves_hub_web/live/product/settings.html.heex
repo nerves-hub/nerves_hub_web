@@ -374,7 +374,7 @@
             <.link
               :if={@product.anomalies == :on}
               id="anomalies-metrics-link"
-              navigate={~p"/org/#{@current_scope.org}/#{@product}/health?tab=settings"}
+              navigate={~p"/org/#{@current_scope.org}/#{@product}/health?tab=settings&section=anomalies"}
               class="flex items-center justify-between gap-6 border-t border-line-default px-4 py-3.5 text-ui/4.5 text-content-body hover:bg-surface-muted"
             >
               <span>Choose which metrics are watched, and how far each has to move, on the Health signals page.</span>

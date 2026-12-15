@@ -8,6 +8,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.ErrorReports.ErrorGroup
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.HealthDetections.FlappingSettings
+  alias NervesHub.HealthDetections.HealthStatusSettings
   alias NervesHub.Products.ApiKey
   alias NervesHub.Products.Product
   alias NervesHub.Scripts.Script
@@ -157,6 +158,36 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
       )
     end
   end
+
+  @spec audit_health_status_saved(AuditLogs.actor(), Product.t(), HealthStatusSettings.t(), HealthStatusSettings.t()) ::
+          :ok
+  def audit_health_status_saved(actor, product, %HealthStatusSettings{} = was, %HealthStatusSettings{} = now) do
+    changes =
+      for kind <- HealthStatusSettings.kinds(), Map.fetch!(was, kind) != Map.fetch!(now, kind) do
+        "#{counted_kind(kind)} from #{counted_as(Map.fetch!(was, kind))} to #{counted_as(Map.fetch!(now, kind))}"
+      end
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} changed what counts toward health status in product #{product.name}: " <>
+          Enum.join(changes, ", ")
+      )
+    end
+  end
+
+  defp counted_kind(:threshold_warning), do: "a threshold at its warning level"
+  defp counted_kind(:threshold_alert), do: "a threshold at its alert level"
+  defp counted_kind(:flapping), do: "a flapping connection"
+  defp counted_kind(:anomaly), do: "an anomaly"
+  defp counted_kind(:outlier), do: "an outlier"
+
+  defp counted_as(:none), do: "nothing"
+  defp counted_as(:warning), do: "Warning"
+  defp counted_as(:unhealthy), do: "Unhealthy"
 
   # "3 drops in 60 minutes, confirmed 90 minutes on, ended after 2 hours connected"
   defp flapping_numbers(%FlappingSettings{} = settings) do

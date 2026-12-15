@@ -22,7 +22,7 @@ defmodule NervesHub.Devices.HealthTest do
 
     defp device_with_health(org, product, firmware, status) do
       device = Fixtures.device_fixture(org, product, firmware)
-      {:ok, _} = Health.save_device_health(%{device_id: device.id, status: status})
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: device.id, status: status})
       device
     end
 

@@ -50,9 +50,10 @@ defmodule NervesHub.HealthDetections.Detection do
       oldest first (`levels/1`), and `"warning"` and `"alert"`, the metric's
       thresholds when it last changed.
 
-  It ends `:recovered` when the metric is back under, `:offline` when the
-  device reports none of it in its window, `:switched_off` when the metric
-  leaves the device's health profile, or `:moved`.
+  It ends `:recovered` when the metric is back within its warning
+  threshold, `:offline` when the device reports none of it in its window,
+  `:switched_off` when the metric leaves the device's health profile, or
+  `:moved`.
   """
   use Ecto.Schema
 

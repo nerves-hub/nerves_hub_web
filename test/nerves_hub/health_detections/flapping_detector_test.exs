@@ -4,10 +4,13 @@ defmodule NervesHub.HealthDetections.FlappingDetectorTest do
   use NervesHub.DataCase, async: true
 
   alias NervesHub.Accounts.Scope
+  alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.FlappingDetector
+  alias Phoenix.Socket.Broadcast
 
   @moduletag :tmp_dir
 
@@ -128,6 +131,34 @@ defmodule NervesHub.HealthDetections.FlappingDetectorTest do
 
       assert {:ok, %{confirmed: 1}} = FlappingDetector.check(product.id, due)
       assert [%Detection{stage: :confirmed, confirmed_at: ^due}] = open_detections(product)
+    end
+
+    test "makes its device Warning once it confirms one, and lets it go when it ends", %{
+      product: product,
+      device: device,
+      now: now
+    } do
+      for minutes <- [40, 30, 20], do: drop(device, now, minutes)
+      assert {:ok, %{raised: 1}} = FlappingDetector.check(product.id, now)
+      # Suspected doesn't count.
+      assert Repo.get_by(DeviceHealth, device_id: device.id) == nil
+
+      due = DateTime.add(now, 70, :minute)
+      drop(device, due, 15)
+      :ok = ExtensionsPubSub.subscribe_reports(device.id)
+
+      assert {:ok, %{confirmed: 1}} = FlappingDetector.check(product.id, due)
+      assert_receive %Broadcast{event: "health_check_report"}
+
+      assert %DeviceHealth{status: :warning, causes: [%{"kind" => "flapping"}]} =
+               Repo.get_by(DeviceHealth, device_id: device.id)
+
+      held = DateTime.add(due, 5, :minute)
+      Fixtures.device_connection_fixture(device, %{established_at: usec(DateTime.add(held, -121, :minute))})
+
+      assert {:ok, %{ended: 1}} = FlappingDetector.check(product.id, held)
+      assert_receive %Broadcast{event: "health_check_report"}
+      assert %DeviceHealth{status: :unknown, causes: []} = Repo.get_by(DeviceHealth, device_id: device.id)
     end
 
     test "ends one that stopped dropping before it was due", %{product: product, device: device, now: now} do

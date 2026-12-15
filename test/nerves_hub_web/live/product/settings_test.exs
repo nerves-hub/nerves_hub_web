@@ -101,7 +101,9 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
       |> assert_has("#anomalies-watch",
         text: "Memory climbing above, or wifi_rssi falling below, a device’s usual range shows on its Health tab"
       )
-      |> assert_has("#anomalies-metrics-link[href='/org/#{org.name}/#{product.name}/health?tab=settings']")
+      |> assert_has(
+        "#anomalies-metrics-link[href='/org/#{org.name}/#{product.name}/health?tab=settings&section=anomalies']"
+      )
 
       # A name the product sent starts the sentence as it was sent.
       {:ok, product} =

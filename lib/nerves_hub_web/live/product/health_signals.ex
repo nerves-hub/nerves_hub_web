@@ -1,7 +1,10 @@
 defmodule NervesHubWeb.Live.Product.HealthSignals do
   @moduledoc """
   A product's health signals besides its devices' health status: anomalies,
-  outliers, and the metrics anomalies watch, each on its own tab.
+  outliers and flapping connections, each on its own tab, and on the
+  Settings tab what each kind of detection counts as toward a device's
+  health status (`NervesHubWeb.Components.HealthStatusSection`), which it
+  opens on, then each signal's settings.
 
   The Anomalies tab lists the open and ended anomalies (a device unlike its
   own usual range), where a member says whether an ended one was useful, and
@@ -34,7 +37,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   of the Settings tab (`NervesHubWeb.Components.FlappingSettings`), beside
   the anomalies'.
 
-  A product with none of these shows no page. Filters live in the URL, and
+  A product with no anomalies, outliers or flapping connections shows no
+  page, and so no Settings tab. Filters live in the URL, and
   what's listed, the status and the product are read again every minute.
   """
 
@@ -62,6 +66,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHubWeb.Components.FlappingConnections, as: FlappingView
   alias NervesHubWeb.Components.FlappingSettings
   alias NervesHubWeb.Components.HealthSignals, as: HealthSignalsView
+  alias NervesHubWeb.Components.HealthStatusSection
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.ProductList
   alias Phoenix.LiveView.AsyncResult
@@ -183,20 +188,24 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       if(anomalies?, do: [:open, :ended], else: []),
       if(outliers?, do: [:outliers], else: []),
       if(flapping?, do: @flapping_tabs, else: []),
-      if(anomalies? or flapping?, do: [:settings], else: [])
+      [:settings]
     ])
   end
 
-  # Which settings the Settings tab shows: flapping connections first, then
-  # anomalies, of those the product has.
+  # Which settings the Settings tab shows: health status first, then flapping
+  # connections and anomalies, of those the product has.
   defp section_param(params, assigns) do
     sections = settings_sections(assigns)
     Enum.find(sections, List.first(sections), &(Atom.to_string(&1) == params["section"]))
   end
 
+  defp section_name(:health_status), do: "Health status"
+  defp section_name(:flapping), do: "Flapping connections"
+  defp section_name(:anomalies), do: "Anomalies"
+
   @doc false
   def settings_sections(%{anomalies?: anomalies?, flapping?: flapping?}) do
-    if(flapping?, do: [:flapping], else: []) ++ if(anomalies?, do: [:anomalies], else: [])
+    [:health_status] ++ if(flapping?, do: [:flapping], else: []) ++ if(anomalies?, do: [:anomalies], else: [])
   end
 
   @impl Phoenix.LiveView
@@ -440,6 +449,19 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   def handle_info({AnomalySettings, :flash, kind, message}, socket) do
+    socket
+    |> put_flash(kind, message)
+    |> noreply()
+  end
+
+  def handle_info({HealthStatusSection, :saved, product}, socket) do
+    socket
+    |> assign(:product, product)
+    |> put_flash(:info, "Saved. Each device's status is being worked out again.")
+    |> noreply()
+  end
+
+  def handle_info({HealthStatusSection, :flash, kind, message}, socket) do
     socket
     |> put_flash(kind, message)
     |> noreply()

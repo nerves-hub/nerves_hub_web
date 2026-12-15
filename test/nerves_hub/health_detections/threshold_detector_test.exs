@@ -8,10 +8,10 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
 
   alias NervesHub.Accounts.Scope
   alias NervesHub.Devices.DeviceHealth
-  alias NervesHub.Devices.Health
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.HealthDetections.ThresholdDetector
   alias NervesHub.Repo.Migrations.AddThresholdDetections
 
@@ -42,7 +42,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
     do: %{level: level, direction: :up, warning: warning, alert: alert}
 
   defp judge(info, judged, at) do
-    changes = ThresholdDetector.changes(info, judged)
+    changes = ThresholdDetector.changes(info, Status.detections(info.device_id), judged)
     :ok = ThresholdDetector.write(info, changes, at)
     changes
   end
@@ -78,7 +78,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
       judged = %{"cpu_usage_percent" => breach(:warning), "mem_used_percent" => :healthy}
       judge(info, judged, now)
 
-      assert ThresholdDetector.changes(info, judged) == []
+      assert ThresholdDetector.changes(info, Status.detections(info.device_id), judged) == []
     end
 
     test "move a level on the same row, and keep each change", %{info: info, device: device, now: now} do
@@ -116,7 +116,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
       assert List.last(levels) == {DateTime.add(now, 104 * 60), :warning}
     end
 
-    test "end one back under, without readings, or out of the profile", %{info: info, device: device, now: now} do
+    test "end one back within, without readings, or out of the profile", %{info: info, device: device, now: now} do
       judge(
         info,
         %{"cpu_usage_percent" => breach(:warning), "fps" => breach(:unhealthy), "load_15min" => breach(:warning)},
@@ -185,7 +185,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
       %{org: org, product: product, firmware: firmware, device: device} = context
 
       {:ok, _saved} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "status" => :unhealthy,
           "status_reasons" => %{
@@ -195,7 +195,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
         })
 
       healthy = Fixtures.device_fixture(org, product, firmware)
-      {:ok, _saved} = Health.save_device_health(%{"device_id" => healthy.id, "status" => :healthy})
+      {:ok, _saved} = Fixtures.device_health_fixture(%{"device_id" => healthy.id, "status" => :healthy})
 
       assert AddThresholdDetections.backfill(Repo) == 2
 
