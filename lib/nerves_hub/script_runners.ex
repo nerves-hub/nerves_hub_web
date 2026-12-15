@@ -376,11 +376,7 @@ defmodule NervesHub.ScriptRunners do
   end
 
   # Appended to the original's description, not replacing it.
-  defp copied_from_description(%ScriptRunner{description: nil} = runner) do
-    "copied from #{runner.name}"
-  end
-
-  defp copied_from_description(%ScriptRunner{description: ""} = runner) do
+  defp copied_from_description(%ScriptRunner{description: description} = runner) when description in [nil, ""] do
     "copied from #{runner.name}"
   end
 

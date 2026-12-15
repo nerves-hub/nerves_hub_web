@@ -874,13 +874,13 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       assert text_of(html, "#device-result-#{result.id} button") == "uptime: 3 days"
       refute html =~ "load: 0.12"
 
-      opened = render_click(view, "toggle-output", %{"id" => result.id})
+      opened = render_click(view, "toggle-output", %{"id" => "#{result.id}"})
 
       assert text_of(opened, "#device-output-#{result.id}") =~ "load: 0.12"
       assert opened =~ ~s(aria-expanded="true")
 
       # Clicking the open row closes it.
-      refute render_click(view, "toggle-output", %{"id" => result.id}) =~ "load: 0.12"
+      refute render_click(view, "toggle-output", %{"id" => "#{result.id}"}) =~ "load: 0.12"
     end
 
     test "a device opens in a new tab", ctx do
@@ -917,7 +917,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
         assert text_of(html, "#device-result-#{result.id} button") == explanation
       end
 
-      opened = render_click(view, "toggle-output", %{"id" => timed_out.id})
+      opened = render_click(view, "toggle-output", %{"id" => "#{timed_out.id}"})
 
       assert text_of(opened, "#device-output-#{timed_out.id}") == "No response within 30 seconds"
     end
@@ -929,7 +929,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
 
-      assert text_of(render_click(view, "toggle-output", %{"id" => result.id}), "#device-output-#{result.id}") ==
+      assert text_of(render_click(view, "toggle-output", %{"id" => "#{result.id}"}), "#device-output-#{result.id}") ==
                "No response within 30 seconds"
     end
 
@@ -946,7 +946,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
 
       {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
 
-      html = render_click(view, "toggle-output", %{"id" => result.id})
+      html = render_click(view, "toggle-output", %{"id" => "#{result.id}"})
 
       assert html =~ "Output was removed after the retention period"
       refute html =~ "hunter2"
@@ -1602,6 +1602,21 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       resized = render_click(view, "set-paginate-opts", %{"page-size" => "50"})
 
       assert resized =~ "Run 26"
+    end
+
+    # Otherwise a link could load every run of the product at once.
+    test "a runs page size from the URL that isn't offered is ignored", ctx do
+      Fixtures.device_fixture(ctx.org, ctx.product, ctx.firmware, %{tags: ["url-runs"]})
+
+      for i <- 1..26 do
+        create_run(ctx, name: "Run #{String.pad_leading("#{i}", 2, "0")}", tag: "url-runs")
+      end
+
+      {:ok, _view, html} =
+        live(ctx.conn, "#{runs_path(ctx)}?sort=name&sort_direction=asc&page_size=1000&page_sizes[]=1000")
+
+      refute html =~ "Run 26"
+      refute html =~ ~s(value="1000")
     end
 
     test "the device results paginate past 25 devices", ctx do

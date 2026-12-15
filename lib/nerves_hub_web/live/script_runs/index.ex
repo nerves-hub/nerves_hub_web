@@ -227,11 +227,11 @@ defmodule NervesHubWeb.Live.ScriptRuns.Index do
   end
 
   defp pagination_changes(params) do
-    Ecto.Changeset.cast(
-      {@default_pagination, @pagination_types},
-      params,
-      Map.keys(@default_pagination)
-    ).changes
+    {@default_pagination, @pagination_types}
+    |> Ecto.Changeset.cast(params, [:page_number, :page_size])
+    |> Ecto.Changeset.validate_inclusion(:page_size, @default_pagination.page_sizes)
+    |> Ecto.Changeset.validate_number(:page_number, greater_than: 0)
+    |> then(fn changeset -> Map.drop(changeset.changes, Keyword.keys(changeset.errors)) end)
   end
 
   defp sort_changes(params) do

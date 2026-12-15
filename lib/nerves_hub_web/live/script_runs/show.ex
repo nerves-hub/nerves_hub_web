@@ -143,8 +143,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   # Clicking a row shows its output; clicking it again hides it.
   @decorate requires_permission(:"support_script:run")
   def handle_event("toggle-output", %{"id" => id}, socket) do
-    # A string from the browser; tests may push an integer.
-    id = if is_binary(id), do: String.to_integer(id), else: id
+    id = String.to_integer(id)
     expanded = if socket.assigns.expanded_device_id != id, do: id
 
     # Rows are listed without output, so the opened row's is read here.
