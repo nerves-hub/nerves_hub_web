@@ -27,6 +27,8 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
 
   @impl Phoenix.LiveView
   @decorate requires_permission(:"script_runner:create")
+  # A run's script is free text, so starting one also takes writing scripts.
+  @decorate requires_permission(:"support_script:create")
   def mount(_params, _session, %{assigns: %{current_scope: scope}} = socket) do
     socket
     |> page_title("Run a Script - #{scope.product.name}")
@@ -133,6 +135,8 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   end
 
   @decorate requires_permission(:"script_runner:create")
+  # A run's script is free text, so starting one also takes writing scripts.
+  @decorate requires_permission(:"support_script:create")
   def handle_event("create-run", %{"script_runner" => params}, %{assigns: %{current_scope: scope}} = socket) do
     params =
       params
@@ -142,7 +146,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     case ScriptRunners.create(scope, scope.user, params) do
       {:ok, runner, unmatched} ->
         socket
-        |> put_flash(:info, "Running “#{runner.name}” on #{runner.device_count} #{devices(runner.device_count)}.")
+        |> put_flash(:info, "Running “#{runner.name}” on #{ScriptRuns.devices(runner.device_count)}.")
         |> maybe_warn_unmatched(unmatched)
         |> push_navigate(to: ~p"/org/#{scope.org}/#{scope.product}/scripts/runs")
         |> noreply()
@@ -240,6 +244,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
 
     changeset = ScriptRunner.create_changeset(scope.product, scope.user, merge_csv_identifiers(params, socket.assigns))
     filter = Ecto.Changeset.get_field(changeset, :filter)
+    group_ids = (filter && filter.deployment_group_ids) || []
 
     socket
     |> assign(:form, to_form(changeset, action: if(params != %{}, do: :validate)))
@@ -247,6 +252,9 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
     # From the changeset, not the form's raw string.
     |> assign(:language, Ecto.Changeset.get_field(changeset, :language))
     |> assign(:tags, (filter && filter.tags) || [])
+    # Worked out once here rather than for every row of the checklist.
+    |> assign(:selected_group_ids, MapSet.new(group_ids))
+    |> assign(:groups_chosen, groups_chosen(socket.assigns.deployment_groups, group_ids))
     |> assign(:target_summary, target_summary(scope.product, changeset))
     # Kept for `copy-script`, whose `phx-change` sends only one input.
     |> assign(:params, params)
@@ -270,16 +278,6 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
 
   defp drop_blank_group_ids(params), do: params
 
-  defp selected_group_ids(filter) do
-    (filter[:deployment_group_ids].value || [])
-    |> List.wrap()
-    |> Enum.reject(&(&1 in ["", nil]))
-    |> Enum.map(fn
-      id when is_binary(id) -> String.to_integer(id)
-      id -> id
-    end)
-  end
-
   # Filtering only hides rows; ticked groups stay in the form.
   defp group_shown?(_group, ""), do: true
 
@@ -288,8 +286,8 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
   end
 
   # Shown under the checklist once a group is ticked.
-  defp groups_chosen(deployment_groups, filter) do
-    case selected_group_ids(filter) do
+  defp groups_chosen(deployment_groups, group_ids) do
+    case group_ids do
       [] ->
         nil
 
@@ -297,8 +295,7 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
         devices =
           deployment_groups
           |> Enum.filter(&(&1.id in ids))
-          |> Enum.map(&(&1.device_count || 0))
-          |> Enum.sum()
+          |> Enum.sum_by(&(&1.device_count || 0))
 
         "#{length(ids)} #{if length(ids) == 1, do: "group", else: "groups"} chosen · #{ScriptRuns.devices(devices)}"
     end
@@ -460,9 +457,6 @@ defmodule NervesHubWeb.Live.ScriptRuns.New do
 
     put_flash(socket, :notice, message)
   end
-
-  defp devices(1), do: "device"
-  defp devices(_many), do: "devices"
 
   defp identifiers(1), do: "identifier"
   defp identifiers(_many), do: "identifiers"

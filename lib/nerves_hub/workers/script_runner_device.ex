@@ -69,14 +69,6 @@ defmodule NervesHub.Workers.ScriptRunnerDevice do
   # A client too old to run scripts. No console fallback for bulk runs.
   defp classify({:error, :unsupported}), do: {:unsupported, nil}
 
-  # `Runner.send/3`'s only binary error today is its own timeout ("device did not
-  # respond in N milliseconds"), so the `:failed` branch is defensive. No
-  # catch-all: an unexpected result crashes, and the row ends `:abandoned`.
-  defp classify({:error, message}) when is_binary(message) do
-    if String.contains?(message, "did not respond") do
-      {:timed_out, nil}
-    else
-      {:failed, message}
-    end
-  end
+  # No catch-all: an unexpected result crashes, and the row ends `:abandoned`.
+  defp classify({:error, {:timeout, _ms}}), do: {:timed_out, nil}
 end

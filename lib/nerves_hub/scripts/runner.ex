@@ -44,7 +44,7 @@ defmodule NervesHub.Scripts.Runner do
       `false`, such a device returns `{:error, :unsupported}`.
   """
   @spec send(map(), map(), timeout() | keyword()) ::
-          {:ok, String.t()} | {:error, String.t() | :unsupported}
+          {:ok, String.t()} | {:error, {:timeout, pos_integer()} | :unsupported}
   def send(device, command, opts \\ [])
 
   # The original `send(device, command, timeout)` form.
@@ -64,8 +64,15 @@ defmodule NervesHub.Scripts.Runner do
     end
   catch
     :exit, _ ->
-      {:error, "device did not respond in #{timeout(opts)} milliseconds"}
+      {:error, {:timeout, timeout(opts)}}
   end
+
+  @doc """
+  A `send/3` error as a sentence, for showing to a person.
+  """
+  @spec error_message({:timeout, pos_integer()} | :unsupported) :: String.t()
+  def error_message({:timeout, ms}), do: "device did not respond in #{ms} milliseconds"
+  def error_message(:unsupported), do: "device's client is too old to run scripts"
 
   def start_link(device, opts \\ [])
 

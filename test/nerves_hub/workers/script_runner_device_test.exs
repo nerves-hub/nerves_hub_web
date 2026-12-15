@@ -226,7 +226,7 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
     _ = Fixtures.device_connection_fixture(device)
 
     stub(Runner, :send, fn _device, _command, _opts ->
-      {:error, "device did not respond in 30000 milliseconds"}
+      {:error, {:timeout, 30_000}}
     end)
 
     assert :ok = perform(runner, device)
@@ -235,21 +235,6 @@ defmodule NervesHub.Workers.ScriptRunnerDeviceTest do
     assert result.status == :timed_out
     # No output: nothing came back.
     assert result.output == nil
-  end
-
-  test "any other error is a failure", ctx do
-    %{device: device, runner: runner} = run_for(ctx, %{})
-    _ = Fixtures.device_connection_fixture(device)
-
-    stub(Runner, :send, fn _device, _command, _opts ->
-      {:error, "the wheels came off"}
-    end)
-
-    assert :ok = perform(runner, device)
-
-    result = result(runner)
-    assert result.status == :failed
-    assert result.output =~ "wheels came off"
   end
 
   test "a job whose run was deleted is cancelled without sending anything", ctx do

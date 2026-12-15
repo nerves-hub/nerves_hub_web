@@ -62,10 +62,11 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
     belongs_to(:device, Device)
 
     field(:status, Ecto.Enum, values: @statuses, default: :pending)
-    field(:output, :string)
+    # Redacted: device output can hold credentials.
+    field(:output, :string, redact: true)
 
     # First line of `output`, capped. Set by `ScriptRunners.filter_devices/2`.
-    field(:output_preview, :string, virtual: true)
+    field(:output_preview, :string, virtual: true, redact: true)
 
     field(:started_at, :utc_datetime_usec)
 

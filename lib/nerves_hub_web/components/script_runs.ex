@@ -8,8 +8,20 @@ defmodule NervesHubWeb.Components.ScriptRuns do
 
   import Number.Delimit, only: [number_to_delimited: 2]
 
+  alias NervesHub.Accounts.Scope
   alias NervesHub.ScriptRunners.ScriptRunner
   alias NervesHub.ScriptRunners.ScriptRunnerDevice
+  alias NervesHubWeb.Helpers.Authorization
+
+  @doc """
+  Whether the scope may start a run, new or rerun. A run's script is free text,
+  so this also takes `support_script:create`, as writing a saved script does.
+  """
+  @spec can_start_run?(Scope.t()) :: boolean()
+  def can_start_run?(scope) do
+    Authorization.authorized?(:"script_runner:create", scope) and
+      Authorization.authorized?(:"support_script:create", scope)
+  end
 
   @typedoc "How many of a run's devices are at each status."
   @type counts() :: %{ScriptRunnerDevice.status() => non_neg_integer()}

@@ -122,3 +122,78 @@ describe("escape", () => {
     assert.equal(event.propagationStopped, false)
   })
 })
+
+describe("server search", () => {
+  // A search-mode hook whose `pushEvent` holds each reply callback until the
+  // test answers it, and whose `render` records what would be shown.
+  function searching(value) {
+    const searches = []
+    const rendered = []
+
+    const instance = Object.assign(Object.create(TagAutocomplete), {
+      searchEvent: "search-tags",
+      single: true,
+      input: { value },
+      list: { hidden: true, innerHTML: "" },
+      searchTimer: null,
+      pendingToken: null,
+      pushEvent: (_event, { query }, reply) => searches.push({ query, reply }),
+      render: (tags) => rendered.push(tags),
+      hide() {},
+    })
+
+    return { instance, searches, rendered }
+  }
+
+  function type(instance, value) {
+    instance.input.value = value
+    instance.searchOnServer()
+  }
+
+  it("ignores a reply for an earlier token while a newer one waits out the debounce", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { instance, searches, rendered } = searching("")
+
+    type(instance, "pro")
+    t.mock.timers.tick(150)
+    type(instance, "prod")
+
+    searches[0].reply({ tags: ["production"] })
+
+    assert.deepEqual(rendered, [], "the reply for 'pro' arrived after 'prod' was typed")
+  })
+
+  it("shows the reply for the token still in the field", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { instance, searches, rendered } = searching("")
+
+    type(instance, "prod")
+    t.mock.timers.tick(150)
+    searches[0].reply({ tags: ["production"] })
+
+    assert.deepEqual(rendered, [["production"]])
+  })
+
+  it("ignores a reply that arrives after the field loses focus", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { instance, searches, rendered } = searching("")
+
+    type(instance, "prod")
+    t.mock.timers.tick(150)
+    instance.cancelSearch()
+    searches[0].reply({ tags: ["production"] })
+
+    assert.deepEqual(rendered, [])
+  })
+
+  it("sends nothing if the field loses focus during the debounce", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { instance, searches } = searching("")
+
+    type(instance, "prod")
+    instance.cancelSearch()
+    t.mock.timers.tick(150)
+
+    assert.deepEqual(searches, [])
+  })
+})

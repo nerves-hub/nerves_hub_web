@@ -3,10 +3,11 @@ defmodule NervesHub.Workers.ScriptRunnerDispatch do
   Paces one run, so concurrent runs share the `script_runners` queue instead of
   queueing behind each other.
 
-  One of these exists per active run. Each pass claims up to the run's share
-  (the ceiling divided by the number of active runs, minus what the run already
-  has in flight), records offline devices as `:offline` directly, queues a job for
-  each connected one, and snoozes. So queued device jobs are bounded by the
+  One of these exists per active run. Each pass claims up to the run's share,
+  minus what it already has in flight. The ceiling is split evenly between
+  products with active runs, then between each product's runs, so one product
+  starting many runs can't crowd out another. The pass records offline devices as
+  `:offline` directly, queues a job for each connected one, and snoozes. So queued device jobs are bounded by the
   ceiling, not by run size. Shares are recomputed every pass; devices already out
   are left to finish.
   """
@@ -88,19 +89,18 @@ defmodule NervesHub.Workers.ScriptRunnerDispatch do
       :ok = ScriptRunners.broadcast_progress(runner.id, :device_finished, %{status: :abandoned})
     end
 
-    case ScriptRunners.unfinished_device_count(runner.id) do
-      0 -> finish(runner)
-      _unfinished -> dispatch_share(runner)
+    case ScriptRunners.unfinished_device_counts(runner.id) do
+      %{pending: 0, running: 0} -> finish(runner)
+      %{running: running} -> dispatch_share(runner, running)
     end
   end
 
-  defp dispatch_share(runner) do
+  # `in_flight` is the run's `:running` rows, counted cluster-wide.
+  defp dispatch_share(runner, in_flight) do
     runner = ensure_running(runner)
 
-    share = max(1, div(ceiling(), ScriptRunners.active_run_count()))
-
-    # In flight cluster-wide, not just on this node.
-    in_flight = ScriptRunners.unfinished_device_count(runner.id) - ScriptRunners.pending_device_count(runner.id)
+    %{products: products, product_runs: product_runs} = ScriptRunners.active_run_counts(runner.product_id)
+    share = max(1, ceiling() |> div(products) |> div(product_runs))
 
     claimed = ScriptRunners.claim_pending_devices(runner.id, share - in_flight)
     connected = MapSet.new(ScriptRunners.sendable_device_ids(runner.id, claimed))

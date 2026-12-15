@@ -114,8 +114,9 @@ defmodule NervesHub.ManagedDeployments do
   end
 
   @doc """
-  A product's deployment groups with the given ids, sorted by name. Ids from
-  another product, or of deleted groups, are skipped.
+  A product's deployment groups with the given ids, sorted by name.
+
+  Ids from another product, or that no longer exist, are skipped.
   """
   @spec get_deployment_groups_by_ids(Product.t(), [integer()]) :: [DeploymentGroup.t()]
   def get_deployment_groups_by_ids(_product, []), do: []

@@ -27,11 +27,12 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
 
   @default_page 1
   @default_page_size 25
+  @page_sizes [25, 50, 100]
 
   @default_pagination %{
     page_number: @default_page,
     page_size: @default_page_size,
-    page_sizes: [25, 50, 100],
+    page_sizes: @page_sizes,
     total_pages: 0
   }
 
@@ -157,6 +158,8 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
 
   # Shows what a rerun would target now, before creating anything.
   @decorate requires_permission(:"script_runner:create")
+  # A run's script is free text, so starting one also takes writing scripts.
+  @decorate requires_permission(:"support_script:create")
   def handle_event("preview-rerun", _params, %{assigns: %{current_scope: scope}} = socket) do
     run = socket.assigns.script_run
 
@@ -175,11 +178,13 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
   end
 
   @decorate requires_permission(:"script_runner:create")
+  # A run's script is free text, so starting one also takes writing scripts.
+  @decorate requires_permission(:"support_script:create")
   def handle_event("rerun", _params, %{assigns: %{current_scope: scope}} = socket) do
     case ScriptRunners.rerun(scope, scope.user, socket.assigns.script_run) do
       {:ok, run, _unmatched} ->
         socket
-        |> put_flash(:info, "Running “#{run.name}” on #{run.device_count} #{devices(run.device_count)}.")
+        |> put_flash(:info, "Running “#{run.name}” on #{ScriptRuns.devices(run.device_count)}.")
         |> push_navigate(to: ~p"/org/#{scope.org}/#{scope.product}/scripts/runs/#{run.id}")
         |> noreply()
 
@@ -366,8 +371,14 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     ~p"/org/#{scope.org}/#{scope.product}/scripts/runs/#{socket.assigns.script_run.id}?#{query}"
   end
 
+  # Only the page and a listed page size come from the URL; anything else
+  # would let a link load every row at once.
   defp pagination_changes(params) do
-    Ecto.Changeset.cast({@default_pagination, @pagination_types}, params, Map.keys(@default_pagination)).changes
+    {@default_pagination, @pagination_types}
+    |> Ecto.Changeset.cast(params, [:page_number, :page_size])
+    |> Ecto.Changeset.validate_inclusion(:page_size, @page_sizes)
+    |> Ecto.Changeset.validate_number(:page_number, greater_than: 0)
+    |> then(fn changeset -> Map.drop(changeset.changes, Keyword.keys(changeset.errors)) end)
   end
 
   defp sort_changes(params) do
@@ -469,9 +480,6 @@ defmodule NervesHubWeb.Live.ScriptRuns.Show do
     do: "text-notice-content"
 
   defp difference_class(_fewer), do: "text-warning-content"
-
-  defp devices(1), do: "device"
-  defp devices(_many), do: "devices"
 
   defp present?(nil), do: false
   defp present?(""), do: false

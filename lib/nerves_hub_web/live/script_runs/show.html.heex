@@ -9,8 +9,7 @@
     <h1 class="text-xl leading-[30px] font-semibold text-base-50">{@script_run.name}</h1>
     <ScriptRuns.run_status_badge id="run-status" status={@script_run.status} class="mr-auto" />
 
-    <%!-- Only for completed runs. --%>
-    <.button :if={@script_run.status == :completed && authorized?(:"script_runner:create", @current_scope)} id="rerun-button" phx-click="preview-rerun">
+    <.button :if={@script_run.status == :completed && ScriptRuns.can_start_run?(@current_scope)} id="rerun-button" phx-click="preview-rerun">
       <.icon name="undo" /> Rerun
     </.button>
 
@@ -242,7 +241,6 @@
         </div>
 
         <dl id="run-facts" class="flex flex-col gap-3 text-[13px]/5">
-          <%!-- Each filter type shows its own values. --%>
           <div class="flex justify-between gap-3">
             <dt class="shrink-0 text-content-muted">Targeted by</dt>
             <dd :if={@script_run.filter_type == :tags} id="targeted-tags" class="flex flex-wrap justify-end gap-1">
@@ -298,7 +296,8 @@
             <dt class="shrink-0 text-content-muted">Finished</dt>
             <dd class="text-right text-content-body">
               <.local_datetime :if={@script_run.finished_at} at={@script_run.finished_at} time_zone={@time_zone} />
-              <span :if={is_nil(@script_run.finished_at)} class="text-content-faint">Still running</span>
+              <span :if={is_nil(@script_run.finished_at) && @script_run.status == :running} class="text-content-faint">Still running</span>
+              <span :if={is_nil(@script_run.finished_at) && @script_run.status == :pending} class="text-content-faint">Not yet</span>
             </dd>
           </div>
 
@@ -397,7 +396,7 @@
       </dl>
 
       <div class="rounded bg-surface-raised px-3 py-2.5 text-xs/4 text-content-muted">
-        The device filter is checked again now, so devices that match it since this run are included, and devices that no longer match are left out.
+        The device filter is checked again now, so devices that have matched it since are included, and those that no longer match are left out.
       </div>
 
       <div :if={@rerun_preview.new_device_count == 0} id="rerun-nothing" class="text-sm text-warning-content">

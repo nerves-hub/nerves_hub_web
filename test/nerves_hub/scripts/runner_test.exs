@@ -37,8 +37,7 @@ defmodule NervesHub.Scripts.RunnerTest do
     {task, runner} = start_runner(device, 50)
     ref = Process.monitor(runner)
 
-    assert {:error, message} = Task.await(task, 5_000)
-    assert message =~ "did not respond"
+    assert {:error, {:timeout, 50}} = Task.await(task, 5_000)
 
     # Before the deadline was added the runner outlived its caller for the life
     # of the node, holding a console subscription and buffering device output.

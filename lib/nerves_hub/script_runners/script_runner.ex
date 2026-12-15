@@ -37,6 +37,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   # The list is stored on the run and loaded with it; bigger fleets use tags or
   # deployment groups.
   @max_identifiers 20_000
+  @max_description_length 4_000
 
   schema "script_runners" do
     belongs_to(:product, Product)
@@ -100,8 +101,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   def tag_operators(), do: @tag_operators
 
   @doc """
-  A tag operator's label. Names which devices match, since "Require all" read as
-  "only these tags".
+  A tag operator's label, naming which devices match.
   """
   @spec tag_operator_label(:and | :or) :: String.t()
   def tag_operator_label(:and), do: "Devices with every tag"
@@ -124,6 +124,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
     # A run should say why it was started.
     |> validate_required([:name, :description, :text, :filter_type])
     |> validate_length(:name, max: 255)
+    |> validate_length(:description, max: @max_description_length)
     # Sent to every targeted device, so it is capped.
     |> validate_length(:text, max: @max_text_bytes, count: :bytes)
     |> cast_embed(:filter, required: true, with: &filter_changeset/2)
@@ -154,6 +155,7 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
     runner
     |> cast(params, [:description])
     |> validate_required([:description])
+    |> validate_length(:description, max: @max_description_length)
   end
 
   @doc """
@@ -193,6 +195,12 @@ defmodule NervesHub.ScriptRunners.ScriptRunner do
   """
   @spec listing_fields() :: [atom(), ...]
   def listing_fields(), do: __schema__(:fields) -- [:filter, :text]
+
+  @doc """
+  The longest a run's description may be, in characters.
+  """
+  @spec max_description_length() :: 4_000
+  def max_description_length(), do: @max_description_length
 
   @doc """
   The most device identifiers one run's list may hold.

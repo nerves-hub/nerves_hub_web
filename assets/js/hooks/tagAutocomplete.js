@@ -28,7 +28,7 @@
 // the form around it, so adding a tag never saves a half-finished form. The
 // event goes to the LiveComponent the field is in, or the LiveView if none.
 
-// About one request per word typed, not per letter.
+// Searches once typing pauses, not on every keystroke.
 const SEARCH_DEBOUNCE_MS = 150
 
 export default {
@@ -49,8 +49,12 @@ export default {
     this.onInput = () => this.suggest()
     this.onFocus = () => this.suggest()
     this.onKeydown = (event) => this.handleKeydown(event)
-    // Delay hiding so a mousedown on a suggestion can register first.
-    this.onBlur = () => setTimeout(() => this.hide(), 150)
+    // Delay hiding so a mousedown on a suggestion can register first. The
+    // search is dropped now, so a late reply can't reopen the list.
+    this.onBlur = () => {
+      this.cancelSearch()
+      setTimeout(() => this.hide(), 150)
+    }
 
     this.input.addEventListener("input", this.onInput)
     this.input.addEventListener("focus", this.onFocus)
@@ -111,11 +115,10 @@ export default {
   searchOnServer() {
     const token = this.currentToken()
 
-    clearTimeout(this.searchTimer)
+    // Any reply still in flight is for an earlier token.
+    this.cancelSearch()
 
     if (token === "") {
-      // Ignore any reply still in flight.
-      this.pendingToken = null
       this.hide()
       return
     }
@@ -124,12 +127,18 @@ export default {
       this.pendingToken = token
 
       this.pushEvent(this.searchEvent, { query: token }, (reply) => {
-        // A stale reply for an earlier token.
+        // Stale, or the search was cancelled.
         if (this.pendingToken !== token) return
 
         this.render(this.withoutTaken(reply?.tags || []))
       })
     }, SEARCH_DEBOUNCE_MS)
+  },
+
+  // Drops a waiting search and ignores any reply already in flight.
+  cancelSearch() {
+    clearTimeout(this.searchTimer)
+    this.pendingToken = null
   },
 
   matches() {
@@ -212,6 +221,7 @@ export default {
         // Closing the suggestions is all this Escape does: it stops here so a
         // popover or panel the field sits in stays open.
         event.stopPropagation()
+        this.cancelSearch()
         this.hide()
         break
     }

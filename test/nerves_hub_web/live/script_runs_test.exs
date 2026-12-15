@@ -453,7 +453,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       |> choose_identifiers()
       |> choose_csv()
       |> upload("Choose a CSV file", path)
-      |> assert_has("#csv-summary", text: "devices.csv — 1 identifier")
+      |> assert_has("#csv-summary", text: "devices.csv - 1 identifier")
       |> submit()
       |> assert_path(runs_path(ctx))
       |> assert_has("td", text: "Reboot the listed devices")
@@ -815,7 +815,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     end
 
     test "the run's finished time arrives without a reload", ctx do
-      run = create_run(ctx, tag: "finishing")
+      {:ok, run} = ctx |> create_run(tag: "finishing") |> ScriptRunners.mark_running()
 
       {:ok, view, html} = live(ctx.conn, run_path(ctx, run))
 
@@ -1304,6 +1304,19 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       assert Repo.reload(run).description == "Turned out to be the antenna"
     end
 
+    test "a description over the length limit is refused", ctx do
+      run = create_run(ctx, tag: "too-long-edit", description: "Original note")
+
+      {:ok, view, _html} = live(ctx.conn, run_path(ctx, run))
+
+      render_click(view, "edit-description", %{})
+      too_long = String.duplicate("x", ScriptRunner.max_description_length() + 1)
+      refused = render_submit(view, "save-description", %{"script_runner" => %{"description" => too_long}})
+
+      assert refused =~ "should be at most 4000 character(s)"
+      assert Repo.reload(run).description == "Original note"
+    end
+
     test "cancelling leaves the description as it was", ctx do
       run = create_run(ctx, tag: "cancelled-edit", description: "Original note")
 
@@ -1507,6 +1520,41 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
     end
   end
 
+  # A run's script is free text, so starting one also takes writing scripts.
+  describe "a custom role with script_runner:create but not support_script:create" do
+    setup ctx do
+      {:ok, run} = ctx |> create_run(tag: "no-script-create") |> ScriptRunners.mark_finished()
+
+      role = Fixtures.org_role_fixture(ctx.org, %{permissions: ["script_runner:create", "support_script:run"]})
+      {:ok, org_user} = NervesHub.Accounts.get_org_user(ctx.org, ctx.user)
+      {:ok, _} = NervesHub.Accounts.change_org_user_role(org_user, role)
+
+      %{run: run}
+    end
+
+    test "is not offered a new run", ctx do
+      ctx.conn
+      |> visit(runs_path(ctx))
+      |> refute_has("a[aria-label='Run a script on many devices']")
+    end
+
+    test "is refused the new run page", ctx do
+      assert_raise NervesHubWeb.UnauthorizedError, fn ->
+        visit(ctx.conn, new_path(ctx))
+      end
+    end
+
+    test "is not offered a rerun, and is refused one", ctx do
+      # The refusal crashes the LiveView, which is linked to the test.
+      Process.flag(:trap_exit, true)
+      {:ok, view, html} = live(ctx.conn, run_path(ctx, ctx.run))
+
+      refute html =~ ~s(id="rerun-button")
+
+      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} = catch_exit(render_click(view, "preview-rerun", %{}))
+    end
+  end
+
   describe "pagination" do
     # Sorted by name: these runs share an `inserted_at` second, so the default
     # ordering is undefined.
@@ -1586,6 +1634,25 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       resized = render_click(view, "set-paginate-opts", %{"page-size" => "50"})
 
       assert resized =~ last.device.identifier
+    end
+
+    # Otherwise a link could load every row of a large run at once.
+    test "a page size from the URL that isn't offered is ignored", ctx do
+      run = create_run(ctx, tag: "url-page-size", devices: 26)
+
+      {:ok, _view, html} = live(ctx.conn, "#{run_path(ctx, run)}?page_size=1000&page_sizes[]=1000")
+
+      rows = Regex.scan(~r/id="device-result-\d+"/, html)
+      assert length(rows) == 25
+      refute html =~ ~s(value="1000")
+    end
+
+    test "an offered page size from the URL is used", ctx do
+      run = create_run(ctx, tag: "url-page-size-ok", devices: 26)
+
+      {:ok, _view, html} = live(ctx.conn, "#{run_path(ctx, run)}?page_size=50")
+
+      assert length(Regex.scan(~r/id="device-result-\d+"/, html)) == 26
     end
 
     # Filtering returns to page one, or a filter from page three could show nothing.
@@ -1995,7 +2062,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       |> choose_filter_type("identifiers", "Device identifiers")
       |> click_button("#identifier-source-csv", "Upload a CSV")
       |> upload("Choose a CSV file", path)
-      |> assert_has("#csv-summary", text: "fleet.csv — 2 identifiers")
+      |> assert_has("#csv-summary", text: "fleet.csv - 2 identifiers")
       |> assert_has("#target-count", text: "1 device")
       # Not offered for a CSV; its contents aren't editable here.
       |> assert_has("#unmatched-identifiers", text: "ghost")
@@ -2159,6 +2226,7 @@ defmodule NervesHubWeb.Live.ScriptRunsTest do
       |> assert_has("#run-progress", text: "Waiting to start")
       |> refute_has("#run-duration")
       |> assert_has("#run-facts dd", text: "Not yet")
+      |> refute_has("#run-facts dd", text: "Still running")
     end
 
     test "a running run says how long it has been going", ctx do

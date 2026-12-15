@@ -51,6 +51,14 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
     runner
   end
 
+  # Another product in the same org, for sharing between products.
+  defp other_product(ctx) do
+    product = Fixtures.product_fixture(ctx.user, ctx.org)
+    org_key = Fixtures.org_key_fixture(ctx.org, ctx.user)
+
+    %{ctx | product: product, firmware: Fixtures.firmware_fixture(org_key, product)}
+  end
+
   defp dispatch(runner) do
     perform_job(ScriptRunnerDispatch, %{"script_runner_id" => runner.id})
   end
@@ -91,7 +99,7 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       assert length(device_jobs_for(runner)) == ceiling(),
              "a run larger than the ceiling must not queue every device at once"
 
-      assert ScriptRunners.pending_device_count(runner.id) == 25
+      assert ScriptRunners.unfinished_device_counts(runner.id).pending == 25
     end
 
     test "tops up as devices finish, and finishes the run", ctx do
@@ -189,6 +197,20 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
 
       assert length(device_jobs_for(first)) == div(ceiling(), 2) + ceiling(),
              "with the other run gone, the whole ceiling is available again"
+    end
+
+    test "a product's many runs don't crowd out another product's run", ctx do
+      busy = for _ <- 1..3, do: run_with(ctx, ceiling())
+      quiet = run_with(other_product(ctx), ceiling())
+
+      for runner <- [quiet | busy], do: assert({:snooze, _} = dispatch(runner))
+
+      # Half the ceiling per product, then split between that product's runs.
+      assert length(device_jobs_for(quiet)) == div(ceiling(), 2)
+
+      for runner <- busy do
+        assert length(device_jobs_for(runner)) == ceiling() |> div(2) |> div(3)
+      end
     end
 
     test "devices already out count against a shrinking share", ctx do
@@ -289,11 +311,11 @@ defmodule NervesHub.Workers.ScriptRunnerDispatchTest do
       runner = run_with(ctx, 0, offline: ceiling() + 25)
 
       assert {:snooze, _} = dispatch(runner)
-      assert ScriptRunners.pending_device_count(runner.id) == 25
+      assert ScriptRunners.unfinished_device_counts(runner.id).pending == 25
 
       # Settled, not in flight, so the next pass gets the whole share.
       assert {:snooze, _} = dispatch(runner)
-      assert ScriptRunners.pending_device_count(runner.id) == 0
+      assert ScriptRunners.unfinished_device_counts(runner.id).pending == 0
       assert ScriptRunners.status_counts(runner) == %{offline: ceiling() + 25}
     end
 

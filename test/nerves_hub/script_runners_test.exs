@@ -288,6 +288,16 @@ defmodule NervesHub.ScriptRunnersTest do
       refute_enqueued(worker: ScriptRunnerDispatch)
     end
 
+    test "refuses a description over the length limit", ctx do
+      _device = device(ctx, %{tags: ["production"]})
+      description = String.duplicate("x", ScriptRunner.max_description_length() + 1)
+
+      assert {:error, changeset} =
+               create(ctx, %{description: description, filter_type: :tags, filter: tag_filter()})
+
+      assert "should be at most 4000 character(s)" in errors_on(changeset).description
+    end
+
     test "requires the values the chosen filter type needs", ctx do
       assert {:error, changeset} = create(ctx, %{filter_type: :tags, filter: %{tags: []}})
       assert "at least one tag is required" in errors_on(changeset).filter
@@ -515,6 +525,32 @@ defmodule NervesHub.ScriptRunnersTest do
       assert copy.rerun_of_id == original.id
     end
 
+    test "a name at the length limit still reruns, cut short to fit", ctx do
+      _device = device(ctx, %{tags: ["production"]})
+      name = String.duplicate("a", 255)
+
+      {:ok, original, []} = create(ctx, %{name: name, filter_type: :tags, filter: tag_filter()})
+      {:ok, copy, []} = ScriptRunners.rerun(ctx.product, ctx.user, finished(original))
+      {:ok, second, []} = ScriptRunners.rerun(ctx.product, ctx.user, finished(original))
+
+      assert String.length(copy.name) <= 255
+      assert copy.name =~ ~r/^a+ copy 1$/
+      assert second.name =~ ~r/^a+ copy 2$/
+    end
+
+    test "a description at the length limit still reruns, cut short to fit the note", ctx do
+      _device = device(ctx, %{tags: ["production"]})
+      description = String.duplicate("x", ScriptRunner.max_description_length())
+
+      {:ok, original, []} =
+        create(ctx, %{name: "Reboot", description: description, filter_type: :tags, filter: tag_filter()})
+
+      {:ok, copy, []} = ScriptRunners.rerun(ctx.product, ctx.user, finished(original))
+
+      assert String.length(copy.description) == ScriptRunner.max_description_length()
+      assert String.ends_with?(copy.description, "x\ncopied from Reboot")
+    end
+
     test "a run without a description is refused", ctx do
       _device = device(ctx, %{tags: ["production"]})
 
@@ -707,6 +743,13 @@ defmodule NervesHub.ScriptRunnersTest do
       assert listed.filter == nil
       assert listed.text == nil
     end
+  end
+
+  # Device output can hold credentials, so it stays out of logs and errors.
+  test "device output is redacted when a result is inspected" do
+    result = %ScriptRunnerDevice{output: "password=hunter2", output_preview: "password=hunter2"}
+
+    refute inspect(result) =~ "hunter2"
   end
 
   describe "export_reducer/4" do

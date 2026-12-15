@@ -6,9 +6,8 @@ defmodule NervesHub.ScriptRunners do
   A run resolves its targets up front: every matching device gets a
   `ScriptRunnerDevice` row at `:pending`. `NervesHub.Workers.ScriptRunnerDispatch`
   paces each run, and `NervesHub.Workers.ScriptRunnerDevice` runs the script on one
-  device. The queue is rows in Postgres, so a run survives the node that started it.
-
-  Nothing here updates a run's `text`: a run is a record of what ran.
+  device. The queue is rows in Postgres, so a run survives the node that started
+  it. Nothing here updates a run's `text`: a run is a record of what ran.
   """
 
   import Ecto.Query
@@ -271,6 +270,9 @@ defmodule NervesHub.ScriptRunners do
     |> create_from(product, user)
   end
 
+  # Room for " copy " and six digits within the 255-character name limit.
+  @copy_base_max 255 - String.length(" copy 999999")
+
   @doc """
   The name a rerun of this run would take: `"<name> copy <n>"`.
 
@@ -279,7 +281,7 @@ defmodule NervesHub.ScriptRunners do
   """
   @spec copy_name(Product.t(), String.t()) :: String.t()
   def copy_name(%Product{} = product, name) when is_binary(name) do
-    base = base_name(name)
+    base = name |> base_name() |> String.slice(0, @copy_base_max)
     taken = MapSet.new(names_starting_with(product, base))
 
     Stream.iterate(1, &(&1 + 1))
@@ -382,14 +384,19 @@ defmodule NervesHub.ScriptRunners do
     "copied from #{runner.name}"
   end
 
+  # The original is cut short if the note would push it over the length limit.
   defp copied_from_description(%ScriptRunner{} = runner) do
-    "#{runner.description}\ncopied from #{runner.name}"
+    note = "\ncopied from #{runner.name}"
+    room = ScriptRunner.max_description_length() - String.length(note)
+
+    String.slice(runner.description, 0, room) <> note
   end
 
   @doc """
-  A product's runs, paginated and filtered for the listing. Newest first by
-  default. Rows leave out `filter` and `text`, which the listing doesn't show
-  and which can be large.
+  A product's runs, paginated and filtered for the listing.
+
+  Newest first by default. Rows leave out `filter` and `text`, which the listing
+  doesn't show and which can be large.
   """
   @spec filter(Scope.t() | Product.t(), map()) :: {[ScriptRunner.t()], Flop.Meta.t()}
   def filter(scope_or_product, opts \\ %{})
@@ -408,7 +415,8 @@ defmodule NervesHub.ScriptRunners do
   @doc """
   The listing's outcome chip counts for a search, in one query.
 
-  `:problems` overlaps `:running` and `:completed`, so they don't sum to `:all`.
+  `:problems` overlaps `:running` (but not `:completed`), so they don't sum to
+  `:all`.
   """
   @spec outcome_counts(Scope.t() | Product.t(), String.t()) :: %{
           all: non_neg_integer(),
@@ -682,38 +690,38 @@ defmodule NervesHub.ScriptRunners do
   end
 
   @doc """
-  How many of a run's devices are `:pending` or `:running`.
+  How many of a run's devices are `:pending` and `:running`, in one query.
   """
-  @spec unfinished_device_count(integer()) :: non_neg_integer()
-  def unfinished_device_count(runner_id) do
+  @spec unfinished_device_counts(integer()) :: %{pending: non_neg_integer(), running: non_neg_integer()}
+  def unfinished_device_counts(runner_id) do
     ScriptRunnerDevice
     |> where([srd], srd.script_runner_id == ^runner_id)
-    |> where([srd], srd.status in [:pending, :running])
-    |> Repo.aggregate(:count)
+    |> select([srd], %{
+      pending: filter(count(), srd.status == :pending),
+      running: filter(count(), srd.status == :running)
+    })
+    |> Repo.one()
   end
 
   @doc """
-  How many of a run's devices are `:pending`.
-  """
-  @spec pending_device_count(integer()) :: non_neg_integer()
-  def pending_device_count(runner_id) do
-    ScriptRunnerDevice
-    |> where([srd], srd.script_runner_id == ^runner_id and srd.status == :pending)
-    |> Repo.aggregate(:count)
-  end
+  The divisors for a run's share of the ceiling, in one query.
 
-  @doc """
-  How many runs are `:pending` or `:running`, at least 1. The divisor for each
-  run's share of the ceiling. A run not yet dispatched still counts.
+  `:products` is how many products have a `:pending` or `:running` run, and
+  `:product_runs` how many such runs `product_id` has. Each is at least 1. A run
+  not yet dispatched still counts.
   """
-  @spec active_run_count() :: pos_integer()
-  def active_run_count() do
-    count =
+  @spec active_run_counts(integer()) :: %{products: pos_integer(), product_runs: pos_integer()}
+  def active_run_counts(product_id) do
+    %{products: products, product_runs: product_runs} =
       ScriptRunner
       |> where([sr], sr.status in [:pending, :running])
-      |> Repo.aggregate(:count)
+      |> select([sr], %{
+        products: count(sr.product_id, :distinct),
+        product_runs: filter(count(), sr.product_id == ^product_id)
+      })
+      |> Repo.one()
 
-    max(count, 1)
+    %{products: max(products, 1), product_runs: max(product_runs, 1)}
   end
 
   @doc """
@@ -722,8 +730,8 @@ defmodule NervesHub.ScriptRunners do
 
   A run's dispatch job is inserted once and keeps itself alive by snoozing. If it
   is discarded (attempts exhausted, or Lifeline rescuing an exhausted job), the
-  run stalls. It also still counts in `active_run_count/0`, shrinking every other
-  run's share.
+  run stalls. It also still counts in `active_run_counts/1`, shrinking other
+  runs' shares.
 
   `Oban.insert_all/1` skips the worker's `unique` check, so a run that gains a
   dispatcher between the query and the insert would get two. Nothing else inserts
@@ -890,10 +898,11 @@ defmodule NervesHub.ScriptRunners do
   defp naive_now(), do: NaiveDateTime.truncate(NaiveDateTime.utc_now(), :second)
 
   @doc """
-  Which of `device_ids` may be sent the run's script now, in one query: those
-  connected, not deleted, and still in the run's product. Targets are fixed at
-  creation, so a device moved to another product since must not run it. A
-  device with no connection row counts as offline.
+  Which of `device_ids` may be sent the run's script now, in one query.
+
+  Those connected, not deleted, and still in the run's product: targets are
+  fixed at creation, so a device moved to another product since must not run
+  it. A device with no connection row counts as offline.
   """
   @spec sendable_device_ids(integer(), [integer()]) :: [integer()]
   def sendable_device_ids(_runner_id, []), do: []

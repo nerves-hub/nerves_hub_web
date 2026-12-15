@@ -57,7 +57,7 @@ defmodule NervesHubWeb.Integrations.Slack.ScriptRuns do
         {:error, error} ->
           %{
             text:
-              "`#{Actions.escape(script.name)}` on *#{Actions.escape(device.identifier)}* did not finish: #{Actions.escape(error)}"
+              "`#{Actions.escape(script.name)}` on *#{Actions.escape(device.identifier)}* did not finish: #{Actions.escape(Runner.error_message(error))}"
           }
       end
 

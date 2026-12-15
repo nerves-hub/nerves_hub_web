@@ -6,7 +6,7 @@
     </div>
 
     <.button
-      :if={authorized?(:"script_runner:create", @current_scope)}
+      :if={ScriptRuns.can_start_run?(@current_scope)}
       type="link"
       style="primary"
       navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/new"}
@@ -109,7 +109,7 @@
         A run sends one script to many devices at once and records what each of them answered.
       </span>
       <.button
-        :if={authorized?(:"script_runner:create", @current_scope)}
+        :if={ScriptRuns.can_start_run?(@current_scope)}
         type="link"
         style="primary"
         navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts/runs/new"}

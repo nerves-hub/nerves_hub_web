@@ -251,7 +251,7 @@
                 <label
                   :for={group <- @deployment_groups}
                   id={"deployment-group-#{group.id}"}
-                  data-selected={to_string(group.id in selected_group_ids(filter))}
+                  data-selected={to_string(MapSet.member?(@selected_group_ids, group.id))}
                   class={[
                     !group_shown?(group, @group_query) && "hidden",
                     "flex h-11 cursor-pointer items-center gap-3 border-b border-line-subtle px-3.5 last:border-b-0 data-[selected=true]:bg-primary/6"
@@ -261,7 +261,7 @@
                     type="checkbox"
                     name={"#{filter[:deployment_group_ids].name}[]"}
                     value={group.id}
-                    checked={group.id in selected_group_ids(filter)}
+                    checked={MapSet.member?(@selected_group_ids, group.id)}
                     class="rounded border-line-strong bg-transparent text-primary focus:ring-focus-ring"
                   />
                   <span class="flex-1 text-content-body">{group.name}</span>
@@ -276,8 +276,8 @@
                   No group matches “{@group_query}”.
                 </div>
               </div>
-              <span :if={groups_chosen(@deployment_groups, filter)} id="groups-chosen" class="text-xs text-content-muted">
-                {groups_chosen(@deployment_groups, filter)}
+              <span :if={@groups_chosen} id="groups-chosen" class="text-xs text-content-muted">
+                {@groups_chosen}
               </span>
             </div>
           </.inputs_for>

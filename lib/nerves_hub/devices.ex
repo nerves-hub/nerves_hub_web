@@ -1566,7 +1566,7 @@ defmodule NervesHub.Devices do
       _unexpected_row, {:error, _reason} = error ->
         error
 
-      # A row with more than one column, or a row before the header.
+      # A row with more than one column, the header included.
       _unexpected_row, _acc ->
         {:error, :bad_row}
     end)

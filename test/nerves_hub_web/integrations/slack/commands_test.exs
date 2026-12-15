@@ -289,6 +289,19 @@ defmodule NervesHubWeb.Integrations.Slack.CommandsTest do
       assert log.description =~ "ran support script disk usage on device #{device.identifier} from Slack user U0ALICE"
     end
 
+    test "says the device didn't answer when a script times out", %{device: device, product: product, user: user} do
+      :ok = link!(user)
+      Fixtures.support_script_fixture(product, user, %{name: "disk usage"})
+
+      stub(Runner, :send, fn _device, _script -> {:error, {:timeout, 30_000}} end)
+
+      assert %{response_type: "ephemeral"} = command("script #{device.identifier} disk usage")
+
+      assert_receive {:slack, "hooks.slack.com", "/commands/T0ACME/1/abc", body}, 2000
+      assert %{"text" => text} = Jason.decode!(body)
+      assert text =~ "did not finish: device did not respond in 30000 milliseconds"
+    end
+
     test "says so when there is no such script", %{device: device, user: user} do
       :ok = link!(user)
 
