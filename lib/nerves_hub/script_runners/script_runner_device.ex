@@ -18,8 +18,8 @@ defmodule NervesHub.ScriptRunners.ScriptRunnerDevice do
     * `:running` - claimed; the job is queued or waiting on the device
     * `:completed` - the device answered; `output` holds the answer, including
       any error the script raised
-    * `:failed` - the runner returned an error other than a timeout (none does
-      today)
+    * `:failed` - reserved for a runner error other than a timeout;
+      `Runner.send/3` returns none, so nothing sets it
     * `:timed_out` - no answer within 30 seconds
     * `:offline` - not connected when its turn came, or deleted or moved out of
       the run's product since; nothing was sent
