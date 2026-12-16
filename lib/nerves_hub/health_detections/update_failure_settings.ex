@@ -26,12 +26,14 @@ defmodule NervesHub.HealthDetections.UpdateFailureSettings do
   @spec confirm_range() :: Range.t()
   def confirm_range(), do: 2..20
 
-  @doc "Checks the settings: confirmed at 2 to 20 failures in a row."
+  @doc "Checks the settings: confirmed at a number of failures in a row within `confirm_range/0`."
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(%__MODULE__{} = settings, attrs) do
+    fewest..most//_step = confirm_range()
+
     settings
     |> cast(attrs, [:enabled, :confirm_after])
     |> validate_required([:enabled, :confirm_after])
-    |> validate_number(:confirm_after, greater_than_or_equal_to: 2, less_than_or_equal_to: 20)
+    |> validate_number(:confirm_after, greater_than_or_equal_to: fewest, less_than_or_equal_to: most)
   end
 end

@@ -279,9 +279,9 @@ many times each failed.
 Dismissing one writes an `update_failure_dismissed` entry to the device's
 Activity tab. A dismissed one keeps its device quiet while it's sent the
 same firmware: a failure to other firmware sets its `cleared_at` and opens
-a new one, and a success sets it, so the next failure does. The penalty box is
-separate and unchanged: a deployment group still holds a device back after
-its failures, dismissed or not.
+a new one, and a success sets it, so the next failure does. The penalty box
+is separate: a deployment group still holds a device back after its
+failures, dismissed or not.
 
 Each outcome takes a shared advisory lock on the product's settings before
 it reads them, and a save takes it exclusively, so an outcome can't open
@@ -327,8 +327,9 @@ narrow the card to how each device's last failure ended (`last`).
 
 The devices list's Needs attention tab lists a device with a confirmed one
 under Failing updates (the `failing` reason); a device in the penalty box
-is found by the Updates filter. Its peek leads with it, and says when the deployment group sends the firmware again while the
-device is in the penalty box. The device's Firmware History tab puts a
+is found by the Updates filter. Its peek leads with it, and says when the
+deployment group sends the firmware again while the device is in the
+penalty box. The device's Firmware History tab puts a
 strip under the run of failures a confirmed one is about
 (`UpdateFailures.for_runs/3`): which failure in a row confirmed it and what
 it counts as while it's open, with Dismiss, or how it ended and who

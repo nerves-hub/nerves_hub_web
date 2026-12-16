@@ -833,7 +833,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   # The rows of the Now card's "Why" list: what counts toward the status, from
   # `device_health.causes`, then the open thresholds, flapping connections
-  # and failing updates that don't, then the device's own confirmed anomalies that don't.
+  # and failing updates that don't, then the device's own confirmed
+  # anomalies that don't.
   defp why_rows(%{health: health, detections: detections, anomalies: anomalies} = assigns) do
     causes = for cause <- StatusBadge.causes(health), do: {cause, detection_for(cause, detections)}
     counted = MapSet.new(causes, fn {cause, detection} -> if(detection, do: detection.id, else: cause["id"]) end)

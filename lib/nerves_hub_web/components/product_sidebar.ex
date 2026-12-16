@@ -22,8 +22,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   health status. Its count is the open anomalies, where they're visible
   (`Anomalies.visible?/2`, so in preview only to server admins), flapping
   connections, where they're looked for (`HealthDetections.available?/0`),
-  and failing updates:
-  counting outliers would read ClickHouse on every page. The root carries
+  and failing updates. Outliers aren't counted, since that would read
+  ClickHouse on every page. The root carries
   `data-attention` with the most severe status, which the phone top bar's menu
   button shows as a dot (see `app.css`).
   """
