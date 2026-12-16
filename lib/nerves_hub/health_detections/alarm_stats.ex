@@ -77,12 +77,13 @@ defmodule NervesHub.HealthDetections.AlarmStats do
   end
 
   @doc """
-  What last week's alarms would have done under each of `settings`: how many
-  devices had an alarm confirmed in the 7 days to `now` (`confirmed`, the
-  same for every one), and of those, how many would have had an alarm that
-  counted as Unhealthy (`unhealthy`) and how many one that counted as no
-  worse than Warning (`warning`). The minutes in `settings` don't enter it:
-  the alarms are the ones confirmed under the product's own.
+  What last week's alarms would have done under each of `settings`.
+
+  `confirmed` is how many devices had an alarm confirmed in the 7 days to
+  `now`, the same for every one; of those, `unhealthy` is how many would have
+  had an alarm counting as Unhealthy and `warning` how many whose worst
+  counted as Warning. The minutes in `settings` don't enter it: the alarms
+  are the ones confirmed under the product's own.
   """
   @spec last_week(Product.t(), [AlarmSettings.t()], DateTime.t()) :: [
           %{confirmed: non_neg_integer(), warning: non_neg_integer(), unhealthy: non_neg_integer()}

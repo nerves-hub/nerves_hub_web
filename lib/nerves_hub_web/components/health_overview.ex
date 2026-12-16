@@ -352,7 +352,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
   defp driver_detail(%{kind: :anomaly}), do: "Unlike its own usual range"
   defp driver_detail(%{kind: :outlier}), do: "Unlike its peers"
   defp driver_detail(%{kind: :alarm, key: nil, names: names}), do: Enum.join(names, ", ")
-  defp driver_detail(%{kind: :alarm, key: key, rule: %{pattern: key}}), do: "Alarm · its own rule"
+  defp driver_detail(%{kind: :alarm, key: key, rule: %{pattern: key}}), do: "Alarm · by its own rule"
   defp driver_detail(%{kind: :alarm, rule: %{pattern: pattern}}), do: "Alarm · by #{pattern}"
   defp driver_detail(%{kind: :alarm}), do: "Alarm · as any other alarm"
 

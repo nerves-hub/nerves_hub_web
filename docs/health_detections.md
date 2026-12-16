@@ -458,11 +458,15 @@ no longer in `device_alarms`, as of the check, and it ends `clear_minutes`
 later like any other. A node on an earlier release, during a rolling deploy,
 changes `device_alarms` without telling the detections.
 
-A device has at most 100 alarm detections that are open, dismissed and not
-cleared yet, or made in the last day. Each new name opens one, so a device
-sending ever new names would otherwise add rows without end. A raise past
-that opens no detection and logs a warning, though the alarm is still kept
-in `device_alarms`.
+A device holds at most 100 alarm names: those with a detection open,
+dismissed and not cleared yet, or made in the last day. Each new name opens
+one, so a device sending ever new names would otherwise add rows without
+end. A raise of a new name past that opens no detection and logs a warning,
+though the alarm is still kept in `device_alarms`. One name opens at most 10
+episodes a day. After that, a raise carries its latest episode on, reopening
+it if it ended recovered, so an alarm that keeps coming back stays one
+detection rather than a row each time. A move opens one for each alarm the
+device has raised, however many it opened that day.
 
 Dismissing one ends the detection and doesn't clear the alarm on the device.
 It writes an `alarm_dismissed` entry to the device's Activity tab.

@@ -54,10 +54,14 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   # Devices settled in one transaction by the minute check.
   @devices_per_transaction 500
 
-  # The most alarm detections a device has open, dismissed and not cleared
-  # yet, or made in the last day. Each name it raises opens one, so a
+  # The most alarm names a device holds: open, dismissed and not cleared
+  # yet, or made in the last day. Each new name opens a detection, so a
   # device sending ever new names would otherwise add rows without end.
-  @max_per_device 100
+  @max_names 100
+
+  # The most episodes one name opens in a day. An alarm that keeps coming
+  # back would otherwise add a row each time it does.
+  @max_episodes_per_name 10
 
   @typedoc "The device whose alarms changed."
   @type device() :: %{
@@ -109,7 +113,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
         Enum.flat_map(cleared, fn {name, at} -> on_clear(name, clamp(at, now), open, quiet, settings) end)
 
     writes
-    |> within_cap(device.device_id, now)
+    |> within_cap(device.device_id, settings, now)
     |> write(now)
   end
 
@@ -141,32 +145,80 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     end
   end
 
-  # The writes, with no more new detections than the device has room for
-  # (`@max_per_device`). A raise past that opens none, though its alarm is
-  # still kept in `device_alarms`.
-  defp within_cap(writes, device_id, now) do
-    case Enum.split_with(writes, &match?({:insert, _row}, &1)) do
-      {[], _others} ->
-        writes
-
-      {inserts, others} ->
-        room = max(@max_per_device - kept(device_id, now), 0)
-
-        if length(inserts) > room do
-          Logger.warning(
-            "device #{device_id} has #{@max_per_device} alarm detections open or made in the last day; " <>
-              "not opening #{length(inserts) - room} more"
-          )
-        end
-
-        others ++ Enum.take(inserts, room)
+  # The writes, within what the device has room for. A raise of a name the
+  # device doesn't hold, once it holds `@max_names`, opens nothing, though
+  # its alarm is still kept in `device_alarms`. A raise of a name that has
+  # opened `@max_episodes_per_name` in the last day carries its latest
+  # episode on instead of opening another, reopening it if it ended
+  # recovered, so an alarm that keeps coming back stays one detection. A
+  # move opens one for each alarm whatever its count (`episodes?` false).
+  defp within_cap(writes, device_id, settings, now, episodes? \\ true) do
+    case for({:insert, row} <- writes, do: row) do
+      [] -> writes
+      rows -> cap(writes, rows, held(device_id, now), {device_id, settings, now, episodes?})
     end
   end
 
-  # How many alarm detections `device_id` has that are open, dismissed and
-  # not cleared yet, or made in the last day. Made, by the server's clock:
-  # a device can say it raised an alarm days ago.
-  defp kept(device_id, now) do
+  defp cap(writes, rows, held, {device_id, settings, now, episodes?}) do
+    # The names out of episodes: an open one ending now carries on, or else
+    # the latest.
+    full = for row <- rows, episodes?, Map.get(held, row.key, 0) >= @max_episodes_per_name, uniq: true, do: row.key
+    ending = for {:end, detection, _at} <- writes, detection.key in full, into: %{}, do: {detection.key, detection}
+    latest = latest_episodes(device_id, Enum.reject(full, &Map.has_key?(ending, &1)))
+    context = %{ending: ending, latest: latest, settings: settings, now: now}
+
+    {kept, _held, refused} =
+      Enum.reduce(writes, {[], held, 0}, fn
+        {:end, %Detection{key: key}, _at} = write, acc ->
+          if Map.has_key?(ending, key), do: acc, else: keep(acc, write)
+
+        {:insert, row} = write, acc ->
+          place(write, row, acc, context)
+
+        write, acc ->
+          keep(acc, write)
+      end)
+
+    if refused > 0 do
+      Logger.warning(
+        "device #{device_id} holds #{@max_names} alarm names open or made in the last day; " <>
+          "not opening #{refused} more"
+      )
+    end
+
+    Enum.reverse(kept)
+  end
+
+  # Where a new episode of `row`'s name goes: nowhere, onto the open one
+  # ending or onto the latest, or into a row of its own.
+  defp place(write, row, {kept, held, refused} = acc, %{ending: ending, latest: latest} = context) do
+    cond do
+      not Map.has_key?(held, row.key) and map_size(held) >= @max_names ->
+        {kept, held, refused + 1}
+
+      Map.has_key?(ending, row.key) ->
+        keep(acc, {:update, ending[row.key], carry_on(ending[row.key], row, context)})
+
+      match?(%Detection{end_reason: :recovered}, latest[row.key]) ->
+        changes = Map.merge(carry_on(latest[row.key], row, context), %{ended_at: nil, end_reason: nil})
+        keep(acc, {:reopen, latest[row.key], changes})
+
+      true ->
+        {[write | kept], Map.update(held, row.key, 1, &(&1 + 1)), refused}
+    end
+  end
+
+  defp keep({kept, held, refused}, write), do: {[write | kept], held, refused}
+
+  # The raise the device sent for `row`'s name, carrying `detection` on.
+  defp carry_on(detection, row, %{settings: settings, now: now}),
+    do: raise_changes(detection, row.metadata["description"], later(row.latest_at, detection.latest_at), settings, now)
+
+  # The names `device_id` holds, each with how many episodes it opened in
+  # the last day: open, dismissed and not cleared yet, or made in the last
+  # day. Made, by the server's clock: a device can say it raised an alarm
+  # days ago.
+  defp held(device_id, now) do
     since = now |> DateTime.add(-1, :day) |> DateTime.to_naive()
 
     Detection
@@ -175,7 +227,22 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
       [f],
       is_nil(f.ended_at) or (f.end_reason == :dismissed and is_nil(f.cleared_at)) or f.inserted_at > ^since
     )
-    |> Repo.aggregate(:count)
+    |> group_by([f], f.key)
+    |> select([f], {f.key, filter(count(f.id), f.inserted_at > ^since)})
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  # Each name's latest episode.
+  defp latest_episodes(_device_id, []), do: %{}
+
+  defp latest_episodes(device_id, names) do
+    Detection
+    |> where([f], f.device_id == ^device_id and f.kind == :alarm and f.detector == @detector and f.key in ^names)
+    |> distinct([f], f.key)
+    |> order_by([f], asc: f.key, desc: f.id)
+    |> Repo.all()
+    |> Map.new(&{&1.key, &1})
   end
 
   defp on_clear(name, at, open, quiet, settings) do
@@ -446,7 +513,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     |> select([a], {a.alarm, a.description})
     |> Repo.all()
     |> Enum.map(fn {name, description} -> {:insert, new_row(device, name, description, now, settings, now)} end)
-    |> within_cap(device.device_id, now)
+    |> within_cap(device.device_id, settings, now, false)
     |> write(now)
   end
 
@@ -488,51 +555,45 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   end
 
   # Ends before opens, so a new episode can open beside the one it follows.
-  # An update or an end touches a detection still open, and a change to a
-  # dismissed one only while it's quiet.
+  # An update or an end touches a detection still open, a reopen one that
+  # ended recovered, and a change to a dismissed one only while it's quiet.
   defp write(writes, now) do
     naive_now = DateTime.to_naive(now)
+    {inserts, changes} = Enum.split_with(writes, &match?({:insert, _row}, &1))
+    {ends, others} = Enum.split_with(changes, &match?({event, _detection, _} when event in [:end, :reopen], &1))
 
-    for {:end, detection, at} <- writes do
-      open_row(detection.id)
-      |> Repo.update_all(set: [ended_at: at, end_reason: :recovered, updated_at: naive_now])
-    end
+    Enum.each(ends, &write_one(&1, naive_now))
+    :ok = insert(for {:insert, row} <- inserts, do: row)
+    Enum.each(others, &write_one(&1, naive_now))
+  end
 
-    case for({:insert, row} <- writes, do: row) do
-      [] ->
-        :ok
+  defp insert([]), do: :ok
 
-      rows ->
-        {_count, _rows} =
-          Repo.insert_all(Detection, rows,
-            on_conflict: :nothing,
-            conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
-          )
-
-        :ok
-    end
-
-    for {:update, detection, changes} <- writes do
-      open_row(detection.id)
-      |> Repo.update_all(set: Map.to_list(Map.put(changes, :updated_at, naive_now)))
-    end
-
-    for {:quiet, detection, changes} <- writes do
-      detection.id
-      |> quiet_row()
-      |> Repo.update_all(set: Map.to_list(Map.put(changes, :updated_at, naive_now)))
-    end
-
-    for {:clear, detection, at} <- writes do
-      detection.id
-      |> quiet_row()
-      |> Repo.update_all(set: [cleared_at: at, updated_at: naive_now])
-    end
+  defp insert(rows) do
+    {_count, _rows} =
+      Repo.insert_all(Detection, rows,
+        on_conflict: :nothing,
+        conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
+      )
 
     :ok
   end
 
+  defp write_one({:end, detection, at}, naive_now),
+    do: set(open_row(detection.id), [ended_at: at, end_reason: :recovered], naive_now)
+
+  defp write_one({:reopen, detection, changes}, naive_now), do: set(recovered_row(detection.id), changes, naive_now)
+
+  defp write_one({:update, detection, changes}, naive_now), do: set(open_row(detection.id), changes, naive_now)
+  defp write_one({:quiet, detection, changes}, naive_now), do: set(quiet_row(detection.id), changes, naive_now)
+  defp write_one({:clear, detection, at}, naive_now), do: set(quiet_row(detection.id), [cleared_at: at], naive_now)
+
+  defp set(query, changes, naive_now) do
+    {_count, _rows} = Repo.update_all(query, set: Enum.to_list(changes) ++ [updated_at: naive_now])
+  end
+
   defp open_row(id), do: where(Detection, [f], f.id == ^id and is_nil(f.ended_at))
+  defp recovered_row(id), do: where(Detection, [f], f.id == ^id and f.end_reason == :recovered)
 
   defp quiet_row(id) do
     where(Detection, [f], f.id == ^id and f.end_reason == :dismissed and is_nil(f.cleared_at))

@@ -158,6 +158,42 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert length(alarms(device)) == 100
     end
 
+    test "counts names toward the 100, so one that keeps coming back leaves room for new ones", context do
+      %{device: device, info: info, now: now} = context
+      :ok = Alarms.sync(info, Map.new(1..98, &{"Probe.#{&1}", nil}))
+      come_back(info, "PumpStalled", now)
+      assert length(alarms(device)) == 108
+
+      :ok = Alarms.raise_alarm(info, "Probe.New", nil)
+      assert length(alarms(device)) == 109
+
+      assert capture_log(fn -> :ok = Alarms.raise_alarm(info, "Probe.Newer", nil) end) =~ "not opening 1 more"
+      assert length(alarms(device)) == 109
+    end
+
+    test "carries an alarm on once it has opened 10 episodes in a day", %{device: device, info: info, now: now} do
+      come_back(info, "PumpStalled", now)
+      assert [%Detection{ended_at: nil} = open | ended] = device |> alarms() |> Enum.reverse()
+      assert length(ended) == 9
+
+      # Back before the check ended it: the open one carries on.
+      :ok = Alarms.raise_alarm(info, "PumpStalled", nil, ago(now, 5))
+      assert [%Detection{id: id, ended_at: nil} = carried | _ended] = device |> alarms() |> Enum.reverse()
+      assert id == open.id and Detection.raised?(carried)
+      assert length(alarms(device)) == 10
+
+      # Back after it: the one the check ended reopens.
+      :ok = Alarms.clear_alarm(info, "PumpStalled", ago(now, 4))
+      assert {:ok, %{ended: 1}} = AlarmDetector.check(later(now, 20))
+      :ok = Alarms.raise_alarm(info, "PumpStalled", "again", now)
+
+      assert [%Detection{id: ^id, ended_at: nil, end_reason: nil} = reopened | _ended] =
+               device |> alarms() |> Enum.reverse()
+
+      assert Detection.raised?(reopened) and Detection.description(reopened) == "again"
+      assert length(alarms(device)) == 10
+    end
+
     test "never stamps a raise later than now", %{device: device, info: info, now: now} do
       :ok = Alarms.raise_alarm(info, "Ahead", nil, later(now, 30))
 
@@ -364,6 +400,15 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
     end
   end
 
+  # Ten episodes of `name` over the last five hours, the latest still open
+  # and clear.
+  defp come_back(info, name, now) do
+    for minutes <- 300..30//-30 do
+      :ok = Alarms.raise_alarm(info, name, nil, ago(now, minutes))
+      :ok = Alarms.clear_alarm(info, name, ago(now, minutes - 1))
+    end
+  end
+
   describe "moving a device" do
     test "ends its alarms there and opens them in the new product", context do
       %{owner: owner, org: org, device: device, info: info, now: now} = context
@@ -379,6 +424,16 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert Detection.description(reopened) == "3.1 V"
       assert [%DeviceAlarm{product_id: product_id}] = Repo.all(where(DeviceAlarm, device_id: ^device.id))
       assert product_id == new_product.id
+    end
+
+    test "reopens every alarm, however many the device opened today", context do
+      %{owner: owner, org: org, device: device, info: info} = context
+      new_product = Fixtures.product_fixture(owner, org, %{name: "Elsewhere"})
+      :ok = Alarms.sync(info, Map.new(1..60, &{"Probe.#{&1}", nil}))
+
+      {:ok, _moved} = Devices.move(device, new_product, owner)
+
+      assert device |> alarms() |> Enum.count(&(&1.product_id == new_product.id and is_nil(&1.ended_at))) == 60
     end
   end
 end
