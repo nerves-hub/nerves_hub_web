@@ -59,7 +59,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
   # The limits `max_names_per_device/0` and `max_episodes_per_day/0` take
   # unless the instance sets its own.
-  @default_max_names_per_device 20
+  @default_max_names_per_device 10
   @default_max_episodes_per_day 48
 
   # A device past its names is told to its product at most once a minute:
@@ -101,7 +101,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   otherwise add rows without end. A raise of a new name past this opens no
   detection, logs a warning and tells the device's product
   (`notify_refused/2`), though the alarm is still kept in `device_alarms`.
-  20 unless `ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE` sets it.
+  10 unless `ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE` sets it.
   """
   @spec max_names_per_device() :: pos_integer()
   def max_names_per_device() do

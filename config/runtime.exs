@@ -184,7 +184,7 @@ config :nerves_hub,
     max_keys_per_product: String.to_integer(System.get_env("DEVICE_METRICS_MAX_KEYS_PER_PRODUCT", "50"))
   ],
   alarm_detections: [
-    max_names_per_device: alarm_detections_limit.("ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE", "20"),
+    max_names_per_device: alarm_detections_limit.("ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE", "10"),
     max_episodes_per_day: alarm_detections_limit.("ALARM_DETECTIONS_MAX_EPISODES_PER_DAY", "48")
   ],
   mapbox_access_token: System.get_env("MAPBOX_ACCESS_TOKEN"),

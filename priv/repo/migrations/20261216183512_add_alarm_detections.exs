@@ -50,7 +50,7 @@ defmodule NervesHub.Repo.Migrations.AddAlarmDetections do
   Opens an alarm detection for each alarm raised on a device that wasn't
   deleted, unless one is open for it already, and returns how many it
   opened. A time ahead of now, from a device's clock, is taken as now. A
-  device gets at most `ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE` (20 unless the
+  device gets at most `ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE` (10 unless the
   instance sets it), its earliest, as `AlarmDetector` keeps it to, and each
   keeps the first 1,000 characters of its description.
   """
@@ -59,7 +59,7 @@ defmodule NervesHub.Repo.Migrations.AddAlarmDetections do
     max_names =
       :nerves_hub
       |> Application.get_env(:alarm_detections, [])
-      |> Keyword.get(:max_names_per_device, 20)
+      |> Keyword.get(:max_names_per_device, 10)
 
     %{num_rows: opened} =
       repo.query!(

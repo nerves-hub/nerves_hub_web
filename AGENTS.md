@@ -544,7 +544,7 @@ when adding or removing one.
   raised a while or been raised three times, and ended once it has stayed
   clear a while, which `Workers.CheckAlarms` checks every minute, also
   clearing one whose alarm left `device_alarms` some other way. A device
-  holds at most 20 names open or made in the last day, since each new name
+  holds at most 10 names open or made in the last day, since each new name
   opens one (past that, its product gets an `alarm_names_limit`
   notification), and a name at most 48 episodes a day, after which it carries
   its latest on (`ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE`,

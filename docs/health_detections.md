@@ -458,7 +458,7 @@ no longer in `device_alarms`, as of the check, and it ends `clear_minutes`
 later like any other. A node on an earlier release, during a rolling deploy,
 changes `device_alarms` without telling the detections.
 
-A device holds at most 20 alarm names: those with a detection open,
+A device holds at most 10 alarm names: those with a detection open,
 dismissed and not cleared yet, or made in the last day. Each new name opens
 one, so a device sending ever new names would otherwise add rows without
 end. A raise of a new name past that opens no detection, though the alarm is
