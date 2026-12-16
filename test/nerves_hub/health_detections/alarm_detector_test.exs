@@ -435,5 +435,22 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
 
       assert device |> alarms() |> Enum.count(&(&1.product_id == new_product.id and is_nil(&1.ended_at))) == 60
     end
+
+    test "an alarm past its 10 a day opens one in the new product, leaving the old one there", context do
+      %{owner: owner, org: org, product: product, device: device, info: info, now: now} = context
+      new_product = Fixtures.product_fixture(owner, org, %{name: "Elsewhere"})
+
+      come_back(info, "PumpStalled", now)
+      assert {:ok, %{ended: 1}} = AlarmDetector.check(now)
+      assert [%Detection{end_reason: :recovered} = left | _ended] = device |> alarms() |> Enum.reverse()
+
+      {:ok, _moved} = Devices.move(device, new_product, owner)
+      :ok = Alarms.raise_alarm(%{info | product_id: new_product.id}, "PumpStalled", nil, now)
+
+      assert [%Detection{} = opened, %Detection{id: id} = kept | _ended] = device |> alarms() |> Enum.reverse()
+      assert opened.product_id == new_product.id and opened.ended_at == nil and Detection.raised?(opened)
+      assert id == left.id and kept.product_id == product.id and kept.end_reason == :recovered
+      assert length(alarms(device)) == 11
+    end
   end
 end

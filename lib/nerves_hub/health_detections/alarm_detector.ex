@@ -113,7 +113,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
         Enum.flat_map(cleared, fn {name, at} -> on_clear(name, clamp(at, now), open, quiet, settings) end)
 
     writes
-    |> within_cap(device.device_id, settings, now)
+    |> within_cap(device, settings, now)
     |> write(now)
   end
 
@@ -150,22 +150,46 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   # its alarm is still kept in `device_alarms`. A raise of a name that has
   # opened `@max_episodes_per_name` in the last day carries its latest
   # episode on instead of opening another, reopening it if it ended
-  # recovered, so an alarm that keeps coming back stays one detection. A
-  # move opens one for each alarm whatever its count (`episodes?` false).
-  defp within_cap(writes, device_id, settings, now, episodes? \\ true) do
+  # recovered, so an alarm that keeps coming back stays one detection. Only
+  # an episode in the device's product carries on: one a move left behind
+  # stays there, and the raise opens one here. A move opens one for each
+  # alarm whatever its count (`episodes?` false).
+  defp within_cap(writes, device, settings, now, episodes? \\ true) do
     case for({:insert, row} <- writes, do: row) do
-      [] -> writes
-      rows -> cap(writes, rows, held(device_id, now), {device_id, settings, now, episodes?})
+      [] ->
+        writes
+
+      rows ->
+        context = %{
+          device_id: device.device_id,
+          product_id: device.product_id,
+          settings: settings,
+          now: now,
+          episodes?: episodes?
+        }
+
+        cap(writes, rows, held(device.device_id, now), context)
     end
   end
 
-  defp cap(writes, rows, held, {device_id, settings, now, episodes?}) do
+  defp cap(writes, rows, held, %{device_id: device_id, product_id: product_id} = context) do
     # The names out of episodes: an open one ending now carries on, or else
-    # the latest.
-    full = for row <- rows, episodes?, Map.get(held, row.key, 0) >= @max_episodes_per_name, uniq: true, do: row.key
-    ending = for {:end, detection, _at} <- writes, detection.key in full, into: %{}, do: {detection.key, detection}
-    latest = latest_episodes(device_id, Enum.reject(full, &Map.has_key?(ending, &1)))
-    context = %{ending: ending, latest: latest, settings: settings, now: now}
+    # the latest, if it's in this product.
+    full =
+      for row <- rows, context.episodes?, Map.get(held, row.key, 0) >= @max_episodes_per_name, uniq: true, do: row.key
+
+    ending =
+      for {:end, %Detection{product_id: ^product_id} = detection, _at} <- writes,
+          detection.key in full,
+          into: %{},
+          do: {detection.key, detection}
+
+    latest =
+      device_id
+      |> latest_episodes(Enum.reject(full, &Map.has_key?(ending, &1)))
+      |> Map.filter(fn {_name, detection} -> detection.product_id == product_id end)
+
+    context = Map.merge(context, %{ending: ending, latest: latest})
 
     {kept, _held, refused} =
       Enum.reduce(writes, {[], held, 0}, fn
@@ -513,7 +537,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     |> select([a], {a.alarm, a.description})
     |> Repo.all()
     |> Enum.map(fn {name, description} -> {:insert, new_row(device, name, description, now, settings, now)} end)
-    |> within_cap(device.device_id, settings, now, false)
+    |> within_cap(device, settings, now, false)
     |> write(now)
   end
 
