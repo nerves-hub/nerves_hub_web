@@ -9,6 +9,7 @@ defmodule NervesHubWeb.Components.DeviceListTest do
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.FirmwareMetadata
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.DeploymentRelease
   alias NervesHubWeb.Components.DeviceList
@@ -83,56 +84,65 @@ defmodule NervesHubWeb.Components.DeviceListTest do
     end
   end
 
-  describe "attention_reason/2" do
+  describe "attention_reason/3" do
     defp failing(attrs \\ []) do
-      device(
-        [updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour), consecutive_failed_updates: 4] ++ attrs
+      struct!(
+        %Detection{
+          kind: :update_failure,
+          key: "firmware_update",
+          stage: :confirmed,
+          latest: 4.0,
+          metadata: %{"target" => %{"uuid" => "release", "version" => "2.4.0"}, "counts" => %{"failed" => 4}}
+        },
+        attrs
       )
     end
 
-    defp unhealthy(),
-      do: %DeviceHealth{status: :unhealthy, status_reasons: %{"unhealthy" => %{"cpu_temp" => %{"value" => 82}}}}
+    defp unhealthy() do
+      %DeviceHealth{
+        status: :unhealthy,
+        status_reasons: %{"unhealthy" => %{"cpu_temp" => %{"value" => 82, "threshold" => 80}}},
+        causes: [
+          %{"kind" => "threshold", "key" => "cpu_temp", "level" => "unhealthy", "direction" => "up", "threshold" => 80}
+        ]
+      }
+    end
 
     defp seen_days_ago(days), do: %DeviceConnection{last_seen_at: DateTime.add(DateTime.utc_now(), -days, :day)}
 
-    test "says which update keeps failing" do
-      assert DeviceList.attention_reason(failing()) == {:failing, "2.4.0", 4}
-      assert DeviceList.attention_reason(failing(deployment_group: nil)) == {:failing, nil, 4}
+    test "is failing updates once its detection is confirmed" do
+      detection = failing()
+
+      assert DeviceList.attention_reason(device([]), "", detection) == {:failing, detection}
+      assert DeviceList.attention_reason(device([]), "", failing(stage: :suspected)) == nil
+      assert DeviceList.attention_reason(device([]), "", failing(ended_at: @now)) == nil
     end
 
     test "says what made the device unhealthy" do
-      assert DeviceList.attention_reason(device(latest_health: unhealthy())) == {:unhealthy, "temperature at 82 °C"}
+      assert DeviceList.attention_reason(device(latest_health: unhealthy())) ==
+               {:unhealthy, "CPU temperature over 80 °C"}
     end
 
-    test "says when the device was last seen, after 14 days" do
-      seen = seen_days_ago(20)
-
-      assert DeviceList.attention_reason(device(latest_connection: seen)) == {:not_seen, seen.last_seen_at}
-      assert DeviceList.attention_reason(device(latest_connection: seen_days_ago(3))) == nil
+    test "finds no problem in a device that hasn't been seen for a while" do
+      assert DeviceList.attention_reason(device(latest_connection: seen_days_ago(20))) == nil
+      assert DeviceList.attention_reason(device(status: :provisioned, latest_connection: nil)) == nil
     end
 
-    test "has no time for a device that connected before connection records were kept" do
-      assert DeviceList.attention_reason(device(status: :provisioned, latest_connection: nil)) == {:not_seen, nil}
-      assert DeviceList.attention_reason(device(status: :registered, latest_connection: nil)) == nil
+    test "puts failing updates first, unless the list is filtered to another reason" do
+      device = device(latest_health: unhealthy())
+
+      assert {:failing, _} = DeviceList.attention_reason(device, "", failing())
+      assert {:unhealthy, _} = DeviceList.attention_reason(device, "unhealthy", failing())
     end
 
-    test "puts a failing update first, unless the list is filtered to another reason" do
-      device = failing(latest_health: unhealthy(), latest_connection: seen_days_ago(20))
+    test "doesn't count the penalty box without a detection" do
+      device = device(updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour), consecutive_failed_updates: 4)
 
-      assert {:failing, _, _} = DeviceList.attention_reason(device)
-      assert {:unhealthy, _} = DeviceList.attention_reason(device, "unhealthy")
-      assert {:not_seen, _} = DeviceList.attention_reason(device, "not_seen")
-    end
-
-    test "doesn't count a penalty box that has run out, or one with no failures behind it" do
-      assert DeviceList.attention_reason(failing(updates_blocked_until: DateTime.add(DateTime.utc_now(), -1, :hour))) ==
-               nil
-
-      assert DeviceList.attention_reason(failing(consecutive_failed_updates: 0)) == nil
+      assert DeviceList.attention_reason(device) == nil
     end
   end
 
-  describe "attention_why/4" do
+  describe "attention_why/5" do
     defp peers_episode(key, family), do: %Anomaly{detector: "peers", key: key, metadata: %{"family" => family}}
 
     test "shows an outlier's furthest-out metric, or the one in the family the list is narrowed to" do
@@ -148,25 +158,49 @@ defmodule NervesHubWeb.Components.DeviceListTest do
   end
 
   describe "health_summary/1" do
-    test "names the metric and its reading" do
+    test "names the detection that has counted longest at the status's level" do
+      causes = [
+        %{"kind" => "flapping", "key" => "connection", "level" => "warning"},
+        %{
+          "kind" => "threshold",
+          "key" => "mem_used_percent",
+          "level" => "unhealthy",
+          "direction" => "up",
+          "threshold" => 95
+        },
+        %{
+          "kind" => "threshold",
+          "key" => "disk_used_percentage",
+          "level" => "unhealthy",
+          "direction" => "up",
+          "threshold" => 90
+        }
+      ]
+
+      assert DeviceList.health_summary(%{status: :unhealthy, causes: causes}) == "Memory over 95%, +1 more"
+      assert DeviceList.health_summary(%{status: :warning, causes: Enum.take(causes, 1)}) == "Flapping connections"
+    end
+
+    test "names a threshold from the reasons of a row with no causes" do
       reasons = %{"unhealthy" => %{"mem_used_percent" => %{"value" => 94.4, "threshold" => 90}}}
 
-      assert DeviceList.health_summary(%{status: :unhealthy, status_reasons: reasons}) == "memory at 94%"
+      assert DeviceList.health_summary(%{status: :unhealthy, causes: [], status_reasons: reasons}) == "Memory over 90%"
     end
 
-    test "names a share reason's threshold, since its value is a share of the window" do
-      reasons = %{"warning" => %{"cpu_usage_percent" => %{"aggregation" => "share", "value" => 40, "threshold" => 80}}}
+    test "names a falling metric's threshold as under it" do
+      reasons = %{"warning" => %{"cpu_temp" => %{"value" => 2, "threshold" => 5, "operator" => "lte"}}}
 
-      assert DeviceList.health_summary(%{status: :warning, status_reasons: reasons}) == "CPU over 80%"
+      assert DeviceList.health_summary(%{status: :warning, status_reasons: reasons}) == "CPU temperature under 5 °C"
     end
 
-    test "counts the other metrics" do
+    test "counts the others at that level" do
       reasons = %{"unhealthy" => %{"disk_used_percentage" => %{"value" => 97}, "load_15min" => %{"value" => 6}}}
 
-      assert DeviceList.health_summary(%{status: :unhealthy, status_reasons: reasons}) == "disk at 97%, +1 more"
+      assert DeviceList.health_summary(%{status: :unhealthy, status_reasons: reasons}) ==
+               "Disk over its threshold, +1 more"
     end
 
-    test "says so when the device gave no reason" do
+    test "says so when nothing says why" do
       assert DeviceList.health_summary(%{status: :unhealthy, status_reasons: nil}) == "the device didn't say why"
     end
   end

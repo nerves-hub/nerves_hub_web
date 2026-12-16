@@ -162,6 +162,10 @@
   --color-outlier-mark: var(--color-fuchsia-400);
   --color-outlier-content: var(--color-fuchsia-300);
   --color-outlier-soft: color-mix(in oklab, var(--color-outlier) 15%, transparent);
+  --color-outlier-line: color-mix(in oklab, var(--color-outlier) 35%, transparent);
+  --color-outlier-wash: color-mix(in oklab, var(--color-outlier) 7%, transparent);
+  --color-outlier-ended: color-mix(in oklab, var(--color-outlier) 25%, transparent);
+  --color-outlier-ended-edge: color-mix(in oklab, var(--color-outlier) 60%, transparent);
 
   /* Off its usual range: a device's metric leaving the range its own history
      set (`NervesHub.Anomalies`). Not a health status (the device may still
@@ -179,6 +183,50 @@
   --color-anomaly-wash: color-mix(in oklab, var(--color-anomaly) 7%, transparent);
   --color-anomaly-ended: color-mix(in oklab, var(--color-anomaly) 25%, transparent);
   --color-anomaly-ended-edge: color-mix(in oklab, var(--color-anomaly) 60%, transparent);
+
+  /* Flapping: a device that keeps dropping its connection and coming back
+     (`NervesHub.HealthDetections`). A detection like an anomaly, but about
+     the connection rather than a metric, so cyan. `flapping` marks a
+     confirmed one's swatch and its drops, `flapping-mark` a line or an icon,
+     `flapping-line` the edge of its span, `flapping-wash` the span itself,
+     `flapping-soft` a recovered one's swatch, and `flapping-ended` /
+     `flapping-ended-edge` the drops and edge of one that has ended. */
+  --color-flapping: var(--color-cyan-500);
+  --color-flapping-mark: var(--color-cyan-400);
+  --color-flapping-content: var(--color-cyan-300);
+  --color-flapping-soft: color-mix(in oklab, var(--color-flapping) 15%, transparent);
+  --color-flapping-line: color-mix(in oklab, var(--color-flapping) 35%, transparent);
+  --color-flapping-wash: color-mix(in oklab, var(--color-flapping) 7%, transparent);
+  --color-flapping-ended: color-mix(in oklab, var(--color-flapping) 45%, transparent);
+  --color-flapping-ended-edge: color-mix(in oklab, var(--color-flapping) 60%, transparent);
+
+  /* Failing updates: a device that keeps failing to take firmware
+     (`NervesHub.HealthDetections.UpdateFailureDetector`). Lime, away from
+     the status colours and the other detections, its tokens named as
+     flapping's are. */
+  --color-update-failure: var(--color-lime-500);
+  --color-update-failure-mark: var(--color-lime-400);
+  --color-update-failure-content: var(--color-lime-300);
+  --color-update-failure-soft: color-mix(in oklab, var(--color-update-failure) 15%, transparent);
+  --color-update-failure-line: color-mix(in oklab, var(--color-update-failure) 35%, transparent);
+  --color-update-failure-wash: color-mix(in oklab, var(--color-update-failure) 7%, transparent);
+  --color-update-failure-ended: color-mix(in oklab, var(--color-update-failure) 45%, transparent);
+  --color-update-failure-ended-edge: color-mix(in oklab, var(--color-update-failure) 60%, transparent);
+
+  /* Alarm: an alarm a device raised, kept as a detection
+     (`NervesHub.HealthDetections.AlarmDetector`). Blue, the hue no status,
+     link or other detection uses. Named as flapping's are: `alarm` a
+     confirmed one's swatch, `alarm-mark` a line or an icon, `alarm-content`
+     its text, `alarm-soft` a chip, `alarm-line` and `alarm-wash` an edge and
+     a span, and `alarm-ended` / `alarm-ended-edge` one that has ended. */
+  --color-alarm: var(--color-blue-500);
+  --color-alarm-mark: var(--color-blue-400);
+  --color-alarm-content: var(--color-blue-300);
+  --color-alarm-soft: color-mix(in oklab, var(--color-alarm) 15%, transparent);
+  --color-alarm-line: color-mix(in oklab, var(--color-alarm) 35%, transparent);
+  --color-alarm-wash: color-mix(in oklab, var(--color-alarm) 7%, transparent);
+  --color-alarm-ended: color-mix(in oklab, var(--color-alarm) 40%, transparent);
+  --color-alarm-ended-edge: color-mix(in oklab, var(--color-alarm) 60%, transparent);
 
   /* Danger — solid destructive CTAs (e.g. "Delete account"). Distinct from
      `alert` (red-500 feedback/state): a heavier red-600 fill with white text,
@@ -400,6 +448,10 @@
   --color-outlier-mark: var(--color-fuchsia-600);
   --color-outlier-content: var(--color-fuchsia-800);
   --color-outlier-soft: var(--color-fuchsia-100);
+  --color-outlier-line: var(--color-fuchsia-200);
+  --color-outlier-wash: var(--color-fuchsia-50);
+  --color-outlier-ended: var(--color-fuchsia-200);
+  --color-outlier-ended-edge: var(--color-fuchsia-400);
   --color-anomaly-mark: var(--color-violet-600);
   --color-anomaly-content: var(--color-violet-800);
   --color-anomaly-soft: var(--color-violet-100);
@@ -407,6 +459,30 @@
   --color-anomaly-wash: var(--color-violet-50);
   --color-anomaly-ended: var(--color-violet-200);
   --color-anomaly-ended-edge: var(--color-violet-400);
+  --color-flapping: var(--color-cyan-600);
+  --color-flapping-mark: var(--color-cyan-600);
+  --color-flapping-content: var(--color-cyan-800);
+  --color-flapping-soft: var(--color-cyan-100);
+  --color-flapping-line: var(--color-cyan-200);
+  --color-flapping-wash: var(--color-cyan-50);
+  --color-flapping-ended: var(--color-cyan-300);
+  --color-flapping-ended-edge: var(--color-cyan-500);
+  --color-update-failure: var(--color-lime-600);
+  --color-update-failure-mark: var(--color-lime-600);
+  --color-update-failure-content: var(--color-lime-800);
+  --color-update-failure-soft: var(--color-lime-100);
+  --color-update-failure-line: var(--color-lime-200);
+  --color-update-failure-wash: var(--color-lime-50);
+  --color-update-failure-ended: var(--color-lime-300);
+  --color-update-failure-ended-edge: var(--color-lime-500);
+  --color-alarm: var(--color-blue-600);
+  --color-alarm-mark: var(--color-blue-600);
+  --color-alarm-content: var(--color-blue-700);
+  --color-alarm-soft: var(--color-blue-100);
+  --color-alarm-line: var(--color-blue-200);
+  --color-alarm-wash: var(--color-blue-50);
+  --color-alarm-ended: var(--color-blue-300);
+  --color-alarm-ended-edge: var(--color-blue-300);
 
   /* Thin letters read paler than a filled dot, so a step darker on white. */
   --color-status-asleep: var(--color-emerald-600);
@@ -579,6 +655,88 @@ html:has(#product-sidebar[data-attention="waiting"]) .menu-attention {
     135deg,
     var(--color-success) 0 2px,
     var(--color-line-subtle) 2px 4px
+  );
+}
+
+/* A flapping connection that's suspected but not confirmed, as its swatch:
+   flapping in diagonal stripes over its wash. The ended one's paler. */
+@utility flapping-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-flapping-ended) 0 2px,
+    var(--color-flapping-wash) 2px 4px
+  );
+}
+@utility flapping-ended-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-flapping-line) 0 2px,
+    var(--color-flapping-wash) 2px 4px
+  );
+}
+
+/* A failing update that's suspected but not confirmed, as flapping's:
+   in diagonal stripes over its wash. The ended one's paler. */
+@utility update-failure-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-update-failure-ended) 0 2px,
+    var(--color-update-failure-wash) 2px 4px
+  );
+}
+@utility update-failure-ended-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-update-failure-line) 0 2px,
+    var(--color-update-failure-wash) 2px 4px
+  );
+}
+
+/* An alarm that's suspected but not confirmed, as flapping's above. */
+@utility alarm-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-alarm-ended) 0 2px,
+    var(--color-alarm-wash) 2px 4px
+  );
+}
+@utility alarm-ended-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-alarm-line) 0 2px,
+    var(--color-alarm-wash) 2px 4px
+  );
+}
+
+/* An anomaly or an outlier on the Health tab's detections table, as the
+   flapping ones above: suspected in diagonal stripes over its wash, and
+   paler once it has ended. */
+@utility anomaly-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-anomaly-ended) 0 2px,
+    var(--color-anomaly-wash) 2px 4px
+  );
+}
+@utility anomaly-ended-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-anomaly-line) 0 2px,
+    var(--color-anomaly-wash) 2px 4px
+  );
+}
+@utility outlier-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-outlier-ended) 0 2px,
+    var(--color-outlier-wash) 2px 4px
+  );
+}
+@utility outlier-ended-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-outlier-line) 0 2px,
+    var(--color-outlier-wash) 2px 4px
   );
 }
 

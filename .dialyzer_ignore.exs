@@ -9,7 +9,6 @@
   {"lib/nerves_hub/accounts/remove_account.ex", :call_without_opaque},
   {"lib/nerves_hub/devices.ex", :call_without_opaque},
   {"lib/nerves_hub/devices/network_identities.ex", :call_without_opaque},
-  {"lib/nerves_hub/devices/alarms.ex", :call_without_opaque},
   {"lib/nerves_hub/devices/updates.ex", :call_without_opaque},
   {"lib/nerves_hub/products.ex", :call_without_opaque},
   {"lib/nerves_hub/products/health_profiles.ex", :call_without_opaque},

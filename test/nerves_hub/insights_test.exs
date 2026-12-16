@@ -2,7 +2,6 @@ defmodule NervesHub.InsightsTest do
   use NervesHub.DataCase, async: true
 
   alias NervesHub.Devices
-  alias NervesHub.Devices.Health
   alias NervesHub.Firmwares
   alias NervesHub.Fixtures
   alias NervesHub.Insights
@@ -381,7 +380,7 @@ defmodule NervesHub.InsightsTest do
 
   defp set_health(device, status) do
     {:ok, _} =
-      Health.save_device_health(%{
+      Fixtures.device_health_fixture(%{
         "device_id" => device.id,
         "data" => %{},
         "status" => status,

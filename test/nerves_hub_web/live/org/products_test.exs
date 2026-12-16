@@ -3,7 +3,6 @@ defmodule NervesHubWeb.Live.Org.ProductsTest do
 
   alias NervesHub.Accounts
   alias NervesHub.Devices.Connections
-  alias NervesHub.Devices.Health
   alias NervesHub.Fixtures
   alias NervesHub.Products
   alias NervesHub.Products.Product
@@ -168,7 +167,7 @@ defmodule NervesHubWeb.Live.Org.ProductsTest do
     end
 
     test "puts what needs attention above the products", %{conn: conn, org: org, product: product, device: device} do
-      {:ok, _} = Health.save_device_health(%{device_id: device.id, status: :unhealthy})
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: device.id, status: :unhealthy})
 
       conn
       |> visit("/org/#{org.name}")

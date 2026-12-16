@@ -20,6 +20,7 @@ export default {
 
       computePosition(this.el, this.content, {
         placement,
+        strategy: this.strategy,
         // `shift` slides the tooltip back inside the viewport when it would
         // otherwise overflow — without it a wide tooltip near the right-hand
         // edge of the page runs off screen. It has to sit before `arrow` so
@@ -27,6 +28,7 @@ export default {
         middleware: [offset(sideOffset), shift({ padding: 8 }), arrow({ element: this.arrow })],
       }).then(({ x, y, middlewareData, placement }) => {
         Object.assign(this.content.style, {
+          position: this.strategy,
           left: `${x}px`,
           top: `${y}px`,
         })
@@ -78,6 +80,8 @@ export default {
     this.content = this.el.getElementsByClassName("tooltip-content")[0]
     this.arrow = this.el.getElementsByClassName("tooltip-arrow")[0]
     this.placement = this.el.dataset.placement || "bottom"
+    // "fixed" escapes an ancestor that clips its overflow.
+    this.strategy = this.el.dataset.strategy || "absolute"
 
     this.el.addEventListener("mouseover", this.showTooltip.bind(this))
     this.el.addEventListener("mouseout", this.hideTooltip.bind(this))

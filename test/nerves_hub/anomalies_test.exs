@@ -5,6 +5,9 @@ defmodule NervesHub.AnomaliesTest do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.Anomalies.Metric
+  alias NervesHub.Anomalies.RangeRun
+  alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Devices
   alias NervesHub.Devices.Device
@@ -13,6 +16,7 @@ defmodule NervesHub.AnomaliesTest do
   alias NervesHub.Firmwares.FirmwareMetadata
   alias NervesHub.Fixtures
   alias NervesHub.Products.Product
+  alias NervesHub.Support.Queries
   alias NervesHub.Workers.ComputeAnomalyBands
   alias Phoenix.Socket.Broadcast
 
@@ -125,6 +129,24 @@ defmodule NervesHub.AnomaliesTest do
       assert Repo.aggregate(Anomaly, :count) == 0
     end
 
+    test "refuses a metric the product doesn't watch, or doesn't watch that way", context do
+      %{product: product, device: device, owner: owner} = context
+
+      assert {:error, :not_watched} = Anomalies.suspect(product.id, attrs(device, %{key: "temperature"}))
+      assert {:error, :not_watched} = Anomalies.suspect(product.id, attrs(device, %{direction: :down}))
+
+      # A check that read the list before a save, and raises after it.
+      cpu = %{key: "cpu_usage_percent", direction: :up, resolution: 1.0, min_change: 5.0}
+      {:ok, _product} = Anomalies.save_metrics(product, [cpu], owner)
+
+      assert {:error, :not_watched} = Anomalies.suspect(product.id, attrs(device))
+      assert {:ok, _} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_usage_percent"}))
+
+      # The peers detector judges its own families.
+      assert {:ok, _} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_temp", detector: "peers"}))
+      assert Repo.aggregate(Anomaly, :count) == 2
+    end
+
     test "refuses a product that's off, which nothing judges", %{product: product, device: device} do
       set_mode(product, :off)
 
@@ -141,7 +163,7 @@ defmodule NervesHub.AnomaliesTest do
     end
   end
 
-  describe "confirm/2, finish/3 and record_check/2" do
+  describe "confirm/2, finish/3, record_check/2 and record_checks/1" do
     setup %{product: product}, do: %{product: set_mode(product, :preview)}
 
     test "confirming sets the stage and when", %{product: product, device: device} do
@@ -171,6 +193,50 @@ defmodule NervesHub.AnomaliesTest do
 
       assert {:ok, %{latest: 1320.0, peak: 1400.0, latest_at: ^at, stage: :suspected}} =
                Anomalies.record_check(id, %{latest: 1320.0, peak: 1400.0, latest_at: at})
+    end
+
+    test "checks of many anomalies are recorded in one read and one write", %{product: product, device: device} do
+      [first, second, ended, refused] =
+        for key <- ~w(mem_used_mb cpu_usage_percent load_15min load_5min) do
+          {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device, %{key: key, metadata: %{"score" => 4.0}}))
+          id
+        end
+
+      {:ok, _} = Anomalies.finish(ended, :recovered, %{ended_at: DateTime.utc_now()})
+      at = DateTime.truncate(DateTime.utc_now(), :second)
+      missing = first + 1_000_000
+
+      checks = [
+        {first, %{latest: 1320.0, peak: 1400.0, latest_at: at, last_outside_at: at, metadata: %{"score" => 5.0}}},
+        # What a check leaves out stays as it was.
+        {second, %{latest: 1250.0}},
+        {ended, %{latest: 1.0}},
+        {refused, %{latest: 1.0, metadata: %{"evidence" => String.duplicate("x", 5_000)}}},
+        {missing, %{latest: 1.0}}
+      ]
+
+      {results, queries} = Queries.capture(fn -> Anomalies.record_checks(checks) end)
+
+      assert %{
+               ^first => {:ok, %{latest: 1320.0, peak: 1400.0, latest_at: ^at, metadata: %{"score" => 5.0}}},
+               ^second => {:ok, %{latest: 1250.0, peak: 1302.0, metadata: %{"score" => 4.0}}},
+               ^ended => {:error, :not_found},
+               ^refused => {:error, %Ecto.Changeset{errors: [metadata: _]}},
+               ^missing => {:error, :not_found}
+             } = results
+
+      assert map_size(results) == 5
+
+      assert %Anomaly{latest: 1320.0, peak: 1400.0, last_outside_at: ^at} = Repo.get!(Anomaly, first)
+      assert %Anomaly{latest: 1250.0, peak: 1302.0, metadata: %{"score" => 4.0}} = Repo.get!(Anomaly, second)
+      assert %Anomaly{latest: 1302.0, end_reason: :recovered} = Repo.get!(Anomaly, ended)
+      assert %Anomaly{latest: 1302.0, metadata: %{"score" => 4.0}} = Repo.get!(Anomaly, refused)
+
+      assert [select, update] = queries
+      assert select =~ ~r/^SELECT/
+      assert update =~ ~r/^UPDATE/
+
+      assert Anomalies.record_checks([]) == %{}
     end
   end
 
@@ -446,7 +512,7 @@ defmodule NervesHub.AnomaliesTest do
     end
   end
 
-  describe "the Anomalies page's reads" do
+  describe "the Anomalies tab's reads" do
     setup %{org: org, product: product, firmware: firmware, device: device} do
       product = set_mode(product, :on)
       now = DateTime.truncate(DateTime.utc_now(), :second)
@@ -828,6 +894,383 @@ defmodule NervesHub.AnomaliesTest do
     end
   end
 
+  describe "save_metrics/3" do
+    setup %{product: product}, do: %{product: set_mode(product, :on)}
+
+    defp metric(key, overrides \\ %{}) do
+      Map.merge(%{key: key, direction: :up, resolution: 1.0, min_change: 5.0}, overrides)
+    end
+
+    defp defaults(), do: Enum.map(Anomalies.default_metrics(), &Metric.to_map/1)
+
+    defp product_entries(product) do
+      AuditLog
+      |> where([a], a.resource_type == ^Product and a.resource_id == ^product.id)
+      |> select([a], a.description)
+      |> Repo.all()
+    end
+
+    test "a product watches the defaults until it saves its own", %{product: product, owner: owner} do
+      assert product.anomaly_metrics == []
+      assert Anomalies.metrics(product) == Anomalies.default_metrics()
+
+      # A product from before the column was added has none at all.
+      Repo.update_all(where(Product, id: ^product.id), set: [anomaly_metrics: nil])
+      assert Repo.reload!(product).anomaly_metrics == []
+      refute Enum.any?(Anomalies.default_metrics(), &(&1.key == "load_1min"))
+
+      chosen = [metric("cpu_usage_percent"), metric("wifi_rssi", %{direction: :down, min_change: 6.0})]
+      assert {:ok, product} = Anomalies.save_metrics(product, chosen, owner)
+
+      assert product.anomaly_metrics_version == 1
+      assert product |> Anomalies.metrics() |> Enum.map(&Metric.to_map/1) == chosen
+      assert Repo.reload!(product).anomaly_metrics |> Enum.map(&Metric.to_map/1) == chosen
+    end
+
+    test "stores nothing for the defaults, so a later change to them reaches the product", context do
+      %{product: product, owner: owner} = context
+      {:ok, product} = Anomalies.save_metrics(product, [metric("cpu_usage_percent")], owner)
+
+      assert {:ok, product} = Anomalies.save_metrics(product, defaults(), owner)
+      assert product.anomaly_metrics_version == 2
+      assert Repo.reload!(product).anomaly_metrics == []
+    end
+
+    test "changes nothing when the list is the one watched now", %{product: product, owner: owner} do
+      assert {:ok, %Product{anomaly_metrics_version: 0}} = Anomalies.save_metrics(product, defaults(), owner)
+      assert product_entries(product) == []
+      refute_enqueued(worker: ComputeAnomalyBands)
+
+      # The same metrics in another order are another list: the order is how
+      # they're shown.
+      assert {:ok, %Product{anomaly_metrics_version: 1}} =
+               Anomalies.save_metrics(product, Enum.reverse(defaults()), owner)
+    end
+
+    test "refuses a list that's empty, too long, repeats a metric or has a bad number", context do
+      %{product: product, owner: owner} = context
+
+      for metrics <- [
+            [],
+            for(n <- 1..8, do: metric("metric_#{n}")),
+            [metric("cpu_usage_percent"), metric("cpu_usage_percent", %{direction: :down})],
+            [metric("cpu_usage_percent", %{min_change: 0})],
+            [metric("cpu_usage_percent", %{resolution: -1.0})],
+            [metric("cpu_usage_percent", %{min_change: 1.0e15})],
+            [metric(String.duplicate("a", 65))],
+            [metric("bad\0name")],
+            [metric("cpu_usage_percent", %{direction: :sideways})],
+            [%{key: "cpu_usage_percent"}]
+          ] do
+        assert {:error, %Ecto.Changeset{}} = Anomalies.save_metrics(product, metrics, owner)
+      end
+
+      assert Repo.reload!(product).anomaly_metrics_version == 0
+      assert {:ok, _seven} = Anomalies.save_metrics(product, for(n <- 1..7, do: metric("metric_#{n}")), owner)
+    end
+
+    test "refuses a product deleted since it was loaded", %{product: product, owner: owner} do
+      product |> Ecto.Changeset.change(deleted_at: DateTime.truncate(DateTime.utc_now(), :second)) |> Repo.update!()
+      assert {:error, :not_found} = Anomalies.save_metrics(product, [metric("cpu_usage_percent")], owner)
+    end
+
+    test "queues new ranges for the new version", %{product: product, owner: owner} do
+      {:ok, product} = Anomalies.save_metrics(product, [metric("cpu_usage_percent")], owner)
+      assert_enqueued(worker: ComputeAnomalyBands, args: %{product_id: product.id, metrics_version: 1})
+
+      # A second save while the first's job is waiting gets its own.
+      {:ok, product} = Anomalies.save_metrics(product, [metric("cpu_usage_percent", %{min_change: 8.0})], owner)
+      assert_enqueued(worker: ComputeAnomalyBands, args: %{product_id: product.id, metrics_version: 2})
+
+      # A product that's off gets its ranges when it's switched on.
+      Repo.delete_all(Oban.Job)
+      {:ok, product} = Anomalies.switch(product, :off)
+      {:ok, _product} = Anomalies.save_metrics(product, [metric("mem_used_mb")], owner)
+      refute_enqueued(worker: ComputeAnomalyBands)
+    end
+
+    test "ends the anomalies of a metric no longer watched that way, with Activity entries", context do
+      %{product: product, owner: owner, device: device} = context
+      {:ok, %{id: memory}} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, %{id: cpu}} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_usage_percent"}))
+      {:ok, %{id: disk}} = Anomalies.suspect(product.id, attrs(device, %{key: "disk_used_percentage"}))
+
+      {:ok, %{id: external}} =
+        Anomalies.suspect(product.id, attrs(device, %{key: "disk_used_percentage", detector: "external"}))
+
+      PubSub.subscribe_reports(device.id)
+
+      # Memory is watched for falls now, CPU only moves its minimum change, and
+      # disk is gone, for every detector.
+      chosen = [
+        metric("mem_used_mb", %{direction: :down, resolution: 25.0, min_change: 50.0}),
+        metric("cpu_usage_percent", %{min_change: 10.0})
+      ]
+
+      assert {:ok, _product} = Anomalies.save_metrics(product, chosen, owner)
+
+      assert %Anomaly{end_reason: :switched_off, ended_at: %DateTime{}} = Repo.get!(Anomaly, memory)
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, disk)
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, external)
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, cpu)
+
+      assert_receive %Broadcast{event: "anomalies:updated"}
+      assert Enum.count(kinds(device), &(&1 == :anomaly_ended)) == 3
+    end
+
+    test "writes no Activity entries for the anomalies it ends in preview", context do
+      %{product: product, owner: owner, device: device} = context
+      {:ok, product} = Anomalies.switch(product, :off)
+      {:ok, product} = Anomalies.set_preview(product, :preview)
+      {:ok, %{id: memory}} = Anomalies.suspect(product.id, attrs(device))
+
+      assert {:ok, _product} = Anomalies.save_metrics(product, [metric("cpu_usage_percent")], owner)
+
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, memory)
+      refute :anomaly_ended in kinds(device)
+    end
+
+    test "leaves the peers detector's episodes alone", context do
+      %{product: product, owner: owner, device: device} = context
+
+      {:ok, %{id: peers}} =
+        Anomalies.suspect(product.id, attrs(device, %{key: "cpu_temp", detector: "peers", detector_version: "1"}))
+
+      assert {:ok, _product} = Anomalies.save_metrics(product, [metric("cpu_usage_percent")], owner)
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, peers)
+    end
+
+    test "writes what changed to the product's audit log", %{product: product, owner: owner} do
+      chosen = [metric("mem_used_mb", %{min_change: 80.0}), metric("wifi_rssi", %{direction: :down, min_change: 6.5})]
+      {:ok, product} = Anomalies.save_metrics(product, chosen, owner)
+
+      assert [description] = product_entries(product)
+
+      assert description ==
+               "#{AuditLogs.actor_name(owner)} changed the metrics anomalies watch in product #{product.name} from " <>
+                 "cpu_usage_percent rises by at least 5, load_5min rises by at least 0.5, " <>
+                 "load_15min rises by at least 0.5, mem_used_mb rises by at least 50, " <>
+                 "disk_used_percentage rises by at least 2 " <>
+                 "to mem_used_mb rises by at least 80, wifi_rssi falls by at least 6.5"
+    end
+  end
+
+  describe "saving over another save" do
+    setup %{product: product}, do: %{product: set_mode(product, :on)}
+
+    test "is refused when the list moved on from the version the draft began at", context do
+      %{product: product, owner: owner} = context
+      cpu = %{key: "cpu_usage_percent", direction: :up, resolution: 1.0, min_change: 5.0}
+      disk = %{key: "disk_used_percentage", direction: :up, resolution: 1.0, min_change: 2.0}
+
+      assert {:ok, %Product{anomaly_metrics_version: 1}} = Anomalies.save_metrics(product, [cpu], owner, version: 0)
+      assert {:error, :stale} = Anomalies.save_metrics(product, [disk], owner, version: 0)
+      assert {:ok, %Product{anomaly_metrics_version: 2}} = Anomalies.save_metrics(product, [disk], owner, version: 1)
+
+      # Without a version, the newest save wins.
+      assert {:ok, %Product{anomaly_metrics_version: 3}} = Anomalies.save_metrics(product, [cpu], owner)
+    end
+  end
+
+  describe "ranges_status/2" do
+    test "follows each detector's ranges to the version watched now", %{product: product, owner: owner} do
+      now = DateTime.utc_now()
+      assert Anomalies.ranges_status(product, now) == :none
+
+      product = set_mode(product, :on)
+      assert Anomalies.ranges_status(product, now) == :not_yet
+
+      :ok = Anomalies.record_ranges(product.id, "basic", 0)
+      assert {:updated, %DateTime{}} = Anomalies.ranges_status(product, now)
+
+      {:ok, product} =
+        Anomalies.save_metrics(
+          product,
+          [%{key: "cpu_usage_percent", direction: :up, resolution: 1.0, min_change: 5.0}],
+          owner
+        )
+
+      assert Anomalies.ranges_status(product, now) == :working
+
+      :ok = Anomalies.record_ranges(product.id, "basic", 1)
+
+      # Another detector counts once it has worked ranges out for the
+      # product, until a day passes without it doing so again.
+      :ok = Anomalies.record_ranges(product.id, "external", 0)
+      assert Anomalies.ranges_status(product, now) == :working
+      assert {:updated, _at} = Anomalies.ranges_status(product, DateTime.add(now, 25, :hour))
+
+      :ok = Anomalies.record_ranges(product.id, "external", 1)
+      assert {:updated, at} = Anomalies.ranges_status(product, now)
+      assert DateTime.diff(now, at) < 60
+    end
+  end
+
+  describe "open_counts/2" do
+    test "counts each metric's open anomalies each way, other than the peers detector's", context do
+      %{org: org, product: product, owner: owner, device: device, firmware: firmware} = context
+      product = set_mode(product, :on)
+      other = Fixtures.device_fixture(org, product, firmware)
+
+      signal = %{key: "wifi_rssi", direction: :down, resolution: 1.0, min_change: 6.0}
+      {:ok, product} = Anomalies.save_metrics(product, defaults() ++ [signal], owner)
+
+      {:ok, _} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, _} = Anomalies.suspect(product.id, attrs(other))
+      {:ok, _} = Anomalies.suspect(product.id, attrs(device, %{key: "wifi_rssi", direction: :down}))
+
+      {:ok, _} =
+        Anomalies.suspect(product.id, attrs(other, %{key: "cpu_temp", detector: "peers", detector_version: "1"}))
+
+      {:ok, %{id: ended}} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_usage_percent"}))
+      {:ok, _} = Anomalies.finish(ended, :recovered, %{ended_at: DateTime.utc_now()})
+
+      assert Anomalies.open_counts(scope(owner, org), product) == %{
+               {"mem_used_mb", :up} => 2,
+               {"wifi_rssi", :down} => 1
+             }
+    end
+  end
+
+  describe "open_since_by_device/2 and open_on_devices/3" do
+    test "each device's open anomalies, the longest running first, other than the peers detector's", context do
+      %{org: org, product: product, owner: owner, device: device, firmware: firmware} = context
+      product = set_mode(product, :on)
+      other = Fixtures.device_fixture(org, product, firmware)
+      peers_only = Fixtures.device_fixture(org, product, firmware)
+      now = DateTime.truncate(DateTime.utc_now(), :second)
+      earlier = DateTime.add(now, -3, :hour)
+
+      {:ok, later} = Anomalies.suspect(product.id, attrs(device))
+      {:ok, first} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_usage_percent", started_at: earlier}))
+      {:ok, others} = Anomalies.suspect(product.id, attrs(other))
+
+      {:ok, _} =
+        Anomalies.suspect(product.id, attrs(peers_only, %{key: "cpu_temp", detector: "peers", detector_version: "1"}))
+
+      {:ok, %{id: ended}} =
+        Anomalies.suspect(product.id, attrs(other, %{key: "cpu_usage_percent", started_at: earlier}))
+
+      {:ok, _} = Anomalies.finish(ended, :recovered, %{ended_at: now})
+
+      scope = scope(owner, org)
+
+      assert Anomalies.open_since_by_device(scope, product) == %{
+               device.id => earlier,
+               other.id => others.started_at
+             }
+
+      open = Anomalies.open_on_devices(scope, product, [device.id, other.id, peers_only.id])
+      assert Map.keys(open) |> Enum.sort() == Enum.sort([device.id, other.id])
+      assert Enum.map(open[device.id], & &1.id) == [first.id, later.id]
+      assert hd(open[device.id]).device.id == device.id
+      assert Anomalies.open_on_devices(scope, product, []) == %{}
+    end
+
+    test "nothing where the product's anomalies aren't visible", context do
+      %{org: org, product: product, owner: owner, device: device} = context
+      product = set_mode(product, :on)
+      {:ok, _} = Anomalies.suspect(product.id, attrs(device))
+      product = set_mode(product, :preview)
+
+      assert Anomalies.open_since_by_device(scope(owner, org), product) == %{}
+      assert Anomalies.open_on_devices(scope(owner, org), product, [device.id]) == %{}
+    end
+  end
+
+  describe "metric settings" do
+    test "a saved resolution is never coarser than the minimum change" do
+      assert Anomalies.resolution_for("mem_used_mb", 50.0, 0.001) == 25.0
+      assert Anomalies.resolution_for("mem_used_mb", 10.0, 0.001) == 10.0
+      assert Anomalies.resolution_for("wifi_rssi", 6.0, 1.0) == 1.0
+      assert Anomalies.resolution_for("wifi_rssi", 0.5, 1.0) == 0.5
+      assert Anomalies.resolution_for("wifi_rssi", 0.5, 0.0) == 0.5
+    end
+
+    test "names and amounts are written as a person reads them" do
+      assert Anomalies.metric_label("mem_used_mb", %{"mem_used_mb" => "RAM"}) == "Memory"
+      assert Anomalies.metric_label("wifi_rssi", %{"wifi_rssi" => "Wi-Fi signal"}) == "Wi-Fi signal"
+      assert Anomalies.metric_label("wifi_rssi", %{}) == "wifi_rssi"
+
+      assert Anomalies.metric_unit("mem_used_mb") == "MB"
+      assert Anomalies.metric_unit("wifi_rssi") == ""
+
+      assert Anomalies.format_amount("mem_used_mb", 1200.0) == "1,200 MB"
+      assert Anomalies.format_amount("cpu_usage_percent", 4.0) == "4%"
+      assert Anomalies.format_amount("wifi_rssi", 6.25) == "6.3"
+      assert Anomalies.format_amount("load_5min", 0.052) == "0.052"
+      assert Anomalies.format_amount("wifi_rssi", -67.3) == "-67"
+      assert Anomalies.format_amount("wifi_rssi", 0) == "0"
+      assert Anomalies.format_amount("wifi_rssi", 1.0e-16) == "0"
+    end
+  end
+
+  # The table keeps other kinds of detection too, which a node on this
+  # release reads as nothing, whichever release wrote them.
+  describe "detections of other kinds" do
+    setup %{device: device, product: product} do
+      %{
+        product: set_mode(product, :on),
+        open: Fixtures.other_kind_detection_fixture(device),
+        dismissed: Fixtures.other_kind_detection_fixture(device, end_reason: "dismissed"),
+        recovered: Fixtures.other_kind_detection_fixture(device, end_reason: "recovered")
+      }
+    end
+
+    test "are left out of a person's reads", %{owner: owner, org: org, product: product, device: device} do
+      scope = scope(owner, org)
+      now = DateTime.utc_now()
+
+      assert Anomalies.open_for_device(scope, device) == []
+      assert Anomalies.for_device(scope, device, DateTime.add(now, -1, :day), now) == []
+      assert Anomalies.open_for_devices(scope, product, [device.id]) == %{}
+      assert Anomalies.open_counts(scope, product) == %{}
+      assert Anomalies.open_since_by_device(scope, product) == %{}
+      assert Anomalies.open_on_devices(scope, product, [device.id]) == %{}
+      assert Anomalies.open_count(scope, product) == 0
+      assert Anomalies.page_counts(scope, product, DateTime.add(now, -1, :day)) == %{open: 0, ended: 0}
+
+      for tab <- [:open, :ended] do
+        assert Anomalies.page(scope, product, tab, %{}, 1, 25) == %{entries: [], total: 0}
+        assert %{metrics: %{"all" => 0}} = Anomalies.facets(scope, product, tab, %{})
+      end
+
+      assert Anomalies.list_for_product(product) == %{open: [], ended: []}
+      assert Anomalies.counts_by_detector(product) == []
+    end
+
+    test "are left out of a detector's reads, and refuse its writes", context do
+      %{product: product, open: open} = context
+      now = DateTime.truncate(DateTime.utc_now(), :second)
+
+      assert Anomalies.open_for_product(product.id, "flapping") == []
+      assert Anomalies.dismissed_since(product.id, DateTime.add(now, -1, :day)) == []
+
+      assert Anomalies.record_check(open, %{latest: 1.0, latest_at: now}) == {:error, :not_found}
+      assert Anomalies.record_checks([{open, %{latest: 1.0, latest_at: now}}]) == %{open => {:error, :not_found}}
+      assert Anomalies.confirm(open, %{confirmed_at: now}) == {:error, :not_found}
+      assert Anomalies.finish(open, :recovered, %{ended_at: now}) == {:error, :not_found}
+    end
+
+    test "can't be dismissed or rated as an anomaly", %{owner: owner, org: org, open: open, recovered: recovered} do
+      assert Anomalies.dismiss(scope(owner, org), open, :expected, nil) == {:error, :not_found}
+      assert Anomalies.rate(scope(owner, org), recovered, :useful) == {:error, :not_found}
+    end
+
+    # A move ends it too, but through `HealthDetections.end_for_move/2`.
+    test "stay open when the product's anomalies end", context do
+      %{owner: owner, org: org, product: product, device: device, open: open} = context
+
+      cpu = %{key: "cpu_usage_percent", direction: :up, resolution: 1.0, min_change: 5.0}
+      {:ok, product} = Anomalies.save_metrics(product, [cpu], owner)
+      {:ok, _product} = Anomalies.switch(product, :off)
+      other_product = Fixtures.product_fixture(owner, org, %{name: "Other"})
+      {:ok, _ended} = Anomalies.end_for_move(device, other_product)
+
+      assert %{rows: [[nil]]} = Repo.query!("SELECT ended_at FROM device_health_detections WHERE id = $1", [open])
+    end
+  end
+
   # What another application in the cluster calls, and the shapes it gets
   # back. It has none of NervesHub's modules, so anything but plain data
   # arrives as a map it can't use, and a renamed or missing key breaks it.
@@ -863,6 +1306,17 @@ defmodule NervesHub.AnomaliesTest do
       assert {anomaly.org_id, anomaly.product_id, anomaly.device_id} == {product.org_id, product.id, device.id}
     end
 
+    test "suspect/2 answers a refusal with an atom", %{product: product, device: device} do
+      {:ok, _} = Anomalies.suspect(product.id, external(device))
+
+      assert {:error, :already_open} = Anomalies.suspect(product.id, external(device))
+      assert {:error, :not_watched} = Anomalies.suspect(product.id, external(device, %{key: "temperature"}))
+      assert {:error, :not_found} = Anomalies.suspect(product.id, external(device, %{device_id: -1}))
+
+      set_mode(product, :off)
+      assert {:error, :off} = Anomalies.suspect(product.id, external(device))
+    end
+
     test "record_check/2, confirm/2 and finish/3 return the same plain map, and atoms for errors", context do
       %{product: product, device: device} = context
       {:ok, %{id: id}} = Anomalies.suspect(product.id, external(device))
@@ -887,6 +1341,25 @@ defmodule NervesHub.AnomaliesTest do
       assert {:error, :not_found} = Anomalies.confirm(id, %{confirmed_at: at})
       assert {:error, :not_found} = Anomalies.finish(id, :offline, %{ended_at: at})
       assert {:error, :not_found} = Anomalies.finish(id + 1_000_000, :offline, %{ended_at: at})
+    end
+
+    test "record_checks/1 returns a map of each ID to what record_check/2 would return", context do
+      %{product: product, device: device} = context
+      {:ok, %{id: id}} = Anomalies.suspect(product.id, external(device))
+      {:ok, %{id: ended}} = Anomalies.suspect(product.id, external(device, %{key: "cpu_usage_percent"}))
+      {:ok, _} = Anomalies.finish(ended, :offline, %{ended_at: DateTime.utc_now()})
+      at = DateTime.truncate(DateTime.utc_now(), :second)
+
+      results =
+        Anomalies.record_checks([
+          {id, %{latest: 1320.0, latest_at: at, peak: 1400.0, last_outside_at: at}},
+          {ended, %{latest: 1.0}}
+        ])
+
+      assert %{^id => {:ok, checked}, ^ended => {:error, :not_found}} = results
+      assert map_size(results) == 2
+      assert_fields(checked)
+      assert %{latest: 1320.0, peak: 1400.0, latest_at: ^at, last_outside_at: ^at} = checked
     end
 
     test "open_for_product/2 returns plain maps of that detector's open anomalies only", context do
@@ -932,6 +1405,56 @@ defmodule NervesHub.AnomaliesTest do
 
       assert Enum.all?(ids, &is_integer/1)
       assert Enum.sort(ids) == Enum.sort([preview.id, on.id])
+    end
+
+    test "judged_products/0 returns each judged product's metrics and their version as plain maps", context do
+      %{owner: owner, org: org, product: preview} = context
+      on = owner |> Fixtures.product_fixture(org, %{name: "on"}) |> set_mode(:on)
+      _off = Fixtures.product_fixture(owner, org, %{name: "off"})
+
+      signal = %{key: "wifi_rssi", direction: :down, resolution: 1.0, min_change: 6.0}
+      {:ok, _on} = Anomalies.save_metrics(on, [signal], owner)
+
+      assert [first, second] = Anomalies.judged_products()
+      assert_plain([first, second])
+
+      for product <- [first, second] do
+        assert product |> Map.keys() |> Enum.sort() == [:metrics, :metrics_version, :product_id]
+
+        for metric <- product.metrics do
+          assert metric |> Map.keys() |> Enum.sort() == [:direction, :key, :min_change, :resolution]
+        end
+      end
+
+      # A product that never chose its own watches the defaults, at version 0.
+      assert first == %{
+               product_id: preview.id,
+               metrics_version: 0,
+               metrics: Enum.map(Anomalies.default_metrics(), &Metric.to_map/1)
+             }
+
+      assert second == %{product_id: on.id, metrics_version: 1, metrics: [signal]}
+    end
+
+    test "record_ranges/3 keeps the newest version each detector worked its ranges out with", context do
+      %{product: product} = context
+
+      assert :ok = Anomalies.record_ranges(product.id, "external", 2)
+      assert :ok = Anomalies.record_ranges(product.id, "basic", 1)
+
+      # A run that began before a save and finished after it.
+      assert :ok = Anomalies.record_ranges(product.id, "external", 1)
+
+      assert %RangeRun{metrics_version: 2, ran_at: %DateTime{}} =
+               Repo.get_by!(RangeRun, product_id: product.id, detector: "external")
+
+      assert :ok = Anomalies.record_ranges(product.id, "external", 3)
+      assert %RangeRun{metrics_version: 3} = Repo.get_by!(RangeRun, product_id: product.id, detector: "external")
+      assert %RangeRun{metrics_version: 1} = Repo.get_by!(RangeRun, product_id: product.id, detector: "basic")
+
+      # A product that doesn't exist records nothing, and doesn't raise.
+      assert :ok = Anomalies.record_ranges(-1, "external", 1)
+      assert Repo.aggregate(RangeRun, :count) == 2
     end
 
     test "two detectors each keep an anomaly open on the same device and metric", context do

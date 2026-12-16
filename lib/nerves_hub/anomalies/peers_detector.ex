@@ -19,9 +19,16 @@ defmodule NervesHub.Anomalies.PeersDetector do
       one is raised in its new group;
     * no longer found, it ends `:reset` when its readings are on other
       firmware, and `:recovered` otherwise;
+    * on a metric the product no longer compares, it ends `:switched_off`;
     * found or not, it ends `:offline` once the device has sent no reading in
       2 hours, and nothing is raised for a device that quiet. `find/3` looks
-      back a day, so it goes on finding a device for hours after it stops.
+      back a day, so it goes on finding a device for hours after it stops;
+    * one a person dismissed raises nothing new for its device and metric
+      until a check that doesn't find it while the device is reporting, or
+      finds it on other firmware than it was dismissed on, since its peers
+      are then other devices. The dismissal is cleared
+      (`Anomalies.clear_outliers/2`), and a device found on other
+      firmware is judged afresh in the same check.
 
   An episode's range is its group's: `typical` is the group's median and
   `usual_low` to `usual_high` how far from it a device can sit before it
@@ -73,7 +80,8 @@ defmodule NervesHub.Anomalies.PeersDetector do
   Compares a product's devices with their peers as of `now`, and raises,
   confirms and ends its episodes to match.
 
-  Returns how many it raised, confirmed, ended and checked. Returns
+  Returns how many it raised, confirmed, ended and checked, and how many
+  dismissals it cleared. Returns
   `{:error, :not_found}` for a missing or deleted product, or else the error
   ClickHouse gave. Where outliers are off for the product or the platform,
   analytics included (`Outliers.enabled?/1`), it reads nothing and ends the
@@ -90,20 +98,45 @@ defmodule NervesHub.Anomalies.PeersDetector do
 
   # With outliers switched off for the product or the platform, nothing is
   # compared, and the episodes still open end.
-  defp check_product(product, false = _outliers?, _now),
-    do: {:ok, %{raised: 0, confirmed: 0, ended: Anomalies.end_peers(product), checked: 0}}
+  defp check_product(product, false = _outliers?, _now) do
+    with {:ok, ended} <- Anomalies.end_peers(product),
+         do: {:ok, %{raised: 0, confirmed: 0, ended: ended, checked: 0, cleared: 0}}
+  end
 
+  # An episode on a metric the product no longer compares ends switched
+  # off first: `find/3` reads only the metrics compared, so it would
+  # otherwise end as recovered.
   defp check_product(product, true = _outliers?, now) do
-    with {:ok, found} <- find(product, now) do
-      judge(product, found, Anomalies.open_for_product(product.id, @detector), now)
+    with {:ok, switched_off} <- Anomalies.end_peers_not_compared(product),
+         {:ok, found} <- find(product, now),
+         open = Anomalies.open_for_product(product.id, @detector),
+         {:ok, counts} <- judge(product, found, open, Anomalies.dismissed_outliers(product.id), now) do
+      {:ok, Map.update!(counts, :ended, &(&1 + switched_off))}
     end
   end
 
-  defp judge(product, found, open, now) do
-    device_ids = Enum.uniq(Enum.map(open, & &1.device_id) ++ Enum.map(Map.keys(found), &elem(&1, 0)))
+  defp judge(product, found, open, dismissed, now) do
+    device_ids =
+      Enum.uniq(
+        Enum.map(open, & &1.device_id) ++ Enum.map(Map.keys(found), &elem(&1, 0)) ++ Enum.map(dismissed, & &1.device_id)
+      )
 
     with {:ok, last} <- last_readings(product, device_ids, now) do
-      {:ok, judge_all(product, found, open, last, now)}
+      {back, still_dismissed} = Enum.split_with(dismissed, &back_with_peers?(&1, found, last, now))
+      cleared = back |> Enum.map(& &1.id) |> Anomalies.clear_outliers(now)
+      counts = judge_all(product, found, open, still_dismissed, last, now)
+      {:ok, Map.put(counts, :cleared, cleared)}
+    end
+  end
+
+  # A dismissed outlier no longer found, on a device still reporting, is
+  # back with its peers. One found on other firmware than it was dismissed
+  # on has new peers, so the dismissal no longer stands, as an open
+  # episode ends `:reset` there.
+  defp back_with_peers?(dismissed, found, last, now) do
+    case Map.get(found, {dismissed.device_id, dismissed.key}) do
+      nil -> not silent?(Map.get(last, dismissed.device_id), now)
+      entry -> entry.firmware_uuid != dismissed.firmware_uuid
     end
   end
 
@@ -152,19 +185,28 @@ defmodule NervesHub.Anomalies.PeersDetector do
     error in [Ch.Error, DBConnection.ConnectionError] -> {:error, error}
   end
 
-  defp judge_all(product, found, open, last, now) do
-    counts = %{raised: 0, confirmed: 0, ended: 0, checked: 0}
-
-    {counts, still_open} =
-      Enum.reduce(open, {counts, MapSet.new()}, fn anomaly, {counts, still_open} ->
-        series = {anomaly.device_id, anomaly.key}
-
-        case apply_open(anomaly, judge_open(anomaly, Map.get(found, series), Map.get(last, anomaly.device_id), now)) do
-          :ended -> {Map.update!(counts, :ended, &(&1 + 1)), still_open}
-          :skipped -> {counts, MapSet.put(still_open, series)}
-          outcome -> {Map.update!(counts, outcome, &(&1 + 1)), MapSet.put(still_open, series)}
-        end
+  defp judge_all(product, found, open, dismissed, last, now) do
+    outcomes =
+      open
+      |> Enum.map(fn anomaly ->
+        {anomaly,
+         judge_open(anomaly, Map.get(found, {anomaly.device_id, anomaly.key}), Map.get(last, anomaly.device_id), now)}
       end)
+      |> apply_all()
+
+    counts =
+      Enum.reduce(outcomes, %{raised: 0, confirmed: 0, ended: 0, checked: 0}, fn
+        {_anomaly, :skipped}, counts -> counts
+        {_anomaly, outcome}, counts -> Map.update!(counts, outcome, &(&1 + 1))
+      end)
+
+    # Every series whose episode didn't end, one that couldn't be updated
+    # included, so nothing new is raised beside it, and every one a person
+    # dismissed that hasn't been back with its peers since.
+    still_open =
+      for {anomaly, outcome} <- outcomes, outcome != :ended, into: MapSet.new(), do: {anomaly.device_id, anomaly.key}
+
+    still_open = Enum.into(dismissed, still_open, &{&1.device_id, &1.key})
 
     Enum.reduce(found, counts, fn {{device_id, key} = series, entry}, counts ->
       with false <- MapSet.member?(still_open, series),
@@ -236,9 +278,19 @@ defmodule NervesHub.Anomalies.PeersDetector do
   defp offline_at(anomaly, nil), do: anomaly.latest_at
   defp offline_at(anomaly, last), do: Enum.max([to_datetime(last.at), anomaly.started_at], DateTime)
 
+  # Each open episode with its outcome. Checks, which most episodes get every
+  # hour, are written together (`Anomalies.record_checks/1`), and the few
+  # that confirm or end one at a time.
+  defp apply_all(judged) do
+    {checks, others} = Enum.split_with(judged, &match?({_anomaly, {:check, _attrs}}, &1))
+    checked = Anomalies.record_checks(Enum.map(checks, fn {anomaly, {:check, attrs}} -> {anomaly.id, attrs} end))
+
+    Enum.map(checks, fn {anomaly, _check} -> {anomaly, outcome(Map.fetch!(checked, anomaly.id), :checked)} end) ++
+      Enum.map(others, fn {anomaly, judgement} -> {anomaly, apply_open(anomaly, judgement)} end)
+  end
+
   defp apply_open(anomaly, {:finish, reason, attrs}), do: outcome(Anomalies.finish(anomaly.id, reason, attrs), :ended)
   defp apply_open(anomaly, {:confirm, attrs}), do: outcome(Anomalies.confirm(anomaly.id, attrs), :confirmed)
-  defp apply_open(anomaly, {:check, attrs}), do: outcome(Anomalies.record_check(anomaly.id, attrs), :checked)
 
   # An episode that ended while the check ran is no longer open, which isn't
   # a failure.

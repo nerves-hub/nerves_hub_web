@@ -23,6 +23,7 @@ defmodule NervesHub.ProductNotifications.Copy do
 
   # The metadata each kind's copy reads.
   @needs %{
+    alarm_names_limit: ~w(identifier alarm max_names),
     chat_webhook_disabled: ~w(channel service reason),
     connecting_code_failure: ~w(identifier reason),
     device_bulk_create: ~w(created failed),
@@ -105,6 +106,8 @@ defmodule NervesHub.ProductNotifications.Copy do
   @spec detail(Notification.t()) :: String.t() | nil
   def detail(%Notification{kind: kind, metadata: metadata}), do: detail(kind, stringify(metadata))
 
+  defp detail(:alarm_names_limit, %{"alarm" => alarm}), do: alarm
+
   defp detail(:extension_failure, %{"extension" => extension, "reason" => reason}) when is_binary(reason),
     do: "#{extension}: #{reason}"
 
@@ -132,6 +135,7 @@ defmodule NervesHub.ProductNotifications.Copy do
   ## Titles. The same on the card and away from it, so they never name what
   ## the notification is about.
 
+  defp title(:alarm_names_limit, _m), do: "A device raised more different alarms than #{platform()} keeps."
   defp title(:chat_webhook_disabled, m), do: "#{m["service"]} notifications were turned off."
   defp title(:connecting_code_failure, _m), do: "A device could not run its connecting code."
   defp title(:device_bulk_create, _m), do: "A device import finished."
@@ -155,6 +159,13 @@ defmodule NervesHub.ProductNotifications.Copy do
 
   ## Messages. `:card` leaves out what the card shows beside it, `:full`
   ## names it.
+
+  defp message(:alarm_names_limit, m, form) do
+    "#{it(form, m)} raised more than #{delimited(m["max_names"])} different alarms in a day, so its new ones, " <>
+      "starting with '#{m["alarm"]}', aren't kept as health detections and don't count toward its health status. " <>
+      "They're still listed on its Details tab. If its firmware puts something that changes, such as a sensor " <>
+      "or a path, in its alarm names, move that into the alarm's description."
+  end
 
   defp message(:chat_webhook_disabled, m, form) do
     to = if form == :full, do: " to the #{m["service"]} channel #{m["channel"]}", else: ""
@@ -305,6 +316,17 @@ defmodule NervesHub.ProductNotifications.Copy do
   end
 
   ## Many devices at once.
+
+  defp rolled_up(:alarm_names_limit, count, m) do
+    past = if max = m["max_names"], do: "Past #{delimited(max)} different alarms", else: "Past their limit of alarms"
+
+    %{
+      title: "#{delimited(count)} devices raised more different alarms than #{platform()} keeps.",
+      message:
+        "#{past} in a day, a device's new alarms aren't kept as health detections and don't count toward " <>
+          "its health status. They're still listed on its Details tab."
+    }
+  end
 
   defp rolled_up(:duplicate_device_identifier, count, _m) do
     %{

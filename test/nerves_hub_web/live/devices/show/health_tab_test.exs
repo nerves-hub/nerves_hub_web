@@ -8,11 +8,15 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
   alias NervesHub.Analytics.Buffer
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Alarms
+  alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceMetric
-  alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Products
+  alias NervesHub.Repo
   alias NervesHubWeb.Endpoint
   alias Phoenix.Socket.Broadcast
 
@@ -468,7 +472,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       {:ok, _} = record_metrics(device, %{"mem_used_percent" => 88}, DateTime.now!("Etc/UTC"))
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "data" => %{"metrics" => %{"mem_used_percent" => 88}},
           "status" => :warning,
@@ -490,8 +494,101 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       |> assert_has("#health-tile-memory .text-warning-content", text: "≥ 70% for 62% of the last hour")
     end
 
-    test "lists the device's active alarms", %{
+    test "says why it's Warning, and dismisses a threshold from there", %{
       conn: conn,
+      user: user,
+      org: org,
+      product: product,
+      device: device
+    } do
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id, "198.51.100.2")
+      :ok = Connections.device_connected(connection.id)
+      {:ok, _} = record_metrics(device, %{"mem_used_percent" => 75}, DateTime.now!("Etc/UTC"))
+      detection = threshold(device, "mem_used_percent")
+      flapping = Fixtures.flapping_detection_fixture(device, %{stage: :suspected, confirmed_at: nil})
+      Status.refresh([device.id])
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
+      |> assert_has("#health-status", text: "Warning · Memory over 70%")
+      |> assert_has("#health-status-since", text: "since")
+      |> assert_has("#health-why", text: "Why it's Warning")
+      |> assert_has("#health-why-cause-#{detection.id}", text: "Memory over its Warning threshold, 70%")
+      |> assert_has("#health-why-cause-#{detection.id}", text: "Counts as Warning.")
+      |> assert_has("#health-why-detection-#{flapping.id}", text: "Flapping connections")
+      |> assert_has("#health-why-detection-#{flapping.id}", text: "Not confirmed yet.")
+      |> click_button("#health-why-cause-#{detection.id} button", "Dismiss")
+      |> assert_has("#health-detection-dismiss", text: "Dismiss Memory over 70%?")
+      |> assert_has("#health-detection-dismiss",
+        text: "It stops counting toward this device's health until memory is back under 70%."
+      )
+      |> assert_has("#health-detection-dismiss-effect", text: "Warning")
+      |> assert_has("#health-detection-dismiss-effect", text: "Nothing else on this device counts")
+      |> assert_has("#health-detection-dismiss-form", text: "a sign 70% may be too low")
+      |> within("#health-detection-dismiss-form", &choose(&1, "Not a problem", exact: false))
+      |> click_button("#health-detection-dismiss button[type=submit]", "Dismiss")
+      |> assert_has("div", text: "Memory over 70% dismissed.")
+      |> assert_has("#health-status", text: "Unknown")
+      |> assert_has("#health-why", text: "Open, not counting toward its status")
+      |> refute_has("#health-why-cause-#{detection.id}")
+
+      assert %Detection{end_reason: :dismissed, feedback: :not_a_problem, feedback_by_id: user_id} =
+               Repo.reload!(detection)
+
+      assert user_id == user.id
+    end
+
+    test "lists a threshold once when the device's row has no causes yet", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      detection = threshold(device, "mem_used_percent")
+
+      {:ok, _} =
+        Fixtures.device_health_fixture(%{
+          "device_id" => device.id,
+          "status" => :warning,
+          "status_reasons" => %{"warning" => %{"mem_used_percent" => %{"operator" => "gt", "threshold" => 70}}}
+        })
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
+      |> assert_has("#health-why-cause-#{detection.id}", text: "Counts as Warning.")
+      |> assert_has("#health-why-cause-#{detection.id} button", text: "Dismiss")
+      |> refute_has("#health-why-detection-#{detection.id}")
+    end
+
+    test "a viewer reads why but can't dismiss", %{org: org, product: product, device: device} do
+      detection = threshold(device, "mem_used_percent")
+      Status.refresh([device.id])
+      viewer = Fixtures.user_fixture()
+      {:ok, _} = Accounts.add_org_user(org, viewer, %{role: :view})
+
+      session =
+        viewer
+        |> signed_in_conn()
+        |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
+        |> assert_has("#health-why-cause-#{detection.id}", text: "Counts as Warning.")
+        |> refute_has("#health-why button", text: "Dismiss")
+        # The refused click crashes the page, and with it any load still
+        # querying, which would take the test's connection down too.
+        |> unwrap(&render_async/1)
+
+      Process.flag(:trap_exit, true)
+
+      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
+               catch_exit(
+                 unwrap(session, &render_click(&1, "health-detection-dismiss-open", %{"id" => "#{detection.id}"}))
+               )
+
+      assert %Detection{ended_at: nil} = Repo.reload!(detection)
+    end
+
+    test "lists an alarm with the device's other detections, and dismisses it", %{
+      conn: conn,
+      user: user,
       org: org,
       product: product,
       device: device
@@ -499,14 +596,53 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       session =
         conn
         |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
-        |> assert_has("#health-alarms", text: "None active")
+        |> refute_has("#health-alarms")
 
       :ok = Alarms.raise_alarm(to_device_info(device), "DiskAlmostFull", "/data")
+      detection = Repo.get_by!(Detection, device_id: device.id, kind: :alarm)
 
       session
-      |> assert_has("#health-alarms", text: "1 active", timeout: 1000)
-      |> assert_has("#health-alarms code", text: "DiskAlmostFull")
-      |> assert_has("#health-alarms li", text: "since")
+      |> assert_has("#health-why-detection-#{detection.id} .font-mono", text: "DiskAlmostFull", timeout: 1000)
+      |> assert_has("#health-why-detection-#{detection.id}", text: "raised, /data")
+      |> assert_has("#health-why-detection-#{detection.id}", text: "Not confirmed yet.")
+      |> click_button("#health-why-detection-#{detection.id} button", "Dismiss")
+      |> assert_has("#health-detection-dismiss", text: "Dismiss DiskAlmostFull?")
+      |> assert_has("#health-detection-dismiss", text: "Dismissing doesn't clear the alarm on the device")
+      |> assert_has("#health-detection-dismiss-form", text: "It's raised on purpose for now.")
+      |> within("#health-detection-dismiss-form", &choose(&1, "Expected change", exact: false))
+      |> click_button("#health-detection-dismiss button[type=submit]", "Dismiss")
+      |> refute_has("#health-why-detection-#{detection.id}")
+
+      assert %Detection{end_reason: :dismissed, feedback: :expected, feedback_by_id: user_id} = Repo.reload!(detection)
+      assert user_id == user.id
+      assert [{"DiskAlmostFull", "/data", _raised_at}] = Alarms.current_alarms_for_device(device)
+    end
+
+    test "names an alarm its rule counts as the device's status", %{
+      conn: conn,
+      user: user,
+      org: org,
+      product: product,
+      device: device
+    } do
+      {:ok, _product} =
+        HealthDetections.save_alarms(
+          product,
+          %{confirm_minutes: 0, rules: [%{pattern: "Probe.*", counts_as: :warning}]},
+          user
+        )
+
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id, "198.51.100.2")
+      :ok = Connections.device_connected(connection.id)
+      {:ok, _} = record_metrics(device, %{"mem_used_percent" => 20}, DateTime.now!("Etc/UTC"))
+      :ok = Alarms.raise_alarm(to_device_info(device), "Probe.DiskAlmostFull", "/data")
+      detection = Repo.get_by!(Detection, device_id: device.id, kind: :alarm)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
+      |> assert_has("#health-status", text: "Warning · DiskAlmostFull alarm")
+      |> assert_has("#health-why-cause-#{detection.id} .font-mono", text: "Probe.DiskAlmostFull")
+      |> assert_has("#health-why-cause-#{detection.id}", text: "Counts as Warning.")
     end
   end
 
@@ -650,13 +786,13 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
-      |> assert_has("#health-connection-lane", text: "Online 92% of this period", timeout: 2000)
-      |> assert_has("#health-connection-lane", text: "1 disconnect")
-      |> assert_has("#health-connection-lane", text: "1 reconnect")
-      |> assert_has("#health-connection-lane [role=tooltip]", text: "Offline for 14 min")
-      |> assert_has("#health-connection-lane [role=tooltip]", text: "Stopped sending heartbeats")
-      |> assert_has("#health-connection-lane [role=tooltip]", text: "Came back on Wi-Fi · 10.0.4.17")
-      |> assert_has("#health-connection-lane [data-offline-detail]",
+      |> assert_has("#health-timeline-connection", text: "Online 92%", timeout: 2000)
+      |> assert_has("#health-timeline-connection", text: "1 disconnect")
+      |> assert_has("#health-timeline-connection", text: "1 reconnect")
+      |> assert_has("#health-timeline-connection [role=tooltip]", text: "Offline for 14 min")
+      |> assert_has("#health-timeline-connection [role=tooltip]", text: "Stopped sending heartbeats")
+      |> assert_has("#health-timeline-connection [role=tooltip]", text: "Came back on Wi-Fi · 10.0.4.17")
+      |> assert_has("#health-timeline-connection [data-offline-detail]",
         text: "Stopped sending heartbeats · came back on Wi-Fi"
       )
     end
@@ -673,9 +809,9 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
-      |> assert_has("#health-connection-lane [role=tooltip]", text: "Came back", timeout: 2000)
-      |> refute_has("#health-connection-lane", text: "Closed the connection")
-      |> assert_has("#health-connection-lane [data-offline-detail]", text: "Came back")
+      |> assert_has("#health-timeline-connection [role=tooltip]", text: "Came back", timeout: 2000)
+      |> refute_has("#health-timeline-connection", text: "Closed the connection")
+      |> assert_has("#health-timeline-connection [data-offline-detail]", text: "Came back")
     end
 
     test "follows the zoom", %{conn: conn, org: org, product: product, device: device} do
@@ -689,16 +825,16 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
-      |> assert_has("#health-connection-lane", text: "1 disconnect", timeout: 2000)
+      |> assert_has("#health-timeline-connection", text: "1 disconnect", timeout: 2000)
       |> unwrap(fn view ->
         render_hook(view, "charts-zoomed", %{
           "from" => DateTime.to_unix(ago.(40), :millisecond),
           "until" => DateTime.to_unix(ago.(10), :millisecond)
         })
       end)
-      |> assert_has("#health-connection-lane", text: "Online 100% of this period")
-      |> assert_has("#health-connection-lane", text: "0 disconnects")
-      |> refute_has("#health-connection-lane [data-offline-span]")
+      |> assert_has("#health-timeline-connection", text: "Online 100%")
+      |> assert_has("#health-timeline-connection", text: "0 disconnects")
+      |> refute_has("#health-timeline-connection [data-offline-span]")
     end
   end
 
@@ -732,5 +868,15 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
 
     # How many readings were stored, which is what these tests check.
     {:ok, map_size(stored)}
+  end
+
+  defp threshold(device, key) do
+    Fixtures.flapping_detection_fixture(device, %{
+      kind: :threshold,
+      key: key,
+      detector: "threshold",
+      level: :warning,
+      metadata: %{"warning" => 70, "alert" => 80}
+    })
   end
 end

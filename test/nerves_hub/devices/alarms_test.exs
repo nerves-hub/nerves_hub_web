@@ -144,6 +144,24 @@ defmodule NervesHub.Devices.AlarmsTest do
   end
 
   describe "raise_alarm/4" do
+    test "keeps 1,000 code points of a description, and none PostgreSQL can't store", context do
+      %{device: device, info: info} = context
+
+      :ok = Alarms.raise_alarm(info, "Combining", "e" <> String.duplicate("\u0301", 2_000))
+      :ok = Alarms.raise_alarm(info, "Long", String.duplicate("é", 1_200))
+      :ok = Alarms.raise_alarm(info, "Nul", "bad\0byte")
+      :ok = Alarms.raise_alarm(info, "Term", {:disk, String.duplicate("x", 2_000)})
+      :ok = Alarms.raise_alarm(info, "With\0Nul", "never stored")
+
+      assert [combining, long, nul, term] = stored(device)
+      assert combining.description |> String.codepoints() |> length() == 1_000
+      assert %{alarm: "Long"} = long
+      assert String.length(long.description) == 1_000
+      assert %{alarm: "Nul", description: nil} = nul
+      assert %{alarm: "Term"} = term
+      assert String.length(term.description) <= 1_000
+    end
+
     test "raises one alarm and leaves the others", %{device: device, info: info} do
       :ok = Alarms.sync(info, %{"LowDisk" => "nearly full"})
       :ok = Alarms.raise_alarm(info, "HighTemp", "too hot")

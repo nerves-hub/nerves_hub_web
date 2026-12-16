@@ -2,7 +2,6 @@ defmodule NervesHubWeb.Live.Product.InsightsCompositionTest do
   # Not async: mounting the insights page reads the AnalyticsRepo (ClickHouse).
   use NervesHubWeb.ConnCase.Browser, async: false
 
-  alias NervesHub.Devices.Health
   alias NervesHub.Firmwares
   alias NervesHub.Fixtures
 
@@ -29,7 +28,7 @@ defmodule NervesHubWeb.Live.Product.InsightsCompositionTest do
       device = Fixtures.device_fixture(org, product, firmware, Map.put(params, :firmware_metadata, firmware_metadata))
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "data" => %{},
           "status" => health,

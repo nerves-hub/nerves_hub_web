@@ -18,7 +18,10 @@ defmodule NervesHub.Devices.UpdateHistory do
       `CopyUpdateHistoryFromClickhouse` migration. It is kept while the two
       are compared on production, and then stops; and
     * the device's `consecutive_failed_updates` counter (PostgreSQL), the
-      current state, which the penalty box list reads.
+      current state, which the penalty box list reads; and
+    * the device's failing updates detection, opened, moved on or ended
+      (`NervesHub.HealthDetections.UpdateFailureDetector`), with its health
+      status worked out again when that changes what counts.
 
   ## Statuses
 
@@ -49,6 +52,7 @@ defmodule NervesHub.Devices.UpdateHistory do
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.DeviceUpdateHistory
   alias NervesHub.Firmwares.Firmware
+  alias NervesHub.HealthDetections.UpdateFailureDetector
   alias NervesHub.Integrations
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.Repo
@@ -101,11 +105,11 @@ defmodule NervesHub.Devices.UpdateHistory do
   @doc """
   Records how one firmware update attempt ended.
 
-  Writes the history row (ClickHouse, when analytics is enabled) and moves the
-  device's failure counter (PostgreSQL, always) — see the module documentation
-  for why both. Callers pass whatever they hold; `device` needs only `:id`,
-  `:org_id` and `:product_id`, which is what the partial device
-  `NervesHub.FirmwareUpdates` works with carries.
+  Writes the history row (ClickHouse, when analytics is enabled), moves the
+  device's failure counter (PostgreSQL, always) and its failing updates
+  detection; the module documentation says why each. Callers pass whatever
+  they hold; `device` needs only `:id`, `:org_id` and `:product_id`, which
+  is what the partial device `NervesHub.FirmwareUpdates` works with carries.
 
   ## Options
 
@@ -121,7 +125,8 @@ defmodule NervesHub.Devices.UpdateHistory do
   Raises the `device.firmware_update.finished` event (`NervesHub.Integrations`).
 
   Runs in the caller's transaction when there is one, so a rolled back outcome
-  takes its counter movement, and its event, with it.
+  takes its counter movement, its detection and its event with it. A change
+  of health status it makes is announced once that transaction commits.
   """
   @spec record(device(), status(), keyword()) :: :ok
   def record(device, status, opts \\ []) when status in @statuses do
@@ -135,6 +140,10 @@ defmodule NervesHub.Devices.UpdateHistory do
       # timestamp here would take unrelated rows down with it.
       |> DateTime.add(0, :microsecond)
 
+    # The detector locks the device's health row and the counter its device
+    # row, in the order `NervesHub.Devices.move/3` takes them, so the two
+    # can't deadlock.
+    :ok = UpdateFailureDetector.record(device, status, Keyword.put(opts, :timestamp, timestamp))
     _ = move_counter(device, status, timestamp)
 
     if Application.get_env(:nerves_hub, :analytics_enabled) do

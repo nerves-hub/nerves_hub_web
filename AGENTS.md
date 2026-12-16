@@ -230,8 +230,9 @@ when adding or removing one.
 - `firmwares.ex` / `firmwares/` and `archives.ex` / `archives/` — firmware and
   archive artifacts, uploads, and firmware **delta** building.
 - `products.ex` / `products/` — products and product settings, including
-  health profiles (the per-product thresholds behind device health status,
-  evaluated in `devices/health_evaluation.ex`) and the device-managed updates
+  health profiles (the per-product thresholds each device's metrics are
+  judged against in `devices/health_evaluation.ex`, which open its threshold
+  detections) and the device-managed updates
   grant new devices start with (applied in `Device.create_changeset/2`). Changes
   to a setting on every device in a product, from product settings, live in
   `devices/bulk_actions.ex`.
@@ -378,55 +379,121 @@ when adding or removing one.
   its group's median and spread that hour, and a metric counts when it's far
   off in at least half of the device's hours. A group under 10 devices isn't
   compared (so `find/3` reads nothing for a product with fewer), and sizes
-  (memory, disk) aren't judged. The only thing stored is what the peers
+  (memory, disk) aren't judged. Only the metrics a product compares are read
+  (`Outliers.metrics/1`): the CPU, memory, load, disk and temperature
+  families until its members list their own (`products.outlier_metrics`,
+  empty meaning the defaults), at most ten rows, a family counting as one.
+  A metric a device names itself is compared only once it's listed. The
+  only thing stored is what the peers
   detector keeps (`anomalies/` below), which runs `find/3` once an hour;
-  otherwise `find/3` runs when Insights opens and again when its period
-  changes, `spread/5` when Insights picks a group, and `compare/3` when a
-  device's Health tab or a peek in the devices list opens.
+  otherwise `find/3` runs when Insights opens (its Device health signals
+  card) and when the Health signals page opens, again when the Outliers
+  tab's period changes, `spread/5` and `lines/5` as that tab opens and when
+  its group or period changes, and `compare/3` when a device's Health tab or
+  a peek in the devices list opens.
   All of it needs analytics on, and none of it is shown to a member who sees
-  only some devices, since every group is drawn from all of them. The
-  platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`,
-  switched from its General settings) can turn all of it off, and both are
+  only some devices, since every group is drawn from all of them. The one
+  exception is an outlier that counts toward a device's health status: its
+  badge names it ("Unlike its peers") to anyone who sees the device. The
+  platform (`OUTLIERS_ENABLED`) and each product (`products.outliers_enabled`)
+  can turn all of it off, and both are
   on unless they do. `Outliers.enabled?/1` says whether a product has it,
   analytics included, so a new place that shows outliers or peers asks it
-  before calling `find/3`, `spread/5`, `compare/3` or `band/5`, and reads
-  nothing from ClickHouse when it's off.
+  before calling `find/3`, `spread/5`, `lines/5`, `compare/3` or `band/5`,
+  and reads nothing from ClickHouse when it's off.
+- `health_signals.ex` - a product's devices' anomalies and outliers put
+  together (`leading/4`): those with both first, then the anomaly open
+  longest, then the outliers. Anomalies come from Postgres through the
+  scope, outliers from a `find/3` result the caller already has. It backs
+  the Device health signals card on Insights.
 - `anomalies.ex` / `anomalies/` - a device's metric leaving the range it
   usually reads, judged against its own history rather than its peers'. Each
-  episode is a row of `device_anomalies` (suspected, confirmed, then ended as
-  recovered, reset, offline, dismissed, switched off or moved), one open per
-  device, metric and detector. A product's `anomalies` mode is `off`, `preview`
+  episode is a row of `device_health_detections` (suspected, confirmed, then
+  ended as recovered, reset, offline, dismissed, switched off or moved), one
+  open per device, metric and detector. The table is to keep other kinds of
+  detection too, so every query here and in `DeviceFiltering` is limited to
+  the rows whose `kind` is `anomaly` or, for the peers detector, `outlier`
+  (`Anomaly.kinds/0`). A product's `anomalies` mode is `off`, `preview`
   or `on`: `visible?/2` shows preview only to server admins, and every read for
-  a person takes their scope and goes through `where_visible/2`. Members switch
-  it on and off from the product's settings, server admins put a product in
+  a person takes their scope and goes through `where_visible/2`. Members with
+  `product:update` switch it on and off at the top of the Health signals
+  page's Anomalies settings section; the switch is saved with its metrics and
+  asks first either way. Server admins put a product in
   preview at `/status/anomalies` (`live/status/anomalies.ex`, its socket
   guarded by `Mounts.RequireServerRole`), and dismissing one needs
   `anomaly:dismiss`, checked in the scope's organization. The dialogs that
   dismiss one with a note share their two answers (`Components.AnomalyDismissal`),
-  and every dismissal reads its answer with `parse_feedback/1`. Saying whether one
+  and every dismissal reads its answer with `parse_feedback/1`. Flapping
+  connections and thresholds are dismissed through one dialog,
+  `Components.DetectionDismissal`. Saying whether an anomaly
   that ended was useful (`rate/3`, its own `rating` columns, once, never for a
-  dismissed one or the peers detector's) needs `anomaly:feedback`. A product's
-  Anomalies page (`live/product/anomalies.ex`) lists the open and the ended,
+  dismissed one or the peers detector's) needs `anomaly:feedback`. Every
+  product has a Health signals page (`live/product/health_signals.ex`, at
+  `/health`; the old `/anomalies` address redirects to its Anomalies tab).
+  It opens on an Overview tab, then a History tab, an Anomalies
+  tab, an Outliers tab, a Flapping connections tab, an Alarms tab and a
+  Settings tab. The Anomalies, Outliers and Flapping connections tabs
+  show only where their signal is (anomalies visible, outliers on for a
+  member who sees every device, analytics on for flapping connections).
+  Its Anomalies tab lists the open and the ended,
   filtered by metric family, stage or ending, firmware and device, through
   `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
-  answer; its sidebar link carries `open_count/2`. The basic detector
+  answer; its sidebar link carries `open_count/2` plus
+  `HealthDetections.open_count/2`. Each product watches up to
+  seven metrics, each for a rise or a fall with a minimum change
+  (`Anomalies.metrics/1`, the defaults until it saves its own with
+  `save_metrics/3`). A save moves `products.anomaly_metrics_version` on, ends
+  the open anomalies of a metric no longer watched that way and queues the
+  basic detector's new ranges, and every detector judges a product only
+  against ranges worked out with its current version. `suspect/2` refuses a
+  metric the product doesn't watch that way, from any detector but peers, so
+  a check that began before a save can't open what the save ended. The page's
+  Settings tab (`Components.AnomalySettings`) edits the list as a draft for a
+  member with `anomaly:configure`, or a server admin while the product is in
+  preview, and saves it with the version the draft began from, so a save made
+  meanwhile is refused (`:stale`) rather than undone. Beside each metric is
+  how wide its usual ranges were last week, and a metric is checked against
+  last week's readings before it can be added (`Anomalies.MetricStats`, from
+  ClickHouse in tasks, shown only to a member who sees every device). Beside
+  the tabs is how far the ranges have got with the current version
+  (`ranges_status/2`, from `anomaly_range_runs`). The basic detector
   (`BasicDetector`) works out each device's usual ranges into ClickHouse's
-  `anomaly_bands` twice a day and checks 15-minute means against them every
+  `anomaly_bands` (stamped with that version, which is in the sort key) twice a
+  day and checks 15-minute means against them every
   quarter (`Workers.ComputeAnomalyBands`, `Workers.CheckAnomalies`, on the
-  `anomalies` queue), raising anomalies only where `ANOMALIES_BASIC_DETECTOR`
-  lets it (`BasicDetector.raises_in?/1`) but ending the ones it has open
-  everywhere. The peers detector (`PeersDetector`) keeps a device that's
-  unlike its peers (`Insights.Outliers`) as an episode with detector
-  `peers`, checked every hour (`Workers.CheckPeers`) and confirmed once it
-  has lasted a day. It follows the same mode, and also needs outliers on for
+  `anomalies` queue), raising anomalies unless `ANOMALIES_BASIC_DETECTOR` is
+  false (`BasicDetector.raises_in?/1`) but ending the ones it has open in
+  every judged product. `ANOMALIES_ENABLED` turns anomalies off for the
+  instance (`enabled?/0`): `visible?/2` is false, `judged_product_ids/0` is
+  empty so nothing is checked, `suspect/2` is refused everywhere, and no
+  product can be switched on or put in preview. The peers detector
+  (`PeersDetector`) keeps a device that's unlike its peers
+  (`Insights.Outliers`) as an episode with detector `peers`, checked every
+  hour (`Workers.CheckPeers`) and confirmed once it has lasted a day. It
+  follows the same mode, and also needs outliers on for
   the product and the platform (`Outliers.enabled?/1`), ending its open
-  episodes as switched off when they're turned off. It writes no Activity entry, announces
-  nothing, can't be dismissed, and is left out of the Health tab, which
-  compares the device with its peers itself. A detector writes through
-  `suspect/2`, `record_check/2`, `confirm/2` and `finish/3`, and reads through
-  `judged_product_ids/0`, `open_for_product/2` and `dismissed_since/2`, all of
-  which take and return plain data, since a detector in another application
+  episodes as switched off when they're turned off. The Settings tab's
+  Outliers section (`Components.OutlierSettings`, only for a member who sees
+  every device) switches outliers and edits the metrics compared as a draft,
+  saved whole by `save_outliers/3` (`product:update`), which ends the open
+  episodes of a metric no longer compared, or every one when it turns
+  outliers off (the hourly check ends any left on such a metric, also as
+  switched off); only turning them off asks first. A metric is checked
+  against last week's readings (`Outliers.last_week/3`, in a task) before it
+  can be added. It announces nothing
+  and writes no Activity entry, except when a person dismisses one
+  (`anomaly:dismiss`, `outlier_dismissed`), which keeps that device and
+  metric quiet until the device is back with its peers or on other
+  firmware (`Anomalies.dismissed_outliers/1`). On the Health tab it's a row of the
+  History card's detections, with no callout, chip or Usual line, since the
+  tab compares the device with its peers itself. A detector writes through
+  `suspect/2`, `record_check/2` (or `record_checks/1`, which both detectors
+  use to record a run's checks in one read and one write per 1,000),
+  `confirm/2`, `finish/3` and `record_ranges/3`, and reads through
+  `judged_product_ids/0`, `judged_products/0`, `open_for_product/2` and
+  `dismissed_since/2`, all of which take and return plain data, since a
+  detector in another application
   in the cluster calls them over `:erpc` (`NervesHub.AnomaliesTest` pins the
   shapes). Each stage and dismissal of any other detector's announces
   `anomalies:updated` on the device's topic, and writes an
@@ -435,6 +502,100 @@ when adding or removing one.
   (`anomaly_useful`, `anomaly_not_useful`) without announcing it. Both detectors'
   episodes are reasons a device needs attention in the devices list (see
   `components/device_list.ex` below). See [docs/anomalies.md](docs/anomalies.md).
+- `health_detections.ex` / `health_detections/` - detections the platform
+  raises itself. Flapping connections: a device that keeps dropping its
+  connection and coming back, kept as a
+  `flapping` row of `device_health_detections` (`Detection`), which
+  `NervesHub.Anomalies` never reads. Needs analytics alone
+  (`available?/0`), not the anomalies mode, and is on for every product
+  until its members turn it off. `FlappingDetector` checks each product
+  every five minutes (`Workers.CheckFlapping`) with the product's numbers
+  (`products.flapping`, `FlappingSettings`, saved only through
+  `save_flapping/3`, which ends the open ones when it turns flapping off),
+  reading unplanned drops from ClickHouse with
+  `Connections.unplanned_drops/3`. A dismissed one (`health_detection:dismiss`)
+  keeps its device quiet until it has held a connection for the hold
+  (`cleared_at`). Every read for a person goes through `where_visible/2`.
+  The Health signals page shows them on its Flapping connections tab
+  (`Components.FlappingConnections`) and edits the numbers in a section of
+  its Settings tab (`Components.FlappingSettings`), beside the anomalies'.
+  Failing updates: a device that keeps failing to take the firmware it's
+  sent, kept as an `update_failure` row (`UpdateFailureDetector`), opened,
+  confirmed and ended inside the transaction that records each update's
+  outcome (`UpdateHistory.record/3`), which may be nested in its caller's,
+  so its status change is announced by a job inserted there
+  (`Status.announce_after_commit/1`). It reads Postgres alone and is on for
+  every product until its members turn it off (`products.update_failures`,
+  saved only through `save_update_failures/3`). It ends as reset when the
+  device has nothing left to take (`Workers.CheckUpdateFailures`), and a
+  confirmed one is the devices list's `failing` reason, not the penalty box.
+  Reads for a person are in `HealthDetections.UpdateFailures`. The Health
+  signals page's Failing updates tab (`Components.FailingUpdates`) lists
+  them, or groups them by the firmware they can't take (`group=firmware`),
+  and a confirmed one shows on the device's Firmware History tab as a strip
+  under the run of failures it's about (`UpdateFailures.for_runs/3`).
+  Health evaluation also keeps a `threshold` detection for each metric over
+  a threshold of its health profile (`ThresholdDetector`), opening, moving
+  its `level` and ending it in the transaction that saves the verdict. A
+  dismissed threshold keeps its metric quiet until the metric is back within
+  its warning threshold. The Settings tab's Thresholds section lists the
+  product's health profiles under it, for a member who sees every device,
+  and edits the one picked in its URL (`profile`) as a draft
+  (`Components.ThresholdSettings`), saved whole by
+  `HealthProfiles.save_metrics/2`, with how many thresholds are open on each
+  metric. The page adds a platform profile itself, and its links to other
+  profiles ask first while there are unsaved changes. While there are some,
+  it shows what saving would do to the profile's devices: today's
+  `device_health` counts, moved by the difference between ClickHouse previews
+  of the saved and edited metrics (`HealthProfiles.preview_counts/5`), which
+  judge every device the way `HealthEvaluation` does but leave out readings
+  still in the analytics buffer. The product settings' old Device health
+  address (`/settings/health`) opens the Thresholds section.
+  Every alarm a device raises is also kept as an `alarm` detection, one per
+  name per device (`AlarmDetector`), written in the transaction that changes
+  `device_alarms` (`Devices.Alarms`), which locks the device's health row
+  before `device_alarms`: suspected when raised, confirmed once it has stayed
+  raised a while or been raised three times, and ended once it has stayed
+  clear a while, which `Workers.CheckAlarms` checks every minute, also
+  clearing one whose alarm left `device_alarms` some other way. A device
+  holds at most 10 names open or made in the last day, since each new name
+  opens one (past that, its product gets an `alarm_names_limit`
+  notification), and a name at most 48 episodes a day, after which it carries
+  its latest on (`ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE`,
+  `ALARM_DETECTIONS_MAX_EPISODES_PER_DAY`). What a confirmed one counts as
+  goes by its name: rules for a name or the start of names (`products.alarms`, `AlarmSettings`, saved only through
+  `save_alarms/3`, in the Settings tab's Alarms section,
+  `Components.AlarmSettings`, with how many devices each rule covers from
+  `AlarmStats`), and none counts until the product's members add one.
+  Dismissing one ends the detection, not the alarm. The Health signals
+  page lists them on its Alarms tab (`AlarmList`, drawn by
+  `Components.AlarmDetections`), narrowed by name in its `alarm` param.
+  A device's health status is worked out from its detections
+  (`HealthDetections.Status`): the worst level among those that count, by
+  what each kind counts as in the product (`products.health_status`,
+  `HealthStatusSettings`, saved only through `save_health_status/3`, on the
+  Settings tab's Health status section, `Components.HealthStatusSection`),
+  which the other sections' Counts toward health cards link to
+  (`Components.CountsTowardHealth`).
+  Whatever opens, confirms, moves or ends a detection works it out again in
+  the same transaction, locking the device's `device_health` row before
+  reading its detections (`Status.update/1`, or `Status.save/4` from health
+  evaluation), and announces it once committed (`Status.announce/1`); a
+  change to a whole product queues `Workers.RefreshHealthStatus`. The row
+  keeps the detections that count (`causes`) and when the status began
+  (`status_since`). The Health signals page's Overview tab
+  (`HealthDetections.Overview`, drawn by `Components.HealthOverview`) counts
+  the devices at each status, what drives them (each kind and metric open,
+  read from `causes`, with alarms by name and the names that don't count
+  rolled into one row) and the five unhealthy longest, all from Postgres
+  through the member's scope; the change since yesterday under each count
+  is read from ClickHouse in a task, for a member who sees every device.
+  Its History tab (`HealthDetections.History`, 7, 30 or 90 days in its
+  `days` param) is only for a member who sees every device, with analytics
+  on: each day's worst statuses and the median time back to healthy from
+  ClickHouse's `device_health_history`, and what each detector opened,
+  ended and made worse from Postgres, read together in one task. See
+  [docs/health_detections.md](docs/health_detections.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).
 - `audit_logs.ex` / `audit_logs/` - the audit log, written from the templates
@@ -495,12 +656,35 @@ when adding or removing one.
   - User-facing counterparts: `UserConsoleChannel`, `UserLocalShellChannel`.
 - `live/` — LiveViews (the dashboard). `live/devices/show.ex` is the device
   page; its tabs live in `components/device_page/*` as tab components that hook
-  into the LiveView. The Health tab's History card opens with a connection lane
-  (`components/device_page/connection_lane.ex`) over the span its charts show,
-  drawn from `Devices.ConnectionTimeline`: time offline with why it began and
-  where the device came back, and reconnects too quick to count as offline.
-  Hovering or tapping an offline span darkens the charts' matching Offline
-  bands (the `ConnectionLane` hook). The Health tab also sets the device
+  into the LiveView. The Health tab's History card opens with a timeline over
+  the span its charts show (`components/device_page/health_timeline.ex`),
+  read in one task as the tab opens, when the span changes, every minute and
+  on `anomalies:updated`. Every row of it shares one time axis
+  (`ConnectionLane.columns/0`) from `@4xl` up. Its Health row is the device's
+  status from ClickHouse's `device_health_history`
+  (`HealthDetections.Timeline.statuses/4`), each stretch naming the
+  detections behind it, with time asleep drawn as a pale tint of the status
+  it kept and other time offline hatched; hovering or tapping a stretch
+  lights those detections' rows (the `HealthTimeline` hook). Its Connection
+  row (`components/device_page/connection_lane.ex`) is drawn from
+  `Devices.ConnectionTimeline`: time asleep, time offline with why it began
+  and where the device came back, and reconnects too quick to count as
+  offline. Hovering or tapping an offline span darkens the charts' matching
+  Offline bands (the `ConnectionLane` hook). Under them is a table of the
+  device's detections over the span (`HealthDetections.Timeline.detections/4`):
+  thresholds, flapping connections and alarms, anomalies where they're
+  visible, and outliers where they're on too, for a member who sees every
+  device. Alarms are listed there and in the Now card like any detection;
+  only the Details tab lists the alarms raised now on their own
+  (`components/device_health/alarms_row.ex`). Each
+  row says what it did toward the status and where it is, with a bar for
+  when it was open (a threshold's, when it counted at each level). Its Now
+  card lists why the device is Warning or
+  Unhealthy, then what's open that doesn't count. Dismissing any kind, from
+  a row of the table, the Now card or an anomaly's callout, opens one dialog
+  (`Components.DetectionDismissal`), which says what the status becomes; the
+  permission it needs depends on the kind
+  (`HealthDetections.dismiss_permission/1`). The Health tab also sets the device
   beside its peers (`Outliers.compare/3`, once as the tab opens): a peers
   line under each reading, a row naming what it's unlike them on, and the
   peers' band behind each chart (the `healthPeers` plugin in the `Chart`
@@ -510,9 +694,8 @@ when adding or removing one.
   show, as it opens, when the span changes and on `anomalies:updated`: each
   open one gets a callout above Now (with Expected change and Not a problem
   for a member with `anomaly:dismiss`), a chip beside the health badge and a
-  Usual line on its reading, every one in the span gets a bar in the Anomalies
-  lane under the connection lane (`components/device_page/anomaly_lane.ex`),
-  and its chart draws the usual range and where the metric left it (the
+  Usual line on its reading, every one in the span gets a row in the
+  detections table, and its chart draws the usual range and where the metric left it (the
   `healthAnomalies` plugin in the `Chart` hook). The Firmware History tab draws
   `Devices.FirmwareHistory` down a rail; a run's attempts open under it 25 at
   a time and filter by the reason clicked, held per run in the tab's
@@ -544,9 +727,14 @@ when adding or removing one.
 - `components/` - shared function/live components. `components/fleet_composition.ex`
   draws `NervesHub.Insights` on a product's Insights page, and
   `components/fleet_trends.ex` its trends row as SVG drawn on the server.
+  `components/health_signals.ex` draws the Health signals page's Outliers
+  tab (a banner of a group's strips, whose group picker also sets the list
+  under it, and each outlier with a line of its furthest metric over the
+  group's band) and the Insights page's Device health signals card. Whether
+  the strips are open is the user's `peer_strips` preference.
   `components/outliers.ex` draws a device that's unlike its peers wherever
-  it shows (the devices list's chip and peek, the Insights section of strips
-  per group, the Health tab's chip), and writes the copy, all in
+  it shows (the devices list's chip and peek, the Health signals page's
+  strips per group, the Health tab's chip), and writes the copy, all in
   fuchsia (`outlier` in `app.css`): an outlier isn't unhealthy, so it keeps
   out of the status colours.
   `components/fleet.ex`
@@ -556,14 +744,15 @@ when adding or removing one.
   state tabs (All, Online, Needs attention, Updating, Offline) and row cells;
   each tab is a `state` filter in `DeviceFiltering`, counted together by
   `Devices.state_counts/3` in one query. That query reads each device's open
-  anomaly episodes once (`DeviceFiltering.join_open_episodes/3`), and asks
+  anomaly episodes and confirmed failing updates once
+  (`DeviceFiltering.join_open_episodes/3`), and asks
   once whether the viewer sees every device (`Visibility.sees_every_device/2`):
   done per count and per device, either costs enough that PostgreSQL
   JIT-compiles the query, adding a second to each list load.
   Needs attention is a list rather than the table,
-  split by why (`reason`): the problems (unhealthy, failing, not seen in 14
-  days), then, where the product's anomalies are visible, an anomaly of the
-  device's own and unlike its peers (the peers detector's episodes, which a
+  split by why (`reason`): the problems (unhealthy, failing updates), then, where
+  the product's anomalies are visible, an anomaly of the device's own and
+  unlike its peers (the peers detector's episodes, which a
   member who sees only some devices never gets, and which `family=` narrows
   to `Outliers.families/0`). Its definitions live in
   `DeviceFiltering.reason_dynamic/2`, and the row text in
@@ -635,6 +824,13 @@ when adding or removing one.
   (`Accounts.prove_pending_email/2`). A button that opens a menu points
   its chevron the way the menu opens (up in the footer, down for the product
   switcher) and flips it while open, read from its `aria-expanded`.
+  A device's health status is drawn by `components/device_health/status_badge.ex`
+  wherever it shows (the devices list, the peek, the Details and Health
+  tabs), naming the detection that drives it, with every one listed in a
+  tooltip. An alarm is named by the last dotted part of its name there and
+  in the Health signals Overview's detection chips, and whole everywhere
+  else, in mono. Alarms are blue (`alarm` in `app.css`). A tooltip inside
+  something that clips, such as the devices table, sets `strategy="fixed"`.
   Every detail, new and edit page draws its breadcrumb with
   `components/breadcrumb.ex` (the list's name, a chevron, then the item), so
   a new page uses it rather than writing its own. Asking before an action
@@ -731,27 +927,21 @@ when adding or removing one.
   recalculation after the queueing settles it, and the group's orchestrator
   settles any left behind on its two-minute tick
   (`ManagedDeployments.settle_delta_statuses/1`).
-  A product's settings are three LiveViews, General (`live/product/settings.ex`),
-  Device health (`live/product/health_profiles.ex`) and API keys
-  (`live/product/api_keys.ex`), sharing their title and tabs from
+  A product's settings are two LiveViews, General (`live/product/settings.ex`)
+  and API keys (`live/product/api_keys.ex`), sharing their title and tabs from
   `components/product_settings.ex`. General is titled cards in two columns,
   like the device page's Settings tab, and draws its toggles with
   `components/switch.ex`. Anything there that changes every device, or can't
-  be undone, or takes something from every member's pages (turning outliers
-  off), asks first in a `Dialog.confirm/1` that one assign drives
+  be undone, asks first in a `Dialog.confirm/1` that one assign drives
   (`@confirm` on General, `@dialog` on API keys); each event that opens one
   checks the same permission as the event that acts. API keys uses it for its
   create form and deactivating a key too, and for the one-time key, which sets
   `dismissible` to false: no Cancel, and Escape and a click outside do
   nothing, so a stray click can't throw the key away. The dialog must not
   clip, because the API keys role picker is a popover that hangs past the
-  footer. Device health edits one profile at a time as a draft, saved whole by
-  `HealthProfiles.save_metrics/2`. While there are unsaved changes it shows
-  what saving would do to the profile's devices: today's `device_health`
-  counts, moved by the difference between ClickHouse previews of the saved
-  and edited metrics (`HealthProfiles.preview_counts/5`), which judge every
-  device the way `HealthEvaluation` does but leave out readings still in the
-  analytics buffer.
+  footer. Health profiles, anomalies and outliers are switched and edited on
+  the Health signals page's Settings tab (see `anomalies.ex` and
+  `health_detections.ex` above), not here.
 - `controllers/` — JSON API (`controllers/api/`) and others. The API's
   devices list casts its filters with `DeviceFiltering.cast_filters/1`, as
   the web UI casts them with `parse_filters/1`, but answers a key that isn't

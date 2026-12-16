@@ -11,7 +11,6 @@ defmodule NervesHub.Insights.TrendsTest do
   alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DeviceFirmwares
   alias NervesHub.Devices.DeviceHealthHistory
-  alias NervesHub.Devices.Health
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Fixtures
   alias NervesHub.Insights
@@ -187,7 +186,7 @@ defmodule NervesHub.Insights.TrendsTest do
       recorded(DeviceHealthHistory, device, 2)
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "data" => %{},
           "status" => :healthy,

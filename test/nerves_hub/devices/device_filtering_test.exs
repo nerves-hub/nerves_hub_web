@@ -7,7 +7,6 @@ defmodule NervesHub.Devices.DeviceFilteringTest do
   alias NervesHub.Devices.AdvancedQuery.Schema
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFiltering
-  alias NervesHub.Devices.Health
   alias NervesHub.Devices.PinnedDevice
   alias NervesHub.Devices.Pinning
   alias NervesHub.Devices.Updates
@@ -385,7 +384,7 @@ defmodule NervesHub.Devices.DeviceFilteringTest do
 
   defp save_health(device, status) do
     {:ok, _} =
-      Health.save_device_health(%{
+      Fixtures.device_health_fixture(%{
         "device_id" => device.id,
         "status" => status,
         "status_reasons" => %{}

@@ -63,7 +63,7 @@
             <a
               id="export-devices"
               role="menuitem"
-              href={~p"/org/#{@org}/#{@product}/devices/export?#{@params}"}
+              href={export_path(@org, @product, @params)}
               download
               phx-click={JS.hide(to: "#export-devices-menu")}
               class="flex flex-col gap-0.5 rounded px-2.5 py-2 hover:bg-surface-muted"
@@ -74,7 +74,7 @@
             <a
               id="export-devices-with-certificates"
               role="menuitem"
-              href={~p"/org/#{@org}/#{@product}/devices/export?#{Map.put(@params, "include_certificates", "true")}"}
+              href={export_path(@org, @product, @params, include_certificates: true)}
               download
               phx-click={JS.hide(to: "#export-devices-menu")}
               class="flex flex-col gap-0.5 rounded px-2.5 py-2 hover:bg-surface-muted"
@@ -258,6 +258,7 @@
                 <DeviceList.attention_row
                   device={device}
                   anomalies={Map.get(@anomalies, device.id, [])}
+                  failing={@failing_updates[device.id]}
                   status={@device_statuses.result[device.id]}
                   reason={@current_filters.reason}
                   family={@family}
@@ -418,7 +419,7 @@
                   </td>
 
                   <td class={["max-sm:col-start-4 max-sm:row-start-1 max-sm:ml-2 max-sm:justify-self-end", column_class(@current_scope.user, :health)]}>
-                    <DeviceList.health device_id={device.id} health={device.latest_health} />
+                    <DeviceList.health device_id={device.id} health={device.latest_health} time_zone={@time_zone} />
                   </td>
 
                   <td class={[
@@ -500,6 +501,7 @@
     progress={@progress[device.id]}
     data={@peek}
     anomalies={Map.get(@anomalies, device.id, [])}
+    failing={@failing_updates[device.id]}
     prefer={@current_filters.reason}
     family={@family}
     time_zone={@time_zone}

@@ -4,11 +4,11 @@ defmodule NervesHub.Workers.CheckAnomalies do
   (`NervesHub.Anomalies.BasicDetector.check/3`), at minutes 5, 20, 35 and 50,
   so the analytics buffer has written out the quarter-hour that just ended.
 
-  Run by cron with no arguments, it queues one job per product whose
-  anomalies aren't off, and each of those checks one product. A product never
-  has more than one job waiting or running, however long ago it was queued,
-  so checks that fall behind don't pile up. Only where analytics is on, since
-  the readings are in ClickHouse.
+  Run by cron with no arguments, it queues one job per product whose anomalies
+  aren't off, to check that product, and none where the instance has anomalies
+  off (`Anomalies.enabled?/0`). A product never has more than one job waiting
+  or running, however long ago it was queued, so checks that fall behind don't
+  pile up. Only where analytics is on, since the readings are in ClickHouse.
 
   Each job reads its product's mode as it runs, and raises anomalies only
   where the instance's setting lets the basic detector
@@ -28,12 +28,13 @@ defmodule NervesHub.Workers.CheckAnomalies do
 
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.BasicDetector
+  alias NervesHub.Workers.PerProduct
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"product_id" => product_id}}) do
     case Anomalies.get_product(product_id) do
       {:ok, product} ->
-        case BasicDetector.check(product.id, DateTime.utc_now(), raise: BasicDetector.raises_in?(product.anomalies)) do
+        case BasicDetector.check(product, DateTime.utc_now(), raise: BasicDetector.raises_in?(product.anomalies)) do
           {:ok, _counts} -> :ok
           {:error, error} -> {:cancel, error}
         end
@@ -46,12 +47,7 @@ defmodule NervesHub.Workers.CheckAnomalies do
 
   def perform(%Oban.Job{}) do
     if Application.get_env(:nerves_hub, :analytics_enabled) do
-      # One at a time: `Oban.insert_all/1` ignores `unique` on the basic
-      # engine, and a product's job still waiting from the last run would
-      # get another behind it.
-      Enum.each(Anomalies.judged_product_ids(), fn product_id ->
-        {:ok, _job} = Oban.insert(new(%{product_id: product_id}))
-      end)
+      PerProduct.queue(__MODULE__, Anomalies.judged_product_ids())
     end
 
     :ok

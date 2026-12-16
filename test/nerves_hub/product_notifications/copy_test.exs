@@ -136,6 +136,31 @@ defmodule NervesHub.ProductNotifications.CopyTest do
     end
   end
 
+  describe "alarm_names_limit" do
+    test "names the device and the first alarm it didn't keep, and says what to do" do
+      metadata = %{identifier: "probe-7", alarm: "Sensor.42.Timeout", max_names: 10}
+
+      card = Copy.card(notification(:alarm_names_limit, metadata))
+      full = Copy.full(:alarm_names_limit, metadata)
+
+      assert card.title == "A device raised more different alarms than NervesHub keeps."
+      assert card.message =~ "It raised more than 10 different alarms in a day"
+      assert card.message =~ "'Sensor.42.Timeout'"
+      assert card.message =~ "move that into the alarm's description"
+      assert full.message =~ "The device 'probe-7' raised more than 10 different alarms"
+      assert Copy.detail(notification(:alarm_names_limit, metadata)) == "Sensor.42.Timeout"
+    end
+
+    test "rolls many devices up into one card" do
+      latest = notification(:alarm_names_limit, %{identifier: "a", alarm: "X", max_names: 10})
+
+      assert %{title: "3 devices raised more different alarms than NervesHub keeps.", message: message} =
+               Copy.rollup(:alarm_names_limit, 3, 3, latest)
+
+      assert message =~ "Past 10 different alarms in a day"
+    end
+  end
+
   test "detail/1 says what sets one device's notification apart" do
     assert Copy.detail(notification(:extension_failure, %{identifier: "a", extension: "geo", reason: ":enoent"})) ==
              "geo: :enoent"

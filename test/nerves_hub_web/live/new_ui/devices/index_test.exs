@@ -4,7 +4,6 @@ defmodule NervesHubWeb.Live.NewUI.Devices.IndexTest do
 
   alias NervesHub.DeviceEvents
   alias NervesHub.Devices
-  alias NervesHub.Devices.Health
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
   alias NervesHub.Repo
@@ -187,7 +186,7 @@ defmodule NervesHubWeb.Live.NewUI.Devices.IndexTest do
       device2 = Fixtures.device_fixture(org, product, firmware)
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device2.id,
           "data" => %{},
           "status" => :healthy,
@@ -220,7 +219,7 @@ defmodule NervesHubWeb.Live.NewUI.Devices.IndexTest do
       device2 = Fixtures.device_fixture(org, product, firmware, %{tags: ["foo", "bar"]})
 
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device2.id,
           "data" => %{},
           "status" => :healthy,

@@ -7,8 +7,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   attention tab lists (`Devices.attention_count/2`), or failing that,
   warnings. Components the
   components that need attention, Deployment groups the group
-  count and any release awaiting approval, Errors the open issues, Anomalies the
-  open anomalies, and Notifications the total. Offline devices are never shown, since every product has some. On the
+  count and any release awaiting approval, Errors the open issues, Health signals the
+  open anomalies, flapping connections and failing updates, and Notifications the total. Offline devices are never shown, since every product has some. On the
   rail a dot or count on the icon stands in for the line, and a tooltip spells it
   out. Figures are counted synchronously when the product changes, so links don't
   shift as they arrive, and they never update live. The one exception is the
@@ -17,9 +17,13 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   (`notifications_count:`). The switcher's figures for every
   product in the organization are counted only when it opens. A member who sees only
   some devices gets none of the product-wide pages or figures, except the online
-  count and the Anomalies link, which cover only the devices they can see. The
-  Anomalies link shows only where the product's anomalies are visible
-  (`Anomalies.visible?/2`), so in preview only to server admins. The root carries
+  count and the Health signals link, which cover only the devices they can see.
+  Every product has the Health signals link, since every device has a
+  health status. Its count is the open anomalies, where they're visible
+  (`Anomalies.visible?/2`, so in preview only to server admins), flapping
+  connections, where they're looked for (`HealthDetections.available?/0`),
+  and failing updates. Outliers aren't counted, since that would read
+  ClickHouse on every page. The root carries
   `data-attention` with the most severe status, which the phone top bar's menu
   button shows as a dot (see `app.css`).
   """
@@ -32,6 +36,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.Health
   alias NervesHub.ErrorReports
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.UpdateFailures
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.Workflows
   alias NervesHub.ProductNotifications
@@ -104,7 +110,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
     archives: "Archives",
     support_scripts: "Support scripts",
     errors: "Errors",
-    anomalies: "Anomalies",
+    health_signals: "Health signals",
     notifications: "Notifications",
     settings: "Product settings"
   }
@@ -119,10 +125,33 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
   ## Figures
 
+  # The open anomalies, flapping connections and failing updates, violet
+  # while an anomaly is among them.
+  defp health_signals_pill(%{anomalies: anomalies, flapping: flapping, update_failures: failing}) do
+    case {anomalies || 0, (anomalies || 0) + (flapping || 0) + failing} do
+      {_anomalies, 0} -> false
+      {0, open} -> {:neutral, "#{delimited(open)} open"}
+      {_anomalies, open} -> {:anomaly, "#{delimited(open)} open"}
+    end
+  end
+
+  defp health_signals_label(%{anomalies: anomalies, flapping: flapping, update_failures: failing}) do
+    [
+      anomalies && Fleet.count_noun(anomalies, "open anomaly", "open anomalies"),
+      flapping && Fleet.count_noun(flapping, "open flapping connection", "open flapping connections"),
+      if(failing > 0, do: Fleet.count_noun(failing, "device failing updates", "devices failing updates"))
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(", ")
+    |> then(&if(&1 != "", do: &1))
+  end
+
   # Everything the links show for the scope's product.
   defp load_status(%Scope{product: product} = scope) do
     online = Products.get_product_counts(scope, product.id)
     anomalies = if Anomalies.visible?(scope, product), do: Anomalies.open_count(scope, product)
+    flapping = if HealthDetections.available?(), do: HealthDetections.open_count(scope, product)
+    update_failures = UpdateFailures.open_count(scope, product)
 
     if Scope.devices_limited?(scope) do
       %{
@@ -134,7 +163,9 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         errors: nil,
         components: nil,
         notifications: nil,
-        anomalies: anomalies
+        anomalies: anomalies,
+        flapping: flapping,
+        update_failures: update_failures
       }
     else
       %{
@@ -147,7 +178,9 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         errors: if(product.extensions.error_reports, do: ErrorReports.status_counts(product).unresolved),
         components: if(product.extensions.components, do: Components.product_missing_count(product)),
         notifications: ProductNotifications.count(product),
-        anomalies: anomalies
+        anomalies: anomalies,
+        flapping: flapping,
+        update_failures: update_failures
       }
     end
   end
@@ -355,7 +388,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             selected_icon="lucide-file-code-corner--bold"
           />
 
-          <.divider :if={@status.every_device? || @status.anomalies} />
+          <.divider />
 
           <%= if @status.every_device? do %>
             <.nav_link
@@ -371,19 +404,17 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             />
           <% end %>
 
-          <%!-- Where the product's anomalies are visible (`Anomalies.visible?/2`),
-                to a member who sees only some devices too: the page lists
-                only theirs. --%>
+          <%!-- Every product's, to a member who sees only some devices too,
+                since the page lists only theirs. --%>
           <.nav_link
-            :if={@status.anomalies}
-            id="nav-anomalies"
-            label="Anomalies"
-            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/anomalies"}
-            selected={@selected_tab == :anomalies}
-            icon="lucide-trending-up"
-            selected_icon="lucide-trending-up--bold"
-            pill={@status.anomalies > 0 && {:anomaly, "#{delimited(@status.anomalies)} open"}}
-            pill_label={Fleet.count_noun(@status.anomalies, "open anomaly", "open anomalies")}
+            id="nav-health-signals"
+            label="Health signals"
+            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/health"}
+            selected={@selected_tab == :health_signals}
+            icon="lucide-heart-pulse"
+            selected_icon="lucide-heart-pulse--bold"
+            pill={health_signals_pill(@status)}
+            pill_label={health_signals_label(@status)}
           />
 
           <%= if @status.every_device? do %>

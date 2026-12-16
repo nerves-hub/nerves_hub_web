@@ -2,8 +2,8 @@ defmodule NervesHubWeb.Components.Outliers do
   @moduledoc """
   How a device that's unlike its peers (`NervesHub.Insights.Outliers`) is
   shown, wherever it is: the chip and peek of the devices list's Needs
-  attention tab, a strip of a group's devices on the Insights page, and the
-  comparison on a device's Health tab.
+  attention tab, the strips of a group's devices on the Outliers tab of the
+  Health signals page, and the comparison on a device's Health tab.
 
   Everything here is fuchsia (`outlier` in `app.css`): an outlier isn't
   unhealthy, so it stays out of the status colours.
@@ -14,9 +14,6 @@ defmodule NervesHubWeb.Components.Outliers do
 
   alias NervesHub.Insights.Outliers
   alias NervesHubWeb.Components.DeviceHealth.MetricLabels
-  alias NervesHubWeb.Components.FleetComposition
-  alias Phoenix.LiveView.AsyncResult
-  alias Phoenix.LiveView.JS
 
   @labels %{
     "mem_used_percent" => "Memory",
@@ -53,12 +50,8 @@ defmodule NervesHubWeb.Components.Outliers do
   # bigger than this is drawn from a sample. Outliers are always drawn.
   @strip_dots 300
 
-  # The Insights section's strips, in this order, for a group that reports them.
+  # The Health signals page's strips, in this order, for a group that reports them.
   @strip_keys ~w(mem_used_percent cpu_temp cpu_usage_percent load_1min disk_used_percentage)
-
-  # How many of the Insights section's groups are tabs before the rest go in
-  # a menu.
-  @shown_groups 5
 
   @doc ~s(What a metric is called here: "Memory", "Load, 1 min", or for one a device names itself, its label in `custom_labels`, else a title made from its key.)
   @spec label(String.t(), map() | nil) :: String.t()
@@ -182,11 +175,6 @@ defmodule NervesHubWeb.Components.Outliers do
   def memory(0), do: "memory unknown"
   def memory(mb) when mb < 1000, do: "#{mb} MB"
   def memory(mb), do: "#{round(mb / 1024)} GB"
-
-  @doc "A device identifier short enough to label a dot: its last eight characters."
-  @spec short_identifier(String.t()) :: String.t()
-  def short_identifier(identifier) when byte_size(identifier) > 9, do: "…" <> String.slice(identifier, -8, 8)
-  def short_identifier(identifier), do: identifier
 
   @doc """
   A device's outlying metrics, one for each family: memory in percent and in
@@ -437,9 +425,9 @@ defmodule NervesHubWeb.Components.Outliers do
   attr(:typical, :float, required: true, doc: "the group's median of `values`, which the row's label shows too")
 
   @doc """
-  One metric across a group's devices: a dot for each at its median over
-  the window, a tick at the group's typical value, and the outliers in
-  fuchsia, named.
+  One metric across a group's devices, in a 28px strip: a dot for each at
+  its median over the window, a tick at the group's typical value, and the
+  outliers in fuchsia, each named in a tooltip.
 
   A group of more than 300 devices is drawn from a sample, though outliers
   are always drawn. Each dot sits at a height inside the track hashed from
@@ -454,32 +442,19 @@ defmodule NervesHubWeb.Components.Outliers do
 
     assigns =
       assign(assigns,
-        dots: Enum.map(sample(crowd), fn {id, value} -> %{x: x.(value), y: 24 + rem(:erlang.phash2(id), 16)} end),
-        marked:
-          marked
-          |> Enum.map(fn {id, value} -> %{x: x.(value), identifier: outliers[id]} end)
-          |> Enum.sort_by(& &1.x)
-          |> label_room(),
-        x: x,
-        low: low,
-        high: high
+        dots: Enum.map(sample(crowd), fn {id, value} -> %{x: x.(value), y: 9 + rem(:erlang.phash2(id), 11)} end),
+        marked: Enum.map(marked, fn {id, value} -> %{x: x.(value), identifier: outliers[id]} end),
+        x: x
       )
 
     ~H"""
-    <svg width="100%" height="62" class="block overflow-visible" role="img" aria-label={"#{label(@key)} across the group's devices"}>
-      <line x1="0" y1="31.5" x2="100%" y2="31.5" class="stroke-surface-muted" stroke-width="20" />
-      <circle :for={dot <- @dots} cx={"#{dot.x}%"} cy={dot.y} r="2.5" class="fill-base-500/40" />
-      <line :if={@typical} x1={"#{@x.(@typical)}%"} y1="18" x2={"#{@x.(@typical)}%"} y2="45" class="stroke-content-body" stroke-width="1.5" />
-      <g :for={mark <- @marked}>
-        <circle cx={"#{mark.x}%"} cy="31.5" r="4.5" class="fill-outlier-mark stroke-surface-raised" stroke-width="1.5">
-          <title>{mark.identifier}</title>
-        </circle>
-        <text :if={mark.label?} x={"#{mark.x}%"} y="9" text-anchor={anchor(mark.x)} class="fill-outlier-content font-mono text-[10px]">
-          {short_identifier(mark.identifier)}
-        </text>
-      </g>
-      <text x="0" y="58" class="fill-content-faint text-[10px]">{value(@key, @low)}</text>
-      <text x="100%" y="58" text-anchor="end" class="fill-content-faint text-[10px]">{value(@key, @high)}</text>
+    <svg width="100%" height="28" class="block overflow-visible" role="img" aria-label={"#{label(@key)} across the group's devices"}>
+      <line x1="0" y1="14" x2="100%" y2="14" class="stroke-surface-muted" stroke-width="14" />
+      <circle :for={dot <- @dots} cx={"#{dot.x}%"} cy={dot.y} r="2" class="fill-base-500/40" />
+      <line :if={@typical} x1={"#{@x.(@typical)}%"} y1="4" x2={"#{@x.(@typical)}%"} y2="24" class="stroke-content-body" stroke-width="1.5" />
+      <circle :for={mark <- @marked} cx={"#{mark.x}%"} cy="14" r="3.5" class="fill-outlier-mark">
+        <title>{mark.identifier}</title>
+      </circle>
     </svg>
     """
   end
@@ -516,263 +491,33 @@ defmodule NervesHubWeb.Components.Outliers do
   defp sample(values) when length(values) <= @strip_dots, do: values
   defp sample(values), do: values |> Enum.sort_by(&:erlang.phash2(elem(&1, 0))) |> Enum.take(@strip_dots)
 
-  # A label near either end lines up with it rather than running past it.
-  defp anchor(x) when x < 8, do: "start"
-  defp anchor(x) when x > 92, do: "end"
-  defp anchor(_x), do: "middle"
-
-  # Names an outlier only where its label won't run into the one before.
-  defp label_room(marks) do
-    {marks, _last} =
-      Enum.map_reduce(marks, nil, fn mark, last ->
-        if is_nil(last) or mark.x - last >= 14 do
-          {Map.put(mark, :label?, true), mark.x}
-        else
-          {Map.put(mark, :label?, false), last}
-        end
-      end)
-
-    marks
-  end
-
-  attr(:found, AsyncResult, required: true, doc: "an `AsyncResult` of `Outliers.find/3`")
-  attr(:period, :string, required: true, doc: "one of `Outliers.periods/0`")
-  attr(:group, :any, required: true, doc: "the group picked, as `{firmware_uuid, ram_mb}`, or nil")
-  attr(:spread, AsyncResult, required: true, doc: "an `AsyncResult` of `Outliers.spread/5` for the group picked")
-  attr(:devices_path, :string, required: true)
-
-  attr(:peers_listed, :boolean,
-    default: false,
-    doc: """
-    whether the devices list's Needs attention tab lists devices unlike their
-    peers, which it does where the product's anomalies are visible, and so
-    whether to link to them
-    """
-  )
-
   @doc """
-  The Insights page's section: the groups compared as tabs, each with how
-  many of its devices are outliers, and a strip for each metric of the group
-  picked. Sends `set-outliers-period` (with `value`) and `pick-outlier-group`
-  (with `firmware` and `ram`).
-  """
-  def insights_section(assigns) do
-    assigns = assign(assigns, :result, assigns.found.result)
-
-    ~H"""
-    <section id="outliers" class="flex flex-col gap-3.5">
-      <div class="flex flex-col gap-2.5 sm:flex-row sm:items-end sm:justify-between sm:gap-6 sm:pb-1">
-        <div class="flex min-w-0 flex-col gap-1">
-          <h2 class="text-card-title text-content-strong">Devices unlike the others on their firmware</h2>
-          <p :if={@result} id="outliers-summary" class="text-xs text-content-muted">
-            {summary(@result)} · a group is a firmware and a memory size
-          </p>
-          <p :if={!@result} class="text-xs text-content-muted">A group is a firmware and a memory size</p>
-        </div>
-        <div
-          id="outliers-period"
-          role="group"
-          aria-label="Period"
-          aria-busy={@found.loading && "true"}
-          class={[
-            "flex shrink-0 overflow-clip rounded-md border border-line-control max-sm:w-full",
-            @found.loading && "pointer-events-none opacity-60"
-          ]}
-        >
-          <FleetComposition.segment
-            :for={period <- Outliers.periods()}
-            phx-click="set-outliers-period"
-            value={period}
-            selected={@period == period}
-            class="h-7 max-sm:flex-1"
-          >
-            {period_label(period)}
-          </FleetComposition.segment>
-        </div>
-      </div>
-
-      <div :if={@found.failed && !@result} id="outliers-failed" class="rounded-card border border-line-default bg-surface-raised px-5 py-6 text-xs text-content-muted">
-        The devices couldn't be compared just now. Open the page again to try once more.
-      </div>
-
-      <div :if={!@result && !@found.failed} class="flex flex-col gap-3.5" aria-busy="true">
-        <div class="flex h-8 items-end gap-6 border-b border-line-default">
-          <span :for={_ <- 1..3} class="mb-3 h-2 w-24 animate-pulse rounded-full bg-surface-muted motion-reduce:animate-none"></span>
-        </div>
-        <.strips_skeleton />
-      </div>
-
-      <div :if={@result} class={["flex flex-col gap-3.5 transition-opacity", @found.loading && "opacity-60"]}>
-        <%= if compared(@result) == [] do %>
-          <div id="outliers-none-compared" class="rounded-card border border-line-default bg-surface-raised px-5 py-6 text-xs text-content-muted">
-            No group has {Outliers.min_group()} devices reporting metrics {window(@period)}, so nothing was compared.
-          </div>
-        <% else %>
-          <.group_tabs result={@result} group={@group} />
-
-          <.strips_skeleton :if={!@spread.ok? && !@spread.failed} />
-          <div :if={@spread.failed && !@spread.ok?} class="rounded-card border border-line-default bg-surface-raised px-5 py-6 text-xs text-content-muted">
-            This group's devices couldn't be read just now. Open the page again to try once more.
-          </div>
-          <ul
-            :if={@spread.ok?}
-            id="outlier-strips"
-            class={["rounded-card border border-line-default bg-surface-raised transition-opacity", @spread.loading && "opacity-60"]}
-          >
-            <li
-              :for={strip <- strips(@result, @group, @spread.result)}
-              id={"outlier-strip-#{strip.key}"}
-              class="flex items-center gap-6 border-b border-line-subtle px-5 py-3 last:border-b-0 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-x-3 max-sm:gap-y-1 max-sm:px-4"
-            >
-              <div class="flex w-42 shrink-0 flex-col gap-0.5 max-sm:w-auto">
-                <span class="text-ui/4 font-medium text-content-strong">{label(strip.key)}</span>
-                <span class="text-xs text-content-faint">typical {value(strip.key, strip.typical)}</span>
-              </div>
-              <%!-- On a phone the strip takes a line of its own, under its
-                    name and count. --%>
-              <div class="min-w-0 flex-1 max-sm:order-last max-sm:col-span-2">
-                <.strip key={strip.key} values={strip.values} outliers={strip.outliers} typical={strip.typical} />
-              </div>
-              <div class="flex w-20 shrink-0 flex-col items-end gap-0.5 text-right max-sm:w-auto">
-                <%= if strip.outliers == [] do %>
-                  <span class="text-ui/4 text-content-faint">None</span>
-                <% else %>
-                  <span class="text-ui/4 text-outlier-content">
-                    {length(strip.outliers)} {if length(strip.outliers) == 1, do: "device", else: "devices"}
-                  </span>
-                  <.link
-                    :if={@peers_listed and @period == Outliers.default_period()}
-                    navigate={"#{@devices_path}?state=attention&reason=peers&family=#{Outliers.family(strip.key)}"}
-                    class="text-xs text-primary hover:underline light:text-indigo-600"
-                  >
-                    View →
-                  </.link>
-                <% end %>
-              </div>
-            </li>
-          </ul>
-        <% end %>
-
-        <div class="flex flex-col gap-1 px-1 text-xs sm:flex-row sm:items-baseline sm:justify-between sm:gap-6">
-          <.not_compared groups={Enum.reject(@result.groups, & &1.compared?)} />
-          <.link
-            :if={@peers_listed and @period == Outliers.default_period() and @result.devices != []}
-            navigate={"#{@devices_path}?state=attention&reason=peers"}
-            class="ml-auto shrink-0 font-medium text-primary hover:underline light:text-indigo-600"
-          >
-            Outliers in Needs attention →
-          </.link>
-        </div>
-      </div>
-    </section>
-    """
-  end
-
-  attr(:result, :map, required: true)
-  attr(:group, :any, required: true)
-
-  # The groups compared, those with the most outliers first. Five fit beside
-  # each other; the rest go in a menu, unless one of them is picked, which
-  # takes the fifth place.
-  defp group_tabs(assigns) do
-    counts = Enum.frequencies_by(assigns.result.devices, &{&1.firmware_uuid, &1.ram_mb})
-    groups = sorted_groups(assigns.result, counts)
-    shown = Enum.take(groups, @shown_groups)
-
-    shown =
-      case Enum.find(groups, &(group_key(&1) == assigns.group)) do
-        nil -> shown
-        picked -> if picked in shown, do: shown, else: Enum.take(shown, @shown_groups - 1) ++ [picked]
-      end
-
-    assigns = assign(assigns, counts: counts, shown: shown, more: groups -- shown)
-
-    ~H"""
-    <div id="outlier-groups" role="tablist" aria-label="Groups" class="flex items-end gap-6 border-b border-line-default max-sm:scrollbar-none max-sm:overflow-x-auto">
-      <button
-        :for={group <- @shown}
-        type="button"
-        role="tab"
-        aria-selected={to_string(group_key(group) == @group)}
-        phx-click="pick-outlier-group"
-        phx-value-firmware={group.firmware_uuid}
-        phx-value-ram={group.ram_mb}
-        class={[
-          "-mb-px flex shrink-0 cursor-pointer items-center gap-2 border-b-2 pb-2.5 font-mono text-ui/4 whitespace-nowrap",
-          if(group_key(group) == @group,
-            do: "border-primary font-semibold text-content-strong light:border-indigo-600",
-            else: "border-transparent text-content-body hover:text-content-strong"
-          )
-        ]}
-      >
-        {group_label(group)}
-        <span class="font-sans text-xs font-normal text-content-faint">{number_to_delimited(group.devices, precision: 0)}</span>
-        <.outlier_badge :if={counts_for(@counts, group) > 0} count={counts_for(@counts, group)} />
-      </button>
-      <div :if={@more != []} class="relative -mb-px shrink-0 pb-2.5">
-        <button
-          type="button"
-          id="outlier-groups-more"
-          phx-click={JS.toggle(to: "#outlier-groups-menu")}
-          class="flex cursor-pointer items-center gap-1 text-ui/4 whitespace-nowrap text-content-muted hover:text-content-strong"
-        >
-          {length(@more)} more <span class="lucide-chevron-down size-3.5" aria-hidden="true"></span>
-        </button>
-        <div
-          id="outlier-groups-menu"
-          style="display: none"
-          phx-click-away={JS.hide(to: "#outlier-groups-menu")}
-          class="absolute top-full left-0 z-20 mt-1 flex min-w-56 flex-col rounded-md border border-line-default bg-surface-raised py-1 shadow-lg"
-        >
-          <button
-            :for={group <- @more}
-            type="button"
-            phx-click={JS.push("pick-outlier-group", value: %{firmware: group.firmware_uuid, ram: group.ram_mb}) |> JS.hide(to: "#outlier-groups-menu")}
-            class="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-left font-mono text-ui/4 text-content-body hover:bg-surface-muted hover:text-content-strong"
-          >
-            <span class="flex-1">{group_label(group)}</span>
-            <span class="font-sans text-xs text-content-faint">{number_to_delimited(group.devices, precision: 0)}</span>
-            <.outlier_badge :if={counts_for(@counts, group) > 0} count={counts_for(@counts, group)} />
-          </button>
-        </div>
-      </div>
-    </div>
-    """
-  end
-
-  attr(:count, :integer, required: true)
-
-  defp outlier_badge(assigns) do
-    ~H"""
-    <span class="inline-flex h-4.5 items-center rounded-full bg-outlier-soft px-1.5 font-mono text-2xs font-normal text-outlier-content">
-      {@count}
-    </span>
-    """
-  end
-
-  defp strips_skeleton(assigns) do
-    ~H"""
-    <div class="rounded-card border border-line-default bg-surface-raised" aria-busy="true">
-      <div :for={_ <- 1..5} class="flex h-21.5 items-center gap-6 border-b border-line-subtle px-5 last:border-b-0">
-        <span class="h-2 w-24 animate-pulse rounded-full bg-surface-muted motion-reduce:animate-none"></span>
-        <span class="h-5 flex-1 animate-pulse rounded-sm bg-surface-muted motion-reduce:animate-none"></span>
-      </div>
-    </div>
-    """
-  end
-
-  @doc """
-  The group the Insights section opens on: the compared group with the most
-  outliers, the largest of those that tie. Nil when no group was compared.
+  The group the Health signals page opens on: the compared group with the
+  most outliers, the largest of those that tie. Nil when no group was
+  compared.
   """
   @spec default_group(Outliers.t()) :: {String.t(), non_neg_integer()} | nil
   def default_group(result) do
-    counts = Enum.frequencies_by(result.devices, &{&1.firmware_uuid, &1.ram_mb})
-
-    case sorted_groups(result, counts) do
-      [first | _] -> group_key(first)
+    case ranked_groups(result) do
+      [{first, _count} | _] -> group_key(first)
       [] -> nil
     end
+  end
+
+  @doc """
+  The groups compared in `result`, each with how many of its devices are
+  outliers, those with the most first, the largest of those that tie.
+  """
+  @spec ranked_groups(Outliers.t()) :: [{Outliers.group(), non_neg_integer()}]
+  def ranked_groups(result) do
+    counts = Enum.frequencies_by(result.devices, &{&1.firmware_uuid, &1.ram_mb})
+
+    result
+    |> compared()
+    |> Enum.with_index()
+    |> Enum.map(fn {group, index} -> {group, Map.get(counts, group_key(group), 0), index} end)
+    |> Enum.sort_by(fn {_group, count, index} -> {-count, index} end)
+    |> Enum.map(fn {group, count, _index} -> {group, count} end)
   end
 
   @doc "Whether `group` (`{firmware_uuid, ram_mb}`) is one of the groups compared in `result`."
@@ -781,43 +526,13 @@ defmodule NervesHubWeb.Components.Outliers do
 
   defp compared(result), do: Enum.filter(result.groups, & &1.compared?)
 
-  defp sorted_groups(result, counts) do
-    result
-    |> compared()
-    |> Enum.with_index()
-    |> Enum.sort_by(fn {group, index} -> {-counts_for(counts, group), index} end)
-    |> Enum.map(&elem(&1, 0))
-  end
-
-  defp group_key(group), do: {group.firmware_uuid, group.ram_mb}
-
-  defp counts_for(counts, group), do: Map.get(counts, group_key(group), 0)
-
-  # "6 outliers in 3 of the 7 groups compared"
-  defp summary(result) do
-    compared = length(compared(result))
-    devices = length(result.devices)
-    groups = result.devices |> Enum.map(&{&1.firmware_uuid, &1.ram_mb}) |> Enum.uniq() |> length()
-    of_groups = if compared == 1, do: "the one group compared", else: "the #{compared} groups compared"
-
-    outliers = if devices == 1, do: "1 outlier", else: "#{devices} outliers"
-
-    cond do
-      compared == 0 -> "No groups compared"
-      devices == 0 -> "No outliers in #{of_groups}"
-      groups == compared -> "#{outliers} in #{of_groups}"
-      true -> "#{outliers} in #{groups} of #{of_groups}"
-    end
-  end
-
-  defp window("24h"), do: "over the last day"
-  defp window("7d"), do: "over the last week"
-
-  defp period_label("24h"), do: "24 hours"
-  defp period_label("7d"), do: "7 days"
+  @doc "A group, or a device's entry in `Outliers.find/3`, as `{firmware_uuid, ram_mb}`."
+  @spec group_key(%{:firmware_uuid => String.t(), :ram_mb => non_neg_integer(), optional(atom()) => any()}) ::
+          {String.t(), non_neg_integer()}
+  def group_key(group), do: {group.firmware_uuid, group.ram_mb}
 
   @doc """
-  The metrics the Insights section can draw a strip for in `group`
+  The metrics the Health signals page can draw a strip for in `group`
   (`{firmware_uuid, ram_mb}`): memory, temperature, CPU, 1 minute load and
   disk, then each other metric one of its devices is out on. What it asks
   `Outliers.spread/5` for.
@@ -846,8 +561,14 @@ defmodule NervesHubWeb.Components.Outliers do
     Enum.group_by(marks, &elem(&1, 0), &elem(&1, 1))
   end
 
-  # A strip for each of `strip_keys/2` the group reports.
-  defp strips(result, group, spread) do
+  @doc """
+  A strip for each of `strip_keys/2` the group reports in `spread`
+  (`Outliers.spread/5`): its key, each device's value, the group's outliers
+  on it as `{device_id, identifier}`, and the group's typical value.
+  """
+  @spec strips(Outliers.t(), {String.t(), non_neg_integer()}, %{String.t() => [{pos_integer(), float()}]}) ::
+          [%{key: String.t(), values: list(), outliers: list(), typical: float() | nil}]
+  def strips(result, group, spread) do
     marks = marks(result, group)
 
     for key <- strip_keys(result, group), values = Map.get(spread, key, []), values != [] do

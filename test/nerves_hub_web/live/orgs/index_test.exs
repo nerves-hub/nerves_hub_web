@@ -6,7 +6,6 @@ defmodule NervesHubWeb.Live.Orgs.IndexTest do
   alias NervesHub.Accounts.Starring
   alias NervesHub.Devices
   alias NervesHub.Devices.Connections
-  alias NervesHub.Devices.Health
   alias NervesHub.Devices.Pinning
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
@@ -118,14 +117,14 @@ defmodule NervesHubWeb.Live.Orgs.IndexTest do
     end
 
     test "shows each product's health", %{conn: conn, org: org, product: product, firmware: firmware, fixture: fixture} do
-      {:ok, _} = Health.save_device_health(%{device_id: fixture.device.id, status: :healthy})
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: fixture.device.id, status: :healthy})
 
       conn
       |> visit("/orgs")
       |> assert_has("#product-#{product.id}", text: "Healthy", timeout: 2000)
 
       warning = Fixtures.device_fixture(org, product, firmware)
-      {:ok, _} = Health.save_device_health(%{device_id: warning.id, status: :warning})
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: warning.id, status: :warning})
 
       conn
       |> visit("/orgs")
@@ -146,7 +145,7 @@ defmodule NervesHubWeb.Live.Orgs.IndexTest do
       product: product,
       fixture: fixture
     } do
-      {:ok, _} = Health.save_device_health(%{device_id: fixture.device.id, status: :unhealthy})
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: fixture.device.id, status: :unhealthy})
 
       conn
       |> visit("/orgs")

@@ -18,6 +18,7 @@ defmodule NervesHub.AuditLogs.AuditLog do
   # one release and start writing it in the next. Likewise a kind nothing
   # writes any more (`:update_attempted`) stays for the entries that have it.
   @kinds [
+    :alarm_dismissed,
     :anomaly_confirmed,
     :anomaly_dismissed,
     :anomaly_ended,
@@ -35,16 +36,20 @@ defmodule NervesHub.AuditLogs.AuditLog do
     :firmware_pushed,
     :firmware_updated,
     :firmware_validated,
+    :flapping_dismissed,
     :identify_requested,
     :managed_updates_changed,
+    :outlier_dismissed,
     :penalty_box_cleared,
     :reconnect_requested,
     :script_run,
     :shared_secret_created,
     :shared_secret_deactivated,
     :tags_changed,
+    :threshold_dismissed,
     :update_attempted,
     :update_failed,
+    :update_failure_dismissed,
     :update_ignored,
     :update_mode_changed,
     :update_requested,

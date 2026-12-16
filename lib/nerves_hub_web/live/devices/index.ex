@@ -21,6 +21,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Firmwares
   alias NervesHub.FirmwareUpdates
+  alias NervesHub.HealthDetections.UpdateFailures
   alias NervesHub.Insights.Outliers
   alias NervesHub.ManagedDeployments
   alias NervesHub.Products
@@ -156,6 +157,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> assign(:peek_comparison, nil)
     |> assign(:peek_comparing, nil)
     |> assign(:anomalies, %{})
+    |> assign(:failing_updates, %{})
     |> assign(:sections, nil)
     |> assign(:section, "")
     |> assign(:family, "")
@@ -178,7 +180,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   @decorate requires_membership()
   def handle_params(unsigned_params, _uri, %{assigns: %{product: product}} = socket) do
-    unsigned_params = from_outliers_tab(unsigned_params)
+    unsigned_params = unsigned_params |> from_outliers_tab() |> without_unknown_reason()
     filters = DeviceFiltering.parse_filters(unsigned_params)
     sort = DeviceFiltering.parse_sort(unsigned_params)
     changes = pagination_changes(unsigned_params)
@@ -298,6 +300,14 @@ defmodule NervesHubWeb.Live.Devices.Index do
   end
 
   defp from_outliers_tab(params), do: params
+
+  # A reason the Needs attention tab doesn't have, such as an old link to
+  # `reason=not_seen`, opens the whole tab.
+  defp without_unknown_reason(%{"reason" => reason} = params) do
+    if reason in DeviceFiltering.reasons(), do: params, else: Map.delete(params, "reason")
+  end
+
+  defp without_unknown_reason(params), do: params
 
   # What the Needs attention tab shows beside its filters: one section's
   # list (`section`) in place of the first few of each, and the family of
@@ -1359,7 +1369,9 @@ defmodule NervesHubWeb.Live.Devices.Index do
           do: Anomalies.open_for_devices(scope, scope.product, Enum.map(updated_devices, & &1.id)),
           else: %{}
 
-      {updated_devices, pager, state_counts, product_count, list_key, sections, anomalies}
+      failing = UpdateFailures.open_for_devices(scope, scope.product, Enum.map(updated_devices, & &1.id))
+
+      {updated_devices, pager, state_counts, product_count, list_key, sections, {anomalies, failing}}
     end)
   end
 
@@ -1452,7 +1464,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   def handle_async(
         :update_device_list,
-        {:ok, {updated_devices, pager, state_counts, product_count, list_key, sections, anomalies}},
+        {:ok, {updated_devices, pager, state_counts, product_count, list_key, sections, {anomalies, failing}}},
         socket
       ) do
     %{devices: old_devices, device_statuses: old_device_statuses, paginate_opts: paginate_opts} =
@@ -1473,6 +1485,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> assign(:state_counts, state_counts)
     |> assign(:sections, sections)
     |> assign(:anomalies, anomalies)
+    |> assign(:failing_updates, failing)
     |> assign(:product_device_count, product_count)
     |> assign(:list_key, list_key)
     |> assign(:list_loading?, false)
@@ -1919,7 +1932,17 @@ defmodule NervesHubWeb.Live.Devices.Index do
       device ->
         statuses = if assigns.device_statuses.ok?, do: assigns.device_statuses.result, else: %{}
         anomalies = Map.get(assigns.anomalies, id, [])
-        focus = DevicePeek.focus(device, anomalies, assigns.current_filters.reason, statuses[id], assigns.progress[id])
+        failing = assigns.failing_updates[id]
+
+        focus =
+          DevicePeek.focus(
+            device,
+            anomalies,
+            assigns.current_filters.reason,
+            statuses[id],
+            assigns.progress[id],
+            failing
+          )
 
         match?({:peers, _}, focus)
     end
@@ -2073,6 +2096,19 @@ defmodule NervesHubWeb.Live.Devices.Index do
     do:
       not is_nil(loading) or has_results?(device_async, currently_filtering?) or
         (device_async.ok? and is_integer(product_device_count) and product_device_count > 0)
+
+  # The export reads the list's filters and sort, and nothing else from its
+  # URL: the org and product are already in the export's path, and it exports
+  # every page. `include_certificates: true` adds each device's certificates.
+  defp export_path(org, product, params, opts \\ []) do
+    query =
+      params
+      |> DeviceFiltering.filter_changes()
+      |> Map.merge(DeviceFiltering.sort_changes(params))
+      |> Map.merge(if(opts[:include_certificates], do: %{"include_certificates" => "true"}, else: %{}))
+
+    ~p"/org/#{org}/#{product}/devices/export?#{query}"
+  end
 
   # The columns the table shows, in its order.
   defp visible_columns(user), do: Enum.filter(DeviceColumns.columns(), &show_column?(user, &1))
@@ -2312,7 +2348,6 @@ defmodule NervesHubWeb.Live.Devices.Index do
 
   defp empty_tab_title(%{state: "attention", reason: "unhealthy"}, _family), do: "No devices are unhealthy"
   defp empty_tab_title(%{state: "attention", reason: "failing"}, _family), do: "No devices are failing updates"
-  defp empty_tab_title(%{state: "attention", reason: "not_seen"}, _family), do: "Every device has been seen lately"
   defp empty_tab_title(%{state: "attention", reason: "anomaly"}, _family), do: "No devices have an anomaly"
   defp empty_tab_title(%{state: "attention", reason: "peers"}, ""), do: "No devices are unlike their peers"
   defp empty_tab_title(%{state: "attention", reason: "peers"}, "cpu"), do: "No devices are unlike their peers on CPU"
@@ -2332,10 +2367,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     do: "Devices show here when their health is unhealthy."
 
   defp empty_tab_detail(%{state: "attention", reason: "failing"}),
-    do: "Devices show here when their updates are on hold after repeated failures."
-
-  defp empty_tab_detail(%{state: "attention", reason: "not_seen"}),
-    do: "Devices show here when they go #{DeviceFiltering.not_seen_days()} days unseen."
+    do: "Devices show here when they fail to take firmware several times in a row."
 
   defp empty_tab_detail(%{state: "attention", reason: "anomaly"}),
     do: "Devices show here when a metric leaves the range it usually reads."
@@ -2344,9 +2376,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
     do:
       "Devices show here when a metric sits far from the others on their firmware and memory size in at least half the hours they reported over the last day."
 
-  defp empty_tab_detail(%{state: "attention"}),
-    do:
-      "Every device is healthy, no update is failing, and all were seen in the last #{DeviceFiltering.not_seen_days()} days."
+  defp empty_tab_detail(%{state: "attention"}), do: "Every device is healthy, and no update is failing."
 
   defp empty_tab_detail(%{state: "online"}), do: "Devices show here while they're connected."
   defp empty_tab_detail(%{state: "updating"}), do: "Devices show here while they install an update."

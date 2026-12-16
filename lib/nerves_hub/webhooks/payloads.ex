@@ -89,17 +89,35 @@ defmodule NervesHub.Webhooks.Payloads do
   `device.health_status_changed`
 
   `previous_status` is `nil` for a device's first verdict. `reasons` names
-  each metric holding the device at warning or unhealthy, as stored.
+  each metric over a threshold of the device's health profile, as its last
+  evaluation found them. `detections` are what count toward the status,
+  the one that has counted longest first. A threshold also says which way
+  it went and the threshold it's over at its level, and an anomaly which
+  way it went.
   """
-  @spec health_status_changed(DeviceInfo.t(), atom() | nil, DeviceHealth.t()) :: map()
-  def health_status_changed(%DeviceInfo{} = device_info, previous_status, %DeviceHealth{} = health) do
+  @spec health_status_changed(DeviceInfo.t() | Device.t() | map(), atom() | nil, DeviceHealth.t()) :: map()
+  def health_status_changed(device, previous_status, %DeviceHealth{} = health) do
     %{
-      device: device(device_info),
+      device: device(device),
       status: Atom.to_string(health.status),
       previous_status: previous_status && Atom.to_string(previous_status),
-      reasons: health.status_reasons
+      reasons: health.status_reasons,
+      detections: Enum.map(health.causes || [], &detection/1)
     }
   end
+
+  defp detection(cause) do
+    Map.merge(
+      %{kind: cause["kind"], key: cause["key"], level: cause["level"], since: cause["since"]},
+      detection_details(cause)
+    )
+  end
+
+  defp detection_details(%{"kind" => "threshold"} = cause),
+    do: %{direction: cause["direction"], threshold: cause["threshold"]}
+
+  defp detection_details(%{"kind" => "anomaly"} = cause), do: %{direction: cause["direction"]}
+  defp detection_details(_cause), do: %{}
 
   @doc """
   `device.firmware_update.scheduled`
@@ -249,6 +267,7 @@ defmodule NervesHub.Webhooks.Payloads do
   end
 
   defp device(%{id: id}), do: device(id)
+  defp device(%{device_id: id}), do: device(id)
 
   defp device(id) when is_integer(id) do
     Map.get(devices([id]), id, %{identifier: nil, firmware: nil})

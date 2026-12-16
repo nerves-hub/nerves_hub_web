@@ -1,9 +1,11 @@
 defmodule NervesHubWeb.Live.Devices.Show.FirmwareHistoryTabTest do
   use NervesHubWeb.ConnCase.Browser, async: true
 
+  alias NervesHub.Accounts
   alias NervesHub.Devices.DeviceFirmwares
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.Repo
   alias Phoenix.Socket.Broadcast
 
@@ -290,6 +292,100 @@ defmodule NervesHubWeb.Live.Devices.Show.FirmwareHistoryTabTest do
       |> click_button("Show 5 more")
       |> assert_has("#run-#{first.id}-attempts [data-run-attempt]", count: 30)
       |> assert_has("#run-#{first.id}-attempts", text: "Showing 30 of 30")
+    end
+  end
+
+  describe "failing updates" do
+    # Three failures to `firmware` an hour ago, and the failing updates
+    # detection they confirmed, as the device's Firmware History run shows it.
+    defp failing_run(device, firmware, attrs \\ %{}) do
+      [first | _] = failures(device, 3, firmware: firmware, reason: "disk full")
+      detection = Fixtures.update_failure_detection_fixture(device, Map.put(attrs, :started_at, first.ended_at))
+
+      detection =
+        detection
+        |> Ecto.Changeset.change(
+          metadata: Map.put(detection.metadata, "target", %{"uuid" => firmware.uuid, "version" => firmware.version})
+        )
+        |> Repo.update!()
+
+      {first, detection}
+    end
+
+    test "a confirmed run carries a strip, and Dismiss asks what it was", %{
+      conn: conn,
+      user: user,
+      org: org,
+      product: product,
+      device: device,
+      firmware: firmware
+    } do
+      {first, detection} = failing_run(device, firmware)
+
+      conn
+      |> visit(tab(org, product, device))
+      |> assert_has("#run-#{first.id} #failing-strip-#{detection.id}", text: "Failing updates")
+      |> assert_has("#failing-strip-#{detection.id}", text: "confirmed at the 3rd")
+      |> assert_has("#failing-strip-#{detection.id}", text: "counting as Warning")
+      |> click_button("#failing-strip-#{detection.id}-dismiss", "Dismiss")
+      |> assert_has("#failing-dismiss", text: "Failing updates on #{device.identifier}")
+      |> assert_has("#failing-dismiss", text: "a sign 3 in a row may be too few")
+      |> within("#failing-dismiss-form", fn session ->
+        session
+        |> choose("Expected change", exact: false)
+        |> fill_in("Note", with: "Bench unit")
+      end)
+      |> click_button("#failing-dismiss button[type=submit]", "Dismiss")
+      |> assert_has("[role=alert]", text: "Failing updates dismissed.")
+      |> refute_has("#failing-dismiss")
+      |> assert_has("#failing-strip-#{detection.id}", text: "dismissed by #{user.name}")
+      |> assert_has("#failing-strip-#{detection.id}", text: "Expected change · “Bench unit”")
+      |> refute_has("#failing-strip-#{detection.id}-dismiss")
+
+      assert %Detection{end_reason: :dismissed, feedback: :expected, note: "Bench unit"} = Repo.reload!(detection)
+    end
+
+    test "an ended one says how it ended", %{conn: conn, org: org, product: product, device: device, firmware: firmware} do
+      {_first, detection} = failing_run(device, firmware, %{ended_at: DateTime.utc_now(:second), end_reason: :reset})
+
+      conn
+      |> visit(tab(org, product, device))
+      |> assert_has("#failing-strip-#{detection.id}", text: "with nothing left to take")
+      |> refute_has("#failing-strip-#{detection.id}-dismiss")
+    end
+
+    test "a suspected one has no strip", %{conn: conn, org: org, product: product, device: device, firmware: firmware} do
+      {first, _detection} = failing_run(device, firmware, %{stage: :suspected, confirmed_at: nil})
+
+      conn
+      |> visit(tab(org, product, device))
+      |> assert_has("#run-#{first.id}")
+      |> refute_has("[id^=failing-strip]")
+    end
+
+    test "a viewer sees the strip but can't dismiss it", %{
+      org: org,
+      product: product,
+      device: device,
+      firmware: firmware
+    } do
+      {_first, detection} = failing_run(device, firmware)
+      viewer = Fixtures.user_fixture()
+      {:ok, _} = Accounts.add_org_user(org, viewer, %{role: :view})
+
+      session =
+        viewer
+        |> signed_in_conn()
+        |> visit(tab(org, product, device))
+        |> assert_has("#failing-strip-#{detection.id}")
+        |> refute_has("#failing-strip-#{detection.id}-dismiss")
+
+      Process.flag(:trap_exit, true)
+
+      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
+               catch_exit(unwrap(session, &render_click(&1, "failing-dismiss-open", %{"id" => "#{detection.id}"})))
+
+      assert %Detection{ended_at: nil} = Repo.reload!(detection)
     end
   end
 
