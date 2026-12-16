@@ -35,12 +35,15 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
   import Ecto.Query
 
+  alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceAlarm
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Status
+  alias NervesHub.ProductNotifications
   alias NervesHub.Products.Product
+  alias NervesHub.RateLimit.Alarms, as: RateLimit
   alias NervesHub.Repo
 
   require Logger
@@ -58,6 +61,12 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   # unless the instance sets its own.
   @default_max_names_per_device 20
   @default_max_episodes_per_day 48
+
+  # A device past its names is told to its product at most once a minute:
+  # one that invents names raises a new one with every message.
+  @notify_tokens_per_sec 1
+  @notify_max_capacity 60
+  @notify_token_cost 60
 
   @typedoc "The device whose alarms changed."
   @type device() :: %{
@@ -90,8 +99,9 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
   Each new name opens a detection, so a device sending ever new names would
   otherwise add rows without end. A raise of a new name past this opens no
-  detection and logs a warning, though the alarm is still kept in
-  `device_alarms`. 20 unless `ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE` sets it.
+  detection, logs a warning and tells the device's product
+  (`notify_refused/2`), though the alarm is still kept in `device_alarms`.
+  20 unless `ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE` sets it.
   """
   @spec max_names_per_device() :: pos_integer()
   def max_names_per_device() do
@@ -123,10 +133,13 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
   Runs in the transaction that changed the device's alarms, after
   `Status.lock_all/1` locked its health row. The caller works out the
-  device's status afterwards (`Status.update/1`).
+  device's status afterwards (`Status.update/1`). Returns the names of the
+  alarms raised that opened no detection, since the device holds
+  `max_names_per_device/0` names, for the caller to pass to
+  `notify_refused/2` once the transaction has committed.
   """
-  @spec record(device(), [raise()], [clear()], DateTime.t()) :: :ok
-  def record(_device, [], [], _now), do: :ok
+  @spec record(device(), [raise()], [clear()], DateTime.t()) :: {:ok, [String.t()]}
+  def record(_device, [], [], _now), do: {:ok, []}
 
   def record(device, raised, cleared, %DateTime{} = now) when is_list(raised) and is_list(cleared) do
     now = DateTime.truncate(now, :second)
@@ -139,10 +152,51 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
       end) ++
         Enum.flat_map(cleared, fn {name, at} -> on_clear(name, clamp(at, now), open, quiet, settings) end)
 
-    writes
-    |> within_cap(device, settings, now)
-    |> write(now)
+    {writes, refused} = within_cap(writes, device, settings, now)
+    :ok = write(writes, now)
+    {:ok, refused}
   end
+
+  @doc """
+  Tells `device`'s product that the alarms in `refused` opened no detection
+  because the device holds `max_names_per_device/0` names
+  (`ProductNotifications.create_alarm_names_limit_notification!/4`), naming
+  the first of them. For after the transaction that refused them has
+  committed. At most once a minute for a device in a product, and not at
+  all for an empty list.
+  """
+  @spec notify_refused(device(), [String.t()]) :: :ok
+  def notify_refused(_device, []), do: :ok
+
+  def notify_refused(device, [alarm | _rest]) do
+    with {:allow, _count} <-
+           RateLimit.hit(
+             "alarm_names_limit_#{device.product_id}_#{device.device_id}",
+             @notify_tokens_per_sec,
+             @notify_max_capacity,
+             @notify_token_cost
+           ),
+         identifier when is_binary(identifier) <- identifier(device) do
+      _notification =
+        ProductNotifications.create_alarm_names_limit_notification!(
+          device.product_id,
+          identifier,
+          alarm,
+          max_names_per_device()
+        )
+
+      :ok
+    else
+      _denied_or_gone -> :ok
+    end
+  end
+
+  # A `DeviceInfo` from the device's connection carries its identifier.
+  defp identifier(%{device_identifier: identifier}) when is_binary(identifier), do: identifier
+  defp identifier(%{identifier: identifier}) when is_binary(identifier), do: identifier
+
+  defp identifier(%{device_id: device_id}),
+    do: Repo.one(from(d in Device, where: d.id == ^device_id, select: d.identifier))
 
   defp on_raise(device, name, description, at, open, quiet, settings, now) do
     case {Map.get(open, name), Map.get(quiet, name)} do
@@ -172,19 +226,20 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     end
   end
 
-  # The writes, within what the device has room for. A raise of a name the
-  # device doesn't hold, once it holds `max_names_per_device/0`, opens
-  # nothing, though its alarm is still kept in `device_alarms`. A raise of a
-  # name that has opened `max_episodes_per_day/0` in the last day carries
-  # its latest episode on instead of opening another, reopening it if it
-  # ended recovered, so an alarm that keeps coming back stays one detection.
-  # Only an episode in the device's product carries on: one a move left
-  # behind stays there, and the raise opens one here. A move opens one for
-  # each alarm whatever its count (`episodes?` false).
+  # The writes, within what the device has room for, and the names refused.
+  # A raise of a name the device doesn't hold, once it holds
+  # `max_names_per_device/0`, opens nothing and is refused, though its alarm
+  # is still kept in `device_alarms`. A raise of a name that has opened
+  # `max_episodes_per_day/0` in the last day carries its latest episode on
+  # instead of opening another, reopening it if it ended recovered, so an
+  # alarm that keeps coming back stays one detection. Only an episode in the
+  # device's product carries on: one a move left behind stays there, and the
+  # raise opens one here. A move opens one for each alarm whatever its count
+  # (`episodes?` false).
   defp within_cap(writes, device, settings, now, episodes? \\ true) do
     case for({:insert, row} <- writes, do: row) do
       [] ->
-        writes
+        {writes, []}
 
       rows ->
         context = %{
@@ -221,7 +276,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     context = Map.merge(context, %{ending: ending, latest: latest})
 
     {kept, _held, refused} =
-      Enum.reduce(writes, {[], held, 0}, fn
+      Enum.reduce(writes, {[], held, []}, fn
         {:end, %Detection{key: key}, _at} = write, acc ->
           if Map.has_key?(ending, key), do: acc, else: keep(acc, write)
 
@@ -232,14 +287,16 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
           keep(acc, write)
       end)
 
-    if refused > 0 do
+    refused = Enum.reverse(refused)
+
+    if refused != [] do
       Logger.warning(
         "device #{device_id} holds #{context.max_names} alarm names open or made in the last day; " <>
-          "not opening #{refused} more"
+          "not opening #{length(refused)} more"
       )
     end
 
-    Enum.reverse(kept)
+    {Enum.reverse(kept), refused}
   end
 
   # Where a new episode of `row`'s name goes: nowhere, onto the open one
@@ -247,7 +304,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   defp place(write, row, {kept, held, refused} = acc, %{ending: ending, latest: latest} = context) do
     cond do
       not Map.has_key?(held, row.key) and map_size(held) >= context.max_names ->
-        {kept, held, refused + 1}
+        {kept, held, [row.key | refused]}
 
       Map.has_key?(ending, row.key) ->
         keep(acc, {:update, ending[row.key], carry_on(ending[row.key], row, context)})
@@ -546,9 +603,10 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   Opens an alarm detection in `product` for each alarm `device` has raised,
   as if raised `now`, and clears the dismissed ones it had, once its move
   there has ended its open ones (`HealthDetections.end_for_move/2`). In the
-  move's transaction.
+  move's transaction. Returns the names that opened none, as `record/4`
+  does.
   """
-  @spec reopen_for_move(device(), Product.t(), DateTime.t()) :: :ok
+  @spec reopen_for_move(device(), Product.t(), DateTime.t()) :: {:ok, [String.t()]}
   def reopen_for_move(device, %Product{} = product, %DateTime{} = now) do
     now = DateTime.truncate(now, :second)
     settings = HealthDetections.alarm_settings(product)
@@ -567,7 +625,10 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     |> Repo.all()
     |> Enum.map(fn {name, description} -> {:insert, new_row(device, name, description, now, settings, now)} end)
     |> within_cap(device, settings, now, false)
-    |> write(now)
+    |> then(fn {writes, refused} ->
+      :ok = write(writes, now)
+      {:ok, refused}
+    end)
   end
 
   ## Reading and writing

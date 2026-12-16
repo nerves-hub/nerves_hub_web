@@ -548,7 +548,7 @@ that keeps coming back, from adding rows without end.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE` | `20` | Most alarm names one device holds: open, dismissed and not cleared yet, or made in the last day. A new name past it opens no detection, so it doesn't count toward the device's health status, and the node logs a warning. The alarm itself is still kept. Raise it for devices that put an argument in their alarm names, such as one alarm per sensor. |
+| `ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE` | `20` | Most alarm names one device holds: open, dismissed and not cleared yet, or made in the last day. A new name past it opens no detection, so it doesn't count toward the device's health status. The device's product gets a notification, and the node logs a warning. The alarm itself is still kept. Raise it for devices that put an argument in their alarm names, such as one alarm per sensor. |
 | `ALARM_DETECTIONS_MAX_EPISODES_PER_DAY` | `48` | Most episodes one alarm name opens on a device in a day, one every half hour. Past it, a raise carries the alarm's latest episode on, so the alarm still counts, as one longer episode. |
 
 Each must be a whole number, 1 or more, or the node doesn't boot.

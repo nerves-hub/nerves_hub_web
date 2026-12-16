@@ -19,6 +19,7 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.AlarmDetector
   alias NervesHub.HealthDetections.Detection
+  alias NervesHub.Products.Notification
   alias NervesHub.Repo.Migrations.AddAlarmDetections
 
   @moduletag :tmp_dir
@@ -42,6 +43,12 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
     Detection
     |> where([f], f.device_id == ^device.id and f.kind == :alarm)
     |> order_by([f], asc: f.id)
+    |> Repo.all()
+  end
+
+  defp limit_notifications(product_id) do
+    Notification
+    |> where([n], n.product_id == ^product_id and n.kind == :alarm_names_limit)
     |> Repo.all()
   end
 
@@ -134,12 +141,23 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert length(alarms(device)) == max
       assert Repo.aggregate(where(DeviceAlarm, device_id: ^device.id), :count) == max + 1
 
+      # The product is told, naming the one that opened nothing.
+      assert [%Notification{level: :warning, occurrence_count: 1, metadata: metadata}] =
+               limit_notifications(device.product_id)
+
+      assert %{"identifier" => identifier, "alarm" => alarm, "max_names" => ^max} = metadata
+      assert identifier == device.identifier
+      assert Map.has_key?(names, alarm) and alarm not in Enum.map(alarms(device), & &1.key)
+
       # Ended, they still count for the day they started.
       :ok = Alarms.sync(info, %{})
       assert {:ok, %{ended: ^max}} = AlarmDetector.check(later(now, 20))
 
       capture_log(fn -> :ok = Alarms.raise_alarm(info, "Probe.New", nil) end)
       assert length(alarms(device)) == max
+
+      # Told once a minute at most, however many it refuses.
+      assert [%Notification{occurrence_count: 1}] = limit_notifications(device.product_id)
     end
 
     test "counts one made today toward the limit however long ago the device says it raised it", context do
@@ -158,6 +176,7 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
                "not opening 1 more"
 
       assert length(alarms(device)) == max
+      assert [%Notification{metadata: %{"alarm" => "Probe.New"}}] = limit_notifications(device.product_id)
     end
 
     test "counts names toward the limit, so one that keeps coming back leaves room for new ones", context do
@@ -250,11 +269,11 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
 
     test "confirms one that clears after its minutes but before the check reached it", context do
       %{device: device, info: info, now: now} = context
-      :ok = AlarmDetector.record(info, [{"BatteryLow", nil, now}], [], now)
+      {:ok, []} = AlarmDetector.record(info, [{"BatteryLow", nil, now}], [], now)
       assert [%Detection{stage: :suspected}] = alarms(device)
 
       cleared_at = DateTime.add(now, 10 * 60 + 30, :second)
-      :ok = AlarmDetector.record(info, [], [{"BatteryLow", cleared_at}], cleared_at)
+      {:ok, []} = AlarmDetector.record(info, [], [{"BatteryLow", cleared_at}], cleared_at)
 
       assert [%Detection{stage: :confirmed} = detection] = alarms(device)
       assert detection.confirmed_at == later(now, 10)
@@ -262,8 +281,8 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
     end
 
     test "leaves one that clears before its minutes suspected", %{device: device, info: info, now: now} do
-      :ok = AlarmDetector.record(info, [{"BatteryLow", nil, now}], [], now)
-      :ok = AlarmDetector.record(info, [], [{"BatteryLow", later(now, 5)}], later(now, 5))
+      {:ok, []} = AlarmDetector.record(info, [{"BatteryLow", nil, now}], [], now)
+      {:ok, []} = AlarmDetector.record(info, [], [{"BatteryLow", later(now, 5)}], later(now, 5))
 
       assert [%Detection{stage: :suspected, confirmed_at: nil}] = alarms(device)
     end
@@ -272,7 +291,7 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       %{device: device, info: info, now: now} = context
       # Opened with no row in device_alarms, as if a node on an earlier
       # release had cleared it since.
-      :ok = AlarmDetector.record(info, [{"BatteryLow", nil, now}], [], now)
+      {:ok, []} = AlarmDetector.record(info, [{"BatteryLow", nil, now}], [], now)
 
       assert {:ok, %{gone: 1, confirmed: 1}} = AlarmDetector.check(later(now, 11))
       assert [%Detection{stage: :confirmed} = detection] = alarms(device)
@@ -417,6 +436,22 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
   end
 
   describe "moving a device" do
+    test "tells the new product about the alarms past its limit", context do
+      %{owner: owner, org: org, product: product, device: device, info: info} = context
+      new_product = Fixtures.product_fixture(owner, org, %{name: "Elsewhere"})
+      max = AlarmDetector.max_names_per_device()
+
+      capture_log(fn -> :ok = Alarms.sync(info, Map.new(1..(max + 1), &{"Probe.#{&1}", nil})) end)
+      assert [_told] = limit_notifications(product.id)
+
+      capture_log(fn -> {:ok, _moved} = Devices.move(device, new_product, owner) end)
+
+      assert [%Notification{metadata: %{"identifier" => identifier, "max_names" => ^max}}] =
+               limit_notifications(new_product.id)
+
+      assert identifier == device.identifier
+    end
+
     test "ends its alarms there and opens them in the new product", context do
       %{owner: owner, org: org, device: device, info: info, now: now} = context
       new_product = Fixtures.product_fixture(owner, org, %{name: "Elsewhere"})

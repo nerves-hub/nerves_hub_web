@@ -110,8 +110,9 @@ defmodule NervesHub.Devices.Alarms do
     current = normalize(alarms, at)
 
     case Repo.transact(fn -> write_set(device_info, current, at) end) do
-      {:ok, {stored, changes}} ->
+      {:ok, {stored, changes, refused}} ->
         :ok = Status.announce(changes)
+        :ok = AlarmDetector.notify_refused(device_info, refused)
         :ok = record_transitions(device_info, current, stored, at)
 
       {:error, reason} ->
@@ -123,14 +124,15 @@ defmodule NervesHub.Devices.Alarms do
   # A set that raises and resolves nothing only brings descriptions up to
   # date, with no lock. One that does locks the device's health row, reads
   # the stored set again under it, and keeps the alarm detections in step.
-  # Returns the names that were stored, and the status changes to announce.
+  # Returns the names that were stored, the status changes to announce, and
+  # the alarms raised that opened no detection (`AlarmDetector.record/4`).
   defp write_set(device_info, current, at) do
     device_id = device_info.device_id
     stored = stored(device_id)
 
     if same_names?(stored, current) do
       :ok = describe_all(device_id, stored, current)
-      {:ok, {Map.keys(stored), []}}
+      {:ok, {Map.keys(stored), [], []}}
     else
       :ok = Status.lock_all([device_id])
       stored = stored(device_id)
@@ -145,8 +147,8 @@ defmodule NervesHub.Devices.Alarms do
 
       cleared = for name <- Map.keys(stored), not Map.has_key?(current, name), do: {name, at}
 
-      :ok = AlarmDetector.record(device_info, raised, cleared, DateTime.utc_now())
-      {:ok, {Map.keys(stored), Status.update([device_id])}}
+      {:ok, refused} = AlarmDetector.record(device_info, raised, cleared, DateTime.utc_now())
+      {:ok, {Map.keys(stored), Status.update([device_id]), refused}}
     end
   end
 
@@ -225,7 +227,7 @@ defmodule NervesHub.Devices.Alarms do
 
     case Repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_info.device_id and a.alarm == ^name)) do
       {1, _deleted} ->
-        :ok = AlarmDetector.record(device_info, [], [{name, at}], DateTime.utc_now())
+        {:ok, []} = AlarmDetector.record(device_info, [], [{name, at}], DateTime.utc_now())
         {:ok, {:cleared, Status.update([device_info.device_id])}}
 
       {0, _none} ->
@@ -327,8 +329,9 @@ defmodule NervesHub.Devices.Alarms do
       describe_one(device_info, name, description)
     else
       case Repo.transact(fn -> raise_one(device_info, name, description, at) end) do
-        {:ok, {:raised, changes}} ->
+        {:ok, {:raised, changes, refused}} ->
           :ok = Status.announce(changes)
+          :ok = AlarmDetector.notify_refused(device_info, refused)
           :ok = write_history(device_info, name, "raised", description, at)
           broadcast(device_info)
 
@@ -351,8 +354,8 @@ defmodule NervesHub.Devices.Alarms do
 
     case Repo.insert_all(DeviceAlarm, [entry], on_conflict: :nothing, conflict_target: [:device_id, :alarm]) do
       {1, _inserted} ->
-        :ok = AlarmDetector.record(device_info, [{name, description, at}], [], DateTime.utc_now())
-        {:ok, {:raised, Status.update([device_info.device_id])}}
+        {:ok, refused} = AlarmDetector.record(device_info, [{name, description, at}], [], DateTime.utc_now())
+        {:ok, {:raised, Status.update([device_info.device_id]), refused}}
 
       {0, _none} ->
         {:ok, :already_raised}

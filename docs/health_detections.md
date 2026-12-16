@@ -461,12 +461,15 @@ changes `device_alarms` without telling the detections.
 A device holds at most 20 alarm names: those with a detection open,
 dismissed and not cleared yet, or made in the last day. Each new name opens
 one, so a device sending ever new names would otherwise add rows without
-end. A raise of a new name past that opens no detection and logs a warning,
-though the alarm is still kept in `device_alarms`. One name opens at most 48
+end. A raise of a new name past that opens no detection, though the alarm is
+still kept in `device_alarms`. The node logs a warning, and the device's
+product gets an `alarm_names_limit` notification naming the first alarm it
+didn't keep, at most once a minute for a device. One name opens at most 48
 episodes a day, one every half hour. After that, a raise carries its latest
 episode on, reopening it if it ended recovered, so an alarm that keeps
 coming back stays one detection rather than a row each time. A move opens
-one for each alarm the device has raised, however many it opened that day.
+one for each alarm the device has raised, however many episodes it opened
+that day, up to its limit of names, and tells the new product about the rest.
 The instance can change both limits (`ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE`
 and `ALARM_DETECTIONS_MAX_EPISODES_PER_DAY`, see
 [runtime_configuration.md](runtime_configuration.md#alarm-detections)).

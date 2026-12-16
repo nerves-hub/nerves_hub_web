@@ -363,10 +363,12 @@ defmodule NervesHub.HealthDetections do
   there, thresholds from its next report, failing updates from its next
   update, and each alarm it has raised as if raised at the move
   (`AlarmDetector.reopen_for_move/3`). A move within the same product ends
-  nothing.
+  nothing. Returns how many it ended, and the alarms that opened no
+  detection in the new product, for `AlarmDetector.notify_refused/2` once
+  the move has committed.
   """
-  @spec end_for_move(Device.t(), Product.t()) :: {:ok, non_neg_integer()}
-  def end_for_move(%Device{product_id: product_id}, %Product{id: product_id}), do: {:ok, 0}
+  @spec end_for_move(Device.t(), Product.t()) :: {:ok, {non_neg_integer(), [String.t()]}}
+  def end_for_move(%Device{product_id: product_id}, %Product{id: product_id}), do: {:ok, {0, []}}
 
   def end_for_move(%Device{} = device, %Product{} = product) do
     now = DateTime.utc_now(:second)
@@ -376,14 +378,14 @@ defmodule NervesHub.HealthDetections do
       |> where([f], f.device_id == ^device.id and f.kind in @dismissible and is_nil(f.ended_at))
       |> Repo.update_all(set: [ended_at: now, end_reason: :moved, updated_at: DateTime.to_naive(now)])
 
-    :ok =
+    {:ok, refused} =
       AlarmDetector.reopen_for_move(
         %{device_id: device.id, product_id: device.product_id, org_id: device.org_id},
         product,
         now
       )
 
-    {:ok, count}
+    {:ok, {count, refused}}
   end
 
   @doc """

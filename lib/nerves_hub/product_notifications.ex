@@ -628,6 +628,30 @@ defmodule NervesHub.ProductNotifications do
   end
 
   @doc """
+  A device raised more different alarms than the instance keeps as health
+  detections (`NervesHub.HealthDetections.AlarmDetector.max_names_per_device/0`),
+  so its new ones opened none.
+
+  Raised to the operator because nothing else would notice: the alarms are
+  still listed on the device, but don't count toward its health status, and
+  the only other sign is a line in the server's log. `alarm` is the first
+  that wasn't kept. Deduplicated on the device, for the same reason as
+  `create_oversized_metric_keys_notification!/4`: a device inventing alarm
+  names would otherwise get a notification for each.
+  """
+  @spec create_alarm_names_limit_notification!(pos_integer(), String.t(), String.t(), pos_integer()) ::
+          Notification.t()
+  def create_alarm_names_limit_notification!(product_id, identifier, alarm, max_names) do
+    raise!(
+      %Product{id: product_id},
+      :alarm_names_limit,
+      :warning,
+      %{identifier: identifier, alarm: UTF8.truncate(alarm, 256), max_names: max_names},
+      "alarm_names_limit-#{identifier}"
+    )
+  end
+
+  @doc """
   A webhook was turned off because of how its endpoint answered. One
   notification for each product in `product_ids`, the products whose events
   the webhook was sending.
