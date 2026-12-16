@@ -511,10 +511,11 @@ warning on boot if it isn't.
 
 Read in every environment. Outliers are devices whose metrics are unlike the
 others on the same firmware and memory size: devices unlike their peers under
-the devices list's Needs attention tab, a section on a product's Insights page,
-and the peers on a device's Health tab. Insights, the Health tab and the devices
-list's peek work them out from ClickHouse as they open, and the peers detector
-does once an hour, keeping what it finds as anomalies for Needs attention
+the devices list's Needs attention tab, the Outliers tab of a product's Health
+signals page and the Device health signals card on its Insights page, and the
+peers on a device's Health tab. Those pages and the devices list's peek work
+them out from ClickHouse as they open, and the peers detector does once an
+hour, keeping what it finds as anomalies for Needs attention
 ([anomalies.md](anomalies.md#the-peers-detector)), so they need analytics. With
 this off, no product shows them and none of them is read, the peers detector
 ends what it kept, and a product's General settings say they're off for the
@@ -536,6 +537,21 @@ the readings and ranges are in ClickHouse.
 | --- | --- | --- |
 | `ANOMALIES_ENABLED` | `true` | Anomalies for the instance. Any value but `true` turns them off: no product is judged or shows any, whatever its own setting, and none can be switched on or put in preview. Each product keeps its setting and its anomalies for when they're turned on again. |
 | `ANOMALIES_BASIC_DETECTOR` | `true` | Whether the basic detector raises anomalies, in every product that isn't off. `false` leaves them to another detector in the cluster. Either way, while anomalies are on, it still checks the anomalies it already has open until they end, and members of a product that's on see those until then. Any value but `true` or `false` stops the node from booting. |
+
+## Alarm detections
+
+Read in every environment. Every alarm a device raises opens a health detection,
+one per name, and each time it comes back after staying clear it opens another
+(see [health_detections.md](health_detections.md#alarms)). The alarm names come
+from the device, so these limits keep a device that invents names, or an alarm
+that keeps coming back, from adding rows without end.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE` | `10` | Most alarm names one device holds: open, dismissed and not cleared yet, or made in the last day. A new name past it opens no detection, so it doesn't count toward the device's health status. The device's product gets a notification, and the node logs a warning. The alarm itself is still kept. Raise it for devices that put an argument in their alarm names, such as one alarm per sensor. |
+| `ALARM_DETECTIONS_MAX_EPISODES_PER_DAY` | `48` | Most episodes one alarm name opens on a device in a day, one every half hour. Past it, a raise carries the alarm's latest episode on, so the alarm still counts, as one longer episode. |
+
+Each must be a whole number, 1 or more, or the node doesn't boot.
 
 ## Firmware formats
 

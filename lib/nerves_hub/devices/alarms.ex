@@ -20,6 +20,15 @@ defmodule NervesHub.Devices.Alarms do
   (`NervesHub.Devices.DeviceAlarmHistory`), where an append-only edge stream is
   cheap to keep and cheap to window over.
 
+  Every raise and clear is also kept as an alarm detection
+  (`NervesHub.HealthDetections.AlarmDetector`), in the same transaction, and
+  the device's health status is worked out again there, so the alarms
+  stored and the status they give never disagree. A write that raises or
+  clears anything locks the device's health row before touching
+  `device_alarms`, as everything that changes a detection does
+  (`NervesHub.HealthDetections.Status.lock_all/1`). One that only repeats
+  what is stored takes no lock.
+
   A device that disconnects while alarming keeps its alarms: what a device was
   reporting when it stopped reporting is usually the interesting part, and
   whether it is still there is what the connection status is for. Product-wide
@@ -29,13 +38,15 @@ defmodule NervesHub.Devices.Alarms do
 
   import Ecto.Query
 
-  alias Ecto.Multi
   alias NervesHub.Analytics.Buffer
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceAlarm
   alias NervesHub.Devices.DeviceAlarmHistory
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
+  alias NervesHub.HealthDetections.AlarmDetector
+  alias NervesHub.HealthDetections.Status
+  alias NervesHub.Helpers.JSONB
   alias NervesHub.Repo
 
   require Logger
@@ -48,6 +59,9 @@ defmodule NervesHub.Devices.Alarms do
   # `device_alarms.alarm` is a varchar(255). A longer name would fail the whole
   # write, so it is dropped on the way in like any other unusable name.
   @max_name_length 255
+
+  # What a device says about an alarm is kept to this many characters.
+  @max_description_length 1_000
 
   @doc """
   Record the device's current alarm set, raising and resolving as the diff
@@ -94,21 +108,71 @@ defmodule NervesHub.Devices.Alarms do
   defp apply_set(device_info, alarms, at) do
     at = usec(at)
     current = normalize(alarms, at)
-    names = Map.keys(current)
 
-    Multi.new()
-    |> Multi.all(:stored, from(a in DeviceAlarm, where: a.device_id == ^device_info.device_id, select: a.alarm))
-    |> Multi.run(:upsert, fn repo, _ -> upsert(repo, device_info, current) end)
-    |> Multi.run(:resolve, fn repo, _ -> resolve(repo, device_info.device_id, names) end)
-    |> Repo.transact()
-    |> case do
-      {:ok, %{stored: stored}} ->
+    case Repo.transact(fn -> write_set(device_info, current, at) end) do
+      {:ok, {stored, changes, refused}} ->
+        :ok = Status.announce(changes)
+        :ok = AlarmDetector.notify_refused(device_info, refused)
         :ok = record_transitions(device_info, current, stored, at)
 
-      {:error, step, reason, _changes} ->
-        Logger.warning("[Alarms] failed to sync alarms at #{inspect(step)}: #{inspect(reason)}")
+      {:error, reason} ->
+        Logger.warning("[Alarms] failed to sync alarms: #{inspect(reason)}")
         :ok
     end
+  end
+
+  # A set that raises and resolves nothing only brings descriptions up to
+  # date, with no lock. One that does locks the device's health row, reads
+  # the stored set again under it, and keeps the alarm detections in step.
+  # Returns the names that were stored, the status changes to announce, and
+  # the alarms raised that opened no detection (`AlarmDetector.record/4`).
+  defp write_set(device_info, current, at) do
+    device_id = device_info.device_id
+    stored = stored(device_id)
+
+    if same_names?(stored, current) do
+      :ok = describe_all(device_id, stored, current)
+      {:ok, {Map.keys(stored), [], []}}
+    else
+      :ok = Status.lock_all([device_id])
+      stored = stored(device_id)
+
+      {:ok, _written} = upsert(device_info, current)
+      {:ok, _resolved} = resolve(device_id, Map.keys(current))
+
+      raised =
+        for {name, {description, raised_at}} <- current,
+            not Map.has_key?(stored, name),
+            do: {name, description, raised_at}
+
+      cleared = for name <- Map.keys(stored), not Map.has_key?(current, name), do: {name, at}
+
+      {:ok, refused} = AlarmDetector.record(device_info, raised, cleared, DateTime.utc_now())
+      {:ok, {Map.keys(stored), Status.update([device_id]), refused}}
+    end
+  end
+
+  # The device's stored alarms, by name, with their descriptions.
+  defp stored(device_id) do
+    DeviceAlarm
+    |> where([a], a.device_id == ^device_id)
+    |> select([a], {a.alarm, a.description})
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  defp same_names?(stored, current), do: Enum.sort(Map.keys(stored)) == Enum.sort(Map.keys(current))
+
+  # Only the descriptions that changed, and only on rows still there: a
+  # set that raises nothing never inserts.
+  defp describe_all(device_id, stored, current) do
+    for {name, {description, _raised_at}} <- current, Map.get(stored, name) != description do
+      DeviceAlarm
+      |> where([a], a.device_id == ^device_id and a.alarm == ^name)
+      |> Repo.update_all(set: [description: description])
+    end
+
+    :ok
   end
 
   @doc """
@@ -147,13 +211,34 @@ defmodule NervesHub.Devices.Alarms do
 
   def clear_alarm(%DeviceInfo{} = device_info, alarm, %DateTime{} = at) do
     with {:ok, name} <- normalize_name(alarm),
-         {1, _} <-
-           Repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_info.device_id and a.alarm == ^name)) do
+         true <- raised?(device_info.device_id, name),
+         {:ok, {:cleared, changes}} <- Repo.transact(fn -> clear_one(device_info, name, usec(at)) end) do
+      :ok = Status.announce(changes)
       :ok = write_history(device_info, name, "resolved", nil, usec(at))
       broadcast(device_info)
     else
-      _ -> :ok
+      _not_cleared -> :ok
     end
+  end
+
+  # Under the device's health row lock, as `write_set/3` takes it.
+  defp clear_one(device_info, name, at) do
+    :ok = Status.lock_all([device_info.device_id])
+
+    case Repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_info.device_id and a.alarm == ^name)) do
+      {1, _deleted} ->
+        {:ok, []} = AlarmDetector.record(device_info, [], [{name, at}], DateTime.utc_now())
+        {:ok, {:cleared, Status.update([device_info.device_id])}}
+
+      {0, _none} ->
+        {:ok, :not_raised}
+    end
+  end
+
+  defp raised?(device_id, name) do
+    DeviceAlarm
+    |> where([a], a.device_id == ^device_id and a.alarm == ^name)
+    |> Repo.exists?()
   end
 
   @doc """
@@ -208,9 +293,9 @@ defmodule NervesHub.Devices.Alarms do
 
   # ------------------------------------------------------------------ writes
 
-  defp upsert(_repo, _device_info, current) when map_size(current) == 0, do: {:ok, 0}
+  defp upsert(_device_info, current) when map_size(current) == 0, do: {:ok, 0}
 
-  defp upsert(repo, device_info, current) do
+  defp upsert(device_info, current) do
     entries =
       for {alarm, {description, raised_at}} <- current do
         %{
@@ -227,7 +312,7 @@ defmodule NervesHub.Devices.Alarms do
     # reported" rather than "raised at" — which is the only reason the column
     # exists.
     {count, _} =
-      repo.insert_all(DeviceAlarm, entries,
+      Repo.insert_all(DeviceAlarm, entries,
         on_conflict: {:replace, [:description]},
         conflict_target: [:device_id, :alarm]
       )
@@ -235,10 +320,30 @@ defmodule NervesHub.Devices.Alarms do
     {:ok, count}
   end
 
-  # Insert first and let the unique index say whether this is a new episode.
-  # Only when it is not does the description get a look, and only a description
-  # that actually changed is worth telling an open page about.
+  # An alarm already raised only gets its description looked at, with no
+  # lock. One that isn't is inserted under the device's health row lock, as
+  # `write_set/3` takes it, and the unique index says whether it raced
+  # another write raising it first.
   defp insert_or_describe(device_info, name, description, at) do
+    if raised?(device_info.device_id, name) do
+      describe_one(device_info, name, description)
+    else
+      case Repo.transact(fn -> raise_one(device_info, name, description, at) end) do
+        {:ok, {:raised, changes, refused}} ->
+          :ok = Status.announce(changes)
+          :ok = AlarmDetector.notify_refused(device_info, refused)
+          :ok = write_history(device_info, name, "raised", description, at)
+          broadcast(device_info)
+
+        {:ok, :already_raised} ->
+          describe_one(device_info, name, description)
+      end
+    end
+  end
+
+  defp raise_one(device_info, name, description, at) do
+    :ok = Status.lock_all([device_info.device_id])
+
     entry = %{
       device_id: device_info.device_id,
       product_id: device_info.product_id,
@@ -248,32 +353,38 @@ defmodule NervesHub.Devices.Alarms do
     }
 
     case Repo.insert_all(DeviceAlarm, [entry], on_conflict: :nothing, conflict_target: [:device_id, :alarm]) do
-      {1, _} ->
-        :ok = write_history(device_info, name, "raised", description, at)
-        broadcast(device_info)
+      {1, _inserted} ->
+        {:ok, refused} = AlarmDetector.record(device_info, [{name, description, at}], [], DateTime.utc_now())
+        {:ok, {:raised, Status.update([device_info.device_id]), refused}}
 
-      {0, _} ->
-        described =
-          from(a in DeviceAlarm,
-            where: a.device_id == ^device_info.device_id and a.alarm == ^name,
-            where: fragment("? IS DISTINCT FROM ?", a.description, ^description)
-          )
-
-        case Repo.update_all(described, set: [description: description]) do
-          {0, _} -> :ok
-          {_count, _} -> broadcast(device_info)
-        end
+      {0, _none} ->
+        {:ok, :already_raised}
     end
   end
 
-  defp resolve(repo, device_id, []) do
-    {count, _} = repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_id))
+  # Only a description that actually changed is worth telling an open page
+  # about.
+  defp describe_one(device_info, name, description) do
+    described =
+      from(a in DeviceAlarm,
+        where: a.device_id == ^device_info.device_id and a.alarm == ^name,
+        where: fragment("? IS DISTINCT FROM ?", a.description, ^description)
+      )
+
+    case Repo.update_all(described, set: [description: description]) do
+      {0, _} -> :ok
+      {_count, _} -> broadcast(device_info)
+    end
+  end
+
+  defp resolve(device_id, []) do
+    {count, _} = Repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_id))
     {:ok, count}
   end
 
-  defp resolve(repo, device_id, names) do
+  defp resolve(device_id, names) do
     {count, _} =
-      repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_id and a.alarm not in ^names))
+      Repo.delete_all(from(a in DeviceAlarm, where: a.device_id == ^device_id and a.alarm not in ^names))
 
     {:ok, count}
   end
@@ -340,11 +451,12 @@ defmodule NervesHub.Devices.Alarms do
   # Counted in code points, as PostgreSQL counts a varchar, rather than in
   # graphemes: a name built from combining characters is fewer graphemes than
   # it is characters, and would pass a grapheme count and still fail the write.
-  # A name that is not valid UTF-8 cannot be counted that way or stored at all.
+  # A name that is not valid UTF-8, or holds a NUL, cannot be counted that way
+  # or stored at all.
   defp normalize_name(alarm) when is_binary(alarm) do
     name = String.trim_leading(alarm, @elixir_prefix)
 
-    if name != "" and String.valid?(name) and length(String.to_charlist(name)) <= @max_name_length,
+    if name != "" and JSONB.storable?(name) and length(String.to_charlist(name)) <= @max_name_length,
       do: {:ok, name},
       else: :error
   end
@@ -357,7 +469,17 @@ defmodule NervesHub.Devices.Alarms do
   # takes every other alarm in the same write with it.
   defp usec(%DateTime{microsecond: {microsecond, _precision}} = at), do: %{at | microsecond: {microsecond, 6}}
 
-  defp describe(description) when is_binary(description), do: description
+  # What's kept of what a device said about an alarm: text PostgreSQL can
+  # store, cut to `@max_description_length` code points, or nothing. Code
+  # points, as for a name: one grapheme can hold any number of them. It goes in
+  # `device_alarms` and in the alarm's detection.
   defp describe(nil), do: nil
-  defp describe(description), do: inspect(description)
+
+  defp describe(description) when is_binary(description) do
+    if JSONB.storable?(description),
+      do: description |> String.codepoints() |> Enum.take(@max_description_length) |> Enum.join()
+  end
+
+  defp describe(description),
+    do: description |> inspect(limit: 50, printable_limit: @max_description_length) |> describe()
 end

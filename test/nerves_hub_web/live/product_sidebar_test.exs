@@ -5,7 +5,6 @@ defmodule NervesHubWeb.ProductSidebarTest do
   use NervesHubWeb.ConnCase.Browser, async: true
 
   alias NervesHub.Accounts
-  alias NervesHub.Devices.Health
   alias NervesHub.ErrorReports.ErrorGroup
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
@@ -129,12 +128,17 @@ defmodule NervesHubWeb.ProductSidebarTest do
       firmware: firmware,
       device: device
     } do
-      {:ok, _} = Health.save_device_health(%{device_id: device.id, status: :unhealthy})
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: device.id, status: :unhealthy})
 
-      # Updates on hold after failing, the second of the list's problems.
+      # Failing updates, the second of the list's problems.
       failing = Fixtures.device_fixture(org, product, firmware)
+      Fixtures.update_failure_detection_fixture(failing)
 
-      failing
+      # Updates on hold after failing, with no failing updates detection,
+      # isn't one.
+      blocked = Fixtures.device_fixture(org, product, firmware)
+
+      blocked
       |> Ecto.Changeset.change(%{
         consecutive_failed_updates: 3,
         updates_blocked_until: DateTime.utc_now() |> DateTime.add(1, :hour) |> DateTime.truncate(:second)
@@ -148,7 +152,7 @@ defmodule NervesHubWeb.ProductSidebarTest do
     end
 
     test "count warnings when no device is unhealthy", %{conn: conn, org: org, product: product, device: device} do
-      {:ok, _} = Health.save_device_health(%{device_id: device.id, status: :warning})
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: device.id, status: :warning})
 
       conn
       |> visit_product(org, product)
@@ -196,7 +200,7 @@ defmodule NervesHubWeb.ProductSidebarTest do
   describe "the product switcher" do
     test "lists the organization's products with their health, and the other organizations", context do
       %{conn: conn, user: user, org: org, product: product, device: device} = context
-      {:ok, _} = Health.save_device_health(%{device_id: device.id, status: :unhealthy})
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: device.id, status: :unhealthy})
       Fixtures.product_fixture(user, org, %{name: "Valve"})
       Fixtures.org_fixture(user, %{name: "Elsewhere"})
 
@@ -215,7 +219,7 @@ defmodule NervesHubWeb.ProductSidebarTest do
 
     test "colours a product's line as an alert when it has open errors, even if its devices only warn", context do
       %{conn: conn, org: org, product: product, device: device} = context
-      {:ok, _} = Health.save_device_health(%{device_id: device.id, status: :warning})
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: device.id, status: :warning})
       product = product |> Product.changeset(%{"extensions" => %{"error_reports" => true}}) |> Repo.update!()
       now = DateTime.utc_now()
 

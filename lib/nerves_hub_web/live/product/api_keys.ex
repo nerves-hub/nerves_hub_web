@@ -23,7 +23,6 @@ defmodule NervesHubWeb.Live.Product.ApiKeys do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Products.ApiKey
   alias NervesHub.Products.ApiKeys
-  alias NervesHub.Products.HealthProfiles
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.Utils
   alias NervesHubWeb.CoreComponents
@@ -39,7 +38,6 @@ defmodule NervesHubWeb.Live.Product.ApiKeys do
     |> assign(:page_title, "#{product.name} API Keys")
     |> sidebar_tab(:settings)
     |> assign(:product, product)
-    |> assign(:profile_count, HealthProfiles.count_for_product(product))
     |> assign(:role_groups, role_groups(OrgRoles.list_org_roles(org), scope))
     |> assign(:dialog, nil)
     |> reset_form()

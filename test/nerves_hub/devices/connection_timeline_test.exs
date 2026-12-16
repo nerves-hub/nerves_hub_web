@@ -123,9 +123,23 @@ defmodule NervesHub.Devices.ConnectionTimelineTest do
 
       assert ConnectionTimeline.summary(timeline, @from, @until) == %{
                online_percent: 83,
+               asleep_seconds: 0,
                disconnects: 1,
                reconnects: 1
              }
+    end
+
+    test "counts time asleep apart, and not as a disconnect" do
+      timeline = %ConnectionTimeline{
+        offline: [
+          %{from: at(100), until: at(115), reason: "deep_sleep", interface: nil, ip_address: nil},
+          %{from: at(130), until: at(140), reason: "Stale connection", interface: nil, ip_address: nil}
+        ]
+      }
+
+      assert %{asleep_seconds: 900, disconnects: 1} = ConnectionTimeline.summary(timeline, @from, @until)
+      assert ConnectionTimeline.asleep?(hd(timeline.offline))
+      refute ConnectionTimeline.asleep?(List.last(timeline.offline))
     end
 
     test "doesn't count a disconnect for offline time with no connection known before it" do

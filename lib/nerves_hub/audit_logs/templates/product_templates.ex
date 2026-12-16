@@ -1,11 +1,17 @@
 defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Accounts.OrgRole
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies.Metric
   alias NervesHub.AuditLogs
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.ErrorReports.ErrorGroup
   alias NervesHub.Firmwares.Firmware
+  alias NervesHub.HealthDetections.AlarmSettings
+  alias NervesHub.HealthDetections.FlappingSettings
+  alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.HealthDetections.UpdateFailureSettings
+  alias NervesHub.Insights.Outliers
   alias NervesHub.Products.ApiKey
   alias NervesHub.Products.Product
   alias NervesHub.Scripts.Script
@@ -106,6 +112,229 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
       %OrgRole{name: name} -> "#{name} custom"
       role -> to_string(role)
     end
+  end
+
+  @spec audit_anomaly_metrics_saved(AuditLogs.actor(), Product.t(), [Metric.t()], [Metric.t()]) :: :ok
+  def audit_anomaly_metrics_saved(actor, product, was, now) do
+    description =
+      "#{AuditLogs.actor_name(actor)} changed the metrics anomalies watch in product #{product.name} " <>
+        "from #{describe_metrics(was)} to #{describe_metrics(now)}"
+
+    AuditLogs.audit!(actor, product, description)
+  end
+
+  # "mem_used_mb rises by at least 50, wifi_rssi falls by at least 6"
+  defp describe_metrics(metrics) do
+    Enum.map_join(metrics, ", ", fn %Metric{} = metric ->
+      direction = if metric.direction == :down, do: "falls", else: "rises"
+      "#{metric.key} #{direction} by at least #{number(metric.min_change)}"
+    end)
+  end
+
+  defp number(value) when value == trunc(value), do: Integer.to_string(trunc(value))
+  defp number(value), do: Float.to_string(value)
+
+  @doc """
+  Records a change to how a product's devices are judged for flapping
+  connections: turning it on or off, its numbers, or both. Records nothing
+  when nothing changed.
+  """
+  @spec audit_flapping_settings_saved(AuditLogs.actor(), Product.t(), FlappingSettings.t(), FlappingSettings.t()) :: :ok
+  def audit_flapping_settings_saved(actor, product, %FlappingSettings{} = was, %FlappingSettings{} = now) do
+    changes =
+      Enum.reject(
+        [
+          was.enabled != now.enabled && "turned flapping connections #{if now.enabled, do: "on", else: "off"}",
+          flapping_numbers(was) != flapping_numbers(now) &&
+            "changed when flapping connections open and end from #{flapping_numbers(was)} to #{flapping_numbers(now)}"
+        ],
+        &(&1 == false)
+      )
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} #{Enum.join(changes, " and ")} in product #{product.name}"
+      )
+    end
+  end
+
+  @doc """
+  Records a change to how a product's devices are judged for failing
+  updates: turning it on or off, how many failures in a row confirm one, or
+  both.
+
+  Records nothing when nothing changed.
+  """
+  @spec audit_update_failure_settings_saved(
+          AuditLogs.actor(),
+          Product.t(),
+          UpdateFailureSettings.t(),
+          UpdateFailureSettings.t()
+        ) :: :ok
+  def audit_update_failure_settings_saved(
+        actor,
+        product,
+        %UpdateFailureSettings{} = was,
+        %UpdateFailureSettings{} = now
+      ) do
+    changes =
+      Enum.reject(
+        [
+          was.enabled != now.enabled && "turned failing updates #{if now.enabled, do: "on", else: "off"}",
+          was.confirm_after != now.confirm_after &&
+            "changed when failing updates are confirmed from #{was.confirm_after} to #{now.confirm_after} failures in a row"
+        ],
+        &(&1 == false)
+      )
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} #{Enum.join(changes, " and ")} in product #{product.name}"
+      )
+    end
+  end
+
+  @spec audit_outliers_saved(AuditLogs.actor(), Product.t(), Product.t()) :: :ok
+  def audit_outliers_saved(actor, %Product{} = product, %Product{} = was) do
+    changes =
+      Enum.reject(
+        [
+          was.outliers_enabled != product.outliers_enabled &&
+            "turned outliers #{if product.outliers_enabled, do: "on", else: "off"}",
+          Enum.sort(Outliers.metrics(was)) != Enum.sort(Outliers.metrics(product)) &&
+            "changed the metrics outliers compare from #{outlier_rows(was)} to #{outlier_rows(product)}"
+        ],
+        &(&1 == false)
+      )
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} #{Enum.join(changes, " and ")} in product #{product.name}"
+      )
+    end
+  end
+
+  # "cpu, memory, wifi_rssi": each family by its name, each metric of the
+  # product's own by its key, as the anomaly metrics are listed.
+  defp outlier_rows(product) do
+    product
+    |> Outliers.metrics()
+    |> Outliers.rows()
+    |> Enum.map_join(", ", fn {_kind, name} -> name end)
+  end
+
+  @doc """
+  Records a change to a product's alarm settings.
+
+  Lists only the rules added, removed or given another level, then the
+  default and the minutes where they changed, so an edit to one of 50 rules
+  stays short. Writes nothing when nothing changed.
+  """
+  @spec audit_alarm_settings_saved(AuditLogs.actor(), Product.t(), AlarmSettings.t(), AlarmSettings.t()) :: :ok
+  def audit_alarm_settings_saved(actor, product, %AlarmSettings{} = was, %AlarmSettings{} = now) do
+    rules = rule_changes(was, now)
+
+    changes =
+      Enum.filter(
+        [
+          rules != [] && "changed what alarms count as: #{Enum.join(rules, ", ")}",
+          alarm_minutes(was) != alarm_minutes(now) &&
+            "changed when alarm detections confirm and end from #{alarm_minutes(was)} to #{alarm_minutes(now)}"
+        ],
+        &is_binary/1
+      )
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} #{Enum.join(changes, " and ")} in product #{product.name}"
+      )
+    end
+  end
+
+  # ["added \"SoilProbe.*\" as Warning", "removed \"disk_full\"",
+  # "\"Probe.Timeout\" from Warning to Unhealthy", "any other from nothing to
+  # Warning"], in the order of the rules after the change, then those removed.
+  # A pattern is a device's name for its alarm, so it's quoted.
+  defp rule_changes(%AlarmSettings{} = was, %AlarmSettings{} = now) do
+    before = Map.new(was.rules, &{&1.pattern, &1.counts_as})
+    kept = MapSet.new(now.rules, & &1.pattern)
+
+    added_or_changed =
+      for %{pattern: pattern, counts_as: level} <- now.rules, Map.get(before, pattern) != level do
+        case Map.fetch(before, pattern) do
+          {:ok, was_level} -> "\"#{pattern}\" from #{counted_as(was_level)} to #{counted_as(level)}"
+          :error -> "added \"#{pattern}\" as #{counted_as(level)}"
+        end
+      end
+
+    removed = for %{pattern: pattern} <- was.rules, not MapSet.member?(kept, pattern), do: "removed \"#{pattern}\""
+
+    default =
+      if was.default == now.default,
+        do: [],
+        else: ["any other from #{counted_as(was.default)} to #{counted_as(now.default)}"]
+
+    added_or_changed ++ removed ++ default
+  end
+
+  # "confirmed 10 minutes after it's raised, ended 15 minutes after it clears"
+  defp alarm_minutes(%AlarmSettings{} = settings) do
+    "confirmed #{settings.confirm_minutes} minutes after it's raised, ended #{settings.clear_minutes} minutes after it clears"
+  end
+
+  @spec audit_health_status_saved(AuditLogs.actor(), Product.t(), HealthStatusSettings.t(), HealthStatusSettings.t()) ::
+          :ok
+  def audit_health_status_saved(actor, product, %HealthStatusSettings{} = was, %HealthStatusSettings{} = now) do
+    changes =
+      for kind <- HealthStatusSettings.kinds(), Map.fetch!(was, kind) != Map.fetch!(now, kind) do
+        "#{counted_kind(kind)} from #{counted_as(Map.fetch!(was, kind))} to #{counted_as(Map.fetch!(now, kind))}"
+      end
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} changed what counts toward health status in product #{product.name}: " <>
+          Enum.join(changes, ", ")
+      )
+    end
+  end
+
+  defp counted_kind(:threshold_warning), do: "a threshold at its warning level"
+  defp counted_kind(:threshold_alert), do: "a threshold at its alert level"
+  defp counted_kind(:flapping), do: "a flapping connection"
+  defp counted_kind(:update_failure), do: "failing updates"
+  defp counted_kind(:anomaly), do: "an anomaly"
+  defp counted_kind(:outlier), do: "an outlier"
+
+  defp counted_as(:none), do: "nothing"
+  defp counted_as(:warning), do: "Warning"
+  defp counted_as(:unhealthy), do: "Unhealthy"
+
+  # "3 drops in 60 minutes, confirmed 90 minutes on, ended after 2 hours connected"
+  defp flapping_numbers(%FlappingSettings{} = settings) do
+    hours = if settings.hold_hours == 1, do: "1 hour", else: "#{settings.hold_hours} hours"
+
+    "#{settings.drops} drops in #{settings.window_minutes} minutes, confirmed #{settings.confirm_minutes} minutes on, " <>
+      "ended after #{hours} connected"
   end
 
   @spec audit_error_group_resolved(AuditLogs.actor(), Product.t(), ErrorGroup.t()) :: :ok

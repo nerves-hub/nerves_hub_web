@@ -26,12 +26,15 @@ defmodule NervesHubWeb.Components.DevicePeek do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFiltering
+  alias NervesHub.Devices.Updates
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Names
   alias NervesHubWeb.Components.DateTimes
+  alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DeviceList
   alias NervesHubWeb.Components.DevicePage.ActivityTab
   alias NervesHubWeb.Components.DeviceSleep
   alias NervesHubWeb.Components.Fleet
-  alias NervesHubWeb.Components.HealthStatus
   alias NervesHubWeb.Components.Outliers
   alias Phoenix.LiveView.AsyncResult
   alias Phoenix.LiveView.JS
@@ -50,25 +53,31 @@ defmodule NervesHubWeb.Components.DevicePeek do
   @typedoc "What the \"why\" section is about, from `reason/3`."
   @type reason ::
           nil
-          | {:failing, String.t(), pos_integer()}
+          | {:failing, Detection.t()}
           | {:health, map()}
           | {:not_seen, non_neg_integer() | nil}
           | {:updating, map(), String.t() | nil}
 
   @doc """
-  What the panel's "why" section is about, if anything: an update the device
-  keeps failing, a warning or unhealthy health report, not being seen for
-  #{DeviceFiltering.not_seen_days()} days or more, or an update it is installing, in that order.
+  What the panel's "why" section is about, if anything: failing updates (its
+  confirmed failing updates detection, `failing`), a warning or unhealthy
+  health report, not being seen for #{DeviceFiltering.not_seen_days()} days
+  or more, or an update it is installing, in that order.
   How long it hasn't been seen is nil when its last connection is older than
   any connection record (`Connections.last_seen_unrecorded?/2`).
   """
-  @spec reason(Device.t(), String.t() | nil, map() | nil) :: reason()
-  def reason(device, status, progress) do
-    case DeviceList.update_state(device, progress) do
-      {:failing, version, failures} -> {:failing, version, failures}
-      state -> health_reason(device, status, state)
-    end
-  end
+  @spec reason(Device.t(), String.t() | nil, map() | nil, Detection.t() | nil) :: reason()
+  def reason(device, status, progress, failing \\ nil)
+
+  def reason(
+        _device,
+        _status,
+        _progress,
+        %Detection{kind: :update_failure, stage: :confirmed, ended_at: nil} = failing
+      ), do: {:failing, failing}
+
+  def reason(device, status, progress, _failing),
+    do: health_reason(device, status, DeviceList.update_state(device, progress))
 
   defp health_reason(%Device{latest_health: %{status: status} = health}, _status, _state)
        when status in [:warning, :unhealthy], do: {:health, health}
@@ -94,16 +103,17 @@ defmodule NervesHubWeb.Components.DevicePeek do
 
   An anomaly of its own or being an outlier when the list is narrowed to it
   (`prefer` `"anomaly"` or `"peers"`) and the device has it, then a problem
-  (an update it keeps failing, unhealthy), then an anomaly of its own, then
-  being an outlier, and then the rest of `reason/3`: a warning, not being
-  seen, or an update in progress. `anomalies` are the device's open
-  episodes, as `NervesHub.Anomalies.open_for_devices/3` gives them.
+  (failing updates, unhealthy), then an anomaly of its own, then being an
+  outlier, and then the rest of `reason/4`: a warning, not being seen, or an
+  update in progress. `anomalies` are the device's open episodes, as
+  `NervesHub.Anomalies.open_for_devices/3` gives them, and `failing` its open
+  failing updates detection, if any.
   """
-  @spec focus(Device.t(), [Anomaly.t()], String.t(), String.t() | nil, map() | nil) :: focus()
-  def focus(device, anomalies, prefer, status, progress) do
+  @spec focus(Device.t(), [Anomaly.t()], String.t(), String.t() | nil, map() | nil, Detection.t() | nil) :: focus()
+  def focus(device, anomalies, prefer, status, progress, failing \\ nil) do
     own = Enum.find(anomalies, &(not Anomalies.peers?(&1)))
     peers = Enum.filter(anomalies, &Anomalies.peers?/1)
-    reason = reason(device, status, progress)
+    reason = reason(device, status, progress, failing)
 
     case {prefer, own, peers} do
       {"anomaly", %Anomaly{}, _peers} -> {:anomaly, own}
@@ -122,7 +132,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
     end
   end
 
-  defp problem?({:failing, _version, _failures}), do: true
+  defp problem?({:failing, _detection}), do: true
   defp problem?({:health, %{status: :unhealthy}}), do: true
   defp problem?(_reason), do: false
 
@@ -131,10 +141,10 @@ defmodule NervesHubWeb.Components.DevicePeek do
 
   # A problem the device has that the first section isn't about, when the
   # list is narrowed to an anomaly or an outlier it also has.
-  defp also_problem({:reason, _reason}, _device, _status, _progress), do: nil
+  defp also_problem({:reason, _reason}, _device, _status, _progress, _failing), do: nil
 
-  defp also_problem(_unusual, device, status, progress) do
-    reason = reason(device, status, progress)
+  defp also_problem(_unusual, device, status, progress, failing) do
+    reason = reason(device, status, progress, failing)
     if problem?(reason), do: reason
   end
 
@@ -162,6 +172,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
   attr(:current_scope, :map, required: true)
 
   attr(:anomalies, :list, default: [], doc: "the device's open anomaly episodes the viewer sees")
+  attr(:failing, :any, default: nil, doc: "the device's open failing updates detection, if any")
   attr(:prefer, :string, default: "", doc: "the reason the list is narrowed to")
   attr(:family, :string, default: "", doc: "the family of metrics Outliers is narrowed to, if any")
   attr(:time_zone, :string, default: "Etc/UTC")
@@ -182,14 +193,14 @@ defmodule NervesHubWeb.Components.DevicePeek do
   previous and next device in place of the arrow keys.
   """
   def panel(assigns) do
-    focus = focus(assigns.device, assigns.anomalies, assigns.prefer, assigns.status, assigns.progress)
+    focus = focus(assigns.device, assigns.anomalies, assigns.prefer, assigns.status, assigns.progress, assigns.failing)
 
     assigns =
       assigns
       |> assign(:focus, focus)
       |> assign(:reason, focus_reason(focus))
       |> assign(:also, other_anomalies(focus, assigns.anomalies))
-      |> assign(:problem, also_problem(focus, assigns.device, assigns.status, assigns.progress))
+      |> assign(:problem, also_problem(focus, assigns.device, assigns.status, assigns.progress, assigns.failing))
       |> assign(:online?, assigns.status == "online")
       |> assign(:sleeping?, DeviceSleep.sleeping_status?(assigns.status))
       |> assign(:path, ~p"/org/#{assigns.current_scope.org}/#{assigns.current_scope.product}/devices/#{assigns.device}")
@@ -239,6 +250,8 @@ defmodule NervesHubWeb.Components.DevicePeek do
             <span :if={@online?}><span class="font-medium text-success-content">Online</span> {DeviceList.connected_for(@device.latest_connection)}</span>
             <DeviceSleep.sleep_summary :if={@online? or @sleeping?} id="peek-sleep-status" connection={@device.latest_connection} compact />
             <span :if={!@online? and !@sleeping?} class="font-medium text-content-body">Offline</span>
+            <.dot_separator :if={StatusBadge.concerning?(@device.latest_health)} />
+            <StatusBadge.render :if={StatusBadge.concerning?(@device.latest_health)} health={@device.latest_health} />
             <.dot_separator :if={@device.firmware_metadata} />
             <span :if={@device.firmware_metadata} class="font-mono text-xs">{@device.firmware_metadata.platform}</span>
             <.dot_separator :if={@device.deployment_group} />
@@ -255,14 +268,14 @@ defmodule NervesHubWeb.Components.DevicePeek do
           comparison={@comparison || AsyncResult.loading()}
         />
         <.anomaly :if={match?({:anomaly, _}, @focus)} anomaly={elem(@focus, 1)} time_zone={@time_zone} current_scope={@current_scope} />
-        <.why reason={@reason} device={@device} data={@data} />
+        <.why reason={@reason} device={@device} data={@data} time_zone={@time_zone} />
         <.also :if={@also != [] or @problem} anomalies={@also} problem={@problem} device={@device} />
 
         <div class="flex flex-wrap items-center gap-2 border-b border-line-default px-6 py-4">
           <.button :if={@online? && authorized?(:"device:console", @current_scope)} type="link" size="sm" navigate={"#{@path}/console"}>
             <span class="lucide-terminal size-3.5" aria-hidden="true"></span> Console
           </.button>
-          <.button :if={match?({:failing, _, _}, @reason || @problem)} type="link" size="sm" navigate={"#{@path}/firmware_history"}>
+          <.button :if={match?({:failing, _}, @reason || @problem)} type="link" size="sm" navigate={"#{@path}/firmware_history"}>
             <span class="lucide-list-restart size-3.5" aria-hidden="true"></span> Update attempts
           </.button>
           <.button
@@ -475,11 +488,11 @@ defmodule NervesHubWeb.Components.DevicePeek do
   attr(:problem, :any, required: true)
   attr(:device, Device, required: true)
 
-  defp problem_line(%{problem: {:failing, version, failures}} = assigns) do
-    assigns = assign(assigns, version: version, failures: failures)
+  defp problem_line(%{problem: {:failing, detection}} = assigns) do
+    assigns = assign(assigns, :line, Names.update_failure(detection, in_a_row: true))
 
     ~H"""
-    <span class="font-medium text-alert-content">Update failing</span> · <span :if={@version} class="font-mono">{@version}</span> failed {times(@failures)}
+    <span class="font-medium text-update-failure-content">Failing updates</span> · {@line}
     """
   end
 
@@ -497,17 +510,31 @@ defmodule NervesHubWeb.Components.DevicePeek do
   attr(:reason, :any, required: true)
   attr(:device, Device, required: true)
   attr(:data, AsyncResult, required: true)
+  attr(:time_zone, :string, default: "Etc/UTC")
 
   defp why(%{reason: nil} = assigns), do: ~H""
 
-  defp why(%{reason: {:failing, version, failures}} = assigns) do
-    assigns = assign(assigns, version: version, failures: failures)
+  defp why(%{reason: {:failing, detection}} = assigns) do
+    assigns =
+      assigns
+      |> assign(:line, Names.update_failure(detection, in_a_row: true))
+      |> assign(:firmware, Names.firmware_name(Detection.update_failure(detection).target))
+      |> assign(:penalty_until, penalty_until(assigns.device))
 
     ~H"""
     <section id="peek-why" class="border-b border-line-default px-6 py-5">
-      <p class="text-label font-medium text-alert-content uppercase">Update failing</p>
+      <p class="text-label font-medium text-update-failure-content uppercase">Failing updates</p>
       <p class="mt-1.5 text-base/5.5 font-semibold text-content-strong">
-        <span class="font-mono">{@version}</span> has failed {times(@failures)}{latest_reason(@data)}
+        {@line}{latest_reason(@data)}
+      </p>
+      <p :if={@penalty_until} id="peek-why-penalty" class="mt-1.5 text-ui text-content-body">
+        {if @device.deployment_group, do: @device.deployment_group.name, else: "Its deployment group"} holds it in the penalty box until
+        <.local_datetime
+          at={@penalty_until}
+          time_zone={@time_zone}
+          format={:short_datetime}
+          zone_label={false}
+        />, then sends {@firmware} again.
       </p>
       <div :if={!@data.ok?} class="mt-4 h-24 animate-pulse rounded-card bg-surface-muted" aria-hidden="true"></div>
       <div :if={@data.ok? && @data.result.attempts != []} class="mt-4 overflow-hidden rounded-card border border-line-default">
@@ -534,12 +561,16 @@ defmodule NervesHubWeb.Components.DevicePeek do
     """
   end
 
+  # Leads with the detection the badge names, and how long it has counted,
+  # then the others that count, each with when it began.
   defp why(%{reason: {:health, health}} = assigns) do
+    lead = StatusBadge.lead_cause(health)
+
     assigns =
       assign(assigns,
         health: health,
-        summary: upcase_first(DeviceList.health_summary(health)),
-        lines: HealthStatus.reason_lines(health)
+        summary: health_title(health, lead),
+        lines: for(cause <- StatusBadge.causes(health), cause != lead, do: cause)
       )
 
     ~H"""
@@ -551,7 +582,9 @@ defmodule NervesHubWeb.Components.DevicePeek do
         {if @health.status == :unhealthy, do: "Unhealthy", else: "Warning"}
       </p>
       <p class="mt-1.5 text-base/5.5 font-semibold text-content-strong">{@summary}</p>
-      <p :for={line <- @lines} class="mt-1 text-ui/5 text-content-muted">{line}</p>
+      <p :for={cause <- @lines} class="mt-1 text-ui/5 text-content-muted">
+        {Names.cause(cause)}{StatusBadge.since(cause["since"], @time_zone, ", ")}
+      </p>
       <div :if={!@data.ok?} class="mt-4 h-15 animate-pulse rounded-card bg-surface-muted" aria-hidden="true"></div>
       <dl :if={@data.ok? && metrics(@data.result.metrics) != []} class="mt-4 grid grid-cols-4 overflow-hidden rounded-card border border-line-default">
         <div :for={{label, value} <- metrics(@data.result.metrics)} class="border-l border-line-subtle px-3 py-2.5 first:border-l-0">
@@ -665,9 +698,6 @@ defmodule NervesHubWeb.Components.DevicePeek do
 
   defp ago(%NaiveDateTime{} = at), do: ago(DateTime.from_naive!(at, "Etc/UTC"))
 
-  defp times(1), do: "once"
-  defp times(n), do: "#{n} times"
-
   # ": <the latest attempt's error>", once the attempts have loaded.
   defp latest_reason(%AsyncResult{ok?: true, result: %{attempts: [%{reason: reason} | _]}})
        when is_binary(reason) and reason != "", do: ": #{reason}"
@@ -690,6 +720,17 @@ defmodule NervesHubWeb.Components.DevicePeek do
   defp outcome_colour(:rescheduled), do: "text-content-muted"
   defp outcome_colour(_status), do: "text-alert-content"
 
+  # "Memory over 85% for 26 h", or what the list says when nothing does.
+  defp health_title(_health, %{"since" => since} = lead) when is_binary(since) do
+    case DateTime.from_iso8601(since) do
+      {:ok, at, _offset} -> "#{Names.cause(lead)} for #{Fleet.duration(max(DateTime.diff(DateTime.utc_now(), at), 0))}"
+      _not_a_time -> Names.cause(lead)
+    end
+  end
+
+  defp health_title(_health, %{} = lead), do: Names.cause(lead)
+  defp health_title(health, nil), do: upcase_first(DeviceList.health_summary(health))
+
   defp upcase_first(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
   defp upcase_first(text), do: text
 
@@ -704,5 +745,11 @@ defmodule NervesHubWeb.Components.DevicePeek do
         _ -> []
       end
     end)
+  end
+
+  # When the device's deployment group sends it firmware again, while it's
+  # in the penalty box.
+  defp penalty_until(%Device{} = device) do
+    if Updates.device_in_penalty_box?(device), do: device.updates_blocked_until
   end
 end

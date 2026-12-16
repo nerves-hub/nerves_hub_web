@@ -27,7 +27,6 @@ defmodule NervesHub.DevicesTest do
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Devices.DeviceUpdateAttempt
-  alias NervesHub.Devices.Health
   alias NervesHub.Devices.NetworkIdentities
   alias NervesHub.Devices.Pinning
   alias NervesHub.Devices.PubSub
@@ -488,7 +487,7 @@ defmodule NervesHub.DevicesTest do
 
   test "destroy_device", %{device: device} do
     {:ok, _} =
-      Health.save_device_health(%{
+      Fixtures.device_health_fixture(%{
         "device_id" => device.id,
         "data" => %{},
         "status" => :healthy,
@@ -801,7 +800,7 @@ defmodule NervesHub.DevicesTest do
       end
 
       for {device, status} <- [{online, "healthy"}, {updating, "unhealthy"}, {failing, "warning"}] do
-        {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => status})
+        {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => device.id, "status" => status})
       end
 
       {:ok, _} = Fixtures.inflight_update(updating, firmware)
@@ -1057,7 +1056,7 @@ defmodule NervesHub.DevicesTest do
       end
 
       for {device, status} <- [{online, "healthy"}, {unhealthy, "unhealthy"}] do
-        {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => status})
+        {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => device.id, "status" => status})
       end
 
       for {device, set} <- [
@@ -1235,7 +1234,10 @@ defmodule NervesHub.DevicesTest do
       assert summary.firmware_metadata.version == firmware.version
       assert summary.latest_connection |> Map.keys() |> Enum.sort() == [:last_seen_at, :status]
       assert summary.latest_connection.status == :connected
-      assert summary.latest_health |> Map.keys() |> Enum.sort() == [:status, :status_reasons, :updated_at]
+
+      assert summary.latest_health |> Map.keys() |> Enum.sort() ==
+               [:causes, :status, :status_reasons, :status_since, :updated_at]
+
       assert summary.latest_health.status == :healthy
 
       assert summary.deployment_group == %{
@@ -2824,66 +2826,6 @@ defmodule NervesHub.DevicesTest do
     }
 
     Devices.update_firmware_metadata(device, firmware_metadata, :unknown, false)
-  end
-
-  describe "device health reports" do
-    test "create new device health", %{device: device} do
-      assert {:ok, %Devices.DeviceHealth{id: health_id}} =
-               Health.save_device_health(%{"device_id" => device.id, "status" => :healthy})
-
-      assert %{latest_health: %{id: ^health_id, status: :healthy}} =
-               Devices.get_device(device.id, [:latest_health])
-    end
-
-    test "a second report replaces the row rather than appending", %{device: device} do
-      {:ok, %{id: health_id}} =
-        Health.save_device_health(%{"device_id" => device.id, "status" => :healthy})
-
-      {:ok, %{id: ^health_id}} =
-        Health.save_device_health(%{"device_id" => device.id, "status" => :unhealthy})
-
-      assert %{latest_health: %{status: :unhealthy}} = Devices.get_device(device.id, [:latest_health])
-      assert Repo.aggregate(where(Devices.DeviceHealth, device_id: ^device.id), :count) == 1
-    end
-
-    test "a report that agrees with the stored verdict writes nothing", %{device: device} do
-      verdict = %{
-        "device_id" => device.id,
-        "status" => :warning,
-        "status_reasons" => %{"warning" => %{"cpu_usage_percent" => %{"value" => 60}}}
-      }
-
-      {:ok, %{updated_at: written_at}} = Health.save_device_health(verdict)
-
-      assert {:ok, :unchanged} = Health.save_device_health(verdict)
-
-      # Untouched, not rewritten with the same values.
-      assert %{latest_health: %{updated_at: ^written_at, status: :warning}} =
-               Devices.get_device(device.id, [:latest_health])
-    end
-
-    test "a changed reason writes even when the status is the same", %{device: device} do
-      base = %{"device_id" => device.id, "status" => :warning}
-
-      {:ok, _} = Health.save_device_health(Map.put(base, "status_reasons", %{"warning" => %{"cpu" => 1}}))
-
-      assert {:ok, %Devices.DeviceHealth{}} =
-               Health.save_device_health(Map.put(base, "status_reasons", %{"warning" => %{"cpu" => 2}}))
-    end
-
-    test "moving to and from a nil reason is a change", %{device: device} do
-      {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => :healthy})
-
-      assert {:ok, %Devices.DeviceHealth{}} =
-               Health.save_device_health(%{
-                 "device_id" => device.id,
-                 "status" => :healthy,
-                 "status_reasons" => %{"warning" => %{"cpu" => 1}}
-               })
-
-      assert {:ok, %Devices.DeviceHealth{}} =
-               Health.save_device_health(%{"device_id" => device.id, "status" => :healthy, "status_reasons" => nil})
-    end
   end
 
   describe "update_deployment_group/2" do
@@ -4726,7 +4668,7 @@ defmodule NervesHub.DevicesTest do
   describe "filter/3 health preload" do
     setup %{device: device} do
       {:ok, _} =
-        Health.save_device_health(%{
+        Fixtures.device_health_fixture(%{
           "device_id" => device.id,
           "status" => "warning",
           "status_reasons" => %{"warning" => %{"cpu_temp" => %{"value" => 41.2, "threshold" => 40}}}
@@ -4829,7 +4771,7 @@ defmodule NervesHub.DevicesTest do
 
   describe "state_counts/3" do
     # device: online and unhealthy; device2: online and installing an update;
-    # device3: last seen 15 days ago; failing: blocked after failed updates.
+    # device3: last seen 15 days ago; failing: confirmed failing updates.
     setup %{org: org, product: product, firmware: firmware, device: device, device2: device2, device3: device3} do
       Fixtures.device_connection_fixture(device, %{status: :connected})
       Fixtures.device_connection_fixture(device2, %{status: :connected})
@@ -4839,13 +4781,17 @@ defmodule NervesHub.DevicesTest do
         last_seen_at: DateTime.add(DateTime.utc_now(), -15, :day)
       })
 
-      {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => "unhealthy"})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => device.id, "status" => "unhealthy"})
       Fixtures.inflight_update(device2, firmware)
 
       failing = Fixtures.device_fixture(org, product, firmware, %{tags: ["field"]})
+      Fixtures.update_failure_detection_fixture(failing)
+
+      # In the penalty box with no detection, which isn't failing updates.
+      blocked = Fixtures.device_fixture(org, product, firmware, %{tags: ["field"]})
 
       Repo.update_all(
-        where(Device, id: ^failing.id),
+        where(Device, id: ^blocked.id),
         set: [updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour), consecutive_failed_updates: 3]
       )
 
@@ -4855,13 +4801,14 @@ defmodule NervesHub.DevicesTest do
     test "counts each tab's devices in one query", %{product: product, user: user} do
       opts = %{filters: DeviceFiltering.default_filters()}
 
-      # device3 hasn't been seen in 15 days, which doesn't need attention.
+      # device3 hasn't been seen in 15 days, and the blocked device has no
+      # detection, so neither needs attention.
       assert Devices.state_counts(product, user, opts) == %{
-               "all" => 4,
+               "all" => 5,
                "attention" => 2,
                "online" => 2,
                "updating" => 1,
-               "offline" => 2,
+               "offline" => 3,
                "unhealthy" => 1,
                "failing" => 1,
                "anomaly" => 0,
@@ -4876,11 +4823,11 @@ defmodule NervesHub.DevicesTest do
       filters = %{DeviceFiltering.default_filters() | tags: "field", state: "online", reason: "unhealthy"}
 
       assert Devices.state_counts(product, user, %{filters: filters}) == %{
-               "all" => 1,
+               "all" => 2,
                "attention" => 1,
                "online" => 0,
                "updating" => 0,
-               "offline" => 1,
+               "offline" => 2,
                "unhealthy" => 0,
                "failing" => 1,
                "anomaly" => 0,
@@ -4951,7 +4898,7 @@ defmodule NervesHub.DevicesTest do
     # own, confirmed; device3: unlike its peers on memory, suspected.
     setup %{product: product, device: device, device2: device2, device3: device3} do
       product = set_anomalies(product, :on)
-      {:ok, _} = Health.save_device_health(%{"device_id" => device.id, "status" => "unhealthy"})
+      {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => device.id, "status" => "unhealthy"})
 
       {:ok, _} = Anomalies.suspect(product.id, episode(device, "basic"))
       {:ok, %{id: confirmed}} = Anomalies.suspect(product.id, episode(device2, "basic"))
@@ -5005,6 +4952,20 @@ defmodule NervesHub.DevicesTest do
 
     test "count every device the tab lists for the sidebar", %{product: product, user: user} do
       assert Devices.attention_count(product, user) == 3
+    end
+
+    # Confirmed, on the device whose only episode is a suspected peers one,
+    # so counting it as its own anomaly would move the device to Held.
+    test "count no detection of another kind", %{product: product, user: user, device2: device2, device3: device3} do
+      _other = Fixtures.other_kind_detection_fixture(device3)
+      counts = Devices.state_counts(product, user, %{filters: DeviceFiltering.default_filters()})
+
+      assert %{"anomaly" => 2, "held" => 1, "pending" => 1} = counts
+
+      filters = %{DeviceFiltering.default_filters() | reason: "anomaly"}
+      {devices, _meta} = Devices.filter(product, user, %{sort: {:asc, :identifier}, filters: filters})
+      refute device3.id in Enum.map(devices, & &1.id)
+      assert device2.id in Enum.map(devices, & &1.id)
     end
 
     test "narrow the peers reason to a family of metrics", %{product: product, user: user, device3: device3} do
@@ -5100,7 +5061,7 @@ defmodule NervesHub.DevicesTest do
 
     %{
       device_id: device.id,
-      key: "mem_used_percent",
+      key: "mem_used_mb",
       detector: detector,
       detector_version: "1",
       started_at: DateTime.add(now, -1, :hour),

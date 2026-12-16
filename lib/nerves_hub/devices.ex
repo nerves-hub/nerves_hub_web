@@ -18,6 +18,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.Devices.AdvancedQuery
   alias NervesHub.Devices.Certificates
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceAlarm
   alias NervesHub.Devices.DeviceCertificate
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Devices.DeviceFiltering
@@ -29,6 +30,9 @@ defmodule NervesHub.Devices do
   alias NervesHub.Devices.Visibility
   alias NervesHub.Extensions
   alias NervesHub.Firmwares.FirmwareMetadata
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.AlarmDetector
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentRelease
   alias NervesHub.ManagedDeployments.InflightDeploymentCheck
@@ -414,7 +418,9 @@ defmodule NervesHub.Devices do
         `nil`
       * `latest_connection`, a map of `status` and `last_seen_at`, or `nil`
         for a device that has never connected
-      * `latest_health`, a map of `status`, `status_reasons` and
+      * `latest_health`, a map of `status`, `status_reasons`, `causes`
+        (the detections that count toward the status, as
+        `NervesHub.HealthDetections.Status` keeps them), `status_since` and
         `updated_at`, or `nil`
       * `deployment_group`, a map of `name`, `is_active` and
         `current_release`, or `nil`. `current_release` is
@@ -574,7 +580,7 @@ defmodule NervesHub.Devices do
         d.id,
         map(d, ^@summary_fields),
         {lc.id, map(lc, [:status, :last_seen_at])},
-        {lh.id, map(lh, [:status, :status_reasons, :updated_at])},
+        {lh.id, map(lh, [:status, :status_reasons, :causes, :status_since, :updated_at])},
         {dg.id, map(dg, [:name, :is_active])},
         {f.id, map(f, [:uuid, :version])}
       })
@@ -1414,6 +1420,11 @@ defmodule NervesHub.Devices do
     }
 
     Multi.new()
+    # Its health row first, before the device's own row or any of its
+    # detections, as everything that changes them takes it
+    # (`Status.lock_all/1`). Health evaluation holds it while its inserts
+    # check the device row, which changing the device's organization locks.
+    |> Multi.run(:lock_health, fn _, _ -> {:ok, Status.lock_all([device.id])} end)
     # No "updated" broadcast: sent from inside the transaction, the device's
     # connection would re-read the row before the move committed. The
     # disconnect below is what tells it, and it reads the moved row on rejoin.
@@ -1438,9 +1449,26 @@ defmodule NervesHub.Devices do
       from(c in DeviceComponent, where: c.device_id == ^device.id),
       set: [product_id: product.id, updated_at: DateTime.utc_now()]
     )
+    # Raised alarms carry their product for the product's alarm filters and
+    # counts, so they go with the device too, and open as detections in the
+    # new product below (`HealthDetections.end_for_move/2`).
+    |> Multi.update_all(
+      :alarms,
+      from(a in DeviceAlarm, where: a.device_id == ^device.id),
+      set: [product_id: product.id]
+    )
     # Its open anomalies end, from the device as it was before the move, so
     # their Activity entries stay with the organization they were raised in.
     |> Multi.run(:anomalies, fn _, _ -> Anomalies.end_for_move(device, product) end)
+    |> Multi.run(:health_detections, fn _, _ -> HealthDetections.end_for_move(device, product) end)
+    # With them ended, its status is worked out again in its new product,
+    # Unknown until it reports there: the thresholds it was judged by, and
+    # its readings against them, stay with the product it left. A move into
+    # the product it's in ends nothing, and keeps what it was judged.
+    |> Multi.run(:health_status, fn _, _ ->
+      verdict = if device.product_id == product.id, do: :keep, else: %{status_reasons: nil, metrics_judged: false}
+      {:ok, Status.update([device.id], verdict)}
+    end)
     # From the device as it was before the move, whose org the keys come from.
     # Committed before `DeviceEvents.moved_product/1` below disconnects the
     # device, which is sent its new org's keys when it reconnects.
@@ -1458,7 +1486,20 @@ defmodule NervesHub.Devices do
     end)
     |> Repo.transact()
     |> case do
-      {:ok, %{move: device}} ->
+      {:ok, %{move: device, health_status: changes, health_detections: {_ended, refused}}} ->
+        :ok = Status.announce(changes)
+
+        :ok =
+          AlarmDetector.notify_refused(
+            %{
+              device_id: device.id,
+              product_id: device.product_id,
+              org_id: device.org_id,
+              identifier: device.identifier
+            },
+            refused
+          )
+
         DeviceEvents.moved_product(device)
         :ok = AccessPubSub.broadcast_device_access_changed(device.id)
         {:ok, device}

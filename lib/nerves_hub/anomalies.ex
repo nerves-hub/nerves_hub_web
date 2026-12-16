@@ -37,12 +37,21 @@ defmodule NervesHub.Anomalies do
   detector can be off while another detector in the cluster raises them
   (`BasicDetector.raises_in?/1`).
 
+  Each product watches a list of metrics (`metrics/1`), each one way: a rise
+  is the problem, or a fall. A product that never chose its own watches
+  `default_metrics/0`. Saving a list (`save_metrics/3`) moves the product's
+  `anomaly_metrics_version` on, ends the anomalies of a metric it no longer
+  watches that way, and queues the basic detector's new ranges. A detector
+  judges each product only against ranges it worked out with the product's
+  current version, and can't raise an anomaly of a metric the product
+  doesn't watch that way (`suspect/2`).
+
   The writes (`suspect/2`, `record_check/2`, `record_checks/1`, `confirm/2`,
-  `finish/3`) and reads (`judged_product_ids/0`, `open_for_product/2`,
-  `dismissed_since/2`) are a detector's, which the basic one
-  (`NervesHub.Anomalies.BasicDetector`) uses. Each write that moves an
-  anomaly to another stage announces it on the device's reports topic as
-  `anomalies:updated`, so an open Health tab reloads.
+  `finish/3`, `record_ranges/3`) and reads (`judged_product_ids/0`,
+  `judged_products/0`, `open_for_product/2`, `dismissed_since/2`) are a
+  detector's, which the basic one (`NervesHub.Anomalies.BasicDetector`) uses.
+  Each write that moves an anomaly to another stage announces it on the
+  device's reports topic as `anomalies:updated`, so an open Health tab reloads.
 
   Every read for a person takes their scope, goes through
   `NervesHub.Devices.Visibility.where_visible/2`, and returns nothing for a
@@ -66,20 +75,30 @@ defmodule NervesHub.Anomalies do
   alias NervesHub.Accounts.User
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.Anomalies.BasicDetector
+  alias NervesHub.Anomalies.Metric
   alias NervesHub.Anomalies.PeersDetector
+  alias NervesHub.Anomalies.RangeRun
+  alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.DeviceTemplates
+  alias NervesHub.AuditLogs.ProductTemplates
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFirmware
   alias NervesHub.Devices.Visibility
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Firmwares.Firmware
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Insights.Outliers
   alias NervesHub.ListQuery
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Workers.ComputeAnomalyBands
+  alias NervesHub.Workers.RefreshHealthStatus
 
   @type mode() :: :off | :preview | :on
+
+  @typedoc "Whether a product compares its devices with their peers, and on which metrics."
+  @type outlier_settings() :: %{enabled: boolean(), metrics: [String.t()]}
 
   # The largest product ID: IDs are bigints, and Postgrex refuses to send a
   # larger integer, so a longer number typed on the admin page isn't one.
@@ -87,6 +106,10 @@ defmodule NervesHub.Anomalies do
 
   # The peers detector's name, to match its episodes on in a function head.
   @peers PeersDetector.detector()
+
+  # The kinds of detection read and written here, of those
+  # `device_health_detections` keeps (`Anomaly.kinds/0`).
+  @kinds Anomaly.kinds()
 
   # The fields of an anomaly a detector is given back, as a plain map.
   @fields [
@@ -134,6 +157,9 @@ defmodule NervesHub.Anomalies do
   # field, well under PostgreSQL's 65,535.
   @checks_per_update 1_000
 
+  # The metrics read in whole numbers, whatever their scale.
+  @whole_numbers ~w(cpu_usage_percent mem_used_mb disk_used_percentage mem_used_percent)
+
   # How each metric a detector judges is named on a page and in the Activity
   # tab.
   @metric_names %{
@@ -179,6 +205,28 @@ defmodule NervesHub.Anomalies do
   """
   @spec metric_name(String.t()) :: String.t()
   def metric_name(key), do: Map.get(@metric_names, key, key)
+
+  @doc """
+  How a metric is named in a product's anomaly settings: as `metric_name/1`
+  names one a detector judges by default, else by the label the product gave
+  it on the Health tab (`labels`, from
+  `NervesHub.Products.custom_health_metrics_labels/1`), else as devices send
+  it.
+  """
+  @spec metric_label(String.t(), %{optional(String.t()) => String.t()}) :: String.t()
+  def metric_label(key, labels), do: Map.get(@metric_names, key) || Map.get(labels, key) || key
+
+  @doc ~s(The unit a metric is judged in, such as "MB" or "%", or "" for one without.)
+  @spec metric_unit(String.t()) :: String.t()
+  def metric_unit(key), do: String.trim(unit(key))
+
+  @doc """
+  An amount a metric moves by, such as a minimum change or a range's width,
+  in its own unit, to two significant figures below 100: "0.05 MB", "4.3%" or
+  "6".
+  """
+  @spec format_amount(String.t(), number()) :: String.t()
+  def format_amount(key, value), do: readable(value) <> unit(key)
 
   @doc """
   A reading of a judged metric as a person reads it: "1,302 MB", "77%" or
@@ -228,7 +276,32 @@ defmodule NervesHub.Anomalies do
   end
 
   defp number("load_" <> _window, value), do: :erlang.float_to_binary(value / 1, decimals: 1)
-  defp number(_key, value), do: Number.Delimit.number_to_delimited(round(value), precision: 0)
+  defp number(key, value) when key in @whole_numbers, do: Number.Delimit.number_to_delimited(round(value), precision: 0)
+  defp number(_key, value), do: readable(value)
+
+  # A metric whose scale isn't known here, such as one a product chose to
+  # watch: whole from 100 up, and two significant figures below, so 0.05 and
+  # 6.3 don't read as 0 and 6. `Float.round/2` takes no more than 15
+  # decimals, so anything smaller than that reads as 0.
+  defp readable(value) do
+    magnitude = abs(value)
+
+    cond do
+      magnitude == 0 ->
+        "0"
+
+      magnitude >= 100 ->
+        Number.Delimit.number_to_delimited(round(value), precision: 0)
+
+      true ->
+        decimals = min(max(1 - floor(:math.log10(magnitude)), 0), 15)
+
+        (value / 1)
+        |> Float.round(decimals)
+        |> :erlang.float_to_binary([{:decimals, decimals}, :compact])
+        |> String.replace_suffix(".0", "")
+    end
+  end
 
   defp unit("mem_used_mb"), do: " MB"
   defp unit(key) when key in ["cpu_usage_percent", "disk_used_percentage", "mem_used_percent"], do: "%"
@@ -296,7 +369,8 @@ defmodule NervesHub.Anomalies do
 
         {:ok, current} ->
           with {:ok, product} <- %{product | anomalies: current} |> Product.anomalies_changeset(mode) |> Repo.update(),
-               :ok <- queue_ranges(product, current) do
+               :ok <- queue_ranges(product, current),
+               :ok <- RefreshHealthStatus.enqueue_if(product.id, counting_changed?(current, product.anomalies)) do
             {:ok, {product, end_open(product, current)}}
           end
 
@@ -317,12 +391,14 @@ defmodule NervesHub.Anomalies do
   # Nothing judges a product that's off, so an anomaly left open would never
   # end, and would come back still open, from before, once the product was
   # judged again. Switching off ends them, with Activity entries if the
-  # product was on, other than for the peers detector's, which write none.
+  # product was on, other than for the peers detector's, which write none,
+  # and clears its dismissed outliers (`clear_dismissed_outliers/2`).
   defp end_open(%Product{anomalies: :off} = product, was) do
     now = DateTime.utc_now(:second)
+    _cleared = clear_dismissed_outliers(product.id, now)
 
     {_count, ended} =
-      Anomaly
+      episodes()
       |> where([a], a.product_id == ^product.id and is_nil(a.ended_at))
       |> select([a], a)
       |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
@@ -355,40 +431,138 @@ defmodule NervesHub.Anomalies do
   defp queue_ranges(_product, _was), do: :ok
 
   @doc """
-  A product's members turning outliers on or off for it (`outliers_enabled`).
+  Saves whether a product's devices are compared with their peers, and on which metrics.
 
-  Turning them off ends the product's open peers episodes (`end_peers/1`) in
-  the same transaction, so turning them back on before the next hourly check
-  starts every device over rather than bringing its episode back as it was.
+  `enabled` is its `outliers_enabled`, and `metrics` what
+  `Outliers.check_metrics/1` takes. Metrics equal to the defaults are stored
+  as nothing, so a later change to the defaults still reaches the product.
+  With `from:` (the `enabled` and `metrics` a draft began from), it's refused
+  with `{:error, :stale}` if the product no longer has them, so a draft
+  can't undo, unseen, what someone else saved while it was open. In one
+  transaction, under a lock on the product, it:
+
+    * stores both;
+    * ends the open peers episodes nothing compares any more as
+      `:switched_off`: every one if it's turned off, otherwise those of a
+      metric taken off. Ending them now rather than at the next hourly check
+      means a metric put back starts every device over rather than bringing
+      its episode back as it was;
+    * clears the dismissed outliers of those metrics, which nothing could
+      clear now;
+    * queues the status of the product's devices to be worked out again
+      (`Workers.RefreshHealthStatus`) if it's turned on or off, or an
+      episode ended, since an outlier can count toward it;
+    * writes an audit log entry naming `actor` if anything changed.
+
+  Saved whatever the platform says: the product's own choice counts again if
+  the platform turns outliers back on.
   """
-  @spec switch_outliers(Product.t(), boolean()) :: {:ok, Product.t()} | {:error, Ecto.Changeset.t()}
-  def switch_outliers(%Product{} = product, enabled) when is_boolean(enabled) do
+  @spec save_outliers(Product.t(), outlier_settings(), AuditLogs.actor(), from: outlier_settings()) ::
+          {:ok, Product.t()} | {:error, :not_found | :stale | Ecto.Changeset.t()}
+  def save_outliers(%Product{} = product, %{enabled: enabled, metrics: metrics}, actor, opts \\ [])
+      when is_boolean(enabled) and is_list(metrics) do
     Repo.transact(fn ->
-      with {:ok, product} <- product |> Product.changeset(%{outliers_enabled: enabled}) |> Repo.update() do
-        _ended = if not enabled, do: end_peers(product)
-        {:ok, product}
+      with {:ok, current} <- lock_product(product),
+           :ok <- check_outliers_from(current, Keyword.get(opts, :from)),
+           {:ok, saved} <-
+             current |> Product.outliers_changeset(enabled, Outliers.stored_metrics(metrics)) |> Repo.update(),
+           ended = end_not_compared(saved),
+           switched? = saved.outliers_enabled != current.outliers_enabled,
+           :ok <- RefreshHealthStatus.enqueue_if(saved.id, switched? or ended > 0) do
+        :ok = ProductTemplates.audit_outliers_saved(actor, saved, current)
+        {:ok, saved}
       end
     end)
   end
 
   @doc """
+  Ends a product's open peers episodes on metrics it doesn't compare
+  (`:switched_off`, see `NervesHub.Insights.Outliers.metrics/1`) and
+  returns how many.
+
+  The hourly check (`PeersDetector.check/2`) calls it before it judges, so
+  an outlier on a metric the product doesn't compare ends as switched off
+  rather than recovered, including one a save left open because the check
+  was already running. Like `end_peers/1`, it clears the dismissals of those
+  metrics, queues the product's health status to be worked out again if any
+  ended, and writes no Activity entries.
+  """
+  @spec end_peers_not_compared(Product.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def end_peers_not_compared(%Product{} = product) do
+    Repo.transact(fn ->
+      count = end_not_compared(product)
+      with :ok <- RefreshHealthStatus.enqueue_if(product.id, count > 0), do: {:ok, count}
+    end)
+  end
+
+  defp check_outliers_from(_product, nil), do: :ok
+
+  defp check_outliers_from(product, %{enabled: enabled, metrics: metrics}) do
+    if product.outliers_enabled == enabled and Enum.sort(Outliers.metrics(product)) == Enum.sort(metrics),
+      do: :ok,
+      else: {:error, :stale}
+  end
+
+  defp end_not_compared(product) do
+    now = DateTime.utc_now(:second)
+    compared = if product.outliers_enabled, do: Outliers.metrics(product), else: []
+
+    {count, _ended} =
+      episodes()
+      |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
+      |> where([a], a.key not in ^compared)
+      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+
+    _cleared = clear_dismissed_outliers(product.id, now, compared)
+    count
+  end
+
+  # Anomalies count toward health status only while the product is on, so
+  # only a switch into or out of `:on` changes what counts.
+  defp counting_changed?(was, now), do: was != now and :on in [was, now]
+
+  @doc """
   Ends a product's open peers episodes (`:switched_off`) and returns how many.
 
-  `switch_outliers/2` calls it as a product's outliers are turned off, and
-  the hourly check (`Workers.CheckPeers`, `PeersDetector.check/2`) once
-  outliers are off for the product or the platform (`Outliers.enabled?/1`):
-  nothing compares its devices then, so an episode left open would never
-  end, and would come back from before once they were on again. Writes no Activity entries and announces nothing, as no
-  peers episode does.
+  The hourly check (`Workers.CheckPeers`, `PeersDetector.check/2`) calls it
+  once outliers are off for the product or the platform
+  (`Outliers.enabled?/1`): nothing compares its devices then, so an episode left open would never
+  end, and would come back from before once they were on again. An outlier
+  can count toward health status, so ending any queues the status of the
+  product's devices to be worked out again (`Workers.RefreshHealthStatus`).
+  It also clears the product's dismissed outliers, which nothing could
+  clear while they're off. Writes no Activity entries and announces
+  nothing, as no peers episode does.
   """
-  @spec end_peers(Product.t()) :: non_neg_integer()
+  @spec end_peers(Product.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def end_peers(%Product{} = product) do
     now = DateTime.utc_now(:second)
 
-    {count, _ended} =
-      Anomaly
-      |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
-      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+    Repo.transact(fn ->
+      {count, _ended} =
+        episodes()
+        |> where([a], a.product_id == ^product.id and a.detector == ^PeersDetector.detector() and is_nil(a.ended_at))
+        |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+
+      _cleared = clear_dismissed_outliers(product.id, now)
+
+      with :ok <- RefreshHealthStatus.enqueue_if(product.id, count > 0), do: {:ok, count}
+    end)
+  end
+
+  # Nothing judges a dismissed outlier while outliers are off for its
+  # product, so it could only be cleared by a check long after the device
+  # was back with its peers, or had left and returned. Clearing it as they
+  # go off lets a device that stands out once they're back on be raised
+  # afresh, as a dismissed flapping connection is once flapping is back on.
+  # `compared` keeps the dismissals of those metrics, for when only some
+  # are taken off.
+  defp clear_dismissed_outliers(product_id, now, compared \\ []) do
+    {count, _cleared} =
+      episodes()
+      |> where([a], a.product_id == ^product_id and a.detector == ^@peers and a.end_reason == :dismissed)
+      |> where([a], is_nil(a.cleared_at) and a.key not in ^compared)
+      |> Repo.update_all(set: [cleared_at: now, updated_at: now])
 
     count
   end
@@ -410,7 +584,7 @@ defmodule NervesHub.Anomalies do
     now = DateTime.utc_now(:second)
 
     {_count, ended} =
-      Anomaly
+      episodes()
       |> where([a], a.device_id == ^device.id and is_nil(a.ended_at))
       |> select([a], a)
       |> Repo.update_all(set: [ended_at: now, end_reason: :moved, updated_at: now])
@@ -422,6 +596,182 @@ defmodule NervesHub.Anomalies do
     |> Enum.each(&(:ok = DeviceTemplates.audit_anomaly_ended(device, &1)))
 
     {:ok, ended}
+  end
+
+  ## The metrics a product watches
+
+  # What a product watches until its members choose: each as
+  # `{key, resolution, min_change}`, all rising. The numbers are the ones the
+  # basic detector's rules were picked with (`docs/anomalies.md`).
+  @default_metrics [
+    {"cpu_usage_percent", 1.0, 5.0},
+    {"load_5min", 0.1, 0.5},
+    {"load_15min", 0.1, 0.5},
+    {"mem_used_mb", 25.0, 50.0},
+    {"disk_used_percentage", 1.0, 2.0}
+  ]
+
+  @doc """
+  The metrics anomalies watch in a product that never chose its own: CPU,
+  the 5 and 15 minute load averages, memory used and disk used, each when it
+  rises.
+  """
+  @spec default_metrics() :: [Metric.t()]
+  def default_metrics() do
+    Enum.map(@default_metrics, fn {key, resolution, min_change} ->
+      %Metric{key: key, direction: :up, resolution: resolution, min_change: min_change}
+    end)
+  end
+
+  @doc "The metrics anomalies watch in a product, in order: its own list, or the defaults."
+  @spec metrics(Product.t()) :: [Metric.t()]
+  def metrics(%Product{anomaly_metrics: []}), do: default_metrics()
+  def metrics(%Product{anomaly_metrics: metrics}), do: metrics
+
+  @doc """
+  Saves the metrics anomalies watch in a product, from a person's choices:
+  a list of maps of `NervesHub.Anomalies.Metric` fields, in order, at most
+  `Product.max_anomaly_metrics/0`.
+
+  In one transaction it:
+
+    * stores the list, or nothing if it's the defaults, so a later change to
+      the defaults reaches the product, and moves the version on
+      (`anomaly_metrics_version`);
+    * ends every open anomaly, from any detector but the peers one, of a
+      metric no longer watched that way (removed, or its direction changed)
+      as `:switched_off`, with Activity entries if the product is on. One
+      whose minimum change moved stays open, since it's judged against the
+      range it kept;
+    * queues the basic detector's ranges for the new version
+      (`Workers.ComputeAnomalyBands`), where analytics is on and it raises
+      anomalies in the product (`BasicDetector.raises_in?/1`);
+    * writes an audit log entry for the product.
+
+  Each detector judges a product only against ranges worked out with its
+  current version, so nothing is raised under the old list once it's saved,
+  and nothing under the new one until its ranges are ready.
+
+  A list that's the same as the one watched now, in the same order, changes
+  nothing and returns the product as it is.
+
+  With `version:`, the version the person's list was started from, it's
+  refused as `{:error, :stale}` if someone else has saved since, so one
+  person's save doesn't quietly undo another's.
+  """
+  @spec save_metrics(Product.t(), [map()], AuditLogs.actor(), version: non_neg_integer()) ::
+          {:ok, Product.t()} | {:error, :not_found | :stale | Ecto.Changeset.t()}
+  def save_metrics(%Product{} = product, metrics, actor, opts \\ []) when is_list(metrics) do
+    version = Keyword.get(opts, :version)
+
+    Repo.transact(fn ->
+      with {:ok, current} <- lock_product(product),
+           :ok <- check_version(current, version),
+           {:ok, %Product{anomaly_metrics: chosen}} <-
+             current |> Product.anomaly_metrics_changeset(metrics) |> Ecto.Changeset.apply_action(:update) do
+        was = metrics(current)
+
+        if same_metrics?(chosen, was) do
+          {:ok, {current, []}}
+        else
+          store_metrics(current, chosen, was, actor)
+        end
+      end
+    end)
+    |> case do
+      {:ok, {product, ended}} ->
+        Enum.each(ended, &broadcast/1)
+        {:ok, product}
+
+      error ->
+        error
+    end
+  end
+
+  defp check_version(_product, nil), do: :ok
+  defp check_version(%Product{anomaly_metrics_version: version}, version), do: :ok
+  defp check_version(_product, _version), do: {:error, :stale}
+
+  @doc """
+  The resolution a metric is saved with when a person chooses its minimum
+  change: the step it moves in (a default metric's own, or `step`, worked out
+  from its readings), but no more than `min_change`.
+
+  A resolution wider than the minimum change would widen every usual range
+  past it, so the minimum change chosen would never be the one judged. A
+  default metric whose minimum change is put back gets its own resolution
+  back too, so the list is the defaults again. A step of 0, from readings
+  that differ only by float noise, gives the minimum change, since a
+  resolution has to be above zero.
+  """
+  @spec resolution_for(String.t(), number(), number()) :: float()
+  def resolution_for(key, min_change, step) do
+    step = Enum.find_value(@default_metrics, step, fn {default, resolution, _min} -> default == key && resolution end)
+    if step > 0, do: min(step, min_change) / 1, else: min_change / 1
+  end
+
+  defp store_metrics(product, chosen, was, actor) do
+    stored = if same_metrics?(chosen, default_metrics()), do: [], else: chosen
+
+    with {:ok, product} <- product |> Product.put_anomaly_metrics_changeset(stored) |> Repo.update(),
+         :ok <- queue_ranges_for(product),
+         ended = end_unwatched(product, chosen),
+         :ok <- RefreshHealthStatus.enqueue_if(product.id, ended != []) do
+      :ok = ProductTemplates.audit_anomaly_metrics_saved(actor, product, was, chosen)
+      {:ok, {product, ended}}
+    end
+  end
+
+  defp lock_product(%Product{id: id}) do
+    Product
+    |> where([p], p.id == ^id and is_nil(p.deleted_at))
+    |> lock("FOR UPDATE")
+    |> Repo.fetch()
+  end
+
+  defp same_metrics?(metrics, others), do: Enum.map(metrics, &Metric.to_map/1) == Enum.map(others, &Metric.to_map/1)
+
+  # The product no longer raises these (`suspect/2` refuses them), and while
+  # one is open the index on (device_id, key, detector) blocks a new one of
+  # the same metric the other way.
+  defp end_unwatched(product, watched) do
+    watched = Enum.map(watched, &{&1.key, &1.direction})
+    now = DateTime.utc_now(:second)
+
+    unwatched =
+      episodes()
+      |> where([a], a.product_id == ^product.id and is_nil(a.ended_at) and a.detector != ^@peers)
+      |> select([a], {a.id, a.key, a.direction})
+      |> Repo.all()
+      |> Enum.reject(fn {_id, key, direction} -> {key, direction} in watched end)
+      |> Enum.map(fn {id, _key, _direction} -> id end)
+
+    {_count, ended} =
+      episodes()
+      |> where([a], a.id in ^unwatched and is_nil(a.ended_at))
+      |> select([a], a)
+      |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: now])
+
+    if product.anomalies == :on do
+      ended
+      |> Repo.preload(:device)
+      |> Enum.each(&(:ok = DeviceTemplates.audit_anomaly_ended(&1.device, &1)))
+    end
+
+    ended
+  end
+
+  # The new version has no ranges until they're worked out, so nothing new is
+  # raised in the product until then. Queued in the transaction, so the job
+  # only exists if the save commits. A product that's off gets its ranges when
+  # it's switched on (`queue_ranges/2`).
+  defp queue_ranges_for(%Product{} = product) do
+    if Application.get_env(:nerves_hub, :analytics_enabled) and BasicDetector.raises_in?(product.anomalies) do
+      args = %{product_id: product.id, metrics_version: product.anomaly_metrics_version}
+      with {:ok, _job} <- args |> ComputeAnomalyBands.new() |> Oban.insert(), do: :ok
+    else
+      :ok
+    end
   end
 
   @doc """
@@ -442,7 +792,84 @@ defmodule NervesHub.Anomalies do
     |> Repo.fetch()
   end
 
+  @doc """
+  How far a product's usual ranges have got with the metrics it watches now
+  (its `anomaly_metrics_version`), for the line on its Health signals page.
+
+  The detectors counted are the basic one, where analytics is on and it
+  raises anomalies in the product (`BasicDetector.raises_in?/1`), and any
+  other that recorded ranges for the product (`record_ranges/3`) in the last
+  day before `now`, so one that has stopped doesn't hold the line for ever.
+
+    * `:none`: no detector is counted;
+    * `:not_yet`: a counted detector has never worked them out;
+    * `:working`: each has, but one only with an older version, as after a save;
+    * `{:updated, at}`: each has, with this version, the last of them at `at`.
+  """
+  @spec ranges_status(Product.t(), DateTime.t()) :: :none | :not_yet | :working | {:updated, DateTime.t()}
+  def ranges_status(%Product{} = product, %DateTime{} = now \\ DateTime.utc_now()) do
+    basic = BasicDetector.detector()
+    since = DateTime.add(now, -1, :day)
+    runs = RangeRun |> where([r], r.product_id == ^product.id) |> Repo.all()
+    others = Enum.filter(runs, &(&1.detector != basic and DateTime.after?(&1.ran_at, since)))
+
+    counted =
+      if Application.get_env(:nerves_hub, :analytics_enabled) and BasicDetector.raises_in?(product.anomalies),
+        do: [Enum.find(runs, &(&1.detector == basic)) | others],
+        else: others
+
+    cond do
+      counted == [] -> :none
+      nil in counted -> :not_yet
+      Enum.any?(counted, &(&1.metrics_version < product.anomaly_metrics_version)) -> :working
+      true -> {:updated, counted |> Enum.map(& &1.ran_at) |> Enum.max(DateTime)}
+    end
+  end
+
   ## A person's reads
+
+  @doc """
+  How many anomalies are open in a product for each metric watched each way,
+  as `{key, direction}`, from every detector but the peers one: what saving
+  a list without that metric, or with it the other way, would end
+  (`save_metrics/3`). Only those `scope` can see.
+  """
+  @spec open_counts(Scope.t(), Product.t()) :: %{optional({String.t(), :up | :down}) => pos_integer()}
+  def open_counts(%Scope{} = scope, %Product{} = product) do
+    Device
+    |> where([d], d.product_id == ^product.id)
+    |> visible_anomalies(scope)
+    |> where([_d, a], a.product_id == ^product.id and is_nil(a.ended_at) and a.detector != ^@peers)
+    |> group_by([_d, a], [a.key, a.direction])
+    |> exclude(:select)
+    |> select([_d, a], {{a.key, a.direction}, count(a.id)})
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  @doc """
+  A product's open outliers, the peers detector's episodes.
+
+  What saving the metrics outliers compare, or turning them off, would end
+  (`save_outliers/3`). None for a member who sees only some devices, since
+  every group is drawn from all of them.
+  """
+  @spec open_outliers(Scope.t(), Product.t()) :: [
+          %{device_id: pos_integer(), key: String.t(), stage: :suspected | :confirmed}
+        ]
+  def open_outliers(%Scope{} = scope, %Product{} = product) do
+    if Scope.devices_limited?(scope), do: [], else: read_open_outliers(scope, product)
+  end
+
+  defp read_open_outliers(scope, product) do
+    Device
+    |> where([d], d.product_id == ^product.id)
+    |> visible_anomalies(scope)
+    |> where([_d, a], a.product_id == ^product.id and is_nil(a.ended_at) and a.detector == ^@peers)
+    |> exclude(:select)
+    |> select([_d, a], %{device_id: a.device_id, key: a.key, stage: a.stage})
+    |> Repo.all()
+  end
 
   @doc """
   A device's open anomalies against its own history, newest first, if `scope` can see them.
@@ -548,6 +975,11 @@ defmodule NervesHub.Anomalies do
     |> visible_anomalies(scope)
   end
 
+  # Every query here starts from these, or joins them with the same
+  # condition, so a detection of another kind is never shown as an anomaly,
+  # ended with them, or given to a detector.
+  defp episodes(), do: where(Anomaly, [a], a.kind in ^@kinds)
+
   # The anomalies of `devices` that `scope` can see: on devices it sees
   # (`where_visible/2` needs the device as the first binding), raised in the
   # device's organization, in a product whose mode shows them to it. A device
@@ -559,20 +991,22 @@ defmodule NervesHub.Anomalies do
 
     devices
     |> Visibility.where_visible(scope)
-    |> join(:inner, [d], a in Anomaly, on: a.device_id == d.id and a.org_id == d.org_id)
+    |> join(:inner, [d], a in Anomaly, on: a.device_id == d.id and a.org_id == d.org_id and a.kind in ^@kinds)
     |> join(:inner, [_d, a], p in Product, on: p.id == a.product_id)
     |> where([_d, _a, p], p.anomalies == :on or (p.anomalies == :preview and ^admin?))
     |> select([_d, a], a)
   end
 
   @doc """
-  Dismisses an open anomaly as `:expected` (it changed on purpose) or `:not_a_problem` (a false alarm).
+  Dismisses an open anomaly or outlier as `:expected` (it changed on purpose) or `:not_a_problem` (a false alarm).
 
-  Either way its usual range is relearned from after the dismissal
-  (`dismissed_since/2`), and the optional note is up to
-  `Anomaly.note_max_length/0` characters. Finds the anomaly through `scope`,
-  and only among the devices of the scope's organization, where its caller
-  checked `anomaly:dismiss`: one the scope can't see, one in another of the
+  Either way an anomaly's usual range is relearned from after the dismissal
+  (`dismissed_since/2`), and an outlier keeps its device and metric quiet
+  until the device is back with its peers or on other firmware
+  (`dismissed_outliers/1`). The optional note is up to `Anomaly.note_max_length/0` characters. Finds it
+  through `scope`, and only among the devices of the scope's organization,
+  where its caller checked `anomaly:dismiss`: one the scope can't see, an
+  outlier for a scope that sees only some devices, one in another of the
   user's organizations, or one that has already ended, is
   `{:error, :not_found}`.
   """
@@ -582,13 +1016,15 @@ defmodule NervesHub.Anomalies do
       when feedback in [:expected, :not_a_problem] do
     Repo.transact(fn ->
       with {:ok, visible} <- fetch_open_visible(scope, id),
+           :ok <- Status.lock_all([visible.device_id]),
            {:ok, anomaly} <- lock_open(visible.id),
            {:ok, anomaly} <-
              anomaly |> Anomaly.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
         :ok = audit(:dismissed, anomaly, user)
-        {:ok, anomaly}
+        {:ok, {anomaly, Status.update([anomaly.device_id])}}
       end
     end)
+    |> Status.announced()
     |> tap(fn
       {:ok, anomaly} -> broadcast(anomaly)
       _error -> :ok
@@ -609,12 +1045,14 @@ defmodule NervesHub.Anomalies do
 
   def parse_feedback(_feedback), do: :error
 
+  # A device's peers are drawn from all of the product's devices, so an
+  # outlier is only for a scope that sees every one, as everywhere it shows.
   defp fetch_open_visible(%Scope{org: %Org{id: org_id}} = scope, id) do
     Device
     |> where([d], d.org_id == ^org_id)
     |> visible_anomalies(scope)
     |> where([_d, a], a.id == ^id and is_nil(a.ended_at))
-    |> where([_d, a], a.detector != ^PeersDetector.detector())
+    |> maybe_without_peers(Scope.devices_limited?(scope))
     |> Repo.fetch()
   end
 
@@ -641,7 +1079,7 @@ defmodule NervesHub.Anomalies do
              |> where([_d, a], a.id == ^id and not is_nil(a.ended_at) and a.end_reason != :dismissed)
              |> where([_d, a], a.detector != ^PeersDetector.detector())
              |> Repo.fetch(),
-           {:ok, anomaly} <- Anomaly |> where(id: ^visible.id) |> lock("FOR UPDATE") |> Repo.fetch(),
+           {:ok, anomaly} <- episodes() |> where(id: ^visible.id) |> lock("FOR UPDATE") |> Repo.fetch(),
            :ok <- if(is_nil(anomaly.rating), do: :ok, else: {:error, :already_rated}),
            {:ok, anomaly} <- anomaly |> Anomaly.rate_changeset(user, rating) |> Repo.update() do
         :ok = audit(:rated, anomaly, user)
@@ -650,7 +1088,7 @@ defmodule NervesHub.Anomalies do
     end)
   end
 
-  ## The product's Anomalies page
+  ## The Anomalies tab of the product's Health signals page
 
   # The metrics the page filters by, in its order, and the keys each covers.
   # A metric in none of them, from a detector in another application, is
@@ -665,21 +1103,21 @@ defmodule NervesHub.Anomalies do
   @family_keys Enum.flat_map(@families, fn {_family, _label, keys} -> keys end)
 
   @doc """
-  The families of metrics the Anomalies page filters by, as `{family, label}`, in its order.
+  The families of metrics the Anomalies tab filters by, as `{family, label}`, in its order.
 
   `"other"` covers the rest and isn't listed.
   """
   @spec metric_families() :: [{String.t(), String.t()}, ...]
   def metric_families(), do: Enum.map(@families, fn {family, label, _keys} -> {family, label} end)
 
-  @doc "The family a metric is filtered under on the Anomalies page: one of `metric_families/0`, or `\"other\"`."
+  @doc "The family a metric is filtered under on the Anomalies tab: one of `metric_families/0`, or `\"other\"`."
   @spec metric_family(String.t()) :: String.t()
   def metric_family(key) do
     Enum.find_value(@families, "other", fn {family, _label, keys} -> key in keys && family end)
   end
 
   @doc """
-  What the Anomalies page counts, for `scope` in `product`: the open
+  What the Anomalies tab counts, for `scope` in `product`: the open
   anomalies, and those that ended since `since`.
 
   The peers detector's are left out (the devices list shows them), and so
@@ -704,7 +1142,7 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  How many anomalies are open in `product` that `scope` can see, for the sidebar's link to the Anomalies page.
+  How many anomalies are open in `product` that `scope` can see, for the sidebar's link to the Health signals page.
 
   Counts the ones `page_counts/3` counts open.
   """
@@ -717,6 +1155,57 @@ defmodule NervesHub.Anomalies do
       |> Repo.aggregate(:count)
     else
       0
+    end
+  end
+
+  @doc """
+  When each device with an anomaly open in `product` that `scope` can see
+  started its longest running one, by device ID.
+
+  Counts the ones `open_count/2` counts, one row per device, for the Health
+  signals page's count of devices and the lists that rank devices by how
+  long their anomaly has been open. Empty where the scope can't see the
+  product's anomalies.
+  """
+  @spec open_since_by_device(Scope.t(), Product.t()) :: %{pos_integer() => DateTime.t()}
+  def open_since_by_device(%Scope{} = scope, %Product{} = product) do
+    if visible?(scope, product) do
+      scope
+      |> page_query(product)
+      |> where([_d, a], is_nil(a.ended_at))
+      |> group_by([_d, a], a.device_id)
+      |> exclude(:select)
+      |> select([_d, a], {a.device_id, min(a.started_at)})
+      |> Repo.all()
+      |> Map.new()
+    else
+      %{}
+    end
+  end
+
+  @doc """
+  The open anomalies of each of `device_ids` that `scope` can see, the
+  longest running first, keyed by device ID.
+
+  The peers detector's are left out, as `page/6` leaves them out. A device
+  with none isn't a key, and the map is empty where the scope can't see the
+  product's anomalies. Each comes with its device, with its latest
+  connection.
+  """
+  @spec open_on_devices(Scope.t(), Product.t(), [pos_integer()]) :: %{pos_integer() => [Anomaly.t()]}
+  def open_on_devices(_scope, _product, []), do: %{}
+
+  def open_on_devices(%Scope{} = scope, %Product{} = product, device_ids) do
+    if visible?(scope, product) do
+      scope
+      |> page_query(product)
+      |> where([d, a], d.id in ^device_ids and is_nil(a.ended_at))
+      |> order_by([_d, a], asc: a.started_at, asc: a.id)
+      |> Repo.all()
+      |> Repo.preload(device: :latest_connection)
+      |> Enum.group_by(& &1.device_id)
+    else
+      %{}
     end
   end
 
@@ -761,7 +1250,7 @@ defmodule NervesHub.Anomalies do
   end
 
   @doc """
-  What the Anomalies page's filters offer for `tab`.
+  What the Anomalies tab's filters offer for `tab`.
 
   `:metrics` counts the anomalies in each family of metrics with every other
   filter in `filters` applied, and `"all"` for them all. `:versions` are the
@@ -858,7 +1347,7 @@ defmodule NervesHub.Anomalies do
           select: %{version: fragment("?->>'version'", f.firmware_metadata)}
         )
 
-      from(a in Anomaly, as: :anomaly)
+      from(a in episodes(), as: :anomaly)
       |> where([a], a.id in ^reset)
       |> join(:inner_lateral, [a], f in subquery(installs), on: true)
       |> select([a, f], {a.id, f.version})
@@ -906,7 +1395,7 @@ defmodule NervesHub.Anomalies do
   @doc """
   The last day of each anomaly's metric on its device, as 15-minute means, oldest first, keyed by `{device_id, key}`.
 
-  For the Anomalies page's sparklines, read from ClickHouse. Takes anomalies
+  For the Anomalies tab's sparklines, read from ClickHouse. Takes anomalies
   already read through a scope. `{:error, :analytics_off}` where analytics
   is off.
   """
@@ -1054,7 +1543,7 @@ defmodule NervesHub.Anomalies do
   """
   @spec list_for_product(Product.t(), pos_integer()) :: %{open: [Anomaly.t()], ended: [Anomaly.t()]}
   def list_for_product(%Product{id: product_id}, limit \\ 50) do
-    base = Anomaly |> where(product_id: ^product_id) |> preload(:device)
+    base = episodes() |> where(product_id: ^product_id) |> preload(:device)
 
     %{
       open: base |> where([a], is_nil(a.ended_at)) |> order_by(desc: :started_at, desc: :id) |> Repo.all(),
@@ -1087,7 +1576,7 @@ defmodule NervesHub.Anomalies do
           }
         ]
   def counts_by_detector(%Product{id: product_id}) do
-    Anomaly
+    episodes()
     |> where(product_id: ^product_id)
     |> group_by([a], [a.detector, a.detector_version])
     |> order_by([a], [a.detector, desc: a.detector_version])
@@ -1120,15 +1609,103 @@ defmodule NervesHub.Anomalies do
   @spec judged_product_ids() :: [pos_integer()]
   def judged_product_ids() do
     if enabled?() do
-      Product
-      |> where([p], p.anomalies != :off)
-      |> where([p], is_nil(p.deleted_at))
-      |> order_by(:id)
+      judged_products_query()
       |> select([p], p.id)
       |> Repo.all()
     else
       []
     end
+  end
+
+  @doc """
+  The products whose devices are judged, as `judged_product_ids/0` finds
+  them, each with the metrics it watches, in order, and their version:
+
+      [%{product_id: 78, metrics_version: 3,
+         metrics: [%{key: "mem_used_mb", direction: :up, resolution: 25.0, min_change: 50.0}, ...]}]
+
+  A detector judges each product's metrics with these numbers and
+  directions, and only against ranges it worked out with this
+  `metrics_version`, so nothing is raised under a list that has since been
+  saved over. When the version moves on, it works its ranges out again and
+  says so with `record_ranges/3`.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
+  """
+  @spec judged_products() :: [
+          %{
+            product_id: pos_integer(),
+            metrics_version: non_neg_integer(),
+            metrics: [%{key: String.t(), direction: :up | :down, resolution: float(), min_change: float()}]
+          }
+        ]
+  def judged_products() do
+    if enabled?() do
+      judged_products_query()
+      |> select([p], struct(p, [:id, :anomaly_metrics, :anomaly_metrics_version]))
+      |> Repo.all()
+      |> Enum.map(fn product ->
+        %{
+          product_id: product.id,
+          metrics_version: product.anomaly_metrics_version,
+          metrics: product |> metrics() |> Enum.map(&Metric.to_map/1)
+        }
+      end)
+    else
+      []
+    end
+  end
+
+  # The products `judged_product_ids/0` and `judged_products/0` give, in ID
+  # order, so both always agree on which they are.
+  defp judged_products_query() do
+    Product
+    |> where([p], p.anomalies != :off)
+    |> where([p], is_nil(p.deleted_at))
+    |> order_by(:id)
+  end
+
+  @doc """
+  Records that `detector` has worked out a product's usual ranges with
+  version `metrics_version` of its metrics (`judged_products/0`), so a page
+  can say when a save has taken effect.
+
+  Keeps the newest version each detector has recorded: a run that began
+  before a save and finished after it doesn't move it back. A product that
+  doesn't exist records nothing. Always `:ok`.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
+  """
+  @spec record_ranges(pos_integer(), String.t(), non_neg_integer()) :: :ok
+  def record_ranges(product_id, detector, metrics_version)
+      when is_integer(product_id) and is_binary(detector) and is_integer(metrics_version) and metrics_version >= 0 do
+    now = DateTime.utc_now(:second)
+
+    run =
+      from(p in Product,
+        where: p.id == ^product_id,
+        select: %{
+          product_id: p.id,
+          detector: type(^detector, :string),
+          metrics_version: type(^metrics_version, :integer),
+          ran_at: type(^now, :utc_datetime)
+        }
+      )
+
+    newer =
+      from(r in RangeRun,
+        where: fragment("EXCLUDED.metrics_version") >= r.metrics_version,
+        update: [set: [metrics_version: fragment("EXCLUDED.metrics_version"), ran_at: fragment("EXCLUDED.ran_at")]]
+      )
+
+    {_count, _rows} = Repo.insert_all(RangeRun, run, on_conflict: newer, conflict_target: [:product_id, :detector])
+    :ok
   end
 
   @doc """
@@ -1144,7 +1721,7 @@ defmodule NervesHub.Anomalies do
   """
   @spec open_for_product(pos_integer(), String.t()) :: [map()]
   def open_for_product(product_id, detector) do
-    Anomaly
+    episodes()
     |> where(product_id: ^product_id, detector: ^detector)
     |> where([a], is_nil(a.ended_at))
     |> Repo.all()
@@ -1165,12 +1742,52 @@ defmodule NervesHub.Anomalies do
   """
   @spec dismissed_since(pos_integer(), DateTime.t()) :: [map()]
   def dismissed_since(product_id, %DateTime{} = since) do
-    Anomaly
+    episodes()
     |> where(product_id: ^product_id, end_reason: :dismissed)
+    # The peers detector learns no range, so its dismissals aren't asked for.
+    |> where([a], a.detector != ^@peers)
     |> where([a], a.feedback_at >= ^since)
     |> order_by(desc: :feedback_at)
     |> select([a], %{device_id: a.device_id, key: a.key, detector: a.detector, feedback_at: a.feedback_at})
     |> Repo.all()
+  end
+
+  @doc """
+  The outliers people dismissed in a product that haven't been cleared, as `%{id, device_id, key, firmware_uuid}`.
+
+  `firmware_uuid` is the firmware it was dismissed on. The peers detector
+  raises nothing new for these, and clears each once its device is back
+  with its peers on that metric or on other firmware (`clear_outliers/2`).
+  Switching the product's outliers or anomalies off clears them all.
+  """
+  @spec dismissed_outliers(pos_integer()) :: [
+          %{id: pos_integer(), device_id: pos_integer(), key: String.t(), firmware_uuid: Ecto.UUID.t() | nil}
+        ]
+  def dismissed_outliers(product_id) do
+    episodes()
+    |> where(product_id: ^product_id, detector: ^@peers, end_reason: :dismissed)
+    |> where([a], is_nil(a.cleared_at))
+    |> select([a], %{id: a.id, device_id: a.device_id, key: a.key, firmware_uuid: a.firmware_uuid})
+    |> Repo.all()
+  end
+
+  @doc """
+  Clears the dismissed outliers `ids` at `now`, once their devices are back
+  with their peers or on other firmware, so standing out again raises a new
+  one. Gives how many it cleared.
+  """
+  @spec clear_outliers([pos_integer()], DateTime.t()) :: non_neg_integer()
+  def clear_outliers([], _now), do: 0
+
+  def clear_outliers(ids, %DateTime{} = now) do
+    now = DateTime.truncate(now, :second)
+
+    {count, _rows} =
+      episodes()
+      |> where([a], a.id in ^ids and a.detector == ^@peers and a.end_reason == :dismissed and is_nil(a.cleared_at))
+      |> Repo.update_all(set: [cleared_at: now, updated_at: DateTime.to_naive(now)])
+
+    count
   end
 
   @doc """
@@ -1180,7 +1797,11 @@ defmodule NervesHub.Anomalies do
   The device has to be in the product, and the product has to be judged: one
   that's `:off` is `{:error, :off}`, even for a check that began before it
   was switched off, and so is every product where the instance has anomalies
-  off (`enabled?/0`). One already open for the same device, metric and
+  off (`enabled?/0`). A metric the product doesn't watch, or doesn't watch
+  that way (`metrics/1`), is `{:error, :not_watched}`, even for a check that
+  began before the list was saved over, since nothing would end an anomaly
+  raised then. The peers detector judges its own families, so it's never
+  refused this way. One already open for the same device, metric and
   detector stays as it is, and this returns `{:error, :already_open}`, so a
   check that runs twice raises nothing new. Another detector's open anomaly
   of the same device and metric doesn't count: each detector has its own.
@@ -1191,7 +1812,7 @@ defmodule NervesHub.Anomalies do
   other applications" in the moduledoc.
   """
   @spec suspect(pos_integer(), map()) ::
-          {:ok, map()} | {:error, :not_found | :off | :already_open | Ecto.Changeset.t()}
+          {:ok, map()} | {:error, :not_found | :off | :not_watched | :already_open | Ecto.Changeset.t()}
   def suspect(product_id, attrs) do
     device_id = attrs[:device_id] || attrs["device_id"]
 
@@ -1212,24 +1833,47 @@ defmodule NervesHub.Anomalies do
   end
 
   defp insert_suspected(product, device, attrs) do
-    product
-    |> Anomaly.create_changeset(attrs)
-    |> Repo.insert(
-      on_conflict: :nothing,
-      conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
-    )
-    |> case do
-      {:ok, %Anomaly{id: nil}} ->
-        {:error, :already_open}
+    changeset = Anomaly.create_changeset(product, attrs)
 
-      {:ok, anomaly} ->
-        if product.anomalies == :on and not peers?(anomaly),
-          do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
+    if changeset.valid? and not watched?(product, changeset) do
+      {:error, :not_watched}
+    else
+      changeset
+      |> Repo.insert(
+        on_conflict: :nothing,
+        conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
+      )
+      |> case do
+        {:ok, %Anomaly{id: nil}} ->
+          {:error, :already_open}
 
-        {:ok, anomaly}
+        {:ok, anomaly} ->
+          if product.anomalies == :on and not peers?(anomaly),
+            do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
 
-      {:error, changeset} ->
-        {:error, changeset}
+          {:ok, anomaly}
+
+        {:error, changeset} ->
+          {:error, changeset}
+      end
+    end
+  end
+
+  # A check reads the metrics a product watches before its ClickHouse query,
+  # so one that began before a save can come back with a metric the save
+  # stopped watching, after the save ended its anomalies (`end_unwatched/2`).
+  # `product` is the row share-locked by `lock_judged_product/1`, so a save
+  # has either committed or waits for this. The peers detector judges its own
+  # families, not the product's metrics.
+  defp watched?(product, changeset) do
+    case Ecto.Changeset.get_field(changeset, :detector) do
+      @peers ->
+        true
+
+      _detector ->
+        key = Ecto.Changeset.get_field(changeset, :key)
+        direction = Ecto.Changeset.get_field(changeset, :direction)
+        Enum.any?(metrics(product), &(&1.key == key and &1.direction == direction))
     end
   end
 
@@ -1274,7 +1918,7 @@ defmodule NervesHub.Anomalies do
     checks = Map.new(checks)
 
     {valid, invalid} =
-      Anomaly
+      episodes()
       |> where([a], a.id in ^Map.keys(checks) and is_nil(a.ended_at))
       |> Repo.all()
       |> Enum.map(&Anomaly.check_changeset(&1, Map.fetch!(checks, &1.id)))
@@ -1302,7 +1946,7 @@ defmodule NervesHub.Anomalies do
     |> Enum.flat_map(fn rows ->
       {_count, updated} =
         Repo.update_all(
-          from(a in Anomaly,
+          from(a in episodes(),
             join: v in values(rows, @check_types),
             on: a.id == v.id,
             where: is_nil(a.ended_at),
@@ -1368,16 +2012,22 @@ defmodule NervesHub.Anomalies do
   end
 
   # Locks the open anomaly, so a dismissal and a check can't both end it, and
-  # records the change as an Activity entry when the product is on.
+  # records the change as an Activity entry when the product is on. A stage
+  # change can change what counts toward the device's health status, which
+  # is worked out again in the same transaction, so the device's health row
+  # is locked first (`Status.lock_all/1`). A check (no `event`) changes no
+  # stage, so it takes neither.
   defp update_open(id, change, event) do
     Repo.transact(fn ->
-      with {:ok, anomaly} <- lock_open(id),
+      with :ok <- if(event, do: Status.lock_all(device_of(id)), else: :ok),
+           {:ok, anomaly} <- lock_open(id),
            %Ecto.Changeset{} = changeset <- change.(anomaly),
            {:ok, anomaly} <- Repo.update(changeset) do
         :ok = audit(event, anomaly, nil)
-        {:ok, anomaly}
+        {:ok, {anomaly, if(event, do: Status.update([anomaly.device_id]), else: [])}}
       end
     end)
+    |> Status.announced()
     |> case do
       {:ok, anomaly} ->
         if event, do: broadcast(anomaly)
@@ -1388,8 +2038,10 @@ defmodule NervesHub.Anomalies do
     end
   end
 
+  defp device_of(id), do: Anomaly |> where([a], a.id == ^id) |> select([a], a.device_id) |> Repo.all()
+
   defp lock_open(id) do
-    Anomaly
+    episodes()
     |> where([a], a.id == ^id and is_nil(a.ended_at))
     |> lock("FOR UPDATE")
     |> Repo.fetch()
@@ -1424,10 +2076,11 @@ defmodule NervesHub.Anomalies do
   end
 
   # Activity entries only when the product is on: in preview they'd show its
-  # members what preview hides from them. The peers detector's write none: a
-  # device's peers change every hour, and its Activity would fill with them.
+  # members what preview hides from them. The peers detector's episodes come
+  # and go without one, since a device's peers change every hour and its
+  # Activity would fill with them, but a person dismissing one writes one.
   defp audit(nil, _anomaly, _user), do: :ok
-  defp audit(_event, %Anomaly{detector: @peers}, _user), do: :ok
+  defp audit(event, %Anomaly{detector: @peers}, _user) when event != :dismissed, do: :ok
 
   defp audit(event, anomaly, user) do
     %Anomaly{device: device, product: product} = Repo.preload(anomaly, [:device, :product])
@@ -1436,6 +2089,7 @@ defmodule NervesHub.Anomalies do
       case event do
         :confirmed -> DeviceTemplates.audit_anomaly_confirmed(device, anomaly)
         :ended -> DeviceTemplates.audit_anomaly_ended(device, anomaly)
+        :dismissed when anomaly.detector == @peers -> DeviceTemplates.audit_outlier_dismissed(user, device, anomaly)
         :dismissed -> DeviceTemplates.audit_anomaly_dismissed(user, device, anomaly)
         :rated -> DeviceTemplates.audit_anomaly_rated(user, device, anomaly)
       end

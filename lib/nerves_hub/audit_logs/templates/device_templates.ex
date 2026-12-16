@@ -11,6 +11,8 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.SharedSecretAuth
   alias NervesHub.Firmwares.Firmware
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Names
   alias NervesHub.Helpers.RelativeTime
   alias NervesHub.ManagedDeployments.DeploymentGroup
 
@@ -92,18 +94,62 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
 
   @spec audit_anomaly_dismissed(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok
   def audit_anomaly_dismissed(actor, device, anomaly) do
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the #{in_sentence(anomaly_name(anomaly))} anomaly on device #{device.identifier} as #{dismissed_as(anomaly)}"
+
+    AuditLogs.audit!(actor, device, description, kind: :anomaly_dismissed)
+  end
+
+  @spec audit_outlier_dismissed(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok
+  def audit_outlier_dismissed(actor, device, %Anomaly{} = anomaly) do
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the outlier on #{in_sentence(anomaly_name(anomaly))} on device #{device.identifier} as #{dismissed_as(anomaly)}"
+
+    AuditLogs.audit!(actor, device, description, kind: :outlier_dismissed)
+  end
+
+  @spec audit_flapping_dismissed(AuditLogs.actor(), Device.t(), Detection.t()) :: :ok
+  def audit_flapping_dismissed(actor, device, %Detection{} = detection) do
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the flapping connection on device #{device.identifier} as #{dismissed_as(detection)}"
+
+    AuditLogs.audit!(actor, device, description, kind: :flapping_dismissed)
+  end
+
+  @spec audit_threshold_dismissed(AuditLogs.actor(), Device.t(), Detection.t()) :: :ok
+  def audit_threshold_dismissed(actor, device, %Detection{kind: :threshold} = detection) do
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the threshold \"#{Names.detection(detection)}\" on device #{device.identifier} as #{dismissed_as(detection)}"
+
+    AuditLogs.audit!(actor, device, description, kind: :threshold_dismissed)
+  end
+
+  @spec audit_update_failure_dismissed(AuditLogs.actor(), Device.t(), Detection.t()) :: :ok
+  def audit_update_failure_dismissed(actor, device, %Detection{kind: :update_failure} = detection) do
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed failing updates \"#{Names.detection(detection)}\" on device #{device.identifier} as #{dismissed_as(detection)}"
+
+    AuditLogs.audit!(actor, device, description, kind: :update_failure_dismissed)
+  end
+
+  @spec audit_alarm_dismissed(AuditLogs.actor(), Device.t(), Detection.t()) :: :ok
+  def audit_alarm_dismissed(actor, device, %Detection{kind: :alarm} = detection) do
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the \"#{detection.key}\" alarm on device #{device.identifier} as #{dismissed_as(detection)}"
+
+    AuditLogs.audit!(actor, device, description, kind: :alarm_dismissed)
+  end
+
+  # How a dismissed detection or anomaly was answered, with its note: "not a
+  # problem: \"rebooting it\"".
+  defp dismissed_as(%{feedback: feedback, note: note}) do
     what =
-      case anomaly.feedback do
+      case feedback do
         :expected -> "an expected change"
         :not_a_problem -> "not a problem"
       end
 
-    note = if anomaly.note in [nil, ""], do: "", else: ": \"#{anomaly.note}\""
-
-    description =
-      "#{AuditLogs.actor_name(actor)} dismissed the #{in_sentence(anomaly_name(anomaly))} anomaly on device #{device.identifier} as #{what}#{note}"
-
-    AuditLogs.audit!(actor, device, description, kind: :anomaly_dismissed)
+    if note in [nil, ""], do: what, else: "#{what}: \"#{note}\""
   end
 
   @spec audit_anomaly_rated(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok

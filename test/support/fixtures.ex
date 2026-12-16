@@ -5,6 +5,7 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Accounts.Org
   alias NervesHub.Accounts.OrgKey
   alias NervesHub.Accounts.TwoFactor
+  alias NervesHub.Analytics.Buffer
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Archives
   alias NervesHub.AuditLogs.AuditLog
@@ -17,10 +18,13 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
+  alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.NetworkIdentity
   alias NervesHub.Firmwares
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.Integrations.Slack
   alias NervesHub.ManagedDeployments
   alias NervesHub.Products
@@ -37,6 +41,8 @@ defmodule NervesHub.Fixtures do
   alias X509.Certificate.Extension
   alias X509.Certificate.Template
   alias X509.Certificate.Validity
+
+  require Ecto.Query
 
   @uploader Application.compile_env(:nerves_hub, :firmware_upload)
 
@@ -807,6 +813,45 @@ defmodule NervesHub.Fixtures do
   end
 
   @doc """
+  Each `{device, status, at}` in the health history in ClickHouse, written
+  through the analytics buffer as health evaluation writes it. Waits until
+  ClickHouse returns them all, so the product's history must start empty.
+  """
+  def health_history_fixture([{first, _status, _at} | _rest] = rows) do
+    for {device, status, at} <- rows do
+      Buffer.insert(
+        DeviceHealthHistory,
+        DeviceHealthHistory.changeset(%{
+          timestamp: at,
+          org_id: device.org_id,
+          product_id: device.product_id,
+          device_id: device.id,
+          status: status,
+          status_reasons: ""
+        })
+      )
+    end
+
+    :ok = Buffer.flush(DeviceHealthHistory)
+    query = Ecto.Query.where(DeviceHealthHistory, product_id: ^first.product_id)
+    await(fn -> AnalyticsRepo.aggregate(query, :count) == length(rows) end, 40)
+  end
+
+  defp await(written?, tries) do
+    cond do
+      written?.() ->
+        :ok
+
+      tries > 1 ->
+        Process.sleep(50)
+        await(written?, tries - 1)
+
+      true ->
+        raise "the health history wasn't readable from ClickHouse in time"
+    end
+  end
+
+  @doc """
   A row in the device's connection history in ClickHouse, from `established_at`
   to `disconnected_at` (nil while it's open).
 
@@ -888,6 +933,170 @@ defmodule NervesHub.Fixtures do
     |> Enum.each(fn chunk -> {_count, _} = AnalyticsRepo.insert_all(DeviceMetric, chunk) end)
 
     :ok
+  end
+
+  @doc """
+  A confirmed `flapping` detection on `device`, a kind `NervesHub.Anomalies` doesn't read.
+
+  Written straight to `device_health_detections` with SQL, so it doesn't
+  depend on any schema's reading of the row. With `end_reason:` (`"dismissed"`, `"recovered"`, ...) it ended a minute
+  ago, a dismissed one as expected. Returns its ID.
+  """
+  def other_kind_detection_fixture(%Devices.Device{} = device, opts \\ []) do
+    now = NaiveDateTime.utc_now(:second)
+    end_reason = opts[:end_reason]
+    ended_at = if end_reason, do: NaiveDateTime.add(now, -60)
+    dismissed? = end_reason == "dismissed"
+
+    %{rows: [[id]]} =
+      Repo.query!(
+        """
+        INSERT INTO device_health_detections
+          (org_id, product_id, device_id, kind, key, direction, detector, detector_version,
+           stage, started_at, detected_at, confirmed_at, usual_low, typical, usual_high,
+           latest, latest_at, peak, last_outside_at, ended_at, end_reason, feedback,
+           feedback_at, inserted_at, updated_at)
+        VALUES
+          ($1, $2, $3, 'flapping', 'connection', 'up', 'flapping', '1',
+           'confirmed', $4, $4, $4, 0, 0, 0,
+           5, $4, 5, $4, $5, $6, $7,
+           $8, $4, $4)
+        RETURNING id
+        """,
+        [
+          device.org_id,
+          device.product_id,
+          device.id,
+          NaiveDateTime.add(now, -3600),
+          ended_at,
+          end_reason,
+          if(dismissed?, do: "expected"),
+          if(dismissed?, do: ended_at)
+        ]
+      )
+
+    id
+  end
+
+  @doc """
+  Sets the device's stored health status directly, replacing whatever it
+  had, without its detections: for a test that needs a status and not what
+  caused it. A device's status is otherwise worked out from its detections
+  (`NervesHub.HealthDetections.Status`).
+
+  A status other than `:unknown` counts as judged, and `status_since` moves
+  only when the status does. A status and reasons that agree with the
+  stored ones write nothing, and answer `{:ok, :unchanged}`.
+  """
+  def device_health_fixture(attrs) do
+    status = attrs["status"] || attrs[:status]
+
+    attrs
+    |> Map.new(fn {key, value} -> {to_string(key), value} end)
+    |> Map.merge(%{"status_since" => DateTime.utc_now(), "metrics_judged" => status not in [nil, :unknown, "unknown"]})
+    |> DeviceHealth.save()
+    |> Repo.insert(on_conflict: replace_health_when_changed(), conflict_target: [:device_id], returning: true)
+  rescue
+    # `ON CONFLICT DO UPDATE ... WHERE` returns no row when nothing changed,
+    # which Ecto reads as a stale entry.
+    Ecto.StaleEntryError -> {:ok, :unchanged}
+  end
+
+  # `IS DISTINCT FROM`, since either side can be NULL.
+  defp replace_health_when_changed() do
+    Ecto.Query.from(h in DeviceHealth,
+      where:
+        fragment("? IS DISTINCT FROM ?", h.status, fragment("EXCLUDED.status")) or
+          fragment("? IS DISTINCT FROM ?", h.status_reasons, fragment("EXCLUDED.status_reasons")),
+      update: [
+        set: [
+          status: fragment("EXCLUDED.status"),
+          status_reasons: fragment("EXCLUDED.status_reasons"),
+          metrics_judged: fragment("EXCLUDED.metrics_judged"),
+          status_since:
+            fragment(
+              "CASE WHEN ? IS DISTINCT FROM EXCLUDED.status THEN EXCLUDED.status_since ELSE ? END",
+              h.status,
+              h.status_since
+            ),
+          updated_at: fragment("EXCLUDED.updated_at")
+        ]
+      ]
+    )
+  end
+
+  @doc """
+  A flapping detection on `device`, confirmed and open unless `attrs` says
+  otherwise: it started two hours ago, was confirmed ten minutes ago, and
+  the device has dropped five times since it started, on Wi-Fi.
+  """
+  def flapping_detection_fixture(%Devices.Device{} = device, attrs \\ %{}) do
+    now = DateTime.utc_now(:second)
+    started_at = DateTime.add(now, -7_200)
+    drops = for minutes <- [120, 110, 100, 30, 5], do: now |> DateTime.add(-minutes * 60) |> DateTime.to_unix()
+
+    %Detection{
+      org_id: device.org_id,
+      product_id: device.product_id,
+      device_id: device.id,
+      kind: :flapping,
+      key: "connection",
+      direction: :up,
+      detector: "flapping",
+      detector_version: "1",
+      stage: :confirmed,
+      started_at: started_at,
+      detected_at: DateTime.add(started_at, 1_200),
+      confirmed_at: DateTime.add(now, -600),
+      usual_low: 0.0,
+      typical: 1.0,
+      usual_high: 1.0,
+      latest: 5.0,
+      latest_at: now,
+      peak: 4.0,
+      last_outside_at: DateTime.add(now, -300),
+      metadata: %{"drops" => drops, "interface" => "wifi"}
+    }
+    |> struct!(attrs)
+    |> Repo.insert!()
+  end
+
+  @doc """
+  A failing updates detection on `device`, confirmed and open unless
+  `attrs` says otherwise: four failures in a row to firmware 2.5.0, the
+  first an hour ago, confirmed at the third. Written as the detector writes
+  it, but without working out the device's status.
+  """
+  def update_failure_detection_fixture(%Devices.Device{} = device, attrs \\ %{}) do
+    now = DateTime.utc_now(:second)
+    started_at = DateTime.add(now, -3_600)
+    failures = for minutes <- [60, 40, 20, 5], do: [now |> DateTime.add(-minutes * 60) |> DateTime.to_unix(), "failed"]
+
+    %Detection{
+      org_id: device.org_id,
+      product_id: device.product_id,
+      device_id: device.id,
+      kind: :update_failure,
+      key: "firmware_update",
+      direction: :up,
+      detector: "update_failure",
+      detector_version: "1",
+      stage: :confirmed,
+      started_at: started_at,
+      detected_at: started_at,
+      confirmed_at: DateTime.add(now, -1_200),
+      latest: 4.0,
+      latest_at: DateTime.add(now, -300),
+      last_outside_at: DateTime.add(now, -300),
+      metadata: %{
+        "failures" => Enum.reverse(failures),
+        "counts" => %{"failed" => 4, "expired" => 0, "abandoned" => 0, "reverted" => 0},
+        "target" => %{"uuid" => Ecto.UUID.generate(), "version" => "2.5.0"},
+        "how" => "failed"
+      }
+    }
+    |> struct!(attrs)
+    |> Repo.insert!()
   end
 
   def network_identity_fixture(%Devices.Device{} = device, params \\ %{}) do

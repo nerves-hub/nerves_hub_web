@@ -7,6 +7,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
 
   alias NervesHub.Accounts.User
   alias NervesHub.Anomalies
+  alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.Devices.AdvancedQuery.Compiler
   alias NervesHub.Devices.AdvancedQuery.Schema
@@ -75,7 +76,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
   @states ~w(attention online updating offline)
 
   # Why a device is in the Needs attention tab, each one of its filters: two
-  # problems, then two kinds of unusual reading, each an open anomaly episode
+  # problems (unhealthy, and failing updates: a confirmed failing updates
+  # detection), then two kinds of unusual reading, each an open anomaly episode
   # (`NervesHub.Anomalies`). `anomaly` is one of the device's own detectors'
   # (its metric left its own usual range), `peers` the peers detector's (it's
   # unlike the devices like it).
@@ -229,7 +231,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
     }
 
   @doc """
-  Joins each device's open anomaly episodes in `product_id` to `query` once, grouped by device.
+  Joins each device's open anomaly episodes in `product_id`, and whether it
+  has confirmed failing updates, to `query` once, grouped by device.
 
   `query` binds its devices as `:device`. Gives back `viewer` with
   `episodes: :joined`, so the reasons and sections (`reason_dynamic/2`,
@@ -245,15 +248,27 @@ defmodule NervesHub.Devices.DeviceFiltering do
     peers = PeersDetector.detector()
 
     episodes =
-      from(a in "device_anomalies",
+      from(a in "device_health_detections",
         join: p in "products",
         on: p.id == a.product_id,
         where: a.product_id == ^product_id and is_nil(a.ended_at),
-        where: fragment("? = ANY(?)", p.anomalies, type(^modes, {:array, :string})),
+        where:
+          (fragment("? = ANY(?)", a.kind, type(^episode_kinds(), {:array, :string})) and
+             fragment("? = ANY(?)", p.anomalies, type(^modes, {:array, :string}))) or
+            (a.kind == "update_failure" and a.stage == "confirmed"),
         group_by: a.device_id,
         select: %{
           device_id: a.device_id,
-          own_stages: fragment("array_agg(?) FILTER (WHERE ? <> ?)", a.stage, a.detector, type(^peers, :string)),
+          own_stages:
+            fragment(
+              "array_agg(?) FILTER (WHERE ? = ANY(?) AND ? <> ?)",
+              a.stage,
+              a.kind,
+              type(^episode_kinds(), {:array, :string}),
+              a.detector,
+              type(^peers, :string)
+            ),
+          failing_updates: fragment("bool_or(? = 'update_failure')", a.kind),
           peers_stages:
             fragment(
               "array_agg(?) FILTER (WHERE ? = ? AND ?)",
@@ -277,6 +292,11 @@ defmodule NervesHub.Devices.DeviceFiltering do
     {query, Map.put(viewer, :episodes, :joined)}
   end
 
+  # The kinds of detection that are anomaly episodes (`Anomaly.kinds/0`), as
+  # `device_health_detections` stores them: the table keeps other kinds too,
+  # of which only confirmed failing updates count, as the `failing` reason.
+  defp episode_kinds(), do: Enum.map(Anomaly.kinds(), &Atom.to_string/1)
+
   # `Outliers.enabled?/1` without the product's own switch, which the peers
   # condition reads from the product's row.
   defp peers_on_platform?(), do: Outliers.available?()
@@ -289,9 +309,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
   The devices in one of the devices list's tabs, as a condition on the query
   `NervesHub.Devices.filter/3` builds:
 
-    * `"attention"` - unhealthy, stopped taking updates after repeated
-      failures, or unusual: an open anomaly episode `viewer` can see
-      (`reason_dynamic/2`)
+    * `"attention"` - unhealthy, failing updates, or unusual: an open anomaly
+      episode `viewer` can see (`reason_dynamic/2`)
     * `"online"` - connected now
     * `"updating"` - installing an update now
     * `"offline"` - not connected now, including devices never seen
@@ -327,7 +346,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   The devices in one of the Needs attention tab's sections, as a condition
   on the query `NervesHub.Devices.filter/3` builds:
 
-    * `"problems"` - unhealthy or failing
+    * `"problems"` - unhealthy or failing updates
     * `"held"` - no problem, but unusual long enough to be confirmed: an
       episode `viewer` can see that has been confirmed
     * `"pending"` - no problem, and unusual but not confirmed yet: only
@@ -338,18 +357,18 @@ defmodule NervesHub.Devices.DeviceFiltering do
   `"attention"`). A device is in one of the first three at most.
   """
   @spec section_dynamic(String.t(), viewer() | nil) :: Ecto.Query.dynamic_expr()
-  def section_dynamic("problems", _viewer), do: problems_dynamic()
+  def section_dynamic("problems", viewer), do: problems_dynamic(viewer)
 
   def section_dynamic("unusual", viewer) do
-    dynamic(not (^problems_dynamic()) and ^unusual_dynamic(viewer))
+    dynamic(not (^problems_dynamic(viewer)) and ^unusual_dynamic(viewer))
   end
 
   def section_dynamic("held", viewer) do
-    dynamic(not (^problems_dynamic()) and ^held_dynamic(viewer))
+    dynamic(not (^problems_dynamic(viewer)) and ^held_dynamic(viewer))
   end
 
   def section_dynamic("pending", viewer) do
-    dynamic(not (^problems_dynamic()) and not (^held_dynamic(viewer)) and ^unusual_dynamic(viewer))
+    dynamic(not (^problems_dynamic(viewer)) and not (^held_dynamic(viewer)) and ^unusual_dynamic(viewer))
   end
 
   # Any reason a device is unusual, confirmed yet or not.
@@ -360,8 +379,10 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # Any of the problems. A device's health or connection may be missing,
   # which makes its comparison NULL, so this is false rather than NULL then:
   # `not` would keep it NULL, and drop the device from the sections after.
-  defp problems_dynamic() do
-    any = Enum.reduce(@problems, dynamic(false), fn reason, acc -> dynamic(^acc or ^reason_dynamic(reason)) end)
+  defp problems_dynamic(viewer) do
+    any =
+      Enum.reduce(@problems, dynamic(false), fn reason, acc -> dynamic(^acc or ^reason_dynamic(reason, viewer)) end)
+
     dynamic(coalesce(^any, false))
   end
 
@@ -404,7 +425,9 @@ defmodule NervesHub.Devices.DeviceFiltering do
   `NervesHub.Devices.filter/3` builds:
 
     * `"unhealthy"` - its health is unhealthy
-    * `"failing"` - its updates are on hold after repeated failures
+    * `"failing"` - failing updates: a confirmed failing updates detection
+      (`NervesHub.HealthDetections.UpdateFailureDetector`). The penalty box
+      is the `updates` filter's `"failed-updates"`, not this.
     * `"anomaly"` - a metric has left its own usual range: an open episode
       from one of its own detectors, suspected or confirmed
     * `"peers"` - it's unlike the devices like it: an open episode from the
@@ -419,7 +442,29 @@ defmodule NervesHub.Devices.DeviceFiltering do
   def reason_dynamic(reason, viewer \\ nil)
 
   def reason_dynamic("unhealthy", _viewer), do: Compiler.to_dynamic({:comparison, "health_status", "=", "unhealthy"})
-  def reason_dynamic("failing", _viewer), do: Compiler.to_dynamic({:comparison, "updates", "=", "failed-updates"})
+
+  def reason_dynamic("failing", %{episodes: :joined}), do: dynamic([episodes: e], coalesce(e.failing_updates, false))
+
+  def reason_dynamic("failing", _viewer) do
+    dynamic(
+      [d],
+      fragment(
+        """
+        EXISTS (
+          SELECT 1
+          FROM device_health_detections AS f
+          WHERE f.device_id = ?
+            AND f.org_id = ?
+            AND f.ended_at IS NULL
+            AND f.kind = 'update_failure'
+            AND f.stage = 'confirmed'
+        )
+        """,
+        d.id,
+        d.org_id
+      )
+    )
+  end
 
   def reason_dynamic("anomaly", viewer), do: episode_dynamic(:own, ~w(suspected confirmed), viewer, nil)
   def reason_dynamic("peers", viewer), do: episode_dynamic(:peers, ~w(suspected confirmed), viewer, nil)
@@ -430,7 +475,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
   # detectors' (`:own`), or the peers detector's (`:peers`), which also needs
   # a viewer who sees every device, optionally on one family of metrics.
   # Each is one lookup of the device's open episodes, by
-  # `device_anomalies_open_index`.
+  # `device_health_detections_open_index`.
   defp episode_dynamic(_kind, _stages, nil, _family), do: dynamic(false)
 
   # Read from `join_open_episodes/3`'s join instead. A device with none has
@@ -446,11 +491,12 @@ defmodule NervesHub.Devices.DeviceFiltering do
         """
         EXISTS (
           SELECT 1
-          FROM device_anomalies AS a
+          FROM device_health_detections AS a
           JOIN products AS p ON p.id = a.product_id
           WHERE a.device_id = ?
             AND a.org_id = ?
             AND a.ended_at IS NULL
+            AND a.kind = ANY(?)
             AND a.detector <> ?
             AND a.stage = ANY(?)
             AND p.anomalies = ANY(?)
@@ -458,6 +504,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
         """,
         d.id,
         d.org_id,
+        type(^episode_kinds(), {:array, :string}),
         type(^PeersDetector.detector(), :string),
         type(^stages, {:array, :string}),
         type(^modes, {:array, :string})
@@ -488,11 +535,12 @@ defmodule NervesHub.Devices.DeviceFiltering do
           """
           EXISTS (
             SELECT 1
-            FROM device_anomalies AS a
+            FROM device_health_detections AS a
             JOIN products AS p ON p.id = a.product_id
             WHERE a.device_id = ?
               AND a.org_id = ?
               AND a.ended_at IS NULL
+              AND a.kind = ANY(?)
               AND a.detector = ?
               AND a.stage = ANY(?)
               AND p.anomalies = ANY(?)
@@ -502,6 +550,7 @@ defmodule NervesHub.Devices.DeviceFiltering do
           """,
           d.id,
           d.org_id,
+          type(^episode_kinds(), {:array, :string}),
           type(^PeersDetector.detector(), :string),
           type(^stages, {:array, :string}),
           type(^modes, {:array, :string}),

@@ -1,9 +1,10 @@
 defmodule NervesHub.Devices.Health do
   @moduledoc """
-  Context for recording and querying a device's current health status.
+  Context for querying a device's current health status.
 
-  One `DeviceHealth` row per device, replaced in place on each report. There is
-  no report history to truncate and no `latest_health_id` to keep pointed at
+  One `DeviceHealth` row per device, written by
+  `NervesHub.HealthDetections.Status` and replaced in place. There is no
+  report history to truncate and no `latest_health_id` to keep pointed at
   the newest row — see `NervesHub.Devices.DeviceHealth` for what moved where.
   """
 
@@ -23,33 +24,9 @@ defmodule NervesHub.Devices.Health do
   @flapping_threshold 5
   @flapping_statuses ["warning", "unhealthy"]
 
-  @doc """
-  Record the device's current health status, replacing whatever it had.
-
-  One statement: the row is the device's current verdict, so a second report
-  overwrites the first rather than appending to it.
-
-  The update carries a `WHERE`, so a report that agrees with the stored
-  verdict writes nothing — which is most of them, since a device's status
-  changes far more rarely than it reports. That case answers `{:ok,
-  :unchanged}`.
-  """
-  @spec save_device_health(health_report :: map()) ::
-          {:ok, DeviceHealth.t()} | {:ok, :unchanged} | {:error, Ecto.Changeset.t()}
-  def save_device_health(device_status) do
-    device_status
-    |> DeviceHealth.save()
-    |> Repo.insert(
-      on_conflict: replace_when_changed(),
-      conflict_target: [:device_id],
-      returning: true
-    )
-  rescue
-    # `ON CONFLICT DO UPDATE ... WHERE` returns no row when the verdict is
-    # unchanged, and Ecto reads "no row came back" as a stale entry. Here it
-    # is the answer rather than an error.
-    Ecto.StaleEntryError -> {:ok, :unchanged}
-  end
+  @doc "The device's `device_health` row, or nil before it has one."
+  @spec latest(pos_integer()) :: DeviceHealth.t() | nil
+  def latest(device_id), do: Repo.get_by(DeviceHealth, device_id: device_id)
 
   @doc """
   The device's stored health status, or `nil` before its first verdict.
@@ -60,24 +37,6 @@ defmodule NervesHub.Devices.Health do
     |> where(device_id: ^device_id)
     |> select([h], h.status)
     |> Repo.one()
-  end
-
-  # `IS DISTINCT FROM` rather than `!=` because either side can be NULL:
-  # `status_reasons` is null whenever no level is engaged, which is the
-  # common case, and `NULL != NULL` is null, not true.
-  defp replace_when_changed() do
-    from(h in DeviceHealth,
-      where:
-        fragment("? IS DISTINCT FROM ?", h.status, fragment("EXCLUDED.status")) or
-          fragment("? IS DISTINCT FROM ?", h.status_reasons, fragment("EXCLUDED.status_reasons")),
-      update: [
-        set: [
-          status: fragment("EXCLUDED.status"),
-          status_reasons: fragment("EXCLUDED.status_reasons"),
-          updated_at: fragment("EXCLUDED.updated_at")
-        ]
-      ]
-    )
   end
 
   @doc """

@@ -213,6 +213,7 @@
                 <DeviceList.attention_row
                   device={device}
                   anomalies={Map.get(@anomalies, device.id, [])}
+                  failing={@failing_updates[device.id]}
                   status={@device_statuses.result[device.id]}
                   reason={@current_filters.reason}
                   family={@family}
@@ -373,7 +374,7 @@
                   </td>
 
                   <td class={["max-sm:col-start-4 max-sm:row-start-1 max-sm:ml-2 max-sm:justify-self-end", column_class(@current_scope.user, :health)]}>
-                    <DeviceList.health device_id={device.id} health={device.latest_health} />
+                    <DeviceList.health device_id={device.id} health={device.latest_health} time_zone={@time_zone} />
                   </td>
 
                   <td class={[
@@ -455,6 +456,7 @@
     progress={@progress[device.id]}
     data={@peek}
     anomalies={Map.get(@anomalies, device.id, [])}
+    failing={@failing_updates[device.id]}
     prefer={@current_filters.reason}
     family={@family}
     time_zone={@time_zone}

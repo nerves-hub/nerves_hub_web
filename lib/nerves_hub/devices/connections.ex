@@ -556,87 +556,6 @@ defmodule NervesHub.Devices.Connections do
     :ok
   end
 
-  @doc """
-  How many times the device disconnected during each of two trailing
-  windows, as `{count_in_first, count_in_second}` — one query for both.
-
-  Backs the "disconnects" built-in health profile metric (a warning and an
-  alert window per judgement); callers are expected to check that analytics
-  is enabled first.
-
-  Planned disconnects (`DisconnectReason.planned_values/0`: sleep, reboots,
-  reconnects someone asked for, revoked keys, server restarts) are not
-  counted, since the metric is about connectivity.
-  """
-  @spec disconnection_counts(pos_integer(), pos_integer(), pos_integer(), {pos_integer(), pos_integer()}) ::
-          {non_neg_integer(), non_neg_integer()}
-  def disconnection_counts(org_id, product_id, device_id, {first_seconds, second_seconds}) do
-    now = DateTime.utc_now()
-    first_cutoff = DateTime.shift(now, second: -first_seconds)
-    second_cutoff = DateTime.shift(now, second: -second_seconds)
-    widest = if DateTime.before?(first_cutoff, second_cutoff), do: first_cutoff, else: second_cutoff
-
-    DeviceConnectionHistory
-    |> where([dc], dc.org_id == ^org_id and dc.product_id == ^product_id and dc.device_id == ^device_id)
-    |> where([dc], not is_nil(dc.disconnected_at))
-    |> where([dc], dc.disconnected_reason not in ^planned_reasons())
-    |> where([dc], dc.disconnected_at >= ^widest)
-    |> select(
-      [dc],
-      {fragment("countIf(disconnected_at >= ?)", ^first_cutoff),
-       fragment("countIf(disconnected_at >= ?)", ^second_cutoff)}
-    )
-    |> AnalyticsRepo.one(settings: [final: 1])
-  end
-
-  @doc """
-  The devices in a product that disconnected often enough to reach a level
-  of the "disconnects" built-in health metric, as `%{device_id => level}`:
-  1 warning, 2 unhealthy.
-
-  Judged as `NervesHub.Devices.HealthEvaluation` judges one device: a
-  level engages when the count over its period reaches its threshold, and
-  planned disconnects aren't counted (see `disconnection_counts/4`). Every
-  other device is healthy on this metric, so it's left out. For previewing a
-  change to a health profile before it's saved. One query; callers are
-  expected to check that analytics is enabled first.
-  """
-  @spec fleet_disconnection_levels(pos_integer(), pos_integer(), %{
-          warning_threshold: number(),
-          warning_period_seconds: pos_integer(),
-          alert_threshold: number(),
-          alert_period_seconds: pos_integer()
-        }) :: %{optional(pos_integer()) => 1 | 2}
-  def fleet_disconnection_levels(org_id, product_id, metric) do
-    now = DateTime.utc_now()
-    warning_cutoff = DateTime.shift(now, second: -metric.warning_period_seconds)
-    alert_cutoff = DateTime.shift(now, second: -metric.alert_period_seconds)
-    widest = if DateTime.before?(warning_cutoff, alert_cutoff), do: warning_cutoff, else: alert_cutoff
-    warning_threshold = :erlang.float(metric.warning_threshold)
-    alert_threshold = :erlang.float(metric.alert_threshold)
-
-    DeviceConnectionHistory
-    |> where([dc], dc.org_id == ^org_id and dc.product_id == ^product_id)
-    |> where([dc], not is_nil(dc.disconnected_at))
-    |> where([dc], dc.disconnected_reason not in ^planned_reasons())
-    |> where([dc], dc.disconnected_at >= ^widest)
-    |> group_by([dc], dc.device_id)
-    |> select(
-      [dc],
-      {dc.device_id,
-       fragment(
-         "multiIf(countIf(disconnected_at >= ?) >= ?, 2, countIf(disconnected_at >= ?) >= ?, 1, 0)",
-         ^alert_cutoff,
-         ^alert_threshold,
-         ^warning_cutoff,
-         ^warning_threshold
-       )}
-    )
-    |> AnalyticsRepo.all(settings: [final: 1])
-    |> Map.new()
-    |> Map.reject(fn {_device_id, level} -> level == 0 end)
-  end
-
   def flapping_connections(%Product{} = product) do
     DeviceConnectionHistory
     |> where([dc], dc.org_id == ^product.org_id and dc.product_id == ^product.id)
@@ -650,6 +569,75 @@ defmodule NervesHub.Devices.Connections do
     |> order_by(desc: fragment("count"))
     |> AnalyticsRepo.all(settings: [final: 1])
     |> Devices.with_counts(product)
+  end
+
+  # How long before `from` a connection read can have been established.
+  # `device_connection_history` is partitioned by the day a connection was
+  # established and keeps every one, so reading without a lower bound would
+  # read a product's whole history.
+  @drop_lookback_days 7
+
+  @doc """
+  The unplanned drops of a product's devices from `from` until `until`, by
+  device ID: the times of each device's drops as Unix seconds, oldest first,
+  and the network interface the last connection that dropped was on, as
+  connection history names it (`""` where it wasn't known).
+
+  A drop is a connection that ended without being planned
+  (`DisconnectReason.planned_values/0`). Keeps each device's latest 5,000. A
+  connection established more than a week before `from` isn't read, which
+  keeps the read to a few partitions. One query, for the flapping detector
+  and the replay on its settings page; callers are expected to check that
+  analytics is enabled first.
+  """
+  @spec unplanned_drops(Product.t(), DateTime.t(), DateTime.t()) :: %{
+          pos_integer() => %{drops: [integer()], interface: String.t()}
+        }
+  def unplanned_drops(%Product{} = product, %DateTime{} = from, %DateTime{} = until) do
+    established_from = DateTime.add(from, -@drop_lookback_days, :day)
+
+    DeviceConnectionHistory
+    |> where([dc], dc.org_id == ^product.org_id and dc.product_id == ^product.id)
+    |> where([dc], dc.established_at >= ^established_from and dc.established_at <= ^until)
+    |> where([dc], not is_nil(dc.disconnected_at) and dc.disconnected_at >= ^from and dc.disconnected_at <= ^until)
+    |> where([dc], dc.disconnected_reason not in ^planned_reasons())
+    |> group_by([dc], dc.device_id)
+    |> select(
+      [dc],
+      {
+        dc.device_id,
+        # Each device's latest 5,000.
+        fragment("arraySlice(arraySort(groupArray(toUnixTimestamp(assumeNotNull(?)))), -5000)", dc.disconnected_at),
+        fragment("argMax(?, ?)", dc.network_interface, dc.disconnected_at)
+      }
+    )
+    |> AnalyticsRepo.all(settings: [final: 1])
+    |> Map.new(fn {device_id, drops, interface} -> {device_id, %{drops: drops, interface: interface}} end)
+  end
+
+  @doc """
+  How many unplanned drops each of `device_ids` had from `from` until
+  `until`, by device ID, leaving out the devices that had none.
+
+  Drops as `unplanned_drops/3` reads them. One query; callers are expected to
+  check that analytics is enabled first.
+  """
+  @spec unplanned_drop_counts(Product.t(), [pos_integer()], DateTime.t(), DateTime.t()) ::
+          %{pos_integer() => pos_integer()}
+  def unplanned_drop_counts(_product, [], _from, _until), do: %{}
+
+  def unplanned_drop_counts(%Product{} = product, device_ids, %DateTime{} = from, %DateTime{} = until) do
+    established_from = DateTime.add(from, -@drop_lookback_days, :day)
+
+    DeviceConnectionHistory
+    |> where([dc], dc.org_id == ^product.org_id and dc.product_id == ^product.id and dc.device_id in ^device_ids)
+    |> where([dc], dc.established_at >= ^established_from and dc.established_at <= ^until)
+    |> where([dc], not is_nil(dc.disconnected_at) and dc.disconnected_at >= ^from and dc.disconnected_at < ^until)
+    |> where([dc], dc.disconnected_reason not in ^planned_reasons())
+    |> group_by([dc], dc.device_id)
+    |> select([dc], {dc.device_id, count()})
+    |> AnalyticsRepo.all(settings: [final: 1])
+    |> Map.new()
   end
 
   # As `device_connection_history` stores them.
