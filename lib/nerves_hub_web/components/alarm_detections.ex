@@ -607,7 +607,7 @@ defmodule NervesHubWeb.Components.AlarmDetections do
       <:subtitle>
         <span class="font-mono">{@dismissing.detection.key}</span> on <span class="font-mono">{@dismissing.detection.device.identifier}</span>
       </:subtitle>
-      The alarm stays raised on the device: dismissing it stops it counting toward the device’s health, and doesn’t clear it.
+      Dismissing it stops it counting toward the device’s health, and doesn’t clear the alarm on the device.
       <:note>Not looked at again until it has been clear for {count_noun(@settings.clear_minutes, "minute", "minutes")}.</:note>
     </DetectionDismissal.dialog>
     """

@@ -322,7 +322,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
       |> visit(page_path(org, product, "?tab=alarms"))
       |> click_button("#alarm-#{detection.id}-dismiss", "Dismiss")
       |> assert_has("#alarm-dismiss", text: "disk_full")
-      |> assert_has("#alarm-dismiss", text: "The alarm stays raised on the device")
+      |> assert_has("#alarm-dismiss", text: "doesn’t clear the alarm on the device")
       |> assert_has("#alarm-dismiss", text: "Not looked at again until it has been clear for 15 minutes.")
       |> within("#alarm-dismiss-form", fn session ->
         session
@@ -330,7 +330,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
         |> fill_in("Note", with: "Known full disk")
       end)
       |> click_button("#alarm-dismiss button[type=submit]", "Dismiss")
-      |> assert_has("div", text: "Alarm dismissed.")
+      |> assert_has("div", text: "Alarm dismissed. It isn't cleared on the device.")
       |> refute_has("#alarms-open #alarm-#{detection.id}")
       |> assert_has("#alarms-recent #alarm-#{detection.id}", text: "Not a problem")
 

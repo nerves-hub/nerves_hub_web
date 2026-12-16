@@ -818,7 +818,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
          {:ok, _detection} <- HealthDetections.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
       socket
       |> assign(:alarm_dismissing, nil)
-      |> put_flash(:info, "Alarm dismissed. It stays raised on the device.")
+      |> put_flash(:info, "Alarm dismissed. It isn't cleared on the device.")
       |> load()
       |> noreply()
     else
