@@ -674,7 +674,9 @@ defmodule NervesHubWeb.Components.FailingUpdates do
         <.link navigate={health_path(@current_scope, @device)} class="min-w-0 truncate font-mono text-ui/4 text-content-strong hover:underline">
           {@device.identifier}
         </.link>
-        <span :if={firmware_line(@device)} class="truncate text-2xs text-content-muted">{firmware_line(@device)}</span>
+        <%= if line = firmware_line(@device) do %>
+          <span class="truncate text-2xs text-content-muted">{line}</span>
+        <% end %>
       </div>
 
       <div role="cell" class="flex w-37.5 shrink-0 flex-col gap-0.5 @max-4xl:order-1 @max-4xl:w-auto">
@@ -880,7 +882,10 @@ defmodule NervesHubWeb.Components.FailingUpdates do
 
   # "rpi4 · 2.4.0", the device's platform and firmware version.
   defp firmware_line(%{firmware_metadata: %{platform: platform, version: version}}) do
-    [platform, version] |> Enum.reject(&(&1 in [nil, ""])) |> Enum.join(" · ") |> then(&if(&1 != "", do: &1))
+    case Enum.reject([platform, version], &(&1 in [nil, ""])) do
+      [] -> nil
+      parts -> Enum.join(parts, " · ")
+    end
   end
 
   defp firmware_line(_device), do: nil

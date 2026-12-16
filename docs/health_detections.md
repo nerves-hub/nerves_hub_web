@@ -43,8 +43,9 @@ on the Health tab mark.
 
 Whatever changes a detection works the status out again in the same
 transaction: health evaluation as each report arrives, the flapping
-detector, each update's outcome as it's recorded, the anomaly and outlier detectors (`suspect`, `confirm`,
-`finish`), dismissals, and a device moving to another product. Each locks
+detector, each update's outcome as it's recorded, the anomaly and outlier
+detectors (`suspect`, `confirm`, `finish`), dismissals, and a device moving
+to another product. Each locks
 the device's health row before it changes or reads its detections
 (`Status.lock_all/1`), or, for a device with no row yet, an advisory lock
 on its id, so whichever writes last has seen every change before it, and
@@ -282,7 +283,7 @@ a new one, and a success sets it, so the next failure does. The penalty box is
 separate and unchanged: a deployment group still holds a device back after
 its failures, dismissed or not.
 
-Each outcome takes a share advisory lock on the product's settings before
+Each outcome takes a shared advisory lock on the product's settings before
 it reads them, and a save takes it exclusively, so an outcome can't open
 one in a product whose members have just turned failing updates off. A
 batch of outcomes (`FirmwareUpdates.record_unanswered_outcomes/1`) takes
@@ -325,9 +326,8 @@ since a deployment group's pages are closed to the others), and chips that
 narrow the card to how each device's last failure ended (`last`).
 
 The devices list's Needs attention tab lists a device with a confirmed one
-under Failing updates (the `failing` reason), which used to be a device in
-the penalty box; the Updates filter still finds those. Its peek leads with
-it, and says when the deployment group sends the firmware again while the
+under Failing updates (the `failing` reason); a device in the penalty box
+is found by the Updates filter. Its peek leads with it, and says when the deployment group sends the firmware again while the
 device is in the penalty box. The device's Firmware History tab puts a
 strip under the run of failures a confirmed one is about
 (`UpdateFailures.for_runs/3`): which failure in a row confirmed it and what

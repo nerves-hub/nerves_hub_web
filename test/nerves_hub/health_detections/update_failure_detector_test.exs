@@ -164,6 +164,16 @@ defmodule NervesHub.HealthDetections.UpdateFailureDetectorTest do
       assert %Detection{latest: 1.0} = open_detection(ctx.device)
     end
 
+    test "counts a device whose join left whether it reverted empty", ctx do
+      {1, _} = Device |> where(id: ^ctx.device.id) |> Repo.update_all(set: [firmware_auto_revert_detected: nil])
+      :ok = outcome(ctx.device, :failed, ctx.target, ctx.running, ctx.now, 30)
+
+      assert %Detection{latest: 1.0} = open_detection(ctx.device)
+
+      :ok = outcome(ctx.device, :succeeded, ctx.running, ctx.target, ctx.now, 20)
+      assert open_detection(ctx.device) == nil
+    end
+
     test "does nothing in a product with failing updates off", ctx do
       {:ok, _product} = HealthDetections.save_update_failures(ctx.product, %{enabled: false}, ctx.owner)
       :ok = outcome(ctx.device, :failed, ctx.target, ctx.running, ctx.now, 30)

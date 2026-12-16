@@ -524,8 +524,9 @@ defmodule NervesHub.FirmwareUpdates do
         })
         |> Repo.update_all(set: [pause_ends_at: nil, recorded_at: DateTime.utc_now(:second)])
 
-      # Each outcome can move a failing updates detection, under locks that
-      # several taken one at a time could take in another's order.
+      # Recording an outcome locks its product's failing updates settings and
+      # its device's health row; taken here in order, two batches can't
+      # deadlock on them.
       attempts = Enum.sort_by(attempts, & &1.device_id)
       :ok = UpdateFailureDetector.lock_for(attempts)
 

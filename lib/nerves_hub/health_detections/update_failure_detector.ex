@@ -108,9 +108,8 @@ defmodule NervesHub.HealthDetections.UpdateFailureDetector do
   announces any change of status once it commits.
 
   `device` needs `:id`, `:org_id` and `:product_id`, and `opts` are
-  `UpdateHistory.record/3`'s.
-  Does nothing where the product has failing updates off, or for an
-  outcome that isn't a success or a failure.
+  `UpdateHistory.record/3`'s. Does nothing where the product has failing
+  updates off, or for an outcome that isn't a success or a failure.
   """
   @spec record(
           %{
@@ -151,11 +150,12 @@ defmodule NervesHub.HealthDetections.UpdateFailureDetector do
     end
   end
 
-  # Whether the device's last join said its firmware had reverted.
+  # Whether the device's last join said its firmware had reverted. The
+  # column takes NULL, which a join can send, so only a missing device is nil.
   defp reverted?(device_id) do
     Device
     |> where([d], d.id == ^device_id and is_nil(d.deleted_at))
-    |> select([d], d.firmware_auto_revert_detected)
+    |> select([d], coalesce(d.firmware_auto_revert_detected, false))
     |> Repo.one()
     |> case do
       nil -> :gone

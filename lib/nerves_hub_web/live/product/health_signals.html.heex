@@ -443,7 +443,7 @@
         <% end %>
 
         <p id="failing-footnote" class="max-w-220 px-6 pt-4.5 pb-8 text-xs/4.5 text-content-muted max-sm:px-4">
-          A failure is an update the device reported failed, one that timed out, or one it came back from still on other firmware. One it declined or put off doesn’t count. Its deployment group’s penalty box is separate and works as before.
+          A failure is an update the device reported failed, one that timed out, or one it came back from still on other firmware. One it declined or put off doesn’t count. Its deployment group’s penalty box is separate: it still holds a device back after failed updates, dismissed or not.
         </p>
       <% @tab == :outliers -> %>
         <HealthSignalsView.peers_banner

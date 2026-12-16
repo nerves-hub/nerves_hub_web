@@ -95,7 +95,7 @@ defmodule NervesHub.HealthDetections.Names do
   Failing updates as a person reads them, by the firmware the latest
   failure was to and how many have failed in a row: "Update to 2.5.0 failed
   4 times", or "Reverted from 2.5.0 4 times" when every one reverted.
-  `in_a_row: true` adds " in a row".
+  `in_a_row: true` adds " in a row" to a count above one.
   """
   @spec update_failure(Detection.t(), keyword()) :: String.t()
   def update_failure(%Detection{kind: :update_failure} = detection, opts \\ []) do

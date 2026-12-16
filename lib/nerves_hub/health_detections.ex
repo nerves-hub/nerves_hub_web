@@ -19,8 +19,8 @@ defmodule NervesHub.HealthDetections do
   Every read for a person takes their scope and goes through
   `NervesHub.Devices.Visibility.where_visible/2`, so a member who sees only
   some devices sees only theirs. Dismissing a flapping connection, a
-  threshold or failing updates needs `health_detection:dismiss`, checked by the caller in the
-  scope's organization.
+  threshold or failing updates needs `health_detection:dismiss`, checked by
+  the caller in the scope's organization.
 
   A device's health status is worked out from its detections
   (`HealthDetections.Status`), by what each kind counts as in its product
@@ -343,10 +343,9 @@ defmodule NervesHub.HealthDetections do
 
   @doc """
   Dismisses an open flapping connection, threshold or failing updates
-  detection as `:expected` (it was
-  meant to happen) or `:not_a_problem`, with an optional note of up to
-  `Detection.note_max_length/0` characters. It stops counting toward the
-  device's health status at once.
+  detection as `:expected` (it was meant to happen) or `:not_a_problem`,
+  with an optional note of up to `Detection.note_max_length/0` characters.
+  It stops counting toward the device's health status at once.
 
   After a flapping connection, the detector raises nothing new for the
   device until it has held one connection for the product's `hold_hours`.
@@ -430,8 +429,8 @@ defmodule NervesHub.HealthDetections do
 
   @doc """
   The device's open thresholds, flapping connections and failing updates,
-  the ones that can be dismissed, oldest first, for its Health tab. None for a device `scope`
-  doesn't see.
+  the ones that can be dismissed, oldest first, for its Health tab. None
+  for a device `scope` doesn't see.
   """
   @spec open_on_device(Scope.t(), Device.t()) :: [Detection.t()]
   def open_on_device(%Scope{} = scope, %Device{id: device_id}) do

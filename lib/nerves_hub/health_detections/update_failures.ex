@@ -77,17 +77,13 @@ defmodule NervesHub.HealthDetections.UpdateFailures do
     |> product_query(product)
     |> where([_d, f], is_nil(f.ended_at))
     |> where([_d, f], not is_nil(fragment("?->'target'->>'uuid'", f.metadata)))
-    |> group_by([_d, f], [fragment("?->'target'->>'uuid'", f.metadata), fragment("?->'target'->>'version'", f.metadata)])
+    |> group_by([_d, f], fragment("?->'target'->>'uuid'", f.metadata))
     |> select(
       [_d, f],
-      {fragment("?->'target'->>'uuid'", f.metadata), fragment("?->'target'->>'version'", f.metadata), count(f.id)}
+      {fragment("?->'target'->>'uuid'", f.metadata), max(fragment("?->'target'->>'version'", f.metadata)), count(f.id)}
     )
     |> Repo.all()
-    |> Enum.group_by(&elem(&1, 0))
-    |> Enum.map(fn {uuid, rows} ->
-      version = rows |> Enum.map(&elem(&1, 1)) |> Enum.find(&is_binary/1)
-      {%{uuid: uuid, version: version}, rows |> Enum.map(&elem(&1, 2)) |> Enum.sum()}
-    end)
+    |> Enum.map(fn {uuid, version, count} -> {%{uuid: uuid, version: version}, count} end)
     |> Enum.sort_by(fn {target, count} -> {-count, target.version || target.uuid} end)
   end
 
