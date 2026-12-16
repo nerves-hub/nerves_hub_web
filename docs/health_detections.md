@@ -329,8 +329,8 @@ The devices list's Needs attention tab lists a device with a confirmed one
 under Failing updates (the `failing` reason); a device in the penalty box
 is found by the Updates filter. Its peek leads with it, and says when the
 deployment group sends the firmware again while the device is in the
-penalty box. The device's Firmware History tab puts a
-strip under the run of failures a confirmed one is about
+penalty box. The device's Firmware History tab puts a strip under the run
+of failures a confirmed one is about
 (`UpdateFailures.for_runs/3`): which failure in a row confirmed it and what
 it counts as while it's open, with Dismiss, or how it ended and who
 dismissed it. The Settings tab has a Failing updates section, where a

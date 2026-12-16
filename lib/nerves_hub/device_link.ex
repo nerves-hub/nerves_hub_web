@@ -1161,6 +1161,10 @@ defmodule NervesHub.DeviceLink do
   # new, ended that update as abandoned.
   defp record_new_firmware(device, metadata, previous_metadata, validation_status, auto_revert_detected?) do
     Repo.transact(fn ->
+      # Recording the success locks the device's health row, which has to come
+      # before the metadata update locks its device row.
+      :ok = FirmwareUpdates.lock_for_outcome(device)
+
       with {:ok, device} <-
              Devices.update_firmware_metadata(device, metadata, validation_status, auto_revert_detected?) do
         FirmwareUpdates.firmware_update_successful(device, previous_metadata)

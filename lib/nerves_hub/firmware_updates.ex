@@ -65,6 +65,20 @@ defmodule NervesHub.FirmwareUpdates do
     end
   end
 
+  @doc """
+  Takes the locks recording an outcome for `device` may take: its product's
+  failing updates settings, then its health row
+  (`UpdateFailureDetector.lock_for/1`).
+
+  A transaction that changes the device's row before it records an outcome,
+  as a join on new firmware does before `firmware_update_successful/2`, calls
+  this first, so it takes them in the order `NervesHub.Devices.move/3` and
+  every other writer does: the health row, then the device row.
+  """
+  @spec lock_for_outcome(Device.t()) :: :ok
+  def lock_for_outcome(%Device{} = device),
+    do: UpdateFailureDetector.lock_for([%{product_id: device.product_id, device_id: device.id}])
+
   @spec firmware_update_successful(Device.t(), FirmwareMetadata.t() | nil) ::
           {:ok, Device.t()} | {:error, Changeset.t()}
   def firmware_update_successful(%Device{firmware_metadata: nil} = device, _previous_metadata) do

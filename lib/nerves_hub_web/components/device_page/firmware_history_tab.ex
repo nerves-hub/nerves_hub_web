@@ -29,6 +29,7 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
   alias NervesHub.HealthDetections.UpdateFailures
   alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.FailingUpdates
+  alias NervesHubWeb.Components.FlappingConnections
   alias NervesHubWeb.Components.Fleet
   alias NervesHubWeb.Components.Pager
   alias NervesHubWeb.Components.UpdateProgress
@@ -340,7 +341,7 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
       <span class={["size-2 shrink-0 rounded-xs", if(@open?, do: "bg-update-failure", else: "bg-update-failure-ended")]} aria-hidden="true"></span>
       <p class={["min-w-0 grow text-xs", if(@open?, do: "text-update-failure-content", else: "text-content-muted")]}>
         <span class="font-medium">Failing updates</span>
-        · confirmed {if @confirmed_at_failure, do: "at the #{figure_ordinal(@confirmed_at_failure)}, "}<.local_datetime
+        · confirmed {if @confirmed_at_failure, do: "at the #{FlappingConnections.figure_ordinal(@confirmed_at_failure)}, "}<.local_datetime
           at={@detection.confirmed_at}
           time_zone={@time_zone}
           format={:short_datetime}
@@ -397,13 +398,6 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
   defp failing_end(:switched_off), do: ", when failing updates were turned off"
   defp failing_end(:moved), do: ", when the device moved to another product"
   defp failing_end(_other), do: nil
-
-  # "3rd", "11th", "22nd".
-  defp figure_ordinal(count) when rem(count, 100) in 11..13, do: "#{count}th"
-  defp figure_ordinal(count) when rem(count, 10) == 1, do: "#{count}st"
-  defp figure_ordinal(count) when rem(count, 10) == 2, do: "#{count}nd"
-  defp figure_ordinal(count) when rem(count, 10) == 3, do: "#{count}rd"
-  defp figure_ordinal(count), do: "#{count}th"
 
   attr(:id, :string, required: true)
   attr(:first?, :boolean, required: true)

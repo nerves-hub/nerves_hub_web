@@ -1,7 +1,8 @@
 defmodule NervesHubWeb.Live.Product.HealthSignals do
   @moduledoc """
   A product's health, each part on its own tab: Overview, which it opens
-  on, History, Anomalies, Outliers, Flapping connections and Settings.
+  on, History, Anomalies, Outliers, Flapping connections, Failing updates
+  and Settings.
 
   The Overview tab counts the devices at each status, what drives them and
   the devices unhealthy longest (`NervesHub.HealthDetections.Overview`, from
@@ -49,6 +50,15 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   `NervesHubWeb.Components.FlappingConnections`. Its settings are a section
   of the Settings tab (`NervesHubWeb.Components.FlappingSettings`), beside
   the anomalies'.
+
+  The Failing updates tab shows devices that keep failing to take the
+  firmware they're sent (`NervesHub.HealthDetections.UpdateFailures`), for
+  every product: the open ones and the ones that ended in the last day, or
+  every one that ended in the last 30 days, narrowed to one firmware
+  (`firmware=`) or grouped by it (`group=firmware`, narrowed by how each
+  device's last failure ended with `last=`), drawn by
+  `NervesHubWeb.Components.FailingUpdates`. Its settings are a section of
+  the Settings tab (`NervesHubWeb.Components.UpdateFailureSettings`).
 
   Every product has the page, since every device has a status. Filters
   live in the URL, and what's listed, the status and the product are read
@@ -1265,8 +1275,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   # The devices by status, for the summary over every tab, the anomalies,
   # flapping connections and failing updates counted on the tabs and
-  # settings, and which devices have an
-  # anomaly open, which the Outliers tab marks.
+  # settings, and which devices have an anomaly open, which the Outliers tab
+  # marks.
   defp assign_signals(%{assigns: %{current_scope: scope, product: product}} = socket) do
     since = DateTime.add(DateTime.truncate(DateTime.utc_now(), :second), -@recent_days, :day)
 
