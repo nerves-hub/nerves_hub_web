@@ -34,11 +34,14 @@ defmodule NervesHub.HealthDetections.AlarmList do
   end
 
   @doc """
-  The alarm detections of `product` that `scope` sees, named `name` where
-  one is given, counted for the tab's header: the open ones confirmed and
-  suspected, how many devices have one open, how many devices the confirmed
-  ones make Unhealthy and how many no worse than Warning under `settings`,
-  and how many ended in the day and in the 30 days before `now`.
+  Counts the alarm detections of `product` that `scope` sees, named `name`
+  where one is given, for the tab's header.
+
+  `confirmed` and `suspected` count the open ones and `devices` the devices
+  with one open. `unhealthy` and `warning` count the devices the confirmed
+  ones leave worst at that level under `settings`. `ended_day` and
+  `ended_month` count those that ended in the day and in the 30 days
+  before `now`.
   """
   @spec counts(Scope.t(), Product.t(), String.t() | nil, AlarmSettings.t(), DateTime.t()) :: %{
           confirmed: non_neg_integer(),
@@ -77,8 +80,9 @@ defmodule NervesHub.HealthDetections.AlarmList do
 
   @doc """
   The alarm names of `product` that `scope` sees open, or ended since
-  `since`, each with how many are open, the most open first, for the tab's
-  filter. At most #{@names_limit}.
+  `since`, each with how many are open, for the tab's filter.
+
+  The most open come first. At most #{@names_limit}.
   """
   @spec names(Scope.t(), Product.t(), DateTime.t()) :: [{String.t(), non_neg_integer()}]
   def names(%Scope{} = scope, %Product{} = product, %DateTime{} = since) do
@@ -94,10 +98,11 @@ defmodule NervesHub.HealthDetections.AlarmList do
 
   @doc """
   The open alarm detections of `product` that `scope` sees, named `name`
-  where one is given, each with its device: the confirmed first, those that
-  count for most under `settings` at the top and then the longest
-  confirmed, then the suspected, the earliest raised at the top. At most
-  #{@open_limit}.
+  where one is given, each with its device.
+
+  The confirmed come first, those that count for most under `settings` at
+  the top and then the longest confirmed, then the suspected, the earliest
+  raised at the top. At most #{@open_limit}.
   """
   @spec list_open(Scope.t(), Product.t(), String.t() | nil, AlarmSettings.t()) :: [Detection.t()]
   def list_open(%Scope{} = scope, %Product{} = product, name, %AlarmSettings{} = settings) do
