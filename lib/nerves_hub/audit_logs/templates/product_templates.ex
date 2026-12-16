@@ -237,15 +237,16 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
 
   @doc """
   Records a change to how a product's devices' alarms are kept as
-  detections and what each counts as. Writes nothing when nothing changed.
+  detections and what each counts as: only the rules added, removed or
+  changed, so an edit to one of 50 rules stays short. Writes nothing when
+  nothing changed.
   """
   @spec audit_alarm_settings_saved(AuditLogs.actor(), Product.t(), AlarmSettings.t(), AlarmSettings.t()) :: :ok
   def audit_alarm_settings_saved(actor, product, %AlarmSettings{} = was, %AlarmSettings{} = now) do
     changes =
       Enum.reject(
         [
-          alarm_rules(was) != alarm_rules(now) &&
-            "changed what alarms count as from #{alarm_rules(was)} to #{alarm_rules(now)}",
+          rule_changes(was, now) != [] && "changed what alarms count as: #{Enum.join(rule_changes(was, now), ", ")}",
           alarm_minutes(was) != alarm_minutes(now) &&
             "changed when alarm detections confirm and end from #{alarm_minutes(was)} to #{alarm_minutes(now)}"
         ],
@@ -263,10 +264,30 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
     end
   end
 
-  # "SoilProbe.* Warning, disk_almost_full nothing, any other nothing"
-  defp alarm_rules(%AlarmSettings{} = settings) do
-    rules = Enum.map(settings.rules, &"#{&1.pattern} #{counted_as(&1.counts_as)}")
-    Enum.join(rules ++ ["any other #{counted_as(settings.default)}"], ", ")
+  # ["added \"SoilProbe.*\" as Warning", "removed \"disk_full\"",
+  # "\"Probe.Timeout\" from Warning to Unhealthy", "any other from nothing to
+  # Warning"], in the order of the rules after the change, then those removed.
+  # A pattern is a device's name for its alarm, so it's quoted.
+  defp rule_changes(%AlarmSettings{} = was, %AlarmSettings{} = now) do
+    before = Map.new(was.rules, &{&1.pattern, &1.counts_as})
+    kept = MapSet.new(now.rules, & &1.pattern)
+
+    added_or_changed =
+      for %{pattern: pattern, counts_as: level} <- now.rules, Map.get(before, pattern) != level do
+        case Map.fetch(before, pattern) do
+          {:ok, was_level} -> "\"#{pattern}\" from #{counted_as(was_level)} to #{counted_as(level)}"
+          :error -> "added \"#{pattern}\" as #{counted_as(level)}"
+        end
+      end
+
+    removed = for %{pattern: pattern} <- was.rules, not MapSet.member?(kept, pattern), do: "removed \"#{pattern}\""
+
+    default =
+      if was.default == now.default,
+        do: [],
+        else: ["any other from #{counted_as(was.default)} to #{counted_as(now.default)}"]
+
+    added_or_changed ++ removed ++ default
   end
 
   # "confirmed 10 minutes after it's raised, ended 15 minutes after it clears"

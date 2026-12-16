@@ -559,7 +559,7 @@ defmodule NervesHubWeb.Components.DeviceList do
     """
   end
 
-  # An alarm the device raised is named whole, in blue, as everywhere else.
+  # An alarm the device raised is named whole, in blue.
   defp why_line(%{why: {:unhealthy, summary}} = assigns) do
     assigns = assign(assigns, summary: summary, alarm: alarm_lead(assigns.health))
 

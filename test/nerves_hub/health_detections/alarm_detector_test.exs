@@ -275,7 +275,7 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert %DeviceHealth{status: :unknown} = Repo.get_by(DeviceHealth, device_id: device.id)
 
       assert [entry] = Repo.all(where(AuditLog, resource_id: ^device.id, kind: :alarm_dismissed))
-      assert entry.description =~ "dismissed the BatteryLow alarm on device #{device.identifier}"
+      assert entry.description =~ "dismissed the \"BatteryLow\" alarm on device #{device.identifier}"
 
       # Raised again while quiet: nothing new opens, and the dismissed row keeps
       # the edges.

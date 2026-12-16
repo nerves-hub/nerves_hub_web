@@ -62,8 +62,4 @@ defmodule NervesHub.HealthDetections.AlarmRule do
   end
 
   defp without_star(pattern), do: binary_part(pattern, 0, byte_size(pattern) - 1)
-
-  @doc "Whether `rule` decides what `name` counts as on its own: an exact rule for it, or a prefix it starts with."
-  @spec matches?(t(), String.t()) :: boolean()
-  def matches?(%__MODULE__{pattern: pattern} = rule, name), do: pattern == name or prefix_of?(rule, name)
 end

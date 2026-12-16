@@ -128,6 +128,26 @@ defmodule NervesHub.HealthDetectionsTest do
     refute empty.id in ids
   end
 
+  describe "alarm settings" do
+    test "audit only the rules that changed, so one edit of many rules reads whole", context do
+      %{owner: owner, product: product} = context
+      rules = for index <- 1..30, do: %{pattern: "SoilProbe.Sensor#{index}", counts_as: :warning}
+      {:ok, product} = HealthDetections.save_alarms(product, %{default: :none, rules: rules}, owner)
+
+      changed =
+        rules
+        |> List.replace_at(0, %{pattern: "SoilProbe.Sensor1", counts_as: :unhealthy})
+        |> List.delete_at(1)
+        |> Kernel.++([%{pattern: "Pump.*", counts_as: :warning}])
+
+      {:ok, _product} = HealthDetections.save_alarms(product, %{default: :warning, rules: changed}, owner)
+
+      assert ("User #{owner.name} changed what alarms count as: \"SoilProbe.Sensor1\" from Warning to Unhealthy, " <>
+                ~s(added "Pump.*" as Warning, removed "SoilProbe.Sensor2", any other from nothing to Warning ) <>
+                "in product #{product.name}") in audit_descriptions(product)
+    end
+  end
+
   describe "dismiss/4" do
     test "ends an open one with what it was", %{owner: owner, org: org, device: device} do
       detection = Fixtures.flapping_detection_fixture(device)
