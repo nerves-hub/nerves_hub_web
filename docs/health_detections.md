@@ -288,7 +288,9 @@ it reads them, and a save takes it exclusively, so an outcome can't open
 one in a product whose members have just turned failing updates off. A
 batch of outcomes (`FirmwareUpdates.record_unanswered_outcomes/1`) takes
 its products' locks, then its devices' health rows, in order, before
-recording any.
+recording any. Every path that records an outcome locks the attempts it
+ends or reopens before the health row, so a join on new firmware locks
+the device's unanswered attempts first (`FirmwareUpdates.lock_for_outcome/1`).
 
 ### What a row holds
 
