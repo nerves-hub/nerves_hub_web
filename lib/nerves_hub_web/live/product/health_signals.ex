@@ -131,6 +131,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # The longest alarm name, as `NervesHub.Devices.Alarms` stores them.
   @alarm_name_max 255
 
+  # The most of the alarms that ended in the last day the Alarms tab lists.
+  @recent_alarms 100
+
   # The networks a flapping connection can be narrowed to.
   @interfaces ["wifi", "ethernet", "cellular"]
 
@@ -1350,7 +1353,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     alarms =
       if tab == :alarms do
         open = AlarmList.list_open(scope, product, name, settings)
-        recent = AlarmList.list_ended(scope, product, name, DateTime.add(now, -1, :day), 1, 100)
+        recent = AlarmList.list_ended(scope, product, name, DateTime.add(now, -1, :day), 1, @recent_alarms)
 
         Map.merge(alarms, %{open: open, recent: recent})
       else
@@ -1816,8 +1819,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   defp one_of(value, allowed), do: if(value in allowed, do: value)
 
-  # An alarm name to narrow the Alarms tab to, or nil for every one.
-  defp alarm_name_param(name) when is_binary(name) and name != "" and byte_size(name) <= @alarm_name_max, do: name
+  # An alarm name to narrow the Alarms tab to, or nil for every one. Its
+  # length is counted in code points, as `NervesHub.Devices.Alarms` counts it.
+  defp alarm_name_param(name) when is_binary(name) and name != "" do
+    if String.valid?(name) and length(String.to_charlist(name)) <= @alarm_name_max, do: name
+  end
+
   defp alarm_name_param(_name), do: nil
 
   defp atom_param(value, allowed), do: Enum.find(allowed, &(Atom.to_string(&1) == value))

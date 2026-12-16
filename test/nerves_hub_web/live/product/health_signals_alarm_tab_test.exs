@@ -120,6 +120,18 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
       |> refute_has("#alarm-#{disk.id}")
     end
 
+    test "narrows to a name over 255 bytes but not over 255 characters", context do
+      %{conn: conn, org: org, product: product, firmware: firmware, device: device} = context
+      name = String.duplicate("é", 200)
+      long = alarm(device, name)
+      other = alarm(Fixtures.device_fixture(org, product, firmware), "Probe.Timeout")
+
+      conn
+      |> visit(page_path(org, product, "?" <> URI.encode_query(%{tab: "alarms", alarm: name})))
+      |> assert_has("#alarm-#{long.id}")
+      |> refute_has("#alarm-#{other.id}")
+    end
+
     test "lists ten confirmed and five suspected until asked for the rest", context do
       %{conn: conn, org: org, product: product, firmware: firmware} = context
 
@@ -175,6 +187,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
       conn
       |> visit(page_path(org, product, "?tab=alarms"))
       |> assert_has("#alarms-recent", text: "3 of 4 in 30 days")
+      |> refute_has("#alarms-recent-more")
       |> assert_has("#alarm-#{counted.id}", text: "Unhealthy 3 hr")
       |> refute_has("#alarm-#{counted.id}", text: "15 min")
       |> assert_has("#alarm-#{recovered.id}", text: "Recovered")
@@ -190,6 +203,45 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
       |> assert_has("#alarm-#{last_week.id}", text: "Expected change")
       |> assert_has("#alarm-#{last_week.id}", text: "“Swapping the battery”")
       |> assert_has("#alarm-#{recovered.id}")
+    end
+
+    test "says when more ended in the last day than it lists", %{conn: conn, org: org, product: product, device: device} do
+      now = NaiveDateTime.utc_now(:second)
+      ended_at = ago(60)
+
+      rows =
+        for index <- 1..101 do
+          %{
+            org_id: device.org_id,
+            product_id: device.product_id,
+            device_id: device.id,
+            kind: :alarm,
+            key: "disk.#{index}",
+            direction: :up,
+            detector: "alarm",
+            detector_version: "1",
+            stage: :confirmed,
+            started_at: ago(120),
+            detected_at: ago(120),
+            confirmed_at: ago(110),
+            latest: 1.0,
+            latest_at: ago(75),
+            last_outside_at: ago(75),
+            ended_at: ended_at,
+            end_reason: :recovered,
+            metadata: %{"raised" => false},
+            inserted_at: now,
+            updated_at: now
+          }
+        end
+
+      {101, _rows} = Repo.insert_all(Detection, rows)
+
+      conn
+      |> visit(page_path(org, product, "?tab=alarms"))
+      |> assert_has("#alarms-recent-more", text: "Showing the latest 100 of 101.")
+      |> click_link("#alarms-recent-more a", "All ended")
+      |> assert_path(page_path(org, product), query_params: %{tab: "alarms_ended"})
     end
 
     test "dismisses one, leaving the alarm raised", %{

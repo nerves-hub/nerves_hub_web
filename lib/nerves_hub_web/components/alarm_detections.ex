@@ -239,6 +239,10 @@ defmodule NervesHubWeb.Components.AlarmDetections do
       <div role="table" aria-label="Ended in the last 24 hours" class="flex flex-col">
         <.row :for={detection <- @ended} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
         <p :if={@ended == []} id="alarms-none-recent" class="px-5 py-4 text-xs text-content-muted">None ended in the last 24 hours.</p>
+        <p :if={length(@ended) < @counts.ended_day} id="alarms-recent-more" class="flex h-10 items-center gap-1.5 px-5 text-xs text-content-muted">
+          Showing the latest {delimited(length(@ended))} of {delimited(@counts.ended_day)}.
+          <.link patch={@all_path} class="font-medium text-primary hover:underline light:text-indigo-600">All ended →</.link>
+        </p>
       </div>
     </section>
     """
