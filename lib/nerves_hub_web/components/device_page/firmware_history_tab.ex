@@ -24,6 +24,7 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
   alias NervesHub.Branding
   alias NervesHub.Devices.DeviceUpdateAttempt
   alias NervesHub.Devices.FirmwareHistory
+  alias NervesHub.Devices.Updates
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.UpdateFailures
@@ -817,11 +818,9 @@ defmodule NervesHubWeb.Components.DevicePage.FirmwareHistoryTab do
   defp failures_in_a_row(1), do: "1 failure in a row"
   defp failures_in_a_row(count), do: "#{count} failures in a row"
 
-  defp penalty_until(%{updates_blocked_until: %DateTime{} = until}) do
-    if DateTime.after?(until, DateTime.utc_now()), do: until
+  defp penalty_until(device) do
+    if Updates.device_in_penalty_box?(device), do: device.updates_blocked_until
   end
-
-  defp penalty_until(_device), do: nil
 
   # A time on its own when it's today, or with the date when it isn't.
   defp day_format(at, time_zone), do: same_day_format(at, DateTime.utc_now(), time_zone)

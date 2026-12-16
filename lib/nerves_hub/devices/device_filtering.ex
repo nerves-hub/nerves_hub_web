@@ -231,7 +231,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
     }
 
   @doc """
-  Joins each device's open anomaly episodes in `product_id` to `query` once, grouped by device, with whether it has confirmed failing updates.
+  Joins each device's open anomaly episodes in `product_id`, and whether it
+  has confirmed failing updates, to `query` once, grouped by device.
 
   `query` binds its devices as `:device`. Gives back `viewer` with
   `episodes: :joined`, so the reasons and sections (`reason_dynamic/2`,

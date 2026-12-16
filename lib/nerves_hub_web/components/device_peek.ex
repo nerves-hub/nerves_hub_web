@@ -26,6 +26,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFiltering
+  alias NervesHub.Devices.Updates
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Names
   alias NervesHubWeb.Components.DateTimes
@@ -748,9 +749,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
 
   # When the device's deployment group sends it firmware again, while it's
   # in the penalty box.
-  defp penalty_until(%Device{updates_blocked_until: %DateTime{} = until}) do
-    if DateTime.after?(until, DateTime.utc_now()), do: until
+  defp penalty_until(%Device{} = device) do
+    if Updates.device_in_penalty_box?(device), do: device.updates_blocked_until
   end
-
-  defp penalty_until(_device), do: nil
 end

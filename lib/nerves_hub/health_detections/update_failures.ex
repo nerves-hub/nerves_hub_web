@@ -223,10 +223,11 @@ defmodule NervesHub.HealthDetections.UpdateFailures do
   @doc """
   Each device of `product` that failed an update in the `days` before
   `now`, as `{peak, last}`: the most failures it had in a row, and how
-  many in a row it has failed since its last success. Read from
-  `device_update_attempts` for the Settings tab, which works out from it
-  what a number would have suspected and confirmed (`replay/2`). Drawn from
-  every device, so it's only for a member who sees every one.
+  many in a row it has failed since its last success.
+
+  Read from `device_update_attempts` for the Settings tab, which works out
+  from it what a number would have suspected and confirmed (`replay/2`).
+  Drawn from every device, so it's only for a member who sees every one.
   """
   @spec runs(Product.t(), DateTime.t(), pos_integer()) :: [{pos_integer(), non_neg_integer()}]
   def runs(%Product{id: product_id}, %DateTime{} = now, days \\ 30) do
