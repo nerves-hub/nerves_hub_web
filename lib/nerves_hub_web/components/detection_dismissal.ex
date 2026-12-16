@@ -175,7 +175,7 @@ defmodule NervesHubWeb.Components.DetectionDismissal do
   def options(:alarm) do
     [
       {"expected", "Expected change", "It's raised on purpose for now."},
-      {"not_a_problem", "Not a problem", "Nothing was wrong. It counts as a false alarm."}
+      {"not_a_problem", "Not a problem", "Nothing was wrong. It was a false alarm."}
     ]
   end
 end

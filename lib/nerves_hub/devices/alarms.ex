@@ -467,12 +467,14 @@ defmodule NervesHub.Devices.Alarms do
   defp usec(%DateTime{microsecond: {microsecond, _precision}} = at), do: %{at | microsecond: {microsecond, 6}}
 
   # What's kept of what a device said about an alarm: text PostgreSQL can
-  # store, cut to `@max_description_length` characters, or nothing. It goes in
+  # store, cut to `@max_description_length` code points, or nothing. Code
+  # points, as for a name: one grapheme can hold any number of them. It goes in
   # `device_alarms` and in the alarm's detection.
   defp describe(nil), do: nil
 
   defp describe(description) when is_binary(description) do
-    if JSONB.storable?(description), do: String.slice(description, 0, @max_description_length)
+    if JSONB.storable?(description),
+      do: description |> String.codepoints() |> Enum.take(@max_description_length) |> Enum.join()
   end
 
   defp describe(description),

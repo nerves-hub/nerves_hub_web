@@ -804,7 +804,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       <p :for={row <- @rows} id={"health-why-#{row.id}"} class="flex items-start gap-2 text-xs/4 text-content-body">
         <span class={["mt-0.75 size-2.5 shrink-0 rounded-xs", row.tone]} aria-hidden="true"></span>
         <span>
-          <span :if={row[:mono]} class="font-mono">{row.mono}</span>{row.text}. <span class="text-content-muted">{row.note}</span>
+          <span :if={row.mono} class="font-mono">{row.mono}</span>{row.text}. <span class="text-content-muted">{row.note}</span>
           <button
             :if={row.dismiss && authorized?(HealthDetections.dismiss_permission(row.dismiss), @current_scope)}
             type="button"
@@ -849,25 +849,21 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   defp counting_rows(causes, %{labels: labels, time_zone: time_zone, current_scope: scope}) do
     for {cause, detection} <- causes do
-      unhealthy? = cause["level"] == "unhealthy"
-
-      Map.merge(
-        %{
-          id: "cause-#{if(detection, do: detection.id, else: cause["id"] || cause["key"])}",
-          text: cause_text(cause, detection, labels, time_zone),
-          note: "Counts as #{if unhealthy?, do: "Unhealthy", else: "Warning"}.",
-          tone:
-            cond do
-              cause["kind"] == "alarm" -> "bg-alarm"
-              unhealthy? -> "bg-alert"
-              true -> "bg-warning"
-            end,
-          dismiss: detection || episode_dismissal(cause, scope)
-        },
-        mono(cause["kind"], cause["key"])
-      )
+      %{
+        id: "cause-#{if(detection, do: detection.id, else: cause["id"] || cause["key"])}",
+        mono: if(cause["kind"] == "alarm", do: cause["key"]),
+        text: cause_text(cause, detection, labels, time_zone),
+        note: "Counts as #{if cause["level"] == "unhealthy", do: "Unhealthy", else: "Warning"}.",
+        tone: cause_tone(cause),
+        dismiss: detection || episode_dismissal(cause, scope)
+      }
     end
   end
+
+  # An alarm keeps its own colour; anything else takes its level's.
+  defp cause_tone(%{"kind" => "alarm"}), do: "bg-alarm"
+  defp cause_tone(%{"level" => "unhealthy"}), do: "bg-alert"
+  defp cause_tone(_cause), do: "bg-warning"
 
   # `detections` holds only thresholds, flapping connections, failing
   # updates and alarms, so an anomaly or outlier that counts is dismissed by
@@ -884,28 +880,23 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   defp open_rows(detections, counted, %{labels: labels, time_zone: time_zone}) do
     for %Detection{} = detection <- detections, !MapSet.member?(counted, detection.id) do
-      Map.merge(
-        %{
-          id: "detection-#{detection.id}",
-          text: detection_text(detection, labels, time_zone),
-          note: if(detection.stage == :suspected, do: "Not confirmed yet.", else: "Doesn't count in this product."),
-          tone: if(detection.kind == :alarm, do: "bg-alarm", else: "bg-content-faint"),
-          dismiss: detection
-        },
-        mono(Atom.to_string(detection.kind), detection.key)
-      )
+      %{
+        id: "detection-#{detection.id}",
+        mono: if(detection.kind == :alarm, do: detection.key),
+        text: detection_text(detection, labels, time_zone),
+        note: if(detection.stage == :suspected, do: "Not confirmed yet.", else: "Doesn't count in this product."),
+        tone: if(detection.kind == :alarm, do: "bg-alarm", else: "bg-content-faint"),
+        dismiss: detection
+      }
     end
   end
-
-  # An alarm leads with its name, in mono as the device sent it.
-  defp mono("alarm", name), do: %{mono: name}
-  defp mono(_kind, _key), do: %{}
 
   defp anomaly_rows(anomalies, counted, %{labels: labels, time_zone: time_zone}) do
     for anomaly <- anomalies,
         anomaly.stage == :confirmed and !Anomalies.peers?(anomaly) and !MapSet.member?(counted, anomaly.id) do
       %{
         id: "anomaly-#{anomaly.id}",
+        mono: nil,
         text: "#{Names.metric(anomaly.key, labels)} anomaly#{at(anomaly.confirmed_at, "confirmed", time_zone)}",
         note: "Doesn't count in this product.",
         tone: "bg-anomaly",

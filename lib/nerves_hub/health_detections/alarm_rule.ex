@@ -1,8 +1,8 @@
 defmodule NervesHub.HealthDetections.AlarmRule do
   @moduledoc """
-  What alarms with a name, or with names that start the same way, count as
-  toward a device's health status once confirmed. One of a product's
-  `NervesHub.HealthDetections.AlarmSettings` rules.
+  One of a product's `NervesHub.HealthDetections.AlarmSettings` rules: what
+  alarms with a name, or with names that start the same way, count as toward
+  a device's health status once confirmed.
 
   `pattern` is an alarm's name as it's stored (without the `Elixir.` prefix
   the alarm handler adds), or the start of names followed by `*`, such as

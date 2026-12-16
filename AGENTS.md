@@ -809,9 +809,9 @@ when adding or removing one.
   wherever it shows (the devices list, the peek, the Details and Health
   tabs), naming the detection that drives it, with every one listed in a
   tooltip. An alarm is named by the last dotted part of its name there and
-  whole everywhere else, in mono, and alarms are blue (`alarm` in
-  `app.css`). A tooltip inside something that clips, such as the devices
-  table, sets `strategy="fixed"`.
+  in the Health signals Overview's detection chips, and whole everywhere
+  else, in mono. Alarms are blue (`alarm` in `app.css`). A tooltip inside
+  something that clips, such as the devices table, sets `strategy="fixed"`.
   Every detail, new and edit page draws its breadcrumb with
   `components/breadcrumb.ex` (the list's name, a chevron, then the item), so
   a new page uses it rather than writing its own. Asking before an action
