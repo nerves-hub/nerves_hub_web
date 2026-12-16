@@ -128,8 +128,10 @@ defmodule NervesHubWeb.Components.AlarmDetections do
 
   @doc """
   The open ones in a card: the confirmed, then the suspected under their own
-  heading. `AlarmList.list_open/4` reads at most 500, so where more are open
-  the counts come from `counts` and a line says the list stops short.
+  heading.
+
+  `AlarmList.list_open/4` reads at most 500, so the suspected count and the
+  open total come from `counts`, and a line says when the list stops short.
   """
   def open_card(assigns) do
     {confirmed, suspected} = Enum.split_with(assigns.open, &(&1.stage == :confirmed))
