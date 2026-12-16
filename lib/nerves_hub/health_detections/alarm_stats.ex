@@ -3,7 +3,7 @@ defmodule NervesHub.HealthDetections.AlarmStats do
   What a product's devices' alarms have done lately, for the Health signals
   page's Alarms settings: the names raised, how many devices raised the
   names each rule covers, and what last week's alarms would have counted as
-  under other settings. The Alarms tab's header uses `worst_levels/2` too.
+  under other settings.
 
   Read from the product's alarm detections in PostgreSQL, so it goes back
   only as far as they do. The settings' figures are drawn from every device
