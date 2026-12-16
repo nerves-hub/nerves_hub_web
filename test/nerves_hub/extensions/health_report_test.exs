@@ -11,7 +11,9 @@ defmodule NervesHub.Extensions.HealthReportTest do
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Devices.DeviceLocation
   alias NervesHub.Devices.HealthEvaluation.Queue
+  alias NervesHub.Devices.Locations
   alias NervesHub.Devices.MetricKeys
   alias NervesHub.Devices.Metrics
   alias NervesHub.Extensions.Health
@@ -114,12 +116,14 @@ defmodule NervesHub.Extensions.HealthReportTest do
   end
 
   test "metadata can't replace keys other messages write", %{device: device, state: state} do
-    :ok = Connections.merge_update_metadata(state.device_info.connection_ref, %{"location" => %{"latitude" => 1}})
+    {:ok, _} = Locations.record(state.device_info, %{"latitude" => 1.0, "longitude" => 2.0})
 
     :ok =
       report(state, %{
         "metadata" => %{
-          "location" => "the lab",
+          # Usable, so it would replace the device's location if it reached
+          # the metadata and its trigger.
+          "location" => %{"latitude" => 5.0, "longitude" => 6.0},
           "connection_types" => ["x"],
           "device_api_version" => "9.9.9",
           "serial_number" => "SN-1234"
@@ -127,7 +131,8 @@ defmodule NervesHub.Extensions.HealthReportTest do
       })
 
     assert %{metadata: metadata} = Connections.get_latest_for_device(device.id)
-    assert metadata["location"] == %{"latitude" => 1}
+    refute Map.has_key?(metadata, "location")
+    assert %DeviceLocation{latitude: 1.0, longitude: 2.0} = Repo.get_by!(DeviceLocation, device_id: device.id)
     assert metadata["serial_number"] == "SN-1234"
     refute Map.has_key?(metadata, "connection_types")
     refute Map.has_key?(metadata, "device_api_version")

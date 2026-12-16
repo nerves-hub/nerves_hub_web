@@ -905,6 +905,12 @@ defmodule NervesHub.Devices do
     |> preload([latest_connection: lc], latest_connection: lc)
   end
 
+  defp join_and_preload(query, :latest_location) do
+    query
+    |> join(:left, [d], dl in assoc(d, :latest_location), as: :latest_location)
+    |> preload([latest_location: dl], latest_location: dl)
+  end
+
   defp join_and_preload(query, :latest_health) do
     query
     |> join(:left, [d], dh in assoc(d, :latest_health), as: :latest_health)

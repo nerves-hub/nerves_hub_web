@@ -13,6 +13,7 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.Deployments
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceLocation, as: ReportedLocation
   alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.Updates
@@ -732,8 +733,20 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
     }
   end
 
-  defp extract_location_data(%Device{latest_connection: connection}) when not is_nil(connection) do
-    connection.metadata["location"]
+  # The last location the device reported, even when a report since was an
+  # error. The error is shown only when there is no location to show.
+  defp extract_location_data(%Device{latest_location: %ReportedLocation{latitude: latitude} = location})
+       when not is_nil(latitude) do
+    %{
+      "latitude" => latitude,
+      "longitude" => location.longitude,
+      "source" => location.source
+    }
+  end
+
+  defp extract_location_data(%Device{latest_location: %ReportedLocation{error_code: code} = location})
+       when not is_nil(code) do
+    %{"error_code" => code, "error_description" => location.error_description}
   end
 
   defp extract_location_data(_), do: %{}

@@ -393,6 +393,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
       :product,
       :latest_connection,
       :latest_health,
+      :latest_location,
       :network_identities
     ])
   end
