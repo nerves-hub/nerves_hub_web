@@ -458,15 +458,18 @@ no longer in `device_alarms`, as of the check, and it ends `clear_minutes`
 later like any other. A node on an earlier release, during a rolling deploy,
 changes `device_alarms` without telling the detections.
 
-A device holds at most 100 alarm names: those with a detection open,
+A device holds at most 20 alarm names: those with a detection open,
 dismissed and not cleared yet, or made in the last day. Each new name opens
 one, so a device sending ever new names would otherwise add rows without
 end. A raise of a new name past that opens no detection and logs a warning,
-though the alarm is still kept in `device_alarms`. One name opens at most 10
-episodes a day. After that, a raise carries its latest episode on, reopening
-it if it ended recovered, so an alarm that keeps coming back stays one
-detection rather than a row each time. A move opens one for each alarm the
-device has raised, however many it opened that day.
+though the alarm is still kept in `device_alarms`. One name opens at most 48
+episodes a day, one every half hour. After that, a raise carries its latest
+episode on, reopening it if it ended recovered, so an alarm that keeps
+coming back stays one detection rather than a row each time. A move opens
+one for each alarm the device has raised, however many it opened that day.
+The instance can change both limits (`ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE`
+and `ALARM_DETECTIONS_MAX_EPISODES_PER_DAY`, see
+[runtime_configuration.md](runtime_configuration.md#alarm-detections)).
 
 Dismissing one ends the detection and doesn't clear the alarm on the device.
 It writes an `alarm_dismissed` entry to the device's Activity tab.
@@ -474,9 +477,9 @@ The alarm stays quiet on that device: its raises and clears go on the
 dismissed row, and nothing new opens until it has stayed clear for
 `clear_minutes`, when the check sets its `cleared_at`.
 
-The migration that added them opened one for every alarm raised then, at
-most 100 a device, started when it was raised, and confirmed if that was at
-least 10 minutes before.
+The migration that added them opened one for every alarm raised then, up to
+a device's limit of names, started when it was raised, and confirmed if that
+was at least 10 minutes before.
 
 ### What it counts as
 

@@ -125,62 +125,67 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert second.ended_at == nil and second.started_at == ago(now, 1)
     end
 
-    test "opens no more than 100 for a device, counting those made in the last day", context do
+    test "opens no more names for a device than its limit, counting those made in the last day", context do
       %{device: device, info: info, now: now} = context
-      names = Map.new(1..101, &{"Probe.#{&1}", nil})
+      max = AlarmDetector.max_names_per_device()
+      names = Map.new(1..(max + 1), &{"Probe.#{&1}", nil})
 
       assert capture_log(fn -> :ok = Alarms.sync(info, names) end) =~ "not opening 1 more"
-      assert length(alarms(device)) == 100
-      assert Repo.aggregate(where(DeviceAlarm, device_id: ^device.id), :count) == 101
+      assert length(alarms(device)) == max
+      assert Repo.aggregate(where(DeviceAlarm, device_id: ^device.id), :count) == max + 1
 
       # Ended, they still count for the day they started.
       :ok = Alarms.sync(info, %{})
-      assert {:ok, %{ended: 100}} = AlarmDetector.check(later(now, 20))
+      assert {:ok, %{ended: ^max}} = AlarmDetector.check(later(now, 20))
 
       capture_log(fn -> :ok = Alarms.raise_alarm(info, "Probe.New", nil) end)
-      assert length(alarms(device)) == 100
+      assert length(alarms(device)) == max
     end
 
-    test "counts one made today toward the 100 however long ago the device says it raised it", context do
+    test "counts one made today toward the limit however long ago the device says it raised it", context do
       %{device: device, info: info, now: now} = context
+      max = AlarmDetector.max_names_per_device()
       long_ago = ago(now, 25 * 60)
 
-      for index <- 1..100 do
+      for index <- 1..max do
         :ok = Alarms.raise_alarm(info, "Probe.#{index}", nil, long_ago)
         :ok = Alarms.clear_alarm(info, "Probe.#{index}", DateTime.add(long_ago, 1, :second))
       end
 
-      assert {:ok, %{ended: 100}} = AlarmDetector.check(now)
+      assert {:ok, %{ended: ^max}} = AlarmDetector.check(now)
 
       assert capture_log(fn -> :ok = Alarms.raise_alarm(info, "Probe.New", nil, long_ago) end) =~
                "not opening 1 more"
 
-      assert length(alarms(device)) == 100
+      assert length(alarms(device)) == max
     end
 
-    test "counts names toward the 100, so one that keeps coming back leaves room for new ones", context do
+    test "counts names toward the limit, so one that keeps coming back leaves room for new ones", context do
       %{device: device, info: info, now: now} = context
-      :ok = Alarms.sync(info, Map.new(1..98, &{"Probe.#{&1}", nil}))
+      max = AlarmDetector.max_names_per_device()
+      episodes = AlarmDetector.max_episodes_per_day()
+      :ok = Alarms.sync(info, Map.new(1..(max - 2), &{"Probe.#{&1}", nil}))
       come_back(info, "PumpStalled", now)
-      assert length(alarms(device)) == 108
+      assert length(alarms(device)) == max - 2 + episodes
 
       :ok = Alarms.raise_alarm(info, "Probe.New", nil)
-      assert length(alarms(device)) == 109
+      assert length(alarms(device)) == max - 1 + episodes
 
       assert capture_log(fn -> :ok = Alarms.raise_alarm(info, "Probe.Newer", nil) end) =~ "not opening 1 more"
-      assert length(alarms(device)) == 109
+      assert length(alarms(device)) == max - 1 + episodes
     end
 
-    test "carries an alarm on once it has opened 10 episodes in a day", %{device: device, info: info, now: now} do
+    test "carries an alarm on once it has opened its episodes for the day", %{device: device, info: info, now: now} do
+      episodes = AlarmDetector.max_episodes_per_day()
       come_back(info, "PumpStalled", now)
       assert [%Detection{ended_at: nil} = open | ended] = device |> alarms() |> Enum.reverse()
-      assert length(ended) == 9
+      assert length(ended) == episodes - 1
 
       # Back before the check ended it: the open one carries on.
       :ok = Alarms.raise_alarm(info, "PumpStalled", nil, ago(now, 5))
       assert [%Detection{id: id, ended_at: nil} = carried | _ended] = device |> alarms() |> Enum.reverse()
       assert id == open.id and Detection.raised?(carried)
-      assert length(alarms(device)) == 10
+      assert length(alarms(device)) == episodes
 
       # Back after it: the one the check ended reopens.
       :ok = Alarms.clear_alarm(info, "PumpStalled", ago(now, 4))
@@ -191,7 +196,7 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
                device |> alarms() |> Enum.reverse()
 
       assert Detection.raised?(reopened) and Detection.description(reopened) == "again"
-      assert length(alarms(device)) == 10
+      assert length(alarms(device)) == episodes
     end
 
     test "never stamps a raise later than now", %{device: device, info: info, now: now} do
@@ -375,12 +380,13 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
   end
 
   describe "the migration's backfill" do
-    test "opens one for each alarm raised, at most 100 a device, with its description cut", context do
+    test "opens one for each alarm raised, up to a device's limit, with its description cut", context do
       %{device: device, now: now} = context
+      max = AlarmDetector.max_names_per_device()
       long = String.duplicate("a", 1_200)
 
       rows =
-        for index <- 1..101 do
+        for index <- 1..(max + 1) do
           %{
             device_id: device.id,
             product_id: device.product_id,
@@ -390,20 +396,21 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
           }
         end
 
-      {101, _rows} = Repo.insert_all(DeviceAlarm, rows)
+      {inserted, _rows} = Repo.insert_all(DeviceAlarm, rows)
+      assert inserted == max + 1
 
-      assert AddAlarmDetections.backfill(Repo) == 100
+      assert AddAlarmDetections.backfill(Repo) == max
       assert [first | _rest] = alarms(device)
       assert %Detection{key: "Probe.1", stage: :confirmed} = first
       assert String.length(Detection.description(first)) == 1_000
-      refute Enum.any?(alarms(device), &(&1.key == "Probe.101"))
+      refute Enum.any?(alarms(device), &(&1.key == "Probe.#{max + 1}"))
     end
   end
 
-  # Ten episodes of `name` over the last five hours, the latest still open
-  # and clear.
+  # As many episodes of `name` as it opens in a day, one every half hour up
+  # to half an hour ago, the latest still open and clear.
   defp come_back(info, name, now) do
-    for minutes <- 300..30//-30 do
+    for minutes <- (AlarmDetector.max_episodes_per_day() * 30)..30//-30 do
       :ok = Alarms.raise_alarm(info, name, nil, ago(now, minutes))
       :ok = Alarms.clear_alarm(info, name, ago(now, minutes - 1))
     end
@@ -429,14 +436,15 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
     test "reopens every alarm, however many the device opened today", context do
       %{owner: owner, org: org, device: device, info: info} = context
       new_product = Fixtures.product_fixture(owner, org, %{name: "Elsewhere"})
-      :ok = Alarms.sync(info, Map.new(1..60, &{"Probe.#{&1}", nil}))
+      max = AlarmDetector.max_names_per_device()
+      :ok = Alarms.sync(info, Map.new(1..max, &{"Probe.#{&1}", nil}))
 
       {:ok, _moved} = Devices.move(device, new_product, owner)
 
-      assert device |> alarms() |> Enum.count(&(&1.product_id == new_product.id and is_nil(&1.ended_at))) == 60
+      assert device |> alarms() |> Enum.count(&(&1.product_id == new_product.id and is_nil(&1.ended_at))) == max
     end
 
-    test "an alarm past its 10 a day opens one in the new product, leaving the old one there", context do
+    test "an alarm past its episodes for the day opens one in the new product, leaving the old one there", context do
       %{owner: owner, org: org, product: product, device: device, info: info, now: now} = context
       new_product = Fixtures.product_fixture(owner, org, %{name: "Elsewhere"})
 
@@ -450,7 +458,7 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert [%Detection{} = opened, %Detection{id: id} = kept | _ended] = device |> alarms() |> Enum.reverse()
       assert opened.product_id == new_product.id and opened.ended_at == nil and Detection.raised?(opened)
       assert id == left.id and kept.product_id == product.id and kept.end_reason == :recovered
-      assert length(alarms(device)) == 11
+      assert length(alarms(device)) == AlarmDetector.max_episodes_per_day() + 1
     end
   end
 end

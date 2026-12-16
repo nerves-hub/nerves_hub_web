@@ -544,10 +544,11 @@ when adding or removing one.
   raised a while or been raised three times, and ended once it has stayed
   clear a while, which `Workers.CheckAlarms` checks every minute, also
   clearing one whose alarm left `device_alarms` some other way. A device
-  holds at most 100 names open or made in the last day, since each new name
-  opens one, and a name at most 10 episodes a day, after which it carries
-  its latest on. What a confirmed one counts as goes by its name: rules for a name or
-  the start of names (`products.alarms`, `AlarmSettings`, saved only through
+  holds at most 20 names open or made in the last day, since each new name
+  opens one, and a name at most 48 episodes a day, after which it carries
+  its latest on (`ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE`,
+  `ALARM_DETECTIONS_MAX_EPISODES_PER_DAY`). What a confirmed one counts as
+  goes by its name: rules for a name or the start of names (`products.alarms`, `AlarmSettings`, saved only through
   `save_alarms/3`, in the Settings tab's Alarms section,
   `Components.AlarmSettings`, with how many devices each rule covers from
   `AlarmStats`), and none counts until the product's members add one.

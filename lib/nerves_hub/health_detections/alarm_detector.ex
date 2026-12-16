@@ -54,14 +54,10 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   # Devices settled in one transaction by the minute check.
   @devices_per_transaction 500
 
-  # The most alarm names a device holds: open, dismissed and not cleared
-  # yet, or made in the last day. Each new name opens a detection, so a
-  # device sending ever new names would otherwise add rows without end.
-  @max_names 100
-
-  # The most episodes one name opens in a day. An alarm that keeps coming
-  # back would otherwise add a row each time it does.
-  @max_episodes_per_name 10
+  # The limits `max_names_per_device/0` and `max_episodes_per_day/0` take
+  # unless the instance sets its own.
+  @default_max_names_per_device 20
+  @default_max_episodes_per_day 48
 
   @typedoc "The device whose alarms changed."
   @type device() :: %{
@@ -87,6 +83,37 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   @doc "The detector's name, as its detections store it."
   @spec detector() :: String.t()
   def detector(), do: @detector
+
+  @doc """
+  The most alarm names a device holds: open, dismissed and not cleared yet,
+  or made in the last day.
+
+  Each new name opens a detection, so a device sending ever new names would
+  otherwise add rows without end. A raise of a new name past this opens no
+  detection and logs a warning, though the alarm is still kept in
+  `device_alarms`. 20 unless `ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE` sets it.
+  """
+  @spec max_names_per_device() :: pos_integer()
+  def max_names_per_device() do
+    :nerves_hub
+    |> Application.get_env(:alarm_detections, [])
+    |> Keyword.get(:max_names_per_device, @default_max_names_per_device)
+  end
+
+  @doc """
+  The most episodes one alarm name opens on a device in a day.
+
+  An alarm that keeps coming back would otherwise add a row each time it
+  does. Past this, a raise carries its latest episode on. 48, an alarm
+  coming back every half hour, unless `ALARM_DETECTIONS_MAX_EPISODES_PER_DAY`
+  sets it.
+  """
+  @spec max_episodes_per_day() :: pos_integer()
+  def max_episodes_per_day() do
+    :nerves_hub
+    |> Application.get_env(:alarm_detections, [])
+    |> Keyword.get(:max_episodes_per_day, @default_max_episodes_per_day)
+  end
 
   ## Raises and clears
 
@@ -146,14 +173,14 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   end
 
   # The writes, within what the device has room for. A raise of a name the
-  # device doesn't hold, once it holds `@max_names`, opens nothing, though
-  # its alarm is still kept in `device_alarms`. A raise of a name that has
-  # opened `@max_episodes_per_name` in the last day carries its latest
-  # episode on instead of opening another, reopening it if it ended
-  # recovered, so an alarm that keeps coming back stays one detection. Only
-  # an episode in the device's product carries on: one a move left behind
-  # stays there, and the raise opens one here. A move opens one for each
-  # alarm whatever its count (`episodes?` false).
+  # device doesn't hold, once it holds `max_names_per_device/0`, opens
+  # nothing, though its alarm is still kept in `device_alarms`. A raise of a
+  # name that has opened `max_episodes_per_day/0` in the last day carries
+  # its latest episode on instead of opening another, reopening it if it
+  # ended recovered, so an alarm that keeps coming back stays one detection.
+  # Only an episode in the device's product carries on: one a move left
+  # behind stays there, and the raise opens one here. A move opens one for
+  # each alarm whatever its count (`episodes?` false).
   defp within_cap(writes, device, settings, now, episodes? \\ true) do
     case for({:insert, row} <- writes, do: row) do
       [] ->
@@ -165,7 +192,9 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
           product_id: device.product_id,
           settings: settings,
           now: now,
-          episodes?: episodes?
+          episodes?: episodes?,
+          max_names: max_names_per_device(),
+          max_episodes: max_episodes_per_day()
         }
 
         cap(writes, rows, held(device.device_id, now), context)
@@ -176,7 +205,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     # The names out of episodes: an open one ending now carries on, or else
     # the latest, if it's in this product.
     full =
-      for row <- rows, context.episodes?, Map.get(held, row.key, 0) >= @max_episodes_per_name, uniq: true, do: row.key
+      for row <- rows, context.episodes?, Map.get(held, row.key, 0) >= context.max_episodes, uniq: true, do: row.key
 
     ending =
       for {:end, %Detection{product_id: ^product_id} = detection, _at} <- writes,
@@ -205,7 +234,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
     if refused > 0 do
       Logger.warning(
-        "device #{device_id} holds #{@max_names} alarm names open or made in the last day; " <>
+        "device #{device_id} holds #{context.max_names} alarm names open or made in the last day; " <>
           "not opening #{refused} more"
       )
     end
@@ -217,7 +246,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   # ending or onto the latest, or into a row of its own.
   defp place(write, row, {kept, held, refused} = acc, %{ending: ending, latest: latest} = context) do
     cond do
-      not Map.has_key?(held, row.key) and map_size(held) >= @max_names ->
+      not Map.has_key?(held, row.key) and map_size(held) >= context.max_names ->
         {kept, held, refused + 1}
 
       Map.has_key?(ending, row.key) ->

@@ -116,6 +116,18 @@ basic_anomaly_detector =
     other -> raise "ANOMALIES_BASIC_DETECTOR must be true or false, not #{inspect(other)}"
   end
 
+# How many alarm detections a device's alarms can open
+# (`NervesHub.HealthDetections.AlarmDetector`). Each must be a whole number, 1
+# or more: 0 would keep every alarm from opening one.
+alarm_detections_limit = fn var, default ->
+  value = System.get_env(var, default)
+
+  case Integer.parse(value) do
+    {limit, ""} when limit >= 1 -> limit
+    _other -> raise "#{var} must be a whole number, 1 or more, not #{inspect(value)}"
+  end
+end
+
 # Health evaluations a device's reports queue, rather than run in the call that
 # delivered them. See `NervesHub.Devices.HealthEvaluation.Queue`. Unset, the
 # concurrency is half the analytics pool, and at most 10.
@@ -170,6 +182,10 @@ config :nerves_hub,
   device_metrics: [
     max_keys_per_report: String.to_integer(System.get_env("DEVICE_METRICS_MAX_KEYS_PER_REPORT", "20")),
     max_keys_per_product: String.to_integer(System.get_env("DEVICE_METRICS_MAX_KEYS_PER_PRODUCT", "50"))
+  ],
+  alarm_detections: [
+    max_names_per_device: alarm_detections_limit.("ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE", "20"),
+    max_episodes_per_day: alarm_detections_limit.("ALARM_DETECTIONS_MAX_EPISODES_PER_DAY", "48")
   ],
   mapbox_access_token: System.get_env("MAPBOX_ACCESS_TOKEN"),
   extension_config: [
