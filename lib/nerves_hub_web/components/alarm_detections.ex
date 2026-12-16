@@ -572,18 +572,14 @@ defmodule NervesHubWeb.Components.AlarmDetections do
   end
 
   # Each stretch its alarm was raised up to `until`, from its raises and
-  # clears. Its first kept being a clear means it was raised before them.
+  # clears. A detection's first is always a raise, so a first kept clear
+  # means older ones were dropped (`AlarmDetector` keeps the latest 200),
+  # and it starts nothing: when it was raised went with them.
   defp raised_spans(detection, until) do
-    edges = Detection.edges(detection)
-
-    first_raised =
-      case edges do
-        [{_at, :cleared} | _rest] -> detection.started_at
-        _otherwise -> nil
-      end
-
     {spans, raised_at} =
-      Enum.reduce(edges, {[], first_raised}, fn
+      detection
+      |> Detection.edges()
+      |> Enum.reduce({[], nil}, fn
         {at, :raised}, {spans, nil} -> {spans, at}
         {at, :cleared}, {spans, raised_at} when not is_nil(raised_at) -> {[{raised_at, at} | spans], nil}
         _repeat, acc -> acc

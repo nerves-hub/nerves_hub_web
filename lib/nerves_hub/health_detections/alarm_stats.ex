@@ -118,9 +118,11 @@ defmodule NervesHub.HealthDetections.AlarmStats do
 
   @doc """
   How many devices among the alarm detections `query` reads are worst at
-  each level under `settings`: `unhealthy`, and `warning` for no worse than
-  Warning. A device whose alarms count for nothing is in neither. `query`
-  names its detections' binding `:alarm`.
+  each level under `settings`.
+
+  `unhealthy` counts the devices worst at Unhealthy and `warning` those
+  worst at Warning; a device whose alarms count for nothing is in neither.
+  `query` must name its detections' binding `:alarm`.
   """
   @spec worst_levels(Ecto.Queryable.t(), AlarmSettings.t()) :: %{
           unhealthy: non_neg_integer(),

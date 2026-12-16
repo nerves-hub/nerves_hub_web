@@ -84,11 +84,13 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
 
     test "says how often one was raised, and when a cleared one ends", context do
       %{conn: conn, org: org, product: product, device: device} = context
+      started_at = ago(120)
 
       cleared =
         alarm(device, "Probe.PumpStalled", %{
+          started_at: started_at,
           latest: 4.0,
-          latest_at: ago(3),
+          latest_at: DateTime.add(started_at, 117, :minute),
           metadata: %{"raised" => false, "description" => "pump drew 0 mA"}
         })
 
@@ -98,6 +100,23 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
       |> assert_has("#alarm-#{cleared.id}", text: "if still clear")
       |> assert_has("#alarm-#{cleared.id}", text: "4 times in 1 hr 57 min")
       |> assert_has("#alarm-#{cleared.id}", text: "cleared")
+    end
+
+    test "draws no bar before the first raise it kept", %{conn: conn, org: org, product: product, device: device} do
+      # The raises before this clear were dropped, so when it was raised is gone.
+      edges = [[DateTime.to_unix(ago(60)), "cleared"], [DateTime.to_unix(ago(30)), "raised"]]
+
+      flapping =
+        alarm(device, "Probe.PumpStalled", %{
+          started_at: ago(600),
+          latest: 150.0,
+          latest_at: ago(30),
+          metadata: %{"raised" => true, "edges" => edges}
+        })
+
+      conn
+      |> visit(page_path(org, product, "?tab=alarms"))
+      |> assert_has("#alarm-#{flapping.id} span.absolute", count: 1)
     end
 
     test "says twice for one raised twice", %{conn: conn, org: org, product: product, device: device} do

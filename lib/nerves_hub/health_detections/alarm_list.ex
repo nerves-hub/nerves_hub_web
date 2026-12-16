@@ -139,7 +139,9 @@ defmodule NervesHub.HealthDetections.AlarmList do
   @doc """
   A page of the alarm detections of `product` that `scope` sees that ended
   since `since`, named `name` where one is given, newest first, each with
-  its device and who dismissed it. `counts/5` gives how many there are.
+  its device and who dismissed it.
+
+  `counts/5` gives the total for paging.
   """
   @spec list_ended(Scope.t(), Product.t(), String.t() | nil, DateTime.t(), pos_integer(), pos_integer()) ::
           [Detection.t()]
