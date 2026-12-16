@@ -479,6 +479,7 @@
         <%= if @tab == :alarms do %>
           <AlarmView.open_card
             open={@alarms.open}
+            counts={@alarms.counts}
             show_all={@alarms_show_all}
             settings={@alarms.settings}
             filtered?={!is_nil(@alarm_name)}
@@ -497,7 +498,7 @@
           />
         <% else %>
           <AlarmView.ended_card
-            ended={@alarms.recent}
+            ended={@alarms.ended}
             settings={@alarms.settings}
             filtered?={!is_nil(@alarm_name)}
             now={@now}

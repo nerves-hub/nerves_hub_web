@@ -1355,10 +1355,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
         open = AlarmList.list_open(scope, product, name, settings)
         recent = AlarmList.list_ended(scope, product, name, DateTime.add(now, -1, :day), 1, @recent_alarms)
 
-        Map.merge(alarms, %{open: open, recent: recent})
+        Map.merge(alarms, %{open: open, recent: recent, ended: []})
       else
         page = AlarmList.list_ended(scope, product, name, month, assigns.page_number, assigns.page_size)
-        Map.merge(alarms, %{open: [], recent: page})
+        Map.merge(alarms, %{open: [], recent: [], ended: page})
       end
 
     socket

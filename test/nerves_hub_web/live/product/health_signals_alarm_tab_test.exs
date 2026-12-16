@@ -70,6 +70,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
       |> assert_has("#alarm-#{not_yet.id}", text: "confirms at")
       |> assert_has("#alarm-#{not_yet.id}", text: "Doesn’t count")
       |> assert_has("#alarms-recent", text: "0 of 0 in 30 days")
+      |> refute_has("#alarms-open-more")
     end
 
     test "sits before Settings, and says when no alarm is raised", %{conn: conn, org: org, product: product} do
@@ -203,6 +204,50 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
       |> assert_has("#alarm-#{last_week.id}", text: "Expected change")
       |> assert_has("#alarm-#{last_week.id}", text: "“Swapping the battery”")
       |> assert_has("#alarm-#{recovered.id}")
+    end
+
+    test "counts every open one when it lists only the first 500", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      now = NaiveDateTime.utc_now(:second)
+
+      row = fn key, stage ->
+        %{
+          org_id: device.org_id,
+          product_id: device.product_id,
+          device_id: device.id,
+          kind: :alarm,
+          key: key,
+          direction: :up,
+          detector: "alarm",
+          detector_version: "1",
+          stage: stage,
+          started_at: ago(120),
+          detected_at: ago(120),
+          confirmed_at: if(stage == :confirmed, do: ago(110)),
+          latest: 1.0,
+          latest_at: ago(5),
+          last_outside_at: ago(5),
+          metadata: %{"raised" => true},
+          inserted_at: now,
+          updated_at: now
+        }
+      end
+
+      rows =
+        for(index <- 1..500, do: row.("disk.#{index}", :confirmed)) ++
+          for(index <- 1..3, do: row.("probe.#{index}", :suspected))
+
+      {503, _rows} = Repo.insert_all(Detection, rows)
+
+      conn
+      |> visit(page_path(org, product, "?tab=alarms"))
+      |> assert_has("#alarms-show-more-confirmed", text: "Show 490 more confirmed")
+      |> assert_has("#alarms-not-confirmed", text: "3 ·")
+      |> assert_has("#alarms-open-more", text: "The list holds the first 500 of 503 open.")
     end
 
     test "says when more ended in the last day than it lists", %{conn: conn, org: org, product: product, device: device} do

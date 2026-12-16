@@ -118,6 +118,7 @@ defmodule NervesHubWeb.Components.AlarmDetections do
   ## The open list
 
   attr(:open, :list, required: true, doc: "the open ones, confirmed first, as `AlarmList.list_open/4` orders them")
+  attr(:counts, :map, required: true, doc: "how many are open at each stage, from `AlarmList.counts/5`")
   attr(:show_all, :list, default: [], doc: "the stages listed in full")
   attr(:settings, AlarmSettings, required: true)
   attr(:filtered?, :boolean, default: false)
@@ -125,15 +126,22 @@ defmodule NervesHubWeb.Components.AlarmDetections do
   attr(:time_zone, :string, required: true)
   attr(:current_scope, :any, required: true)
 
-  @doc "The open ones in a card: the confirmed, then the suspected under their own heading."
+  @doc """
+  The open ones in a card: the confirmed, then the suspected under their own
+  heading. `AlarmList.list_open/4` reads at most 500, so where more are open
+  the counts come from `counts` and a line says the list stops short.
+  """
   def open_card(assigns) do
     {confirmed, suspected} = Enum.split_with(assigns.open, &(&1.stage == :confirmed))
+    total = assigns.counts.confirmed + assigns.counts.suspected
 
     assigns =
       assign(assigns,
         confirmed: shown(confirmed, :confirmed, assigns.show_all),
         suspected: shown(suspected, :suspected, assigns.show_all),
-        suspected_count: length(suspected)
+        suspected_count: assigns.counts.suspected,
+        total: total,
+        cut_short?: length(assigns.open) < total
       )
 
     ~H"""
@@ -153,6 +161,10 @@ defmodule NervesHubWeb.Components.AlarmDetections do
 
         <.row :for={detection <- elem(@suspected, 0)} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
         <.show_more stage={:suspected} more={elem(@suspected, 1)} />
+
+        <p :if={@cut_short?} id="alarms-open-more" class="flex h-10 items-center px-5 text-xs text-content-muted">
+          The list holds the first {delimited(length(@open))} of {delimited(@total)} open. Pick one alarm above to see the rest of it.
+        </p>
 
         <div :if={@open == []} id="alarms-none-open" class="flex flex-col items-center gap-2 px-4 py-10 text-center">
           <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
