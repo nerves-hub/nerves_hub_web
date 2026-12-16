@@ -37,20 +37,6 @@ defmodule NervesHub.HealthDetections.UpdateFailures do
   end
 
   @doc """
-  The devices with a failing updates detection open in `product` that
-  `scope` sees.
-  """
-  @spec open_device_ids(Scope.t(), Product.t()) :: MapSet.t(pos_integer())
-  def open_device_ids(%Scope{} = scope, %Product{} = product) do
-    scope
-    |> product_query(product)
-    |> where([_d, f], is_nil(f.ended_at))
-    |> select([d], d.id)
-    |> Repo.all()
-    |> MapSet.new()
-  end
-
-  @doc """
   The open failing updates detection of each of `device_ids` in `product`
   that `scope` sees, by device, for the devices list and its peek.
   """

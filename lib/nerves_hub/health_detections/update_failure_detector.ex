@@ -69,10 +69,6 @@ defmodule NervesHub.HealthDetections.UpdateFailureDetector do
   @spec detector() :: String.t()
   def detector(), do: @detector
 
-  @doc "The key a failing updates detection is stored with: one per device."
-  @spec key() :: String.t()
-  def key(), do: @key
-
   @doc """
   Waits out a save of the product's failing updates settings, and keeps one
   from starting until the transaction ends: shared for an outcome, which
@@ -91,8 +87,10 @@ defmodule NervesHub.HealthDetections.UpdateFailureDetector do
   @doc """
   Takes, ahead of recording several outcomes in one transaction, the locks
   `record/3` takes for each: the settings of their products, then their
-  devices' health rows, each in order. Taken one outcome at a time, two
-  transactions could each hold one the other waits for.
+  devices' health rows, each in order.
+
+  Taken one outcome at a time, two transactions could each hold one the
+  other waits for.
   """
   @spec lock_for([%{device_id: pos_integer(), product_id: pos_integer()}]) :: :ok
   def lock_for([]), do: :ok
@@ -130,6 +128,11 @@ defmodule NervesHub.HealthDetections.UpdateFailureDetector do
          {:ok, reverted?} <- reverted?(device.id),
          {:ok, event} <- event(status, reverted?) do
       at = opts |> Keyword.get_lazy(:timestamp, &DateTime.utc_now/0) |> DateTime.truncate(:second)
+
+      # Two outcomes for one device at once would each move on the detection
+      # they read, so the device's health row is locked before it's read,
+      # after the settings, as every writer takes them.
+      :ok = Status.lock_all([device.id])
 
       event
       |> apply_event(device, settings, at, opts)
@@ -321,10 +324,6 @@ defmodule NervesHub.HealthDetections.UpdateFailureDetector do
   defp add_failure(%Detection{} = detection, failure, settings) do
     count = round(detection.latest || 0) + 1
     confirms? = detection.stage == :suspected and count >= settings.confirm_after
-
-    # Confirming changes what counts, so the device's health row is locked
-    # before the detection's, as everything that changes status does.
-    _ = if confirms?, do: Status.lock_all([detection.device_id])
 
     set = [
       latest: count / 1,

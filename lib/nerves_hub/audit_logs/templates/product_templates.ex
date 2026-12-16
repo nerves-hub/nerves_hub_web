@@ -164,7 +164,9 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   @doc """
   Records a change to how a product's devices are judged for failing
   updates: turning it on or off, how many failures in a row confirm one, or
-  both. Records nothing when nothing changed.
+  both.
+
+  Records nothing when nothing changed.
   """
   @spec audit_update_failure_settings_saved(
           AuditLogs.actor(),
