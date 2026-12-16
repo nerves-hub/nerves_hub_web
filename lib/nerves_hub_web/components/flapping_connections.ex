@@ -471,11 +471,15 @@ defmodule NervesHubWeb.Components.FlappingConnections do
   def ordinal(8), do: "eighth"
   def ordinal(9), do: "ninth"
   def ordinal(10), do: "tenth"
-  def ordinal(count) when rem(count, 100) in 11..13, do: "#{count}th"
-  def ordinal(count) when rem(count, 10) == 1, do: "#{count}st"
-  def ordinal(count) when rem(count, 10) == 2, do: "#{count}nd"
-  def ordinal(count) when rem(count, 10) == 3, do: "#{count}rd"
-  def ordinal(count), do: "#{count}th"
+  def ordinal(count), do: figure_ordinal(count)
+
+  @doc ~S|"3rd", "11th", "22nd": an ordinal in figures.|
+  @spec figure_ordinal(pos_integer()) :: String.t()
+  def figure_ordinal(count) when rem(count, 100) in 11..13, do: "#{count}th"
+  def figure_ordinal(count) when rem(count, 10) == 1, do: "#{count}st"
+  def figure_ordinal(count) when rem(count, 10) == 2, do: "#{count}nd"
+  def figure_ordinal(count) when rem(count, 10) == 3, do: "#{count}rd"
+  def figure_ordinal(count), do: "#{count}th"
 
   @doc ~S|"1 hour", "30 minutes": a window as the settings name it.|
   @spec window_label(pos_integer()) :: String.t()

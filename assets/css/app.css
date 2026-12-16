@@ -200,6 +200,19 @@
   --color-flapping-ended: color-mix(in oklab, var(--color-flapping) 45%, transparent);
   --color-flapping-ended-edge: color-mix(in oklab, var(--color-flapping) 60%, transparent);
 
+  /* Failing updates: a device that keeps failing to take firmware
+     (`NervesHub.HealthDetections.UpdateFailureDetector`). Lime, away from
+     the status colours and the other detections, its tokens named as
+     flapping's are. */
+  --color-update-failure: var(--color-lime-500);
+  --color-update-failure-mark: var(--color-lime-400);
+  --color-update-failure-content: var(--color-lime-300);
+  --color-update-failure-soft: color-mix(in oklab, var(--color-update-failure) 15%, transparent);
+  --color-update-failure-line: color-mix(in oklab, var(--color-update-failure) 35%, transparent);
+  --color-update-failure-wash: color-mix(in oklab, var(--color-update-failure) 7%, transparent);
+  --color-update-failure-ended: color-mix(in oklab, var(--color-update-failure) 45%, transparent);
+  --color-update-failure-ended-edge: color-mix(in oklab, var(--color-update-failure) 60%, transparent);
+
   /* Danger — solid destructive CTAs (e.g. "Delete account"). Distinct from
      `alert` (red-500 feedback/state): a heavier red-600 fill with white text,
      identical in both themes. */
@@ -439,6 +452,14 @@
   --color-flapping-wash: var(--color-cyan-50);
   --color-flapping-ended: var(--color-cyan-300);
   --color-flapping-ended-edge: var(--color-cyan-500);
+  --color-update-failure: var(--color-lime-600);
+  --color-update-failure-mark: var(--color-lime-600);
+  --color-update-failure-content: var(--color-lime-800);
+  --color-update-failure-soft: var(--color-lime-100);
+  --color-update-failure-line: var(--color-lime-200);
+  --color-update-failure-wash: var(--color-lime-50);
+  --color-update-failure-ended: var(--color-lime-300);
+  --color-update-failure-ended-edge: var(--color-lime-500);
 
   /* Thin letters read paler than a filled dot, so a step darker on white. */
   --color-status-asleep: var(--color-emerald-600);
@@ -628,6 +649,23 @@ html:has(#product-sidebar[data-attention="waiting"]) .menu-attention {
     135deg,
     var(--color-flapping-line) 0 2px,
     var(--color-flapping-wash) 2px 4px
+  );
+}
+
+/* A failing update that's suspected but not confirmed, as flapping's:
+   in diagonal stripes over its wash. The ended one's paler. */
+@utility update-failure-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-update-failure-ended) 0 2px,
+    var(--color-update-failure-wash) 2px 4px
+  );
+}
+@utility update-failure-ended-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-update-failure-line) 0 2px,
+    var(--color-update-failure-wash) 2px 4px
   );
 }
 

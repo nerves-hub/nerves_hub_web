@@ -9,6 +9,7 @@ defmodule NervesHubWeb.Components.DeviceListTest do
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Firmwares.FirmwareMetadata
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.DeploymentRelease
   alias NervesHubWeb.Components.DeviceList
@@ -83,10 +84,17 @@ defmodule NervesHubWeb.Components.DeviceListTest do
     end
   end
 
-  describe "attention_reason/2" do
+  describe "attention_reason/3" do
     defp failing(attrs \\ []) do
-      device(
-        [updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour), consecutive_failed_updates: 4] ++ attrs
+      struct!(
+        %Detection{
+          kind: :update_failure,
+          key: "firmware_update",
+          stage: :confirmed,
+          latest: 4.0,
+          metadata: %{"target" => %{"uuid" => "release", "version" => "2.4.0"}, "counts" => %{"failed" => 4}}
+        },
+        attrs
       )
     end
 
@@ -102,9 +110,12 @@ defmodule NervesHubWeb.Components.DeviceListTest do
 
     defp seen_days_ago(days), do: %DeviceConnection{last_seen_at: DateTime.add(DateTime.utc_now(), -days, :day)}
 
-    test "says which update keeps failing" do
-      assert DeviceList.attention_reason(failing()) == {:failing, "2.4.0", 4}
-      assert DeviceList.attention_reason(failing(deployment_group: nil)) == {:failing, nil, 4}
+    test "is failing updates once its detection is confirmed" do
+      detection = failing()
+
+      assert DeviceList.attention_reason(device([]), "", detection) == {:failing, detection}
+      assert DeviceList.attention_reason(device([]), "", failing(stage: :suspected)) == nil
+      assert DeviceList.attention_reason(device([]), "", failing(ended_at: @now)) == nil
     end
 
     test "says what made the device unhealthy" do
@@ -117,22 +128,21 @@ defmodule NervesHubWeb.Components.DeviceListTest do
       assert DeviceList.attention_reason(device(status: :provisioned, latest_connection: nil)) == nil
     end
 
-    test "puts a failing update first, unless the list is filtered to another reason" do
-      device = failing(latest_health: unhealthy())
+    test "puts failing updates first, unless the list is filtered to another reason" do
+      device = device(latest_health: unhealthy())
 
-      assert {:failing, _, _} = DeviceList.attention_reason(device)
-      assert {:unhealthy, _} = DeviceList.attention_reason(device, "unhealthy")
+      assert {:failing, _} = DeviceList.attention_reason(device, "", failing())
+      assert {:unhealthy, _} = DeviceList.attention_reason(device, "unhealthy", failing())
     end
 
-    test "doesn't count a penalty box that has run out, or one with no failures behind it" do
-      assert DeviceList.attention_reason(failing(updates_blocked_until: DateTime.add(DateTime.utc_now(), -1, :hour))) ==
-               nil
+    test "doesn't count the penalty box without a detection" do
+      device = device(updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour), consecutive_failed_updates: 4)
 
-      assert DeviceList.attention_reason(failing(consecutive_failed_updates: 0)) == nil
+      assert DeviceList.attention_reason(device) == nil
     end
   end
 
-  describe "attention_why/4" do
+  describe "attention_why/5" do
     defp peers_episode(key, family), do: %Anomaly{detector: "peers", key: key, metadata: %{"family" => family}}
 
     test "shows an outlier's furthest-out metric, or the one in the family the list is narrowed to" do

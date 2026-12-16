@@ -154,7 +154,7 @@ defmodule NervesHubWeb.Components.HealthStatusSection do
 
       <div class="flex flex-col gap-2 text-xs/4.5 text-content-muted">
         <p>
-          A threshold, a flapping connection or an anomaly can be dismissed. It stops counting at once, and a dismissed threshold counts again only after the metric is back within its warning level and crosses it again.
+          A threshold, a flapping connection, failing updates or an anomaly can be dismissed. It stops counting at once, and a dismissed threshold counts again only after the metric is back within its warning level and crosses it again.
         </p>
         <p>
           Each detector's own settings (its metrics, levels and how soon it confirms) are on its page to the left.
@@ -191,6 +191,15 @@ defmodule NervesHubWeb.Components.HealthStatusSection do
         ],
         else: []
       ),
+      [
+        %{
+          kind: :update_failure,
+          swatch: "bg-update-failure",
+          lead: "A run of ",
+          name: "failing updates",
+          tail: ", once confirmed,"
+        }
+      ],
       if(assigns.anomalies?,
         do: [
           %{

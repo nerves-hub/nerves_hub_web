@@ -28,7 +28,7 @@ defmodule NervesHub.HealthDetections.Overview do
   alias NervesHub.Repo
 
   @type status() :: :unhealthy | :warning | :healthy | :unknown
-  @type kind() :: :threshold | :flapping | :anomaly | :outlier
+  @type kind() :: :threshold | :flapping | :update_failure | :anomaly | :outlier
 
   @type counts() :: %{
           total: non_neg_integer(),
@@ -54,7 +54,7 @@ defmodule NervesHub.HealthDetections.Overview do
 
   # The kinds a device's open detection can be, in the order the page lists
   # them when their counts tie.
-  @kinds [:threshold, :flapping, :anomaly, :outlier]
+  @kinds [:threshold, :flapping, :update_failure, :anomaly, :outlier]
 
   # How many devices the Unhealthy longest list shows.
   @longest 5
@@ -329,6 +329,7 @@ defmodule NervesHub.HealthDetections.Overview do
 
   defp kind("threshold"), do: :threshold
   defp kind("flapping"), do: :flapping
+  defp kind("update_failure"), do: :update_failure
   defp kind("anomaly"), do: :anomaly
   defp kind("outlier"), do: :outlier
   defp kind(_other), do: nil

@@ -13,6 +13,7 @@ defmodule NervesHub.FirmwareUpdates do
   alias NervesHub.Devices.UpdateHistory
   alias NervesHub.Devices.UpdateStats
   alias NervesHub.Firmwares.FirmwareMetadata
+  alias NervesHub.HealthDetections.UpdateFailureDetector
   alias NervesHub.Helpers.Logging
   alias NervesHub.Integrations
   alias NervesHub.ManagedDeployments.DeploymentGroup
@@ -62,6 +63,48 @@ defmodule NervesHub.FirmwareUpdates do
         unquote(@default_unanswered_update_pause_minutes)
       )
     end
+  end
+
+  @doc """
+  Takes the locks that recording a success for `device` takes, in the order
+  every other writer takes them.
+
+  A join on new firmware calls this before it changes the device's row, then
+  records the success (`firmware_update_successful/2`). That ends or reopens
+  the device's attempts that went unanswered, and records the outcome of each
+  still in its pause, so this locks those attempts first, as
+  `record_unanswered_outcomes/1` and a report that reopens one do. Then it
+  takes the product's failing updates settings and the device's health row
+  (`UpdateFailureDetector.lock_for/1`), before the device's row, as
+  `NervesHub.Devices.move/3` does.
+  """
+  @spec lock_for_outcome(Device.t()) :: :ok
+  def lock_for_outcome(%Device{} = device) do
+    latest =
+      DeviceUpdateAttempt
+      |> where([a], a.device_id == ^device.id)
+      |> order_by(desc: :id)
+      |> limit(1)
+      |> select([a], a.id)
+
+    # Only the attempts a success can touch before it records anything: the
+    # latest, if it went unanswered (`reopen_latest_attempt/3`), and any in
+    # their pause. The one in progress is locked after the health row, by
+    # every path that ends it.
+    _ =
+      DeviceUpdateAttempt
+      |> where([a], a.device_id == ^device.id)
+      |> where(
+        [a],
+        not is_nil(a.pause_ends_at) or
+          (a.id in subquery(latest) and a.status in ^DeviceUpdateAttempt.unanswered())
+      )
+      |> order_by(:id)
+      |> lock("FOR UPDATE")
+      |> select([a], a.id)
+      |> Repo.all()
+
+    UpdateFailureDetector.lock_for([%{product_id: device.product_id, device_id: device.id}])
   end
 
   @spec firmware_update_successful(Device.t(), FirmwareMetadata.t() | nil) ::
@@ -522,6 +565,13 @@ defmodule NervesHub.FirmwareUpdates do
           ended_at: a.ended_at
         })
         |> Repo.update_all(set: [pause_ends_at: nil, recorded_at: DateTime.utc_now(:second)])
+
+      # Recording an outcome locks its product's failing updates settings and
+      # its device's health row. Taken here in order, after the attempts as
+      # every writer takes them (`lock_for_outcome/1`), two batches can't
+      # deadlock on them.
+      attempts = Enum.sort_by(attempts, & &1.device_id)
+      :ok = UpdateFailureDetector.lock_for(attempts)
 
       Enum.each(attempts, fn attempt ->
         UpdateHistory.record(

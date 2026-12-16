@@ -48,6 +48,7 @@ defmodule NervesHub.AuditLogs.AuditLog do
     :threshold_dismissed,
     :update_attempted,
     :update_failed,
+    :update_failure_dismissed,
     :update_ignored,
     :update_mode_changed,
     :update_requested,

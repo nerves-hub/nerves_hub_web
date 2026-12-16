@@ -14,6 +14,7 @@ defmodule NervesHub.Products.Product do
   alias NervesHub.Firmwares.UpdateTool
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.HealthDetections.HealthStatusSettings
+  alias NervesHub.HealthDetections.UpdateFailureSettings
   alias NervesHub.Insights.Outliers
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.Products.CustomHealthMetricsLabel
@@ -27,6 +28,7 @@ defmodule NervesHub.Products.Product do
   # default here.
   require FlappingSettings, warn: false
   require HealthStatusSettings, warn: false
+  require UpdateFailureSettings, warn: false
 
   @required_params [:name, :org_id]
 
@@ -117,6 +119,13 @@ defmodule NervesHub.Products.Product do
     # detections when it's turned off.
     embeds_one(:flapping, FlappingSettings, on_replace: :update, defaults_to_struct: true)
 
+    # How the product's devices are judged for failing updates. Empty until
+    # its members change it, which reads as the defaults, so it's on for
+    # every product. Changes through
+    # `NervesHub.HealthDetections.save_update_failures/3` alone, which ends
+    # the open detections when it's turned off.
+    embeds_one(:update_failures, UpdateFailureSettings, on_replace: :update, defaults_to_struct: true)
+
     # What each kind of detection counts as toward a device's health status.
     # Empty until its members change it, which reads as the defaults. Changes
     # through `NervesHub.HealthDetections.save_health_status/3` alone, which
@@ -164,6 +173,17 @@ defmodule NervesHub.Products.Product do
     product
     |> cast(%{flapping: attrs}, [])
     |> cast_embed(:flapping, with: &FlappingSettings.changeset/2, required: true)
+  end
+
+  @doc """
+  Changes how the product's devices are judged for failing updates, from
+  `attrs` as `UpdateFailureSettings.changeset/2` takes them.
+  """
+  @spec update_failures_changeset(t(), map()) :: Ecto.Changeset.t()
+  def update_failures_changeset(%__MODULE__{} = product, attrs) when is_map(attrs) do
+    product
+    |> cast(%{update_failures: attrs}, [])
+    |> cast_embed(:update_failures, with: &UpdateFailureSettings.changeset/2, required: true)
   end
 
   @doc """

@@ -4,8 +4,9 @@ A health detection is something about a device that someone may need to
 look at, raised by a detector and kept as one row of `device_health_detections`
 from when it starts until it ends. Anomalies and outliers are detections
 too (see [anomalies.md](anomalies.md)). This document covers the ones
-`NervesHub.HealthDetections` keeps, flapping connections and thresholds,
-and how a device's health status is worked out from all of them.
+`NervesHub.HealthDetections` keeps, flapping connections, failing updates
+and thresholds, and how a device's health status is worked out from all of
+them.
 
 ## Health status
 
@@ -18,6 +19,7 @@ product's to choose (`products.health_status`, `HealthStatusSettings`):
 | `threshold_warning` | A threshold at its warning level, as soon as it opens | Warning | Warning or Unhealthy |
 | `threshold_alert` | A threshold at its alert level, as soon as it rises | Unhealthy | Warning or Unhealthy |
 | `flapping` | A flapping connection, once confirmed | Warning | Nothing, Warning or Unhealthy |
+| `update_failure` | Failing updates, once confirmed | Warning | Nothing, Warning or Unhealthy |
 | `anomaly` | An anomaly, once confirmed | Nothing | Nothing, Warning or Unhealthy |
 | `outlier` | An outlier, once confirmed | Nothing | Nothing, Warning or Unhealthy |
 
@@ -41,8 +43,9 @@ on the Health tab mark.
 
 Whatever changes a detection works the status out again in the same
 transaction: health evaluation as each report arrives, the flapping
-detector, the anomaly and outlier detectors (`suspect`, `confirm`,
-`finish`), dismissals, and a device moving to another product. Each locks
+detector, each update's outcome as it's recorded, the anomaly and outlier
+detectors (`suspect`, `confirm`, `finish`), dismissals, and a device moving
+to another product. Each locks
 the device's health row before it changes or reads its detections
 (`Status.lock_all/1`), or, for a device with no row yet, an advisory lock
 on its id, so whichever writes last has seen every change before it, and
@@ -59,7 +62,11 @@ works out again only the devices with a detection open or one counting.
 Once the transaction commits, a change is recorded in ClickHouse's health
 history, sent to the product's integrations as
 `device.health_status_changed` when the status moved, and broadcast to an
-open device page, which reloads the badge and the Why list.
+open device page, which reloads the badge and the Why list. An update's
+outcome is recorded inside transactions this code doesn't own, some of them
+nested, so a change made there is announced by a job inserted in the same
+transaction (`Status.announce_after_commit/1`, `Workers.AnnounceHealthStatus`
+on the `health_status` queue), which runs only once it commits.
 
 ### Where it shows
 
@@ -90,16 +97,17 @@ and hovering one lights their rows. Each row says what the detection did
 toward the status (a threshold by level, with when it was Unhealthy; any
 other kind while confirmed, if it counts in the product) and where it is
 now, with a bar for when it was open: striped while suspected, or for a
-threshold, coloured by the level it counted at. The table lists thresholds and
-flapping connections, anomalies where they're visible, and outliers where
+threshold, coloured by the level it counted at; a failing updates bar also
+marks each failure. The table lists thresholds, flapping connections and
+failing updates, anomalies where they're visible, and outliers where
 they're on too, for a member who sees every device. If the history can't
 be read, the band is left out and the rest stands.
 
 Any open detection can be dismissed from its row, from the Now card, or
 for an anomaly from its callout. All of them open one dialog, which asks
 whether it was expected or not a problem, with an optional note, and says
-what the device's status becomes. A threshold or a flapping connection
-needs `health_detection:dismiss`, an anomaly or an outlier
+what the device's status becomes. A threshold, a flapping connection or
+failing updates need `health_detection:dismiss`, an anomaly or an outlier
 `anomaly:dismiss`.
 
 Every product's Health signals page opens on its Overview tab: how many
@@ -134,7 +142,7 @@ many of each are open now on the devices they see
 log.
 
 Every signal is switched and tuned in a section of the same tab: Thresholds,
-Flapping connections, Anomalies (its switch at the top, see
+Flapping connections, Failing updates, Anomalies (its switch at the top, see
 [anomalies.md](anomalies.md)) and Outliers (whether devices are compared with
 their peers, and on which metrics). Thresholds lists its profiles; each other
 section's link says whether it's on, or how many metrics it watches. The
@@ -227,6 +235,112 @@ only to a member who sees every device.
 
 Every read for a person goes through `Visibility.where_visible/2`, so a
 member who sees only some devices sees only theirs.
+
+## Failing updates
+
+A device has failing updates when it keeps failing to take the firmware it's
+sent. The detector reads only Postgres, so it works with analytics off, and
+it's on for every product until its members turn it off
+(`products.update_failures`, `UpdateFailureSettings`, saved only through
+`HealthDetections.save_update_failures/3`).
+
+### What counts as a failure
+
+Every final outcome of an update passes through `UpdateHistory.record/3`,
+which calls `UpdateFailureDetector.record/3` in the same transaction. An
+update the device reported as failed, one that timed out (`expired`), and
+one it came back from still on other firmware (`abandoned`) are failures.
+An `abandoned` one counts as `reverted` while the device's last join said
+its firmware had reverted. An update the device declined (`ignored`) or put
+off (`rescheduled`) changes nothing. A success ends the open one, unless the
+device says its firmware reverted, when it changes nothing either.
+
+A new release keeps counting the same run: the detection is the device's,
+not the firmware's, and keeps the last 10 firmware it was sent with how
+many times each failed.
+
+### How one opens and ends
+
+| Setting | Default | Range |
+| --- | --- | --- |
+| `enabled` | true | |
+| `confirm_after` | 3 | 2 to 20 |
+
+| Stage | When |
+| --- | --- |
+| Suspected | The device's first failure since it last took firmware. |
+| Confirmed | `confirm_after` failures in a row. A new number applies from the device's next failure. |
+| Ended, recovered | The device took firmware. |
+| Ended, reset | Nothing is left to take: the device left the deployment group that sent it, or the group's release is the firmware the device runs. An update sent by hand, with no group, never resets. `Workers.CheckUpdateFailures` looks every five minutes. |
+| Ended, dismissed | Someone with `health_detection:dismiss` said it was expected or not a problem. |
+| Ended, switched off | The product's members turned failing updates off. |
+| Ended, moved | The device moved to another product. |
+
+Dismissing one writes an `update_failure_dismissed` entry to the device's
+Activity tab. A dismissed one keeps its device quiet while it's sent the
+same firmware: a failure to other firmware sets its `cleared_at` and opens
+a new one, and a success sets it, so the next failure does. The penalty box
+is separate: a deployment group still holds a device back after its
+failures, dismissed or not.
+
+Each outcome takes a shared advisory lock on the product's settings before
+it reads them, and a save takes it exclusively, so an outcome can't open
+one in a product whose members have just turned failing updates off. A
+batch of outcomes (`FirmwareUpdates.record_unanswered_outcomes/1`) takes
+its products' locks, then its devices' health rows, in order, before
+recording any. Every path that records an outcome locks the attempts it
+ends or reopens before the health row, so a join on new firmware locks
+the device's unanswered attempts first (`FirmwareUpdates.lock_for_outcome/1`).
+
+### What a row holds
+
+Failing updates rows have `kind` `update_failure`, `detector`
+`update_failure` and `key` `firmware_update`.
+
+| Column | For failing updates |
+| --- | --- |
+| `started_at`, `detected_at` | The first failure. |
+| `latest` | How many failures in a row. |
+| `latest_at`, `last_outside_at` | The last failure. |
+| `metadata` | `failures` (the last 50, each `[unix, how]`), `counts` by how, `target` and `source` (`uuid` and `version` of the firmware it was sent and ran), `targets` (the last 10 sent, each with its `failures`), `deployment_id`, and the last failure's `how`, `reason` and, for one that timed out, `progress`. |
+| `cleared_at` | For a dismissed one, when its device took firmware or was sent other firmware, or the product's members turned failing updates off. |
+
+The `AddUpdateFailureDetections` migration opened one for each device
+failing when it ran, from its update attempts since its failure counter
+last went back to zero, the latest within 30 days, and counted the
+confirmed ones toward status as Warning. It wrote no health history for
+them.
+
+### Where it shows
+
+The Health signals page has a Failing updates tab (`Components.FailingUpdates`):
+the open ones, confirmed first, with the ones ended in the last day under
+them, and every one ended in the last 30 days on its Ended view. Each row
+has the device, its stage, how many in a row and how the last one ended,
+the firmware it was sent, a strip of its failures over 14 days, and what it
+counts as, with Dismiss for a member with `health_detection:dismiss`. A
+select narrows it to the devices failing to reach one firmware (`firmware`
+in the URL), and a button beside it groups them by firmware instead
+(`group=firmware`): a card for each, with how many attempts to send it
+failed since its release and how many devices took it
+(`UpdateFailures.release_stats/2`, only for a member who sees every device,
+since a deployment group's pages are closed to the others), and chips that
+narrow the card to how each device's last failure ended (`last`).
+
+The devices list's Needs attention tab lists a device with a confirmed one
+under Failing updates (the `failing` reason); a device in the penalty box
+is found by the Updates filter. Its peek leads with it, and says when the
+deployment group sends the firmware again while the device is in the
+penalty box. The device's Firmware History tab puts a strip under the run
+of failures a confirmed one is about
+(`UpdateFailures.for_runs/3`): which failure in a row confirmed it and what
+it counts as while it's open, with Dismiss, or how it ended and who
+dismissed it. The Settings tab has a Failing updates section, where a
+member with `product:update` changes the number or turns it off, beside how
+many devices it would have suspected and confirmed over the last 30 days
+(`UpdateFailures.runs/3`, shown only to a member who sees every device).
+Every read for a person goes through `Visibility.where_visible/2`
+(`HealthDetections.UpdateFailures`).
 
 ## Thresholds
 

@@ -23,7 +23,10 @@ defmodule NervesHub.HealthDetections.Status do
   A change is announced once its transaction commits (`announce/1`):
   recorded in the device's health history, sent to the product's
   integrations as `device.health_status_changed` when the status itself
-  moved, and broadcast to an open device page.
+  moved, and broadcast to an open device page. A change saved where the
+  caller can't tell when the transaction commits, such as a firmware
+  update's outcome, is announced by a job queued in it
+  (`announce_after_commit/1`).
   """
 
   import Ecto.Query
@@ -43,6 +46,7 @@ defmodule NervesHub.HealthDetections.Status do
   alias NervesHub.Products.Product
   alias NervesHub.Repo
   alias NervesHub.Webhooks.Payloads
+  alias NervesHub.Workers.AnnounceHealthStatus
 
   @type status() :: :unknown | :healthy | :warning | :unhealthy
 
@@ -408,6 +412,7 @@ defmodule NervesHub.HealthDetections.Status do
   def counts_as(%Detection{kind: :threshold, level: :warning}, counting), do: counting.threshold_warning
   def counts_as(%Detection{kind: :threshold, level: :unhealthy}, counting), do: counting.threshold_alert
   def counts_as(%Detection{kind: :flapping, stage: :confirmed}, counting), do: counting.flapping
+  def counts_as(%Detection{kind: :update_failure, stage: :confirmed}, counting), do: counting.update_failure
   def counts_as(%Detection{kind: :anomaly, stage: :confirmed}, counting), do: counting.anomaly
   def counts_as(%Detection{kind: :outlier, stage: :confirmed}, counting), do: counting.outlier
   def counts_as(%Detection{}, _counting), do: :none
@@ -496,6 +501,61 @@ defmodule NervesHub.HealthDetections.Status do
     end
 
     ExtensionsPubSub.broadcast_report(device_id, "health_check_report", %{})
+  end
+
+  @doc """
+  Announces `changes` once the transaction they were saved in commits, by a
+  job queued in it (`Workers.AnnounceHealthStatus`), for a caller inside a
+  transaction it didn't open. Queues nothing for no changes.
+  """
+  @spec announce_after_commit([change()]) :: :ok
+  def announce_after_commit([]), do: :ok
+
+  def announce_after_commit(changes) when is_list(changes) do
+    {:ok, _job} = %{changes: Enum.map(changes, &change_args/1)} |> AnnounceHealthStatus.new() |> Oban.insert()
+    :ok
+  end
+
+  defp change_args({subject, %DeviceHealth{} = health, previous}) do
+    {device_id, product_id, org_id} = ids(subject)
+
+    %{
+      device_id: device_id,
+      product_id: product_id,
+      org_id: org_id,
+      previous: previous,
+      status: health.status,
+      status_reasons: health.status_reasons,
+      causes: health.causes,
+      status_since: health.status_since,
+      updated_at: health.updated_at
+    }
+  end
+
+  @doc """
+  A change as `announce_after_commit/1` queued it, read back from the job's
+  arguments.
+  """
+  @spec change_from_args(map()) :: change()
+  def change_from_args(args) do
+    health = %DeviceHealth{
+      device_id: args["device_id"],
+      status: String.to_existing_atom(args["status"]),
+      status_reasons: args["status_reasons"],
+      causes: args["causes"] || [],
+      status_since: datetime(args["status_since"]),
+      updated_at: datetime(args["updated_at"])
+    }
+
+    subject = %{device_id: args["device_id"], product_id: args["product_id"], org_id: args["org_id"]}
+    {subject, health, args["previous"] && String.to_existing_atom(args["previous"])}
+  end
+
+  defp datetime(nil), do: nil
+
+  defp datetime(iso8601) do
+    {:ok, datetime, 0} = DateTime.from_iso8601(iso8601)
+    datetime
   end
 
   # Gated explicitly rather than relying on a cast to a missing buffer

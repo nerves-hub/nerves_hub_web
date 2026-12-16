@@ -212,6 +212,11 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
               class={["absolute inset-y-0 rounded-xs", bar.class]}
               style={"#{span_style(bar)}; min-width: 3px"}
             ></span>
+            <span
+              :for={left <- row.ticks}
+              class="absolute inset-y-0.75 w-px -translate-x-1/2 bg-surface-raised"
+              style={"left: #{left}%"}
+            ></span>
           </div>
         </div>
 
@@ -230,6 +235,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   @spec name(Detection.t(), map()) :: String.t()
   def name(%Detection{kind: :threshold} = detection, labels), do: Names.detection(detection, labels)
   def name(%Detection{kind: :flapping}, _labels), do: "Flapping connections"
+  def name(%Detection{kind: :update_failure} = detection, _labels), do: Names.update_failure(detection)
   def name(%Detection{kind: :anomaly, key: key}, labels), do: "#{Names.metric(key, labels)} anomaly"
   def name(%Detection{kind: :outlier, key: key}, labels), do: "#{Names.metric(key, labels)} outlier"
 
@@ -334,6 +340,9 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   end
 
   defp reason(%Detection{kind: :flapping}, _status, _labels), do: "its connection was flapping"
+
+  defp reason(%Detection{kind: :update_failure} = detection, _status, _labels),
+    do: "it kept failing to take #{Names.firmware_name(Detection.update_failure(detection).target)}"
 
   defp reason(%Detection{kind: :anomaly, key: key}, _status, labels),
     do: "#{Names.in_sentence(key, labels)} left its usual range"
@@ -454,12 +463,14 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
       subtitle: "#{kind_label(detection.kind)} · #{when_text(detection, time_zone)}",
       toward: toward(detection, counted, now, time_zone),
       stage: stage(detection, time_zone),
-      bars: bars(detection, counted, from, until, now)
+      bars: bars(detection, counted, from, until, now),
+      ticks: ticks(detection, from, until)
     }
   end
 
   defp title(%Detection{kind: :threshold} = detection, labels), do: Names.detection(detection, labels)
   defp title(%Detection{kind: :flapping} = detection, _labels), do: Names.flapping(detection)
+  defp title(%Detection{kind: :update_failure} = detection, _labels), do: Names.update_failure(detection)
 
   defp title(%Detection{kind: :anomaly, key: key, direction: direction}, labels),
     do: "#{Names.metric(key, labels)} #{if direction == :down, do: "falling", else: "climbing"}"
@@ -472,6 +483,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
 
   defp kind_label(:threshold), do: "Threshold"
   defp kind_label(:flapping), do: "Flapping connections"
+  defp kind_label(:update_failure), do: "Failing updates"
   defp kind_label(:anomaly), do: "Anomaly"
   defp kind_label(:outlier), do: "Outlier"
 
@@ -479,6 +491,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
     do: "bg-[linear-gradient(90deg,var(--color-warning)_50%,var(--color-alert)_50%)]"
 
   defp mark_class(%Detection{kind: :flapping}), do: "bg-flapping"
+  defp mark_class(%Detection{kind: :update_failure}), do: "bg-update-failure"
   defp mark_class(%Detection{kind: :anomaly}), do: "bg-anomaly"
   defp mark_class(%Detection{kind: :outlier}), do: "bg-outlier"
 
@@ -597,6 +610,9 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
     %{text: "Open", sub: sub}
   end
 
+  defp stage(%Detection{ended_at: nil, kind: :update_failure, stage: stage} = detection, _time_zone),
+    do: %{text: if(stage == :confirmed, do: "Confirmed", else: "Suspected"), sub: "#{in_a_row(detection)} in a row"}
+
   defp stage(%Detection{ended_at: nil, stage: :confirmed, confirmed_at: confirmed_at}, time_zone),
     do: %{text: "Confirmed", sub: confirmed_at && short(confirmed_at, time_zone)}
 
@@ -612,6 +628,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   defp ending(%Detection{end_reason: :recovered, kind: :anomaly}), do: "Back in its usual range"
   defp ending(%Detection{end_reason: :recovered, kind: :outlier}), do: "Back with its peers"
   defp ending(%Detection{end_reason: :recovered, kind: :flapping}), do: "Held its connection"
+  defp ending(%Detection{end_reason: :recovered, kind: :update_failure}), do: "Took firmware"
+  defp ending(%Detection{end_reason: :reset, kind: :update_failure}), do: "Nothing left to take"
   defp ending(%Detection{end_reason: :reset}), do: "Reset by an update"
   defp ending(%Detection{end_reason: :offline}), do: "Stopped reporting"
   defp ending(%Detection{end_reason: :switched_off}), do: "Switched off"
@@ -669,6 +687,27 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   defp bar(:flapping, :confirmed, false), do: "bg-flapping"
   defp bar(:flapping, :suspected, true), do: "flapping-ended-hatch inset-ring inset-ring-flapping-ended-edge"
   defp bar(:flapping, :confirmed, true), do: "bg-flapping-ended inset-ring inset-ring-flapping-ended-edge"
+  defp bar(:update_failure, :suspected, false), do: "update-failure-hatch inset-ring inset-ring-update-failure"
+  defp bar(:update_failure, :confirmed, false), do: "bg-update-failure"
+
+  defp bar(:update_failure, :suspected, true),
+    do: "update-failure-ended-hatch inset-ring inset-ring-update-failure-ended-edge"
+
+  defp bar(:update_failure, :confirmed, true),
+    do: "bg-update-failure-ended inset-ring inset-ring-update-failure-ended-edge"
+
+  # A failing updates row marks each failure it kept on its bar.
+  defp ticks(%Detection{kind: :update_failure} = detection, from, until) do
+    for {at, _how} <- Detection.update_failures(detection),
+        not DateTime.before?(at, from) and not DateTime.after?(at, until),
+        do: position(at, from, until)
+  end
+
+  defp ticks(_detection, _from, _until), do: []
+
+  # How many failures in a row an open failing updates detection has.
+  defp in_a_row(%Detection{latest: latest}) when is_number(latest), do: trunc(latest)
+  defp in_a_row(_detection), do: 0
 
   ## Shared
 

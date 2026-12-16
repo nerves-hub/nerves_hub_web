@@ -8,7 +8,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   warnings. Components the
   components that need attention, Deployment groups the group
   count and any release awaiting approval, Errors the open issues, Health signals the
-  open anomalies and flapping connections, and Notifications the total. Offline devices are never shown, since every product has some. On the
+  open anomalies, flapping connections and failing updates, and Notifications the total. Offline devices are never shown, since every product has some. On the
   rail a dot or count on the icon stands in for the line, and a tooltip spells it
   out. Figures are counted synchronously when the product changes, so links don't
   shift as they arrive, and they never update live. The one exception is the
@@ -20,9 +20,10 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   count and the Health signals link, which cover only the devices they can see.
   Every product has the Health signals link, since every device has a
   health status. Its count is the open anomalies, where they're visible
-  (`Anomalies.visible?/2`, so in preview only to server admins), and flapping
-  connections, where they're looked for (`HealthDetections.available?/0`):
-  counting outliers would read ClickHouse on every page. The root carries
+  (`Anomalies.visible?/2`, so in preview only to server admins), flapping
+  connections, where they're looked for (`HealthDetections.available?/0`),
+  and failing updates. Outliers aren't counted, since that would read
+  ClickHouse on every page. The root carries
   `data-attention` with the most severe status, which the phone top bar's menu
   button shows as a dot (see `app.css`).
   """
@@ -36,6 +37,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   alias NervesHub.Devices.Health
   alias NervesHub.ErrorReports
   alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.UpdateFailures
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.Workflows
   alias NervesHub.ProductNotifications
@@ -123,20 +125,21 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
   ## Figures
 
-  # The open anomalies and flapping connections, violet while an anomaly is
-  # among them.
-  defp health_signals_pill(%{anomalies: anomalies, flapping: flapping}) do
-    case {anomalies || 0, (anomalies || 0) + (flapping || 0)} do
+  # The open anomalies, flapping connections and failing updates, violet
+  # while an anomaly is among them.
+  defp health_signals_pill(%{anomalies: anomalies, flapping: flapping, update_failures: failing}) do
+    case {anomalies || 0, (anomalies || 0) + (flapping || 0) + failing} do
       {_anomalies, 0} -> false
       {0, open} -> {:neutral, "#{delimited(open)} open"}
       {_anomalies, open} -> {:anomaly, "#{delimited(open)} open"}
     end
   end
 
-  defp health_signals_label(%{anomalies: anomalies, flapping: flapping}) do
+  defp health_signals_label(%{anomalies: anomalies, flapping: flapping, update_failures: failing}) do
     [
       anomalies && Fleet.count_noun(anomalies, "open anomaly", "open anomalies"),
-      flapping && Fleet.count_noun(flapping, "open flapping connection", "open flapping connections")
+      flapping && Fleet.count_noun(flapping, "open flapping connection", "open flapping connections"),
+      if(failing > 0, do: Fleet.count_noun(failing, "device failing updates", "devices failing updates"))
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(", ")
@@ -148,6 +151,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
     online = Products.get_product_counts(scope, product.id)
     anomalies = if Anomalies.visible?(scope, product), do: Anomalies.open_count(scope, product)
     flapping = if HealthDetections.available?(), do: HealthDetections.open_count(scope, product)
+    update_failures = UpdateFailures.open_count(scope, product)
 
     if Scope.devices_limited?(scope) do
       %{
@@ -160,7 +164,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         components: nil,
         notifications: nil,
         anomalies: anomalies,
-        flapping: flapping
+        flapping: flapping,
+        update_failures: update_failures
       }
     else
       %{
@@ -174,7 +179,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         components: if(product.extensions.components, do: Components.product_missing_count(product)),
         notifications: ProductNotifications.count(product),
         anomalies: anomalies,
-        flapping: flapping
+        flapping: flapping,
+        update_failures: update_failures
       }
     end
   end

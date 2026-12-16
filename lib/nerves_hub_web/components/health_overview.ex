@@ -28,6 +28,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
   @kind_names %{
     threshold: "thresholds",
     flapping: "flapping connections",
+    update_failure: "failing updates",
     anomaly: "anomalies",
     outlier: "outliers"
   }
@@ -189,7 +190,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
         </div>
 
         <p :if={@drivers == []} id="health-drivers-empty" class="border-t border-line-subtle px-5 py-6 text-ui text-content-muted max-lg:border-t-0">
-          Nothing open. Every device is clear of thresholds{if @flapping, do: ", flapping connections"} and the rest.
+          Nothing open. Every device is clear of thresholds{if @flapping, do: ", flapping connections"}, failing updates and the rest.
         </p>
 
         <div
@@ -271,11 +272,13 @@ defmodule NervesHubWeb.Components.HealthOverview do
   end
 
   defp kind_color(:flapping), do: "bg-flapping"
+  defp kind_color(:update_failure), do: "bg-update-failure"
   defp kind_color(:anomaly), do: "bg-anomaly"
   defp kind_color(:outlier), do: "bg-outlier"
   defp kind_color(_threshold), do: "bg-warning"
 
   defp soft(:flapping), do: "bg-flapping-soft"
+  defp soft(:update_failure), do: "bg-update-failure-soft"
   defp soft(:anomaly), do: "bg-anomaly-soft"
   defp soft(:outlier), do: "bg-outlier-soft"
   defp soft(_threshold), do: "bg-warning-soft"
@@ -319,6 +322,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
     do: Names.threshold(key, direction, nil, labels)
 
   defp driver_name(%{kind: :flapping}, _labels), do: "Flapping connections"
+  defp driver_name(%{kind: :update_failure}, _labels), do: "Failing updates"
   defp driver_name(%{kind: :anomaly, key: key}, labels), do: Names.metric(key, labels) <> " anomaly"
   defp driver_name(%{kind: :outlier, key: key}, labels), do: Names.metric(key, labels) <> " outlier"
 
@@ -331,6 +335,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
   defp driver_detail(%{kind: :threshold, thresholds: :mixed}), do: "Threshold · differs by health profile"
   defp driver_detail(%{kind: :threshold}), do: "Threshold"
   defp driver_detail(%{kind: :flapping}), do: "Reconnecting far more than usual"
+  defp driver_detail(%{kind: :update_failure}), do: "Can't take firmware, several times in a row"
   defp driver_detail(%{kind: :anomaly}), do: "Unlike its own usual range"
   defp driver_detail(%{kind: :outlier}), do: "Unlike its peers"
 
@@ -451,11 +456,13 @@ defmodule NervesHubWeb.Components.HealthOverview do
   end
 
   defp chip_tone(:flapping), do: "bg-flapping-soft text-flapping-content"
+  defp chip_tone(:update_failure), do: "bg-update-failure-soft text-update-failure-content"
   defp chip_tone(:anomaly), do: "bg-anomaly-soft text-anomaly-content"
   defp chip_tone(:outlier), do: "bg-outlier-soft text-outlier-content"
   defp chip_tone(_threshold), do: "bg-warning-soft text-warning-content"
 
   defp chip_name(%{kind: :flapping, stage: :suspected}, _labels), do: "Flapping, not confirmed"
+  defp chip_name(%{kind: :update_failure, stage: :suspected}, _labels), do: "Failing updates, not confirmed"
   defp chip_name(%{kind: :threshold} = detection, labels), do: Names.detection(detection, labels)
   defp chip_name(detection, labels), do: driver_name(detection, labels)
 
@@ -733,6 +740,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
 
   defp title(:threshold), do: "Thresholds"
   defp title(:flapping), do: "Flapping connections"
+  defp title(:update_failure), do: "Failing updates"
   defp title(:anomaly), do: "Anomalies"
   defp title(:outlier), do: "Outliers"
 
@@ -743,16 +751,19 @@ defmodule NervesHubWeb.Components.HealthOverview do
 
   defp footer(:threshold), do: "Past a metric's warning or alert level"
   defp footer(:flapping), do: "Keeps dropping its connection"
+  defp footer(:update_failure), do: "Keeps failing to take firmware"
   defp footer(:anomaly), do: "Unlike its own usual range"
   defp footer(:outlier), do: "Unlike its peers"
 
   defp link_text(:threshold), do: "Devices"
   defp link_text(:flapping), do: "Flapping tab"
+  defp link_text(:update_failure), do: "Failing updates tab"
   defp link_text(:anomaly), do: "Anomalies tab"
   defp link_text(:outlier), do: "Outliers tab"
 
   defp spark_color(:threshold), do: "fill-warning"
   defp spark_color(:flapping), do: "fill-flapping"
+  defp spark_color(:update_failure), do: "fill-update-failure"
   defp spark_color(:anomaly), do: "fill-anomaly"
   defp spark_color(:outlier), do: "fill-outlier"
 

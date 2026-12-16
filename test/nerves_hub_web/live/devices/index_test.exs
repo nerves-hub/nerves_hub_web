@@ -1428,17 +1428,16 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       device2: device2
     } do
       %{device: device} = fixture
-
-      {1, _} =
-        Repo.update_all(where(Device, id: ^device2.id),
-          set: [updates_blocked_until: DateTime.add(DateTime.utc_now(), 1, :hour), consecutive_failed_updates: 3]
-        )
+      Fixtures.update_failure_detection_fixture(device2)
 
       conn
       |> visit(device_index_path(fixture) <> "?state=attention")
       |> assert_has("#reason-tab-all[aria-current=page]", text: "2", timeout: 1000)
       |> assert_has("#reason-tab-unhealthy", text: "1")
       |> assert_has("#reason-tab-failing", text: "1")
+      |> assert_has("#attention-list #device-row-#{device2.id}",
+        text: "Failing updates · Update to 2.5.0 failed 4 times in a row"
+      )
       |> click_link("#reason-tab-unhealthy", "Unhealthy")
       |> assert_path(device_index_path(fixture), query_params: %{state: "attention", reason: "unhealthy"})
       |> assert_has("#attention-list #device-row-#{device.id}", timeout: 1000)
@@ -1518,6 +1517,24 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       |> assert_has(
         "#device-peek a[data-peek-open][href='/org/#{org.name}/#{product.name}/devices/#{device.identifier}']"
       )
+    end
+
+    test "leads with failing updates, and says when the group sends the firmware again", %{
+      conn: conn,
+      fixture: fixture,
+      device2: device2
+    } do
+      Fixtures.update_failure_detection_fixture(device2)
+      until = DateTime.utc_now(:second) |> DateTime.add(2, :hour)
+      Repo.update!(Ecto.Changeset.change(device2, updates_blocked_until: until))
+
+      conn
+      |> visit(device_index_path(fixture))
+      |> assert_has("#device-row-#{device2.id}", timeout: 1000)
+      |> unwrap(fn view -> view |> element("#device-row-#{device2.id}") |> render_click() end)
+      |> assert_has("#peek-why", text: "Update to 2.5.0 failed 4 times in a row")
+      |> assert_has("#peek-why-penalty", text: "holds it in the penalty box until")
+      |> assert_has("#peek-why-penalty", text: "then sends 2.5.0 again.")
     end
 
     test "says how long since a device was seen", %{conn: conn, fixture: fixture, device2: device2} do

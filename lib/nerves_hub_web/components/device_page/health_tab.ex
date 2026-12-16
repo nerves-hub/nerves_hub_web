@@ -832,8 +832,9 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp why_title(_health), do: "Open, not counting toward its status"
 
   # The rows of the Now card's "Why" list: what counts toward the status, from
-  # `device_health.causes`, then the open thresholds and flapping connections
-  # that don't, then the device's own confirmed anomalies that don't.
+  # `device_health.causes`, then the open thresholds, flapping connections
+  # and failing updates that don't, then the device's own confirmed
+  # anomalies that don't.
   defp why_rows(%{health: health, detections: detections, anomalies: anomalies} = assigns) do
     causes = for cause <- StatusBadge.causes(health), do: {cause, detection_for(cause, detections)}
     counted = MapSet.new(causes, fn {cause, detection} -> if(detection, do: detection.id, else: cause["id"]) end)
@@ -866,8 +867,9 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     end
   end
 
-  # `detections` holds only thresholds and flapping connections, so an
-  # anomaly or outlier that counts is dismissed by the id its cause names.
+  # `detections` holds only thresholds, flapping connections and failing
+  # updates, so an anomaly or outlier that counts is dismissed by the id its
+  # cause names.
   # An outlier's peers are drawn from every device, so a member who sees
   # only some can't dismiss one.
   defp episode_dismissal(%{"kind" => "anomaly", "id" => id}, _scope) when is_integer(id),
@@ -908,8 +910,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       Names.threshold_at(cause["key"], cause["direction"], detection.level, cause["threshold"], labels) <>
         at(cause["since"] || detection.started_at, "since", time_zone)
 
-  defp cause_text(%{"kind" => kind} = cause, _detection, labels, time_zone) when kind in ["flapping", "anomaly"],
-    do: Names.cause(cause, labels) <> at(cause["since"], "confirmed", time_zone)
+  defp cause_text(%{"kind" => "update_failure"} = cause, %Detection{} = detection, _labels, time_zone),
+    do: Names.update_failure(detection, in_a_row: true) <> at(cause["since"], "confirmed", time_zone)
+
+  defp cause_text(%{"kind" => kind} = cause, _detection, labels, time_zone)
+       when kind in ["flapping", "anomaly", "update_failure"],
+       do: Names.cause(cause, labels) <> at(cause["since"], "confirmed", time_zone)
 
   defp cause_text(cause, _detection, labels, time_zone),
     do: Names.cause(cause, labels) <> at(cause["since"], "since", time_zone)
@@ -919,6 +925,9 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
   defp detection_text(%Detection{kind: :flapping} = detection, _labels, time_zone),
     do: "Flapping connections" <> at(detection.started_at, "since", time_zone)
+
+  defp detection_text(%Detection{kind: :update_failure} = detection, _labels, time_zone),
+    do: Names.update_failure(detection, in_a_row: true) <> at(detection.started_at, "since", time_zone)
 
   defp detection_text(%Detection{} = detection, labels, time_zone),
     do: HealthTimeline.name(detection, labels) <> at(detection.started_at, "since", time_zone)
@@ -992,6 +1001,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     do:
       "until the device holds one connection for #{Fleet.count_noun(product.flapping.hold_hours, "hour", "hours")}. If it flaps after that, that's a new detection"
 
+  defp until_text(%Detection{kind: :update_failure}, _product, _labels),
+    do:
+      "until the device takes firmware or its group sends different firmware. Its deployment group still holds it in the penalty box as before"
+
   defp until_text(%Detection{kind: :outlier, key: key}, _product, labels),
     do:
       "until the device is back with its peers on #{Names.in_sentence(key, labels)}, or runs other firmware. If it stands out again, that's a new detection"
@@ -1010,7 +1023,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     anomalies? = Anomalies.visible?(scope, product)
     outliers? = anomalies? and Outliers.enabled?(product) and not Scope.devices_limited?(scope)
 
-    [:threshold, :flapping] ++ if(anomalies?, do: [:anomaly], else: []) ++ if(outliers?, do: [:outlier], else: [])
+    [:threshold, :flapping, :update_failure] ++
+      if(anomalies?, do: [:anomaly], else: []) ++ if(outliers?, do: [:outlier], else: [])
   end
 
   defp card_class(),

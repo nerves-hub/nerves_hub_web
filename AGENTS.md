@@ -505,6 +505,21 @@ when adding or removing one.
   The Health signals page shows them on its Flapping connections tab
   (`Components.FlappingConnections`) and edits the numbers in a section of
   its Settings tab (`Components.FlappingSettings`), beside the anomalies'.
+  Failing updates: a device that keeps failing to take the firmware it's
+  sent, kept as an `update_failure` row (`UpdateFailureDetector`), opened,
+  confirmed and ended inside the transaction that records each update's
+  outcome (`UpdateHistory.record/3`), which may be nested in its caller's,
+  so its status change is announced by a job inserted there
+  (`Status.announce_after_commit/1`). It reads Postgres alone and is on for
+  every product until its members turn it off (`products.update_failures`,
+  saved only through `save_update_failures/3`). It ends as reset when the
+  device has nothing left to take (`Workers.CheckUpdateFailures`), and a
+  confirmed one is the devices list's `failing` reason, not the penalty box.
+  Reads for a person are in `HealthDetections.UpdateFailures`. The Health
+  signals page's Failing updates tab (`Components.FailingUpdates`) lists
+  them, or groups them by the firmware they can't take (`group=firmware`),
+  and a confirmed one shows on the device's Firmware History tab as a strip
+  under the run of failures it's about (`UpdateFailures.for_runs/3`).
   Health evaluation also keeps a `threshold` detection for each metric over
   a threshold of its health profile (`ThresholdDetector`), opening, moving
   its `level` and ending it in the transaction that saves the verdict. A
@@ -692,12 +707,13 @@ when adding or removing one.
   state tabs (All, Online, Needs attention, Updating, Offline) and row cells;
   each tab is a `state` filter in `DeviceFiltering`, counted together by
   `Devices.state_counts/3` in one query. That query reads each device's open
-  anomaly episodes once (`DeviceFiltering.join_open_episodes/3`), and asks
+  anomaly episodes and confirmed failing updates once
+  (`DeviceFiltering.join_open_episodes/3`), and asks
   once whether the viewer sees every device (`Visibility.sees_every_device/2`):
   done per count and per device, either costs enough that PostgreSQL
   JIT-compiles the query, adding a second to each list load.
   Needs attention is a list rather than the table,
-  split by why (`reason`): the problems (unhealthy, failing), then, where
+  split by why (`reason`): the problems (unhealthy, failing updates), then, where
   the product's anomalies are visible, an anomaly of the device's own and
   unlike its peers (the peers detector's episodes, which a
   member who sees only some devices never gets, and which `family=` narrows

@@ -5,7 +5,9 @@ defmodule NervesHub.HealthDetections.Names do
 
   A threshold is its metric, which way it went and the threshold, such as
   "Memory over 85%". The others are named for what they are: "Flapping
-  connections", "Memory anomaly", "Unlike its peers".
+  connections", "Failing updates", "Memory anomaly", "Unlike its peers".
+  Failing updates are named in full by the firmware and the count: "Update
+  to 2.5.0 failed 4 times".
   """
 
   alias NervesHub.Anomalies
@@ -61,6 +63,7 @@ defmodule NervesHub.HealthDetections.Names do
     do: threshold(key, cause["direction"], cause["threshold"], labels)
 
   def cause(%{"kind" => "flapping"}, _labels), do: "Flapping connections"
+  def cause(%{"kind" => "update_failure"}, _labels), do: "Failing updates"
   def cause(%{"kind" => "anomaly", "key" => key}, labels), do: metric(key, labels) <> " anomaly"
   def cause(%{"kind" => "outlier"}, _labels), do: "Unlike its peers"
   def cause(%{"key" => key}, labels), do: metric(key, labels)
@@ -76,12 +79,49 @@ defmodule NervesHub.HealthDetections.Names do
   def threshold(key, direction, _none, labels), do: "#{metric(key, labels)} #{way(direction)} its threshold"
 
   @doc """
-  A threshold detection as a person reads it, by the threshold it's over at
-  its level: "Memory over 85%".
+  A threshold or failing updates detection as a person reads it: a
+  threshold by the threshold it's over at its level, "Memory over 85%", and
+  failing updates as `update_failure/2` names them.
   """
   @spec detection(Detection.t(), %{optional(String.t()) => String.t()}) :: String.t()
-  def detection(%Detection{kind: :threshold} = detection, labels \\ %{}),
+  def detection(detection, labels \\ %{})
+
+  def detection(%Detection{kind: :threshold} = detection, labels),
     do: threshold(detection.key, detection.direction, threshold_value(detection), labels)
+
+  def detection(%Detection{kind: :update_failure} = detection, _labels), do: update_failure(detection)
+
+  @doc """
+  Failing updates as a person reads them, by the firmware the latest
+  failure was to and how many have failed in a row: "Update to 2.5.0 failed
+  4 times", or "Reverted from 2.5.0 4 times" when every one reverted.
+  `in_a_row: true` adds " in a row" to a count above one.
+  """
+  @spec update_failure(Detection.t(), keyword()) :: String.t()
+  def update_failure(%Detection{kind: :update_failure} = detection, opts \\ []) do
+    failure = Detection.update_failure(detection)
+    count = max(round(detection.latest || 0), 1)
+    firmware = firmware_name(failure.target)
+
+    named =
+      if failure.counts.reverted == count,
+        do: "Reverted from #{firmware} #{times(count)}",
+        else: "Update to #{firmware} failed #{times(count)}"
+
+    if opts[:in_a_row] && count > 1, do: named <> " in a row", else: named
+  end
+
+  @doc ~s(A firmware as a failing update names it: its version, else the start of its UUID, else "new firmware".)
+  @spec firmware_name(%{uuid: String.t(), version: String.t() | nil} | nil) :: String.t()
+  def firmware_name(%{version: version}) when is_binary(version) and version != "", do: version
+  def firmware_name(%{uuid: uuid}) when is_binary(uuid), do: String.slice(uuid, 0, 8)
+  def firmware_name(_none), do: "new firmware"
+
+  @doc ~s("once", "twice" or "4 times".)
+  @spec times(non_neg_integer()) :: String.t()
+  def times(1), do: "once"
+  def times(2), do: "twice"
+  def times(count), do: "#{count} times"
 
   @doc """
   The threshold a threshold detection is over, from what it was judged by
