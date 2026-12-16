@@ -58,8 +58,24 @@ defmodule NervesHubWeb.Components.ImportDevices do
     |> noreply()
   end
 
+  # A file still uploading, or refused as too large or not a .csv, isn't
+  # done, and consuming it would raise, so it's answered with a problem.
   @decorate requires_permission(:"device:create")
   def handle_event("import", _params, socket) do
+    case uploaded_entries(socket, :devices_csv) do
+      {[_file], []} ->
+        import_file(socket)
+
+      {[], []} ->
+        assign_problems(socket, [{"file", "Choose a devices CSV to import."}])
+
+      _not_uploaded ->
+        assign_problems(socket, [{"file", "The file hasn't uploaded. Wait for it, or remove it and choose another."}])
+    end
+    |> noreply()
+  end
+
+  defp import_file(socket) do
     %{current_scope: %{org: org}, product: product} = socket.assigns
 
     socket
@@ -75,13 +91,9 @@ defmodule NervesHubWeb.Components.ImportDevices do
       [{:error, {:invalid_manifest, problems}}] ->
         assign_problems(socket, problems)
 
-      [] ->
-        assign_problems(socket, [{"file", "Choose a devices CSV to import."}])
-
       [{:error, _reason}] ->
         put_flash(socket, :error, "The import couldn't start. Please contact support if this happens again.")
     end
-    |> noreply()
   end
 
   # A file can have a problem in every row, so only the ones shown are kept,
@@ -145,7 +157,7 @@ defmodule NervesHubWeb.Components.ImportDevices do
             </div>
           </Dialog.form_body>
           <Dialog.form_footer dialog={"#{@id}-dialog"}>
-            <.button type="submit" style="primary" disabled={@uploads.devices_csv.entries == []} phx-disable-with="Reading the file...">
+            <.button type="submit" style="primary" disabled={not uploaded?(@uploads.devices_csv)} phx-disable-with="Reading the file...">
               Import
             </.button>
           </Dialog.form_footer>
@@ -154,6 +166,11 @@ defmodule NervesHubWeb.Components.ImportDevices do
     </div>
     """
   end
+
+  # Whether the file has finished uploading and was accepted, so Import can
+  # read it.
+  defp uploaded?(%{entries: [_ | _] = entries}), do: Enum.all?(entries, &(&1.valid? and &1.done?))
+  defp uploaded?(_upload), do: false
 
   # A message naming another entry, such as a repeated identifier, names its
   # row instead.

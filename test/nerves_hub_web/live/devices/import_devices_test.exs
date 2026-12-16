@@ -101,6 +101,34 @@ defmodule NervesHubWeb.Live.Devices.ImportDevicesTest do
     assert Repo.aggregate(Notification, :count) == 0
   end
 
+  test "keeps Import off until the file has uploaded and was accepted", %{conn: conn, org: org, product: product} do
+    {:ok, lv, _html} = live(conn, import_path(org, product))
+    import_button = "#import-devices-form button[type=submit]"
+
+    assert has_element?(lv, import_button <> "[disabled]")
+
+    refused = file_input(lv, "#import-devices-form", :devices_csv, [%{name: "devices.txt", content: "identifier\n"}])
+    assert {:error, [[_ref, :not_accepted]]} = render_upload(refused, "devices.txt")
+    assert has_element?(lv, "#import-devices", "Choose a .csv file.")
+    assert has_element?(lv, import_button <> "[disabled]")
+
+    # Sent anyway, the import answers rather than reading a file that never uploaded.
+    assert lv |> form("#import-devices-form") |> render_submit() =~ "The file hasn&#39;t uploaded."
+    refute Repo.get_by(Device, identifier: "ui-import-1")
+  end
+
+  test "doesn't read a file that is still uploading", %{conn: conn, org: org, product: product} do
+    {:ok, lv, _html} = live(conn, import_path(org, product))
+    content = "identifier\nui-import-1\n"
+
+    uploading = file_input(lv, "#import-devices-form", :devices_csv, [%{name: "devices.csv", content: content}])
+    render_upload(uploading, "devices.csv", 50)
+
+    assert has_element?(lv, "#import-devices-form button[type=submit][disabled]")
+    assert lv |> form("#import-devices-form") |> render_submit() =~ "The file hasn&#39;t uploaded."
+    refute Repo.get_by(Device, identifier: "ui-import-1")
+  end
+
   test "shows the first problems and counts the rest", %{conn: conn, org: org, product: product, tmp_dir: tmp_dir} do
     path = write_csv(tmp_dir, "spaces.csv", [["identifier", "tags"] | Enum.map(1..20, &["ui-import-#{&1}", "a b"])])
 
