@@ -4,8 +4,7 @@ defmodule NervesHub.HealthDetections.UpdateFailureSettings do
 
   A device is suspected the first time an update to it fails, and confirmed
   once `confirm_after` updates in a row have failed. A product whose members
-  never changed it has the default (confirmed at 3 in a row), so `enabled`
-  is true for every product until they turn it off.
+  never changed it has the defaults: on, and confirmed at 3 in a row.
 
   Stored in `products.update_failures`, which changes through
   `NervesHub.HealthDetections.save_update_failures/3` alone.

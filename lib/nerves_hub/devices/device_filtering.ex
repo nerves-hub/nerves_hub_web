@@ -308,8 +308,8 @@ defmodule NervesHub.Devices.DeviceFiltering do
   The devices in one of the devices list's tabs, as a condition on the query
   `NervesHub.Devices.filter/3` builds:
 
-    * `"attention"` - unhealthy, failing updates, or unusual: an open anomaly episode `viewer` can see
-      (`reason_dynamic/2`)
+    * `"attention"` - unhealthy, failing updates, or unusual: an open anomaly
+      episode `viewer` can see (`reason_dynamic/2`)
     * `"online"` - connected now
     * `"updating"` - installing an update now
     * `"offline"` - not connected now, including devices never seen

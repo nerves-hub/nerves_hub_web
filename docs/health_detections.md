@@ -239,9 +239,9 @@ member who sees only some devices sees only theirs.
 ## Failing updates
 
 A device has failing updates when it keeps failing to take the firmware it's
-sent. It reads only Postgres, so it's there with analytics off, and it's on
-for every product until its members turn it off (`products.update_failures`,
-`UpdateFailureSettings`, saved only through
+sent. The detector reads only Postgres, so it works with analytics off, and
+it's on for every product until its members turn it off
+(`products.update_failures`, `UpdateFailureSettings`, saved only through
 `HealthDetections.save_update_failures/3`).
 
 ### What counts as a failure

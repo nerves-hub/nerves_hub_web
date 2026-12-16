@@ -60,8 +60,8 @@ defmodule NervesHubWeb.Components.DevicePeek do
   @doc """
   What the panel's "why" section is about, if anything: failing updates (its
   confirmed failing updates detection, `failing`), a warning or unhealthy
-  health report, not being seen for
-  #{DeviceFiltering.not_seen_days()} days or more, or an update it is installing, in that order.
+  health report, not being seen for #{DeviceFiltering.not_seen_days()} days
+  or more, or an update it is installing, in that order.
   How long it hasn't been seen is nil when its last connection is older than
   any connection record (`Connections.last_seen_unrecorded?/2`).
   """

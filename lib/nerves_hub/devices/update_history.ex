@@ -140,8 +140,11 @@ defmodule NervesHub.Devices.UpdateHistory do
       # timestamp here would take unrelated rows down with it.
       |> DateTime.add(0, :microsecond)
 
-    _ = move_counter(device, status, timestamp)
+    # The detector locks the device's health row and the counter its device
+    # row, in the order `NervesHub.Devices.move/3` takes them, so the two
+    # can't deadlock.
     :ok = UpdateFailureDetector.record(device, status, Keyword.put(opts, :timestamp, timestamp))
+    _ = move_counter(device, status, timestamp)
 
     if Application.get_env(:nerves_hub, :analytics_enabled) do
       Buffer.insert(
