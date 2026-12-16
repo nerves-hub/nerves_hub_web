@@ -572,6 +572,9 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
         |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
         |> assert_has("#health-why-cause-#{detection.id}", text: "Counts as Warning.")
         |> refute_has("#health-why button", text: "Dismiss")
+        # The refused click crashes the page, and with it any load still
+        # querying, which would take the test's connection down too.
+        |> unwrap(&render_async/1)
 
       Process.flag(:trap_exit, true)
 
