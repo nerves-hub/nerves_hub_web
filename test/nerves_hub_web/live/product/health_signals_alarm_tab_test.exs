@@ -99,6 +99,15 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
       |> assert_has("#alarm-#{cleared.id}", text: "cleared")
     end
 
+    test "says twice for one raised twice", %{conn: conn, org: org, product: product, device: device} do
+      twice = alarm(device, "Probe.PumpStalled", %{latest: 2.0, latest_at: ago(3)})
+
+      conn
+      |> visit(page_path(org, product, "?tab=alarms"))
+      |> assert_has("#alarm-#{twice.id}", text: "Twice in")
+      |> refute_has("#alarm-#{twice.id}", text: "2 times")
+    end
+
     test "narrows to one alarm", %{conn: conn, org: org, product: product, firmware: firmware, device: device} do
       disk = alarm(device, "disk_full")
       probe = alarm(Fixtures.device_fixture(org, product, firmware), "Probe.Timeout")

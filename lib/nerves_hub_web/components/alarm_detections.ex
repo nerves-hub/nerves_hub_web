@@ -444,7 +444,8 @@ defmodule NervesHubWeb.Components.AlarmDetections do
 
   defp how_long(%Detection{} = detection, until), do: "for #{span(detection.started_at, until)}"
 
-  defp times(2), do: "Twice"
+  # `latest` is a float, so 2.0, which only `==` matches.
+  defp times(count) when count == 2, do: "Twice"
   defp times(count), do: "#{delimited(trunc(count))} times"
 
   defp span(from, until), do: ConnectionLane.duration(max(DateTime.diff(until, from), 60))
