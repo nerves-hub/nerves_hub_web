@@ -195,7 +195,7 @@ defmodule NervesHub.HealthDetections.Timeline do
   def counted(%Detection{confirmed_at: %DateTime{} = confirmed_at} = detection, counting, now) do
     stop = detection.ended_at || now
 
-    case Status.counts_as(%Detection{kind: detection.kind, stage: :confirmed}, counting) do
+    case Status.counts_as(%Detection{kind: detection.kind, key: detection.key, stage: :confirmed}, counting) do
       :none -> []
       level -> if DateTime.before?(confirmed_at, stop), do: [%{from: confirmed_at, until: stop, level: level}], else: []
     end

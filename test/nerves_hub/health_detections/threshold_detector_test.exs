@@ -163,7 +163,7 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
     test "a move ends them", %{owner: owner, org: org, device: device, info: info, now: now} do
       judge(info, %{"cpu_usage_percent" => breach(:warning)}, now)
 
-      {:ok, 1} = HealthDetections.end_for_move(device, Fixtures.product_fixture(owner, org, %{name: "Other"}))
+      {:ok, {1, []}} = HealthDetections.end_for_move(device, Fixtures.product_fixture(owner, org, %{name: "Other"}))
 
       assert open(device) == []
     end

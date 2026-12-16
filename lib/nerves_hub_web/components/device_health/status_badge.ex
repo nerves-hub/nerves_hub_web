@@ -77,7 +77,7 @@ defmodule NervesHubWeb.Components.DeviceHealth.StatusBadge do
 
   @doc """
   Every cause of a Warning or Unhealthy status, under when the status began,
-  each marked in its level's colour.
+  each marked in its level's colour, or an alarm in blue by its whole name.
   """
   def why_list(assigns) do
     assigns = assign(assigns, :causes, causes(assigns.health))
@@ -88,8 +88,9 @@ defmodule NervesHubWeb.Components.DeviceHealth.StatusBadge do
         {status_name(@health.status)}{since(@health.status_since, @time_zone)}
       </p>
       <p :for={cause <- @causes} class="flex items-start gap-2 text-xs/4 text-content-body">
-        <span class={["mt-1 size-2 shrink-0 rounded-xs", square_tone(cause["level"])]} aria-hidden="true"></span>
-        <span>{Names.cause(cause, @labels)}{since(cause["since"], @time_zone, ", ")}</span>
+        <span class={["mt-1 size-2 shrink-0 rounded-xs", square_tone(cause)]} aria-hidden="true"></span>
+        <span :if={cause["kind"] == "alarm"}><span class="font-mono">{cause["key"]}</span> alarm{since(cause["since"], @time_zone, ", ")}</span>
+        <span :if={cause["kind"] != "alarm"}>{Names.cause(cause, @labels)}{since(cause["since"], @time_zone, ", ")}</span>
       </p>
       <p :if={length(@causes) > 1} class="text-2xs/3.5 text-content-muted">Named for the one that has counted longest.</p>
     </div>
@@ -203,6 +204,9 @@ defmodule NervesHubWeb.Components.DeviceHealth.StatusBadge do
   defp text_tone(:unhealthy), do: "text-alert-content"
   defp text_tone(_warning), do: "text-warning-content"
 
-  defp square_tone("unhealthy"), do: "bg-alert"
+  # An alarm is marked in its own blue, as everywhere else; a level's colour
+  # is in the badge above it.
+  defp square_tone(%{"kind" => "alarm"}), do: "bg-alarm"
+  defp square_tone(%{"level" => "unhealthy"}), do: "bg-alert"
   defp square_tone(_warning), do: "bg-warning"
 end

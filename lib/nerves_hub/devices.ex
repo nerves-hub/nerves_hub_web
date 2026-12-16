@@ -18,6 +18,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.Devices.AdvancedQuery
   alias NervesHub.Devices.Certificates
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceAlarm
   alias NervesHub.Devices.DeviceCertificate
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Devices.DeviceFiltering
@@ -30,6 +31,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.Extensions
   alias NervesHub.Firmwares.FirmwareMetadata
   alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.AlarmDetector
   alias NervesHub.HealthDetections.Status
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentRelease
@@ -1447,6 +1449,14 @@ defmodule NervesHub.Devices do
       from(c in DeviceComponent, where: c.device_id == ^device.id),
       set: [product_id: product.id, updated_at: DateTime.utc_now()]
     )
+    # Raised alarms carry their product for the product's alarm filters and
+    # counts, so they go with the device too, and open as detections in the
+    # new product below (`HealthDetections.end_for_move/2`).
+    |> Multi.update_all(
+      :alarms,
+      from(a in DeviceAlarm, where: a.device_id == ^device.id),
+      set: [product_id: product.id]
+    )
     # Its open anomalies end, from the device as it was before the move, so
     # their Activity entries stay with the organization they were raised in.
     |> Multi.run(:anomalies, fn _, _ -> Anomalies.end_for_move(device, product) end)
@@ -1476,8 +1486,20 @@ defmodule NervesHub.Devices do
     end)
     |> Repo.transact()
     |> case do
-      {:ok, %{move: device, health_status: changes}} ->
+      {:ok, %{move: device, health_status: changes, health_detections: {_ended, refused}}} ->
         :ok = Status.announce(changes)
+
+        :ok =
+          AlarmDetector.notify_refused(
+            %{
+              device_id: device.id,
+              product_id: device.product_id,
+              org_id: device.org_id,
+              identifier: device.identifier
+            },
+            refused
+          )
+
         DeviceEvents.moved_product(device)
         :ok = AccessPubSub.broadcast_device_access_changed(device.id)
         {:ok, device}

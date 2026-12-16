@@ -5,9 +5,10 @@ defmodule NervesHub.HealthDetections.Names do
 
   A threshold is its metric, which way it went and the threshold, such as
   "Memory over 85%". The others are named for what they are: "Flapping
-  connections", "Failing updates", "Memory anomaly", "Unlike its peers".
-  Failing updates are named in full by the firmware and the count: "Update
-  to 2.5.0 failed 4 times".
+  connections", "Failing updates", "Memory anomaly", "Unlike its peers", and
+  an alarm by the last part of its name, "SensorTimeout alarm". Failing
+  updates are named in full by the firmware and the count: "Update to 2.5.0
+  failed 4 times".
   """
 
   alias NervesHub.Anomalies
@@ -66,7 +67,20 @@ defmodule NervesHub.HealthDetections.Names do
   def cause(%{"kind" => "update_failure"}, _labels), do: "Failing updates"
   def cause(%{"kind" => "anomaly", "key" => key}, labels), do: metric(key, labels) <> " anomaly"
   def cause(%{"kind" => "outlier"}, _labels), do: "Unlike its peers"
+  def cause(%{"kind" => "alarm", "key" => key}, _labels), do: alarm(key)
   def cause(%{"key" => key}, labels), do: metric(key, labels)
+
+  @doc """
+  An alarm named short enough to lead a badge: the last part of its name
+  after a dot, and "alarm", such as "SensorTimeout alarm" for
+  `SoilProbe.SensorTimeout`. Where there's room, show the whole name.
+  """
+  @spec alarm(String.t()) :: String.t()
+  def alarm(name) when is_binary(name) do
+    short = name |> String.split(".", trim: true) |> List.last() || name
+
+    short <> " alarm"
+  end
 
   @doc ~s(A threshold as a person reads it: "Memory over 85%", or "Memory over its threshold" without one.)
   @spec threshold(String.t(), String.t() | atom() | nil, number() | nil, %{optional(String.t()) => String.t()}) ::

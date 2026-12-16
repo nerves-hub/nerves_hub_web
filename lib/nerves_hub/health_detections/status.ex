@@ -6,7 +6,8 @@ defmodule NervesHub.HealthDetections.Status do
   by what its product says each kind counts as (`HealthStatusSettings`): a
   threshold as soon as it opens, a flapping connection, an anomaly or an
   outlier once confirmed. Anomalies and outliers count only where the
-  product's anomalies are on, and outliers only where they're on too. With
+  product's anomalies are on, and outliers only where they're on too. An
+  alarm counts once confirmed, as its name's rule says (`AlarmSettings`). With
   nothing counting, the device is Healthy if its last evaluation judged any
   metric and Unknown if not.
 
@@ -38,6 +39,7 @@ defmodule NervesHub.HealthDetections.Status do
   alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.HealthStatusSettings
   alias NervesHub.HealthDetections.Names
@@ -78,7 +80,10 @@ defmodule NervesHub.HealthDetections.Status do
   """
   @type verdict() :: %{status_reasons: map() | nil, metrics_judged: boolean()} | :keep
 
-  @typedoc "What each kind counts as in a product, with the kinds its switches leave out as `:none`."
+  @typedoc """
+  What each kind counts as in a product, with the kinds its switches leave
+  out as `:none`, and its alarm rules in `alarms`.
+  """
   @type counting() :: HealthStatusSettings.t()
 
   @typedoc """
@@ -393,7 +398,8 @@ defmodule NervesHub.HealthDetections.Status do
 
   @doc """
   What each kind counts as in `product`: its settings, with anomalies and
-  outliers as `:none` where the product's switches leave them out.
+  outliers as `:none` where the product's switches leave them out, and its
+  alarm rules (`HealthDetections.alarm_settings/1`).
   """
   @spec counting(Product.t()) :: counting()
   def counting(%Product{} = product) do
@@ -403,7 +409,8 @@ defmodule NervesHub.HealthDetections.Status do
     %{
       settings
       | anomaly: if(anomalies?, do: settings.anomaly, else: :none),
-        outlier: if(anomalies? and Outliers.enabled?(product), do: settings.outlier, else: :none)
+        outlier: if(anomalies? and Outliers.enabled?(product), do: settings.outlier, else: :none),
+        alarms: HealthDetections.alarm_settings(product)
     }
   end
 
@@ -415,6 +422,10 @@ defmodule NervesHub.HealthDetections.Status do
   def counts_as(%Detection{kind: :update_failure, stage: :confirmed}, counting), do: counting.update_failure
   def counts_as(%Detection{kind: :anomaly, stage: :confirmed}, counting), do: counting.anomaly
   def counts_as(%Detection{kind: :outlier, stage: :confirmed}, counting), do: counting.outlier
+
+  def counts_as(%Detection{kind: :alarm, stage: :confirmed, key: name}, counting) when is_binary(name),
+    do: AlarmSettings.counts_as(counting.alarms, name)
+
   def counts_as(%Detection{}, _counting), do: :none
 
   # What counts in the product, read only for a device with something open.

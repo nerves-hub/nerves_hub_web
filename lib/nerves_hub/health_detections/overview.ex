@@ -21,6 +21,8 @@ defmodule NervesHub.HealthDetections.Overview do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.Visibility
+  alias NervesHub.HealthDetections.AlarmRule
+  alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.HealthStatusSettings
   alias NervesHub.HealthDetections.Status
@@ -28,7 +30,7 @@ defmodule NervesHub.HealthDetections.Overview do
   alias NervesHub.Repo
 
   @type status() :: :unhealthy | :warning | :healthy | :unknown
-  @type kind() :: :threshold | :flapping | :update_failure | :anomaly | :outlier
+  @type kind() :: :threshold | :flapping | :update_failure | :anomaly | :outlier | :alarm
 
   @type counts() :: %{
           total: non_neg_integer(),
@@ -43,7 +45,9 @@ defmodule NervesHub.HealthDetections.Overview do
 
   @type driver() :: %{
           kind: kind(),
-          key: String.t(),
+          key: String.t() | nil,
+          names: [String.t()],
+          rule: AlarmRule.t() | nil,
           direction: :up | :down,
           thresholds: {number() | nil, number() | nil} | :mixed | nil,
           unhealthy: non_neg_integer(),
@@ -54,7 +58,7 @@ defmodule NervesHub.HealthDetections.Overview do
 
   # The kinds a device's open detection can be, in the order the page lists
   # them when their counts tie.
-  @kinds [:threshold, :flapping, :update_failure, :anomaly, :outlier]
+  @kinds [:threshold, :flapping, :update_failure, :anomaly, :outlier, :alarm]
 
   # How many devices the Unhealthy longest list shows.
   @longest 5
@@ -159,7 +163,11 @@ defmodule NervesHub.HealthDetections.Overview do
 
   A threshold carries its warning and alert thresholds as `thresholds`
   when every open one shares them, or `:mixed` when its devices' health
-  profiles differ. Rows that count come first, the most devices first.
+  profiles differ. An alarm is a row for each name the product counts, with
+  the `rule` that decides it (nil for one that counts as any other alarm
+  does), and the names that don't count are one row whose `key` is nil and
+  whose `names` lists them, the most open first. Rows that count come
+  first, the most devices first.
   """
   @spec drivers(Scope.t(), Product.t(), [kind()]) :: [driver()]
   def drivers(%Scope{} = scope, %Product{} = product, kinds) do
@@ -215,6 +223,7 @@ defmodule NervesHub.HealthDetections.Overview do
     open
     |> Enum.group_by(&{&1.kind, &1.key})
     |> Enum.map(fn {{kind, key}, rows} -> driver(kind, key, rows, counted, settings) end)
+    |> roll_up_alarms(settings)
     |> Enum.sort_by(
       &{-(&1.unhealthy + &1.warning), -&1.not_counted, Enum.find_index(@kinds, fn kind -> kind == &1.kind end), &1.key}
     )
@@ -227,7 +236,7 @@ defmodule NervesHub.HealthDetections.Overview do
 
     # A threshold counts as soon as it opens. Any other kind counts only
     # where the product counts it, and then only once it's confirmed.
-    counts_once_confirmed? = kind != :threshold and Map.fetch!(settings, kind) != :none
+    counts_once_confirmed? = kind != :threshold and counts_as(settings, kind, key) != :none
 
     not_counted =
       cond do
@@ -239,6 +248,8 @@ defmodule NervesHub.HealthDetections.Overview do
     %{
       kind: kind,
       key: key,
+      names: if(kind == :alarm, do: [key], else: []),
+      rule: if(kind == :alarm, do: AlarmSettings.rule_for(settings.alarms, key)),
       direction: direction,
       thresholds: if(kind == :threshold, do: thresholds(rows)),
       unhealthy: Map.get(counted, {kind, key, "unhealthy"}, 0),
@@ -246,6 +257,30 @@ defmodule NervesHub.HealthDetections.Overview do
       suspected: if(counts_once_confirmed?, do: suspected, else: 0),
       not_counted: not_counted
     }
+  end
+
+  # The alarm names that don't count, as one row: its names the most open
+  # first, and its counts summed.
+  defp roll_up_alarms(drivers, settings) do
+    {quiet, rest} = Enum.split_with(drivers, &(&1.kind == :alarm and counts_as(settings, :alarm, &1.key) == :none))
+
+    case quiet do
+      [] ->
+        rest
+
+      [_one | _more] ->
+        sorted = Enum.sort_by(quiet, &{-&1.not_counted, &1.key})
+
+        rolled = %{
+          hd(sorted)
+          | key: nil,
+            names: Enum.map(sorted, & &1.key),
+            rule: nil,
+            not_counted: Enum.sum_by(sorted, & &1.not_counted)
+        }
+
+        [rolled | rest]
+    end
   end
 
   # The warning and alert thresholds every open threshold of a metric was
@@ -314,7 +349,10 @@ defmodule NervesHub.HealthDetections.Overview do
     |> Enum.group_by(& &1.device_id)
   end
 
-  @doc "The kinds of detection `HealthStatusSettings` sets, as `Detection` names them."
+  @doc """
+  The kinds of detection the Overview lists, as `Detection` names them:
+  those `HealthStatusSettings` sets, then alarms, which their rules set.
+  """
   @spec kinds() :: [kind(), ...]
   def kinds(), do: @kinds
 
@@ -327,10 +365,22 @@ defmodule NervesHub.HealthDetections.Overview do
   def counts_as(settings, :threshold), do: Enum.uniq([settings.threshold_warning, settings.threshold_alert])
   def counts_as(settings, kind), do: Map.fetch!(settings, kind)
 
+  @doc """
+  What a detection of `kind` with `key` counts as, as `counts_as/2` says: for
+  an alarm, what its name's rule says (`AlarmSettings.counts_as/2`), and
+  `:none` for the row of names that don't count (a nil `key`).
+  """
+  @spec counts_as(HealthStatusSettings.t(), kind(), String.t() | nil) ::
+          [:warning | :unhealthy] | :warning | :unhealthy | :none
+  def counts_as(settings, :alarm, key) when is_binary(key), do: AlarmSettings.counts_as(settings.alarms, key)
+  def counts_as(_settings, :alarm, nil), do: :none
+  def counts_as(settings, kind, _key), do: counts_as(settings, kind)
+
   defp kind("threshold"), do: :threshold
   defp kind("flapping"), do: :flapping
   defp kind("update_failure"), do: :update_failure
   defp kind("anomaly"), do: :anomaly
   defp kind("outlier"), do: :outlier
+  defp kind("alarm"), do: :alarm
   defp kind(_other), do: nil
 end

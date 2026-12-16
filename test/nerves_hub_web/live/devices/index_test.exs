@@ -19,6 +19,7 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
   alias NervesHub.Devices.Pinning
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections
   alias NervesHub.Repo
   alias NervesHubWeb.Endpoint
   alias Phoenix.Socket.Broadcast
@@ -1402,6 +1403,28 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       |> refute_has("#reason-tab-not_seen")
       |> refute_has("#device-list")
       |> refute_has("button", text: "Columns")
+    end
+
+    test "names an alarm that makes a device Unhealthy whole, in blue", %{
+      conn: conn,
+      fixture: %{device: device, product: product, user: user} = fixture
+    } do
+      {:ok, _} =
+        HealthDetections.save_alarms(
+          product,
+          %{confirm_minutes: 0, rules: [%{pattern: "Probe.*", counts_as: :unhealthy}]},
+          user
+        )
+
+      Fixtures.device_alarms_fixture(device, %{"Probe.Timeout" => "no answer"})
+
+      conn
+      |> visit(device_index_path(fixture) <> "?state=attention")
+      |> assert_has("#attention-list #device-row-#{device.id} .text-alarm-content .font-mono",
+        text: "Probe.Timeout",
+        timeout: 1000
+      )
+      |> assert_has("#attention-list #device-row-#{device.id}", text: "Unhealthy ·")
     end
 
     test "a device that connected before connection records were kept shows as last seen unknown, without needing attention",

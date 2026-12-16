@@ -502,7 +502,7 @@ defmodule NervesHubWeb.Components.DeviceList do
             Outlier
           </span>
         </div>
-        <.why_line why={@why} now={@now} />
+        <.why_line why={@why} now={@now} health={@device.latest_health} />
         <%!-- A phone shows no peek beside the list, so the card carries a
               little more: the firmware it runs and its tags. --%>
         <p :if={@device.firmware_metadata || @device.tags not in [nil, []]} class="truncate text-xs/4 text-content-muted sm:hidden">
@@ -521,6 +521,16 @@ defmodule NervesHubWeb.Components.DeviceList do
     """
   end
 
+  # The alarm a device's badge names, with how many more count at its level.
+  defp alarm_lead(health) do
+    with %{"kind" => "alarm", "key" => name} when is_binary(name) <- StatusBadge.lead_cause(health),
+         {_lead, more} <- StatusBadge.lead(health) do
+      %{name: name, more: if(more > 0, do: ", +#{more} more", else: "")}
+    else
+      _other -> nil
+    end
+  end
+
   defp unusual?({kind, _anomaly}) when kind in [:anomaly, :peers], do: true
   defp unusual?(_why), do: false
 
@@ -537,6 +547,7 @@ defmodule NervesHubWeb.Components.DeviceList do
 
   attr(:why, :any, required: true)
   attr(:now, DateTime, required: true)
+  attr(:health, :any, default: nil, doc: "the device's `latest_health`, which names an alarm behind its status")
 
   defp why_line(%{why: {:failing, detection}} = assigns) do
     assigns = assign(assigns, :line, Names.update_failure(detection, in_a_row: true))
@@ -548,11 +559,14 @@ defmodule NervesHubWeb.Components.DeviceList do
     """
   end
 
+  # An alarm the device raised is named whole, in blue.
   defp why_line(%{why: {:unhealthy, summary}} = assigns) do
-    assigns = assign(assigns, :summary, summary)
+    assigns = assign(assigns, summary: summary, alarm: alarm_lead(assigns.health))
 
     ~H"""
-    <span class="truncate text-xs/4 text-alert-content max-sm:text-ui/4 max-sm:font-medium max-sm:whitespace-normal">Unhealthy · {@summary}</span>
+    <span class="truncate text-xs/4 text-alert-content max-sm:text-ui/4 max-sm:font-medium max-sm:whitespace-normal">
+      Unhealthy · <span :if={@alarm} class="text-alarm-content"><span class="font-mono">{@alarm.name}</span> alarm{@alarm.more}</span>{if !@alarm, do: @summary}
+    </span>
     """
   end
 

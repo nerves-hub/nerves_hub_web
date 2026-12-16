@@ -132,6 +132,14 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
     AuditLogs.audit!(actor, device, description, kind: :update_failure_dismissed)
   end
 
+  @spec audit_alarm_dismissed(AuditLogs.actor(), Device.t(), Detection.t()) :: :ok
+  def audit_alarm_dismissed(actor, device, %Detection{kind: :alarm} = detection) do
+    description =
+      "#{AuditLogs.actor_name(actor)} dismissed the \"#{detection.key}\" alarm on device #{device.identifier} as #{dismissed_as(detection)}"
+
+    AuditLogs.audit!(actor, device, description, kind: :alarm_dismissed)
+  end
+
   # How a dismissed detection or anomaly was answered, with its note: "not a
   # problem: \"rebooting it\"".
   defp dismissed_as(%{feedback: feedback, note: note}) do

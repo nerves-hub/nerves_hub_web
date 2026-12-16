@@ -7,9 +7,9 @@ defmodule NervesHub.HealthDetections.Detection do
   `NervesHub.Anomalies.Anomaly`; this schema is for the kinds the platform's
   own detectors in `NervesHub.HealthDetections` raise: `:flapping`, a device
   that keeps dropping its connection and coming back, `:threshold`, a
-  device's metric over a threshold of its health profile, and
-  `:update_failure`, a device that keeps failing to take the firmware it's
-  sent.
+  device's metric over a threshold of its health profile, `:update_failure`,
+  a device that keeps failing to take the firmware it's sent, and `:alarm`,
+  an alarm the device raised.
 
   A detection is raised as `:suspected` and becomes `:confirmed` once it has
   held. It ends `:recovered` when the device settled, `:dismissed` when a
@@ -77,6 +77,26 @@ defmodule NervesHub.HealthDetections.Detection do
   group no longer has firmware for it to take, `:switched_off` or `:moved`.
   A dismissed one keeps its device quiet until it takes firmware or is sent
   different firmware.
+
+  An alarm detection is one episode of an alarm on a device, from its first
+  raise until it has stayed clear for its product's `clear_minutes`
+  (`AlarmSettings`): a raise before then carries the same row on. It keeps:
+
+    * `key`: the alarm's name;
+    * `started_at` and `detected_at`: its first raise, by the device's clock
+      where it gave a believable time;
+    * `latest`: how many times it has been raised since it started, and
+      `last_outside_at` its latest raise;
+    * `latest_at`: when it was last raised or cleared, so while it's clear,
+      when it cleared;
+    * in `metadata`, `"raised"`, whether the alarm is raised now,
+      `"description"`, what the device said about it at its latest raise,
+      and `"edges"`, its raises and clears as `[unix_seconds, "raised" |
+      "cleared"]`, oldest first (`edges/1`).
+
+  It ends `:recovered`, `:dismissed` or `:moved`. A dismissed one keeps its
+  alarm quiet on that device until the alarm has stayed clear for
+  `clear_minutes` (`cleared_at`), and keeps its edges until then.
   """
   use Ecto.Schema
 
@@ -89,7 +109,7 @@ defmodule NervesHub.HealthDetections.Detection do
 
   @type t :: %__MODULE__{}
 
-  @kinds [:anomaly, :outlier, :flapping, :threshold, :update_failure]
+  @kinds [:anomaly, :outlier, :flapping, :threshold, :update_failure, :alarm]
   @stages [:suspected, :confirmed]
   @end_reasons [:recovered, :reset, :offline, :dismissed, :switched_off, :moved]
   @feedback [:expected, :not_a_problem]
@@ -288,4 +308,28 @@ defmodule NervesHub.HealthDetections.Detection do
     do: %{uuid: uuid, version: if(is_binary(ref["version"]), do: ref["version"])}
 
   defp firmware_ref(_ref), do: nil
+
+  @doc """
+  An alarm detection's raises and clears, oldest first: when each happened
+  and which it was. An entry that isn't a time and an edge is skipped.
+  """
+  @spec edges(t()) :: [{DateTime.t(), :raised | :cleared}]
+  def edges(%__MODULE__{metadata: %{"edges" => edges}}) when is_list(edges) do
+    for [seconds, edge] when is_integer(seconds) and edge in ["raised", "cleared"] <- edges do
+      {DateTime.from_unix!(seconds), String.to_existing_atom(edge)}
+    end
+  end
+
+  def edges(%__MODULE__{}), do: []
+
+  @doc "Whether an alarm detection's alarm is raised now."
+  @spec raised?(t()) :: boolean()
+  def raised?(%__MODULE__{metadata: %{"raised" => raised}}), do: raised == true
+  def raised?(%__MODULE__{}), do: false
+
+  @doc "What the device said about an alarm detection's alarm at its latest raise, or nil."
+  @spec description(t()) :: String.t() | nil
+  def description(%__MODULE__{metadata: %{"description" => description}}) when is_binary(description), do: description
+
+  def description(%__MODULE__{}), do: nil
 end

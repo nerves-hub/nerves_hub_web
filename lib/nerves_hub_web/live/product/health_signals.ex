@@ -87,6 +87,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.HealthProfiles
+  alias NervesHubWeb.Components.AlarmSettings
   alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.AnomalySettings
   alias NervesHubWeb.Components.DeviceSleep
@@ -265,7 +266,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   # Which settings the Settings tab shows: health status first, then
   # thresholds, flapping connections, failing updates, anomalies and
-  # outliers, of those the member gets.
+  # outliers, of those the member gets, then alarms.
   defp section_param(params, assigns) do
     sections = settings_sections(assigns)
     Enum.find(sections, List.first(sections), &(Atom.to_string(&1) == params["section"]))
@@ -276,6 +277,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp section_name(:update_failures), do: "Failing updates"
   defp section_name(:anomalies), do: "Anomalies"
   defp section_name(:outliers), do: "Outliers"
+  defp section_name(:alarms), do: "Alarms"
 
   @doc false
   # Outliers are kept to a member who sees every device, since every group
@@ -291,7 +293,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       if(flapping?, do: [:flapping], else: []),
       [:update_failures],
       if(anomalies?, do: [:anomalies], else: []),
-      if(outliers?, do: [:outliers], else: [])
+      if(outliers?, do: [:outliers], else: []),
+      [:alarms]
     ])
   end
 
@@ -313,6 +316,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       do: count_noun(length(Outliers.rows(Outliers.metrics(product))), "metric", "metrics"),
       else: "Off"
   end
+
+  def section_count(:alarms, product),
+    do: count_noun(length(HealthDetections.alarm_settings(product).rules), "rule", "rules")
 
   # The profile Thresholds shows, from the URL. Leaving Thresholds leaves
   # its draft behind, so no link asks about it any more.
@@ -856,7 +862,21 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
+  def handle_info({AlarmSettings, :saved, product}, socket) do
+    socket
+    |> assign(:product, product)
+    |> put_flash(:info, "Saved. Each device's alarms count as these rules say from now on.")
+    |> load()
+    |> noreply()
+  end
+
   def handle_info({UpdateFailureSettings, :flash, kind, message}, socket) do
+    socket
+    |> put_flash(kind, message)
+    |> noreply()
+  end
+
+  def handle_info({AlarmSettings, :flash, kind, message}, socket) do
     socket
     |> put_flash(kind, message)
     |> noreply()
@@ -1344,19 +1364,24 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   defp last_param(_value), do: nil
 
-  # The kinds of detection the member may see on the Overview and History
-  # tabs: thresholds and failing updates always, flapping connections where
-  # they're looked for, anomalies where they're visible and outliers where
-  # they're shown.
+  # The kinds of detection the member may see on the Overview tab:
+  # thresholds, failing updates and alarms always, flapping connections
+  # where they're looked for, anomalies where they're visible and outliers
+  # where they're shown.
   defp overview_kinds(assigns) do
     Enum.concat([
       [:threshold],
       if(assigns.flapping?, do: [:flapping], else: []),
       [:update_failure],
       if(assigns.anomalies?, do: [:anomaly], else: []),
-      if(assigns.outliers?, do: [:outlier], else: [])
+      if(assigns.outliers?, do: [:outlier], else: []),
+      [:alarm]
     ])
   end
+
+  # The History tab has a card for each detector but alarms, which the
+  # device raises itself.
+  defp history_kinds(assigns), do: overview_kinds(assigns) -- [:alarm]
 
   ## Overview and History
 
@@ -1395,7 +1420,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
       true ->
         %{product: product, history_days: days, time_zone: time_zone} = assigns
-        kinds = overview_kinds(assigns)
+        kinds = history_kinds(assigns)
 
         socket
         |> assign(

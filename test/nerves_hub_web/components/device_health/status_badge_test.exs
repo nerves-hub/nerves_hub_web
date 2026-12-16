@@ -22,6 +22,13 @@ defmodule NervesHubWeb.Components.DeviceHealth.StatusBadgeTest do
     "since" => "2026-12-10T11:00:00Z"
   }
   @disk %{@memory | "id" => 3, "key" => "disk_used_percentage", "level" => "unhealthy", "threshold" => 95}
+  @alarm %{
+    "id" => 4,
+    "kind" => "alarm",
+    "key" => "SoilProbe.SensorTimeout",
+    "level" => "unhealthy",
+    "since" => "2026-12-09T16:15:00Z"
+  }
 
   defp badge(health, attrs \\ %{}) do
     render_component(&StatusBadge.render/1, Map.merge(%{health: health}, attrs)) |> squash()
@@ -54,6 +61,14 @@ defmodule NervesHubWeb.Components.DeviceHealth.StatusBadgeTest do
     assert html =~ "Memory over 85%, since Dec 9, 3:10 AM"
     assert html =~ "Flapping connections, since Dec 10, 11:00 AM"
     assert html =~ "Named for the one that has counted longest."
+  end
+
+  test "names an alarm by the last part of its name, and gives it whole on hover" do
+    html = badge(health(:unhealthy, [@alarm, @memory]), %{id: "badge", time_zone: "Etc/UTC"})
+
+    assert html =~ "Unhealthy<span class=\"font-normal\"> · SensorTimeout alarm</span>"
+    assert html =~ ~s(<span class="font-mono">SoilProbe.SensorTimeout</span> alarm, since Dec 9, 4:15 PM)
+    assert html =~ "bg-alarm"
   end
 
   test "falls back to a row's threshold reasons when it has no causes" do

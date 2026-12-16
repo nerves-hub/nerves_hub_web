@@ -1,6 +1,7 @@
 import Config
 
 alias NervesHub.Accounts.Scope
+alias NervesHub.Workers.CheckAlarms
 alias NervesHub.Workers.CheckAnomalies
 alias NervesHub.Workers.CheckFlapping
 alias NervesHub.Workers.CheckPeers
@@ -135,7 +136,8 @@ config :nerves_hub, Oban,
       {"5,20,35,50 * * * *", CheckAnomalies},
       {"10 * * * *", CheckPeers},
       {"*/5 * * * *", CheckFlapping},
-      {"*/5 * * * *", CheckUpdateFailures}
+      {"*/5 * * * *", CheckUpdateFailures},
+      {"* * * * *", CheckAlarms}
     ]
   ],
   queues: [
@@ -157,8 +159,9 @@ config :nerves_hub, Oban,
     webhooks: 10,
     # So the anomaly detector reads ClickHouse for one product at a time.
     anomalies: 1,
-    # Flapping connections, checked for every product every five minutes, on
-    # a queue of their own so they never wait behind an anomaly check.
+    # Flapping connections and failing updates, checked for every product
+    # every five minutes, and alarms coming due, every minute, on a queue of
+    # their own so they never wait behind an anomaly check.
     health_detections: 1,
     # Health status changes saved inside a firmware update's outcome, each
     # announced once its transaction commits.

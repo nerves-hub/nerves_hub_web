@@ -4,9 +4,9 @@ A health detection is something about a device that someone may need to
 look at, raised by a detector and kept as one row of `device_health_detections`
 from when it starts until it ends. Anomalies and outliers are detections
 too (see [anomalies.md](anomalies.md)). This document covers the ones
-`NervesHub.HealthDetections` keeps, flapping connections, failing updates
-and thresholds, and how a device's health status is worked out from all of
-them.
+`NervesHub.HealthDetections` keeps, flapping connections, failing updates,
+thresholds and alarms, and how a device's health status is worked out from
+all of them.
 
 ## Health status
 
@@ -23,6 +23,10 @@ product's to choose (`products.health_status`, `HealthStatusSettings`):
 | `anomaly` | An anomaly, once confirmed | Nothing | Nothing, Warning or Unhealthy |
 | `outlier` | An outlier, once confirmed | Nothing | Nothing, Warning or Unhealthy |
 
+An alarm, once confirmed, counts as its name's rule says, in the product's
+alarm settings rather than here (see [Alarms](#alarms)). With no rules, as
+every product starts, no alarm counts.
+
 An anomaly or an outlier counts only while the product's anomalies are on
 (not in preview), and an outlier only while outliers are on too
 (`Status.counting/1`). With nothing counting, a device is Healthy if its
@@ -34,7 +38,8 @@ The row keeps the detections that count as `causes`, the one that has
 counted longest first, each with its `id`, `kind`, `key`, the `level` it
 counts as, and `since`, when it began to count (a threshold when it opened,
 anything else when it was confirmed); a threshold adds its `direction` and
-`threshold`, an anomaly its `direction`, an outlier its `family`.
+`threshold`, an anomaly its `direction`, an outlier its `family`. An
+alarm's `key` is its name.
 `status_since` is when the status itself last moved. `status_reasons`
 still holds the thresholds the last evaluation found, which the readings
 on the Health tab mark.
@@ -44,8 +49,9 @@ on the Health tab mark.
 Whatever changes a detection works the status out again in the same
 transaction: health evaluation as each report arrives, the flapping
 detector, each update's outcome as it's recorded, the anomaly and outlier
-detectors (`suspect`, `confirm`, `finish`), dismissals, and a device moving
-to another product. Each locks
+detectors (`suspect`, `confirm`, `finish`), a device raising or clearing an
+alarm and the minute alarm check, dismissals, and a device moving to
+another product. Each locks
 the device's health row before it changes or reads its detections
 (`Status.lock_all/1`), or, for a device with no row yet, an advisory lock
 on its id, so whichever writes last has seen every change before it, and
@@ -54,7 +60,7 @@ before the device's own row. Anything that locks a product and then a
 health row locks the product `FOR NO KEY UPDATE`, which leaves the key
 share lock a detection's insert takes on its product free.
 
-A change to a whole product (what counts in it, its anomalies or outliers
+A change to a whole product (what counts in it, its alarm rules, its anomalies or outliers
 turned on or off, or the hourly peers check ending its outliers because
 they're off for the platform) queues `Workers.RefreshHealthStatus`, which
 works out again only the devices with a detection open or one counting.
@@ -73,7 +79,9 @@ on the `health_status` queue), which runs only once it commits.
 The badge names the detection that drives the status, after a dot
 ("Warning · Memory over 85%"), the one at the status's level that has
 counted longest, and adds "+N" for the others at that level. Hovering it
-lists them all with when each began. It's the same badge in the devices
+lists them all with when each began. An alarm is named by the last
+dotted part of its name ("SensorTimeout alarm"), and given whole in the
+list. It's the same badge in the devices
 list, the device peek, and the Details and Health tabs. A row a node on
 the earlier release wrote has no `causes`, so the badge names its
 threshold reasons instead. Every member who sees the device sees its
@@ -98,23 +106,26 @@ toward the status (a threshold by level, with when it was Unhealthy; any
 other kind while confirmed, if it counts in the product) and where it is
 now, with a bar for when it was open: striped while suspected, or for a
 threshold, coloured by the level it counted at; a failing updates bar also
-marks each failure. The table lists thresholds, flapping connections and
-failing updates, anomalies where they're visible, and outliers where
+marks each failure. An alarm's row names it whole, with what the device
+said about it, how often it was raised and the rule it counts by. The table
+lists thresholds, flapping connections, failing updates and alarms,
+anomalies where they're visible, and outliers where
 they're on too, for a member who sees every device. If the history can't
 be read, the band is left out and the rest stands.
 
 Any open detection can be dismissed from its row, from the Now card, or
 for an anomaly from its callout. All of them open one dialog, which asks
 whether it was expected or not a problem, with an optional note, and says
-what the device's status becomes. A threshold, a flapping connection or
-failing updates need `health_detection:dismiss`, an anomaly or an outlier
-`anomaly:dismiss`.
+what the device's status becomes. A threshold, a flapping connection,
+failing updates or an alarm need `health_detection:dismiss`, an anomaly or
+an outlier `anomaly:dismiss`.
 
 Every product's Health signals page opens on its Overview tab: how many
 devices are at each status, with what drives each count; each kind and
 metric open, with how many devices it makes Unhealthy and Warning and how
 many open ones don't count; and the five devices unhealthy longest, each
-with what else it has open. It reads Postgres alone, through the member's
+with what else it has open. Alarms are listed by name, one row for each
+name a rule makes count, and one row for all the names that don't. It reads Postgres alone, through the member's
 scope, so a member who sees only some devices sees only theirs. A member
 who sees every device also gets the change since yesterday under each
 count, read from `device_health_history` in ClickHouse.
@@ -143,8 +154,10 @@ log.
 
 Every signal is switched and tuned in a section of the same tab: Thresholds,
 Flapping connections, Failing updates, Anomalies (its switch at the top, see
-[anomalies.md](anomalies.md)) and Outliers (whether devices are compared with
-their peers, and on which metrics). Thresholds lists its profiles; each other
+[anomalies.md](anomalies.md)), Outliers (whether devices are compared with
+their peers, and on which metrics) and Alarms. Health status sums up the
+alarm rules and links to them, since alarms count by name rather than as
+one kind. Thresholds lists its profiles; each other
 section's link says whether it's on, or how many metrics it watches. The
 product's General settings have none of them.
 
@@ -406,3 +419,101 @@ metric's.
 | `metadata` | `levels`, its level changes as `[unix_seconds, level]`, oldest first (the last 100), and `warning` and `alert`, the metric's thresholds when it last changed. |
 
 It has no usual range, latest reading or peak, so those columns are empty.
+
+## Alarms
+
+Every alarm a device raises (see [alarms.md](alarms.md)) is also kept as a
+detection, one for each alarm name on a device
+(`HealthDetections.AlarmDetector`). It's event based, like thresholds: a
+raise or a clear changes it in the transaction that changes the device's
+`device_alarms`, which locks the device's health row first. Alarms don't
+need analytics.
+
+### How one opens and ends
+
+Each product has its own numbers (`products.alarms`, `AlarmSettings`):
+
+| Setting | Default | Range |
+| --- | --- | --- |
+| `confirm_minutes` | 10 | 0 to 1,440 |
+| `clear_minutes` | 15 | 1 to 1,440 |
+
+| Stage | When |
+| --- | --- |
+| Suspected | The alarm was raised. |
+| Confirmed | The alarm has stayed raised for `confirm_minutes` since the device raised it (0 confirms it at once), or it has been raised a third time. |
+| Ended, recovered | The alarm has stayed clear for `clear_minutes`. A raise before then carries the same detection on. |
+| Ended, dismissed | Someone with `health_detection:dismiss` said it was expected or not a problem. |
+| Ended, moved | The device moved to another product. |
+
+`Workers.CheckAlarms` runs every minute, and confirms or ends the ones that
+are due, stamped when they were due rather than when it ran. Times are the
+device's own where it gave a believable one, so an alarm raised offline
+and reported on reconnect is suspected and confirmed from when it was
+raised. A device that's offline keeps its alarms, so their detections stay
+open and counting until it's back.
+
+The check also clears a detection whose alarm is still marked raised but is
+no longer in `device_alarms`, as of the check, and it ends `clear_minutes`
+later like any other. A node on an earlier release, during a rolling deploy,
+changes `device_alarms` without telling the detections.
+
+A device holds at most 10 alarm names: those with a detection open,
+dismissed and not cleared yet, or made in the last day. Each new name opens
+one, so a device sending ever new names would otherwise add rows without
+end. A raise of a new name past that opens no detection, though the alarm is
+still kept in `device_alarms`. The node logs a warning, and the device's
+product gets an `alarm_names_limit` notification naming the first alarm it
+didn't keep, at most once a minute for a device. One name opens at most 48
+episodes a day, one every half hour. After that, a raise carries its latest
+episode on, reopening it if it ended recovered, so an alarm that keeps
+coming back stays one detection rather than a row each time. A move opens
+one for each alarm the device has raised, however many episodes it opened
+that day, up to its limit of names, and tells the new product about the rest.
+The instance can change both limits (`ALARM_DETECTIONS_MAX_NAMES_PER_DEVICE`
+and `ALARM_DETECTIONS_MAX_EPISODES_PER_DAY`, see
+[runtime_configuration.md](runtime_configuration.md#alarm-detections)).
+
+Dismissing one ends the detection and doesn't clear the alarm on the device.
+It writes an `alarm_dismissed` entry to the device's Activity tab.
+The alarm stays quiet on that device: its raises and clears go on the
+dismissed row, and nothing new opens until it has stayed clear for
+`clear_minutes`, when the check sets its `cleared_at`.
+
+The migration that added them opened one for every alarm raised then, up to
+a device's limit of names, started when it was raised, and confirmed if that
+was at least 10 minutes before.
+
+### What it counts as
+
+A product's alarm rules say what a confirmed alarm counts as, by name. A
+rule names an alarm exactly, or the start of names when it ends in `*`
+(`SoilProbe.*`). An exact rule wins over a prefix, and a longer prefix over
+a shorter one. A name no rule matches counts as `default`, Nothing until
+the product's members change it. A product has at most 50 rules.
+
+The Health signals page's Settings tab has an Alarms section, where a
+member with `product:update` edits the rules, the default and the minutes
+as a draft and saves them whole (`HealthDetections.save_alarms/3`), written
+to the product's audit log. A member who sees every device also gets the
+names raised in the last 30 days, how many devices each rule covers, and
+how many devices last week's alarms would have made Warning and Unhealthy
+under the saved and the edited rules (`HealthDetections.AlarmStats`, from
+Postgres).
+
+### What a row holds
+
+Alarm rows have `kind` `alarm`, `detector` `alarm` and `key` the alarm's
+name.
+
+| Column | For an alarm |
+| --- | --- |
+| `started_at`, `detected_at` | The first raise. |
+| `confirmed_at` | When it was confirmed. |
+| `latest` | How many times the alarm was raised since `started_at`. |
+| `last_outside_at` | The latest raise. |
+| `latest_at` | The latest raise or clear. |
+| `metadata` | `raised`, whether the alarm is raised now; `description`, what the device last said about it; and `edges`, its raises and clears as `[unix_seconds, "raised" or "cleared"]`, oldest first (the last 200). |
+| `cleared_at` | For a dismissed one, when the alarm settled. |
+
+Its `direction` is always `up`, and it has no usual range or peak.

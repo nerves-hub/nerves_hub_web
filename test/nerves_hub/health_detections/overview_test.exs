@@ -7,6 +7,8 @@ defmodule NervesHub.HealthDetections.OverviewTest do
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.AlarmRule
+  alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.HealthStatusSettings
   alias NervesHub.HealthDetections.Overview
   alias NervesHub.HealthDetections.Status
@@ -181,6 +183,36 @@ defmodule NervesHub.HealthDetections.OverviewTest do
     test "leaves out the kinds the member may not see", context do
       assert [%{kind: :threshold}] = Overview.drivers(context.scope, context.product, [:threshold])
     end
+
+    test "lists each alarm that counts by its name, and rolls up those that don't", context do
+      {:ok, product} =
+        HealthDetections.save_alarms(
+          context.product,
+          %{confirm_minutes: 0, rules: [%{pattern: "Probe.*", counts_as: :unhealthy}]},
+          context.owner
+        )
+
+      Fixtures.device_alarms_fixture(context.quiet, %{"Probe.Timeout" => "no answer", "disk_full" => "/data"})
+      Fixtures.device_alarms_fixture(context.flapping, %{"Probe.Timeout" => "no answer", "mem_high" => "92%"})
+      Fixtures.device_alarms_fixture(context.hot, %{"disk_full" => "/data"})
+
+      drivers = Overview.drivers(context.scope, product, [:alarm])
+
+      assert [
+               %{
+                 kind: :alarm,
+                 key: "Probe.Timeout",
+                 names: ["Probe.Timeout"],
+                 rule: %AlarmRule{pattern: "Probe.*"},
+                 unhealthy: 2,
+                 warning: 0,
+                 not_counted: 0
+               },
+               %{kind: :alarm, key: nil, names: ["disk_full", "mem_high"], rule: nil, unhealthy: 0, not_counted: 3}
+             ] = drivers
+
+      assert %{drivers: %{unhealthy: %{alarm: 2}}} = Overview.counts(context.scope, product, @kinds ++ [:alarm])
+    end
   end
 
   describe "longest/3" do
@@ -208,6 +240,20 @@ defmodule NervesHub.HealthDetections.OverviewTest do
 
       assert [_hot, %{device: %{id: first}}, %{device: %{id: second}}] = Overview.longest(scope, product, @kinds)
       assert {first, second} == {quiet.id, flapping.id}
+    end
+  end
+
+  describe "counts_as/3" do
+    test "is what an alarm's rule says, and nothing for the alarms rolled into one" do
+      settings = %HealthStatusSettings{
+        alarms: %AlarmSettings{default: :warning, rules: [%AlarmRule{pattern: "Probe.*", counts_as: :unhealthy}]}
+      }
+
+      assert Overview.counts_as(settings, :alarm, "Probe.Timeout") == :unhealthy
+      assert Overview.counts_as(settings, :alarm, "disk_full") == :warning
+      assert Overview.counts_as(settings, :alarm, nil) == :none
+      assert Overview.counts_as(%HealthStatusSettings{}, :alarm, "disk_full") == :none
+      assert Overview.counts_as(settings, :flapping, nil) == :warning
     end
   end
 

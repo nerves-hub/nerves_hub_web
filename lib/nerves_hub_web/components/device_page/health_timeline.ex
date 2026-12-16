@@ -26,6 +26,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Devices.ConnectionTimeline
   alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.AlarmRule
+  alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Names
   alias NervesHub.HealthDetections.Timeline
@@ -183,7 +185,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
             <div class="col-span-2 flex min-w-0 items-start gap-2 @4xl:col-span-1">
               <span class={["mt-1.25 size-2 shrink-0 rounded-xs", mark_class(row.detection)]} aria-hidden="true"></span>
               <div class="flex min-w-0 flex-col">
-                <span class="truncate text-ui/4.5 font-medium text-content-strong">{row.title}</span>
+                <span class={["truncate text-ui/4.5 font-medium text-content-strong", row.detection.kind == :alarm && "font-mono"]}>{row.title}</span>
                 <span class="truncate text-2xs/4 text-content-faint" title={row.subtitle}>{row.subtitle}</span>
               </div>
             </div>
@@ -230,7 +232,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
 
   @doc """
   A detection as a dialog or a flash names it: "Memory over 85%", "Flapping
-  connections", "Memory anomaly", "CPU outlier".
+  connections", "Memory anomaly", "CPU outlier", or an alarm by its whole
+  name, "SoilProbe.BatteryLow".
   """
   @spec name(Detection.t(), map()) :: String.t()
   def name(%Detection{kind: :threshold} = detection, labels), do: Names.detection(detection, labels)
@@ -238,6 +241,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   def name(%Detection{kind: :update_failure} = detection, _labels), do: Names.update_failure(detection)
   def name(%Detection{kind: :anomaly, key: key}, labels), do: "#{Names.metric(key, labels)} anomaly"
   def name(%Detection{kind: :outlier, key: key}, labels), do: "#{Names.metric(key, labels)} outlier"
+  def name(%Detection{kind: :alarm, key: key}, _labels), do: key
 
   ## The band
 
@@ -350,6 +354,8 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   defp reason(%Detection{kind: :outlier, key: key}, _status, labels),
     do: "it was unlike its peers on #{Names.in_sentence(key, labels)}"
 
+  defp reason(%Detection{kind: :alarm, key: key}, _status, _labels), do: "the #{key} alarm was raised"
+
   # Time asleep or offline, drawn over the band, which keeps its status
   # through both. Spans too close together to tell apart are drawn as one,
   # asleep only if every one of them was.
@@ -460,13 +466,44 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
       detection: detection,
       open?: is_nil(detection.ended_at),
       title: title(detection, labels),
-      subtitle: "#{kind_label(detection.kind)} · #{when_text(detection, time_zone)}",
-      toward: toward(detection, counted, now, time_zone),
+      subtitle: subtitle(detection, time_zone),
+      toward: detection |> toward(counted, now, time_zone) |> by_rule(detection, assigns.counting),
       stage: stage(detection, time_zone),
       bars: bars(detection, counted, from, until, now),
       ticks: ticks(detection, from, until)
     }
   end
+
+  # "Alarm · battery at 3.41 V · raised 3 times · since Dec 9, 4:15 PM": an
+  # alarm adds what the device said about it and how often it was raised.
+  defp subtitle(%Detection{kind: :alarm} = detection, time_zone) do
+    raises = round(detection.latest || 1)
+
+    [
+      kind_label(:alarm),
+      Detection.description(detection),
+      raises > 1 && "raised #{raises} times",
+      when_text(detection, time_zone)
+    ]
+    |> Enum.filter(&is_binary/1)
+    |> Enum.join(" · ")
+  end
+
+  defp subtitle(detection, time_zone), do: "#{kind_label(detection.kind)} · #{when_text(detection, time_zone)}"
+
+  # An alarm says which rule decided what it counts as.
+  defp by_rule(toward, %Detection{kind: :alarm, key: key}, counting) do
+    sub =
+      case AlarmSettings.rule_for(counting.alarms, key) do
+        %AlarmRule{pattern: ^key} -> "By its own rule"
+        %AlarmRule{pattern: pattern} -> "By the #{pattern} rule"
+        nil -> "As any other alarm"
+      end
+
+    %{toward | sub: sub}
+  end
+
+  defp by_rule(toward, _detection, _counting), do: toward
 
   defp title(%Detection{kind: :threshold} = detection, labels), do: Names.detection(detection, labels)
   defp title(%Detection{kind: :flapping} = detection, _labels), do: Names.flapping(detection)
@@ -480,12 +517,14 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
        do: "#{Names.metric(key, labels)} #{Names.value(key, latest)}, peers #{Names.value(key, typical)}"
 
   defp title(%Detection{kind: :outlier, key: key}, labels), do: "Unlike its peers on #{Names.metric(key, labels)}"
+  defp title(%Detection{kind: :alarm, key: key}, _labels), do: key
 
   defp kind_label(:threshold), do: "Threshold"
   defp kind_label(:flapping), do: "Flapping connections"
   defp kind_label(:update_failure), do: "Failing updates"
   defp kind_label(:anomaly), do: "Anomaly"
   defp kind_label(:outlier), do: "Outlier"
+  defp kind_label(:alarm), do: "Alarm"
 
   defp mark_class(%Detection{kind: :threshold}),
     do: "bg-[linear-gradient(90deg,var(--color-warning)_50%,var(--color-alert)_50%)]"
@@ -494,6 +533,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   defp mark_class(%Detection{kind: :update_failure}), do: "bg-update-failure"
   defp mark_class(%Detection{kind: :anomaly}), do: "bg-anomaly"
   defp mark_class(%Detection{kind: :outlier}), do: "bg-outlier"
+  defp mark_class(%Detection{kind: :alarm}), do: "bg-alarm"
 
   defp when_text(%Detection{ended_at: nil, started_at: started_at}, time_zone),
     do: "since #{short(started_at, time_zone)}"
@@ -630,6 +670,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
   defp ending(%Detection{end_reason: :recovered, kind: :flapping}), do: "Held its connection"
   defp ending(%Detection{end_reason: :recovered, kind: :update_failure}), do: "Took firmware"
   defp ending(%Detection{end_reason: :reset, kind: :update_failure}), do: "Nothing left to take"
+  defp ending(%Detection{end_reason: :recovered, kind: :alarm}), do: "Stayed clear"
   defp ending(%Detection{end_reason: :reset}), do: "Reset by an update"
   defp ending(%Detection{end_reason: :offline}), do: "Stopped reporting"
   defp ending(%Detection{end_reason: :switched_off}), do: "Switched off"
@@ -695,6 +736,11 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
 
   defp bar(:update_failure, :confirmed, true),
     do: "bg-update-failure-ended inset-ring inset-ring-update-failure-ended-edge"
+
+  defp bar(:alarm, :suspected, false), do: "alarm-hatch inset-ring inset-ring-alarm"
+  defp bar(:alarm, :confirmed, false), do: "bg-alarm"
+  defp bar(:alarm, :suspected, true), do: "alarm-ended-hatch inset-ring inset-ring-alarm-ended-edge"
+  defp bar(:alarm, :confirmed, true), do: "bg-alarm-ended inset-ring inset-ring-alarm-ended-edge"
 
   # A failing updates row marks each failure it kept on its bar.
   defp ticks(%Detection{kind: :update_failure} = detection, from, until) do

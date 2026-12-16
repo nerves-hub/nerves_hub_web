@@ -15,6 +15,7 @@ defmodule NervesHub.Products.Notification do
   # release fails to read a notification with a kind added after it. Add a
   # kind in one release and start writing it in the next.
   @kinds [
+    :alarm_names_limit,
     :chat_webhook_disabled,
     :connecting_code_failure,
     :device_bulk_create,
@@ -36,6 +37,7 @@ defmodule NervesHub.Products.Notification do
   # Kinds raised per device, which a problem across the fleet raises for
   # every device it hits. The list shows each as one card holding its devices.
   @device_kinds [
+    :alarm_names_limit,
     :duplicate_device_identifier,
     :extension_failure,
     :invalid_device_metadata,

@@ -7,6 +7,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.ErrorReports.ErrorGroup
   alias NervesHub.Firmwares.Firmware
+  alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.HealthDetections.HealthStatusSettings
   alias NervesHub.HealthDetections.UpdateFailureSettings
@@ -232,6 +233,69 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
     |> Outliers.metrics()
     |> Outliers.rows()
     |> Enum.map_join(", ", fn {_kind, name} -> name end)
+  end
+
+  @doc """
+  Records a change to a product's alarm settings.
+
+  Lists only the rules added, removed or given another level, then the
+  default and the minutes where they changed, so an edit to one of 50 rules
+  stays short. Writes nothing when nothing changed.
+  """
+  @spec audit_alarm_settings_saved(AuditLogs.actor(), Product.t(), AlarmSettings.t(), AlarmSettings.t()) :: :ok
+  def audit_alarm_settings_saved(actor, product, %AlarmSettings{} = was, %AlarmSettings{} = now) do
+    rules = rule_changes(was, now)
+
+    changes =
+      Enum.filter(
+        [
+          rules != [] && "changed what alarms count as: #{Enum.join(rules, ", ")}",
+          alarm_minutes(was) != alarm_minutes(now) &&
+            "changed when alarm detections confirm and end from #{alarm_minutes(was)} to #{alarm_minutes(now)}"
+        ],
+        &is_binary/1
+      )
+
+    if changes == [] do
+      :ok
+    else
+      AuditLogs.audit!(
+        actor,
+        product,
+        "#{AuditLogs.actor_name(actor)} #{Enum.join(changes, " and ")} in product #{product.name}"
+      )
+    end
+  end
+
+  # ["added \"SoilProbe.*\" as Warning", "removed \"disk_full\"",
+  # "\"Probe.Timeout\" from Warning to Unhealthy", "any other from nothing to
+  # Warning"], in the order of the rules after the change, then those removed.
+  # A pattern is a device's name for its alarm, so it's quoted.
+  defp rule_changes(%AlarmSettings{} = was, %AlarmSettings{} = now) do
+    before = Map.new(was.rules, &{&1.pattern, &1.counts_as})
+    kept = MapSet.new(now.rules, & &1.pattern)
+
+    added_or_changed =
+      for %{pattern: pattern, counts_as: level} <- now.rules, Map.get(before, pattern) != level do
+        case Map.fetch(before, pattern) do
+          {:ok, was_level} -> "\"#{pattern}\" from #{counted_as(was_level)} to #{counted_as(level)}"
+          :error -> "added \"#{pattern}\" as #{counted_as(level)}"
+        end
+      end
+
+    removed = for %{pattern: pattern} <- was.rules, not MapSet.member?(kept, pattern), do: "removed \"#{pattern}\""
+
+    default =
+      if was.default == now.default,
+        do: [],
+        else: ["any other from #{counted_as(was.default)} to #{counted_as(now.default)}"]
+
+    added_or_changed ++ removed ++ default
+  end
+
+  # "confirmed 10 minutes after it's raised, ended 15 minutes after it clears"
+  defp alarm_minutes(%AlarmSettings{} = settings) do
+    "confirmed #{settings.confirm_minutes} minutes after it's raised, ended #{settings.clear_minutes} minutes after it clears"
   end
 
   @spec audit_health_status_saved(AuditLogs.actor(), Product.t(), HealthStatusSettings.t(), HealthStatusSettings.t()) ::

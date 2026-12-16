@@ -80,7 +80,7 @@ without being asked.
 | Field | Required | Notes |
 | --- | --- | --- |
 | `alarm` | yes | The alarm's name. A string. |
-| `description` | no | Shown next to the name. A string, or anything else, which is stored as its printed form. |
+| `description` | no | Shown next to the name. A string, or anything else, which is stored as its printed form. Only its first 1,000 characters are kept, and none of it if it isn't valid UTF-8 or holds a NUL. |
 | `raised_at` | no, but send it | ISO 8601 with an offset. When the device raised the alarm. See [Timestamps](#timestamps). |
 
 Raising an alarm that is already raised doesn't open a new episode. It updates
@@ -105,8 +105,8 @@ Clearing an alarm that is not raised does nothing.
 - A leading `Elixir.` is stripped, since that is how the Erlang alarm handler
   names a module alarm. `Elixir.MyApp.HighTemp` is stored and shown as
   `MyApp.HighTemp`.
-- A name that is empty after that, or longer than **255 characters**, is
-  ignored.
+- A name that is empty after that, longer than **255 characters**, not valid
+  UTF-8, or holding a NUL, is ignored.
 
 ### Timestamps
 
@@ -154,6 +154,10 @@ would have changed. However many messages are dropped, only one sync is sent.
 The device's currently raised alarms are stored in PostgreSQL, where the device
 page, the devices list's alarm filter and the advanced query's `alarm` field all
 read them. Whenever that set changes, an open device page updates straight away.
+
+Each raised alarm is also kept as a health detection, which says what it
+does to the device's health status. See
+[health_detections.md](health_detections.md#alarms).
 
 Each raise and each clear is also recorded as **history** in ClickHouse. A
 NervesHub deployment without ClickHouse keeps the current set and skips the
