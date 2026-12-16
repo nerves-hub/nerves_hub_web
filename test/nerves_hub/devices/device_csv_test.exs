@@ -269,8 +269,15 @@ defmodule NervesHub.Devices.DeviceCSVTest do
       assert parse_certificates(pem <> "a note about this device") == neither
       assert parse_certificates(pem <> key) == neither
 
-      assert parse_certificates(pem <> "-----BEGIN CERTIFICATE-----\nQUJD\n") ==
-               {:ok, [{:error, {"certificates", "has a PEM certificate that isn't valid X.509"}}]}
+      invalid = {:ok, [{:error, {"certificates", "has a PEM certificate that isn't valid X.509"}}]}
+
+      # Unterminated, base64 cut short, and armour headers that don't parse.
+      assert parse_certificates(pem <> "-----BEGIN CERTIFICATE-----\nQUJD\n") == invalid
+      assert parse_certificates("-----BEGIN CERTIFICATE-----\nMIIBa\n-----END CERTIFICATE-----") == invalid
+
+      assert parse_certificates(
+               "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: NOPE\n\nQUJD\n-----END CERTIFICATE-----"
+             ) == invalid
     end
 
     test "refuses a row with more than 100 certificates, in blocks or in one block" do

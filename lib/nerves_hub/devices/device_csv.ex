@@ -598,10 +598,12 @@ defmodule NervesHub.Devices.DeviceCSV do
     end
   end
 
+  # `:public_key.pem_decode/1` raises on armour or base64 it can't read, an
+  # unterminated block raising `FunctionClauseError`.
   defp pem_certificates(pem) do
     for {:Certificate, der, :not_encrypted} <- :public_key.pem_decode(pem), do: der
   rescue
-    _ -> []
+    _ in [ArgumentError, ErlangError, FunctionClauseError, MatchError] -> []
   end
 
   defp record_string(attrs, key) do

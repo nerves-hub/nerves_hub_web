@@ -322,7 +322,7 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
         "Bulk create Devices from a manifest: a Microchip Trust and Go manifest, or the devices CSV an export " <>
           "downloads (`format: csv`), which creates each device with its description, tags and certificates. " <>
           "The manifest is read before the import starts: an unknown format, more than #{max_entries()} entries, or an " <>
-          "entry that can't be read, gets a 422 keyed by where each problem is, such as `entries[3].payload` " <>
+          "entry that can't be read gets a 422 keyed by where each problem is, such as `entries[3].payload` " <>
           "(counting entries from 0, and a CSV's from the row after its header), and no device is created. " <>
           "The first 100 problems are listed, and `entries` counts any more.",
         :bulk_import,
