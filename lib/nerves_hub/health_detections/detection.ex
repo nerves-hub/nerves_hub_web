@@ -241,10 +241,8 @@ defmodule NervesHub.HealthDetections.Detection do
 
     # The failures are kept from the latest back, so those since are all
     # there only while one from before is too.
-    with true <- since < length(failures),
-         at when at > 0 <- trunc(latest) - since,
-         do: at,
-         else: (_unknown -> nil)
+    at = trunc(latest) - since
+    if since < length(failures) and at > 0, do: at
   end
 
   def confirmed_at_failure(%__MODULE__{}), do: nil

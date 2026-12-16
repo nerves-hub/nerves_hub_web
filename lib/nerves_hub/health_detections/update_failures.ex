@@ -172,8 +172,9 @@ defmodule NervesHub.HealthDetections.UpdateFailures do
 
   @doc """
   How each firmware the failing updates detections are updating to has gone
-  in the deployment group that sends it, by `{firmware_uuid, deployment_id}`,
-  for the Failing updates tab grouped by firmware. A pair whose group has no
+  in the deployment group that sends it, by `{firmware_uuid, deployment_id}`.
+
+  For the Failing updates tab grouped by firmware. A pair whose group has no
   release of the firmware is left out. Counted from `device_update_attempts`
   over every device, so it's only for a member who sees every one.
   """

@@ -403,12 +403,14 @@ defmodule NervesHub.HealthDetections.UpdateFailureDetector do
 
   @doc """
   Ends as `:reset` the open failing updates detections whose device has
-  nothing left to take: the group that sent its latest failure is no longer
-  its group, or that group's release is the firmware it runs. One from an
-  update sent by hand, with no group, is left for a success or a person to
-  end. Each chunk of #{@reset_chunk} is ended in a transaction of its own,
-  under its products' settings locks, and its changes announced. Returns how
-  many it ended.
+  nothing left to take, and returns how many it ended.
+
+  A device has nothing left to take when the group that sent its latest
+  failure is no longer its group, or that group's release is the firmware it
+  runs. One from an update sent by hand, with no group, is left for a
+  success or a person to end. Each chunk of #{@reset_chunk} is ended in a
+  transaction of its own, under its products' settings locks, and its
+  changes announced.
   """
   @spec reset_settled(DateTime.t()) :: non_neg_integer()
   def reset_settled(now \\ DateTime.utc_now()) do

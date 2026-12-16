@@ -652,7 +652,8 @@ html:has(#product-sidebar[data-attention="waiting"]) .menu-attention {
   );
 }
 
-/* Failing updates that aren't confirmed yet, as flapping's are. */
+/* A failing update that's suspected but not confirmed, as flapping's:
+   in diagonal stripes over its wash. The ended one's paler. */
 @utility update-failure-hatch {
   background: repeating-linear-gradient(
     135deg,
