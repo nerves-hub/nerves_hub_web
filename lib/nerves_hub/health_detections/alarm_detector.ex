@@ -106,7 +106,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
       Enum.flat_map(raised, fn {name, description, at} ->
         on_raise(device, name, description, clamp(at, now), open, quiet, settings, now)
       end) ++
-        Enum.flat_map(cleared, fn {name, at} -> on_clear(name, clamp(at, now), open, quiet) end)
+        Enum.flat_map(cleared, fn {name, at} -> on_clear(name, clamp(at, now), open, quiet, settings) end)
 
     writes
     |> within_cap(device.device_id, now)
@@ -178,19 +178,30 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     |> Repo.aggregate(:count)
   end
 
-  defp on_clear(name, at, open, quiet) do
+  defp on_clear(name, at, open, quiet, settings) do
     case {Map.get(open, name), Map.get(quiet, name)} do
       {%Detection{} = detection, _quiet} ->
-        at = later(at, detection.latest_at)
-        [{:update, detection, %{latest_at: at, metadata: edge(detection.metadata, at, :cleared, nil)}}]
+        [{:update, detection, clear_changes(detection, later(at, detection.latest_at), settings)}]
 
       {nil, %Detection{} = detection} ->
-        at = later(at, detection.latest_at)
-        [{:quiet, detection, %{latest_at: at, metadata: edge(detection.metadata, at, :cleared, nil)}}]
+        [{:quiet, detection, clear_changes(detection, later(at, detection.latest_at), settings)}]
 
       {nil, nil} ->
         []
     end
+  end
+
+  # A clear marks it clear as of `at`. An open one still suspected that had
+  # stayed raised its `confirm_minutes` by then is confirmed first, as of
+  # when it was due: the minute check may not have reached it yet.
+  defp clear_changes(%Detection{} = detection, at, settings) do
+    changes = %{latest_at: at, metadata: edge(detection.metadata, at, :cleared, nil)}
+    confirms_at = confirms_at(detection.last_outside_at, settings)
+
+    if is_nil(detection.ended_at) and detection.stage == :suspected and Detection.raised?(detection) and
+         due?(confirms_at, at),
+       do: Map.merge(changes, %{stage: :confirmed, confirmed_at: confirms_at}),
+       else: changes
   end
 
   # A raise carries the episode on, and confirms it at its third raise or
@@ -353,12 +364,13 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
       {gone, rest} =
         Enum.split_with(detections, &(Detection.raised?(&1) and not MapSet.member?(stored, {&1.device_id, &1.key})))
 
-      writes =
+      settled =
         rest
         |> Enum.map(&settle_one(&1, Map.get(settings, &1.product_id, %AlarmSettings{}), now))
         |> Enum.reject(&is_nil/1)
 
-      :ok = write(Enum.map(gone, &cleared_now(&1, now)) ++ writes, now)
+      writes = Enum.map(gone, &cleared_now(&1, Map.get(settings, &1.product_id, %AlarmSettings{}), now)) ++ settled
+      :ok = write(writes, now)
 
       counts = %{
         confirmed: Enum.count(writes, &match?({:update, _detection, %{stage: :confirmed}}, &1)),
@@ -382,9 +394,8 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   end
 
   # A detection whose alarm has gone without a clear: cleared now.
-  defp cleared_now(%Detection{} = detection, now) do
-    at = later(now, detection.latest_at)
-    changes = %{latest_at: at, metadata: edge(detection.metadata, at, :cleared, nil)}
+  defp cleared_now(%Detection{} = detection, settings, now) do
+    changes = clear_changes(detection, later(now, detection.latest_at), settings)
     if is_nil(detection.ended_at), do: {:update, detection, changes}, else: {:quiet, detection, changes}
   end
 

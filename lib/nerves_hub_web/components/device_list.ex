@@ -564,10 +564,9 @@ defmodule NervesHubWeb.Components.DeviceList do
     assigns = assign(assigns, summary: summary, alarm: alarm_lead(assigns.health))
 
     ~H"""
-    <span :if={@alarm} class="truncate text-xs/4 text-alert-content max-sm:text-ui/4 max-sm:font-medium max-sm:whitespace-normal">
-      Unhealthy · <span class="text-alarm-content"><span class="font-mono">{@alarm.name}</span> alarm{@alarm.more}</span>
+    <span class="truncate text-xs/4 text-alert-content max-sm:text-ui/4 max-sm:font-medium max-sm:whitespace-normal">
+      Unhealthy · <span :if={@alarm} class="text-alarm-content"><span class="font-mono">{@alarm.name}</span> alarm{@alarm.more}</span>{if !@alarm, do: @summary}
     </span>
-    <span :if={!@alarm} class="truncate text-xs/4 text-alert-content max-sm:text-ui/4 max-sm:font-medium max-sm:whitespace-normal">Unhealthy · {@summary}</span>
     """
   end
 

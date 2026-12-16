@@ -207,6 +207,37 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert {:ok, %{ended: 1}} = AlarmDetector.check(later(now, 15))
     end
 
+    test "confirms one that clears after its minutes but before the check reached it", context do
+      %{device: device, info: info, now: now} = context
+      :ok = AlarmDetector.record(info, [{"BatteryLow", nil, now}], [], now)
+      assert [%Detection{stage: :suspected}] = alarms(device)
+
+      cleared_at = DateTime.add(now, 10 * 60 + 30, :second)
+      :ok = AlarmDetector.record(info, [], [{"BatteryLow", cleared_at}], cleared_at)
+
+      assert [%Detection{stage: :confirmed} = detection] = alarms(device)
+      assert detection.confirmed_at == later(now, 10)
+      refute Detection.raised?(detection)
+    end
+
+    test "leaves one that clears before its minutes suspected", %{device: device, info: info, now: now} do
+      :ok = AlarmDetector.record(info, [{"BatteryLow", nil, now}], [], now)
+      :ok = AlarmDetector.record(info, [], [{"BatteryLow", later(now, 5)}], later(now, 5))
+
+      assert [%Detection{stage: :suspected, confirmed_at: nil}] = alarms(device)
+    end
+
+    test "confirms one whose alarm went from device_alarms after its minutes", context do
+      %{device: device, info: info, now: now} = context
+      # Opened with no row in device_alarms, as if a node on an earlier
+      # release had cleared it since.
+      :ok = AlarmDetector.record(info, [{"BatteryLow", nil, now}], [], now)
+
+      assert {:ok, %{gone: 1, confirmed: 1}} = AlarmDetector.check(later(now, 11))
+      assert [%Detection{stage: :confirmed} = detection] = alarms(device)
+      assert detection.confirmed_at == later(now, 10)
+    end
+
     test "leaves an alarm raised on a device that went offline open", %{device: device, info: info, now: now} do
       :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 30))
 

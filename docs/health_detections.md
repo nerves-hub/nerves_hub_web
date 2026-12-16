@@ -464,8 +464,8 @@ sending ever new names would otherwise add rows without end. A raise past
 that opens no detection and logs a warning, though the alarm is still kept
 in `device_alarms`.
 
-Dismissing one ends the detection, not the alarm, which stays raised on the
-device. It writes an `alarm_dismissed` entry to the device's Activity tab.
+Dismissing one ends the detection and doesn't clear the alarm on the device.
+It writes an `alarm_dismissed` entry to the device's Activity tab.
 The alarm stays quiet on that device: its raises and clears go on the
 dismissed row, and nothing new opens until it has stayed clear for
 `clear_minutes`, when the check sets its `cleared_at`.
