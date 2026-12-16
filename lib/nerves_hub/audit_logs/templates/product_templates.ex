@@ -236,21 +236,24 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   end
 
   @doc """
-  Records a change to how a product's devices' alarms are kept as
-  detections and what each counts as: only the rules added, removed or
-  changed, so an edit to one of 50 rules stays short. Writes nothing when
-  nothing changed.
+  Records a change to a product's alarm settings.
+
+  Lists only the rules added, removed or given another level, then the
+  default and the minutes where they changed, so an edit to one of 50 rules
+  stays short. Writes nothing when nothing changed.
   """
   @spec audit_alarm_settings_saved(AuditLogs.actor(), Product.t(), AlarmSettings.t(), AlarmSettings.t()) :: :ok
   def audit_alarm_settings_saved(actor, product, %AlarmSettings{} = was, %AlarmSettings{} = now) do
+    rules = rule_changes(was, now)
+
     changes =
-      Enum.reject(
+      Enum.filter(
         [
-          rule_changes(was, now) != [] && "changed what alarms count as: #{Enum.join(rule_changes(was, now), ", ")}",
+          rules != [] && "changed what alarms count as: #{Enum.join(rules, ", ")}",
           alarm_minutes(was) != alarm_minutes(now) &&
             "changed when alarm detections confirm and end from #{alarm_minutes(was)} to #{alarm_minutes(now)}"
         ],
-        &(&1 == false)
+        &is_binary/1
       )
 
     if changes == [] do

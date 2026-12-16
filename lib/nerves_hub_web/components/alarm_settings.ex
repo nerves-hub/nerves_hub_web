@@ -230,7 +230,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
 
   defp adding_error(pattern, rules) do
     cond do
-      String.length(pattern) > AlarmRule.max_length() -> "That's longer than an alarm's name can be."
+      length(String.codepoints(pattern)) > AlarmRule.max_length() -> "That's longer than an alarm's name can be."
       Enum.any?(rules, &(&1.pattern == pattern)) -> "There's a rule for that already."
       length(rules) >= Settings.max_rules() -> "A product can have at most #{Settings.max_rules()} rules."
       true -> nil

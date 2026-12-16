@@ -30,7 +30,7 @@ defmodule NervesHub.HealthDetections.AlarmRule do
     |> cast(attrs, [:pattern, :counts_as])
     |> update_change(:pattern, &String.trim/1)
     |> validate_required([:pattern, :counts_as])
-    |> validate_length(:pattern, max: @max_length)
+    |> validate_length(:pattern, max: @max_length, count: :codepoints)
     |> validate_change(:pattern, fn :pattern, pattern ->
       if pattern == "*", do: [pattern: "needs a name before the *"], else: []
     end)

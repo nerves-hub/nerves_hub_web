@@ -1025,7 +1025,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
     minutes = HealthDetections.alarm_settings(product).clear_minutes
 
     "until the alarm has been clear for #{Fleet.count_noun(minutes, "minute", "minutes")}. " <>
-      "The alarm stays raised on the device: dismissing doesn't clear it, and raising it again after that is a new detection"
+      "Dismissing doesn't clear the alarm on the device, and raising it again after that is a new detection"
   end
 
   defp until_text(%Detection{kind: :outlier, key: key}, _product, labels),

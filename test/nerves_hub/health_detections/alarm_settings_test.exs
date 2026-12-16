@@ -63,5 +63,16 @@ defmodule NervesHub.HealthDetections.AlarmSettingsTest do
       refute AlarmSettings.changeset(%AlarmSettings{}, %{clear_minutes: 0}).valid?
       refute AlarmSettings.changeset(%AlarmSettings{}, %{confirm_minutes: 1_441}).valid?
     end
+
+    test "counts a pattern's length in code points, not what displays as one" do
+      combining = "e" <> String.duplicate("\u0301", 255)
+      assert String.length(combining) == 1
+
+      refute AlarmSettings.changeset(%AlarmSettings{}, %{rules: [%{pattern: combining, counts_as: :warning}]}).valid?
+
+      assert AlarmSettings.changeset(%AlarmSettings{}, %{
+               rules: [%{pattern: String.duplicate("é", 255), counts_as: :warning}]
+             }).valid?
+    end
   end
 end

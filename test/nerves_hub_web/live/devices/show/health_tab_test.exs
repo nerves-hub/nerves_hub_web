@@ -604,7 +604,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       |> assert_has("#health-why-detection-#{detection.id}", text: "Not confirmed yet.")
       |> click_button("#health-why-detection-#{detection.id} button", "Dismiss")
       |> assert_has("#health-detection-dismiss", text: "Dismiss DiskAlmostFull?")
-      |> assert_has("#health-detection-dismiss", text: "The alarm stays raised on the device")
+      |> assert_has("#health-detection-dismiss", text: "Dismissing doesn't clear the alarm on the device")
       |> assert_has("#health-detection-dismiss-form", text: "It's raised on purpose for now.")
       |> within("#health-detection-dismiss-form", &choose(&1, "Expected change", exact: false))
       |> click_button("#health-detection-dismiss button[type=submit]", "Dismiss")
