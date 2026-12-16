@@ -135,12 +135,16 @@ defmodule NervesHubWeb.Components.AlarmDetections do
   """
   def open_card(assigns) do
     {confirmed, suspected} = Enum.split_with(assigns.open, &(&1.stage == :confirmed))
+    {confirmed, more_confirmed} = shown(confirmed, :confirmed, assigns.show_all)
+    {suspected, more_suspected} = shown(suspected, :suspected, assigns.show_all)
     total = assigns.counts.confirmed + assigns.counts.suspected
 
     assigns =
       assign(assigns,
-        confirmed: shown(confirmed, :confirmed, assigns.show_all),
-        suspected: shown(suspected, :suspected, assigns.show_all),
+        confirmed: confirmed,
+        more_confirmed: more_confirmed,
+        suspected: suspected,
+        more_suspected: more_suspected,
         suspected_count: assigns.counts.suspected,
         total: total,
         cut_short?: length(assigns.open) < total
@@ -151,8 +155,8 @@ defmodule NervesHubWeb.Components.AlarmDetections do
       <div role="table" aria-label="Open alarms" class="flex flex-col">
         <.column_headers :if={@open != []} />
 
-        <.row :for={detection <- elem(@confirmed, 0)} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
-        <.show_more stage={:confirmed} more={elem(@confirmed, 1)} />
+        <.row :for={detection <- @confirmed} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
+        <.show_more stage={:confirmed} more={@more_confirmed} />
 
         <div :if={@suspected_count > 0} id="alarms-not-confirmed" class="flex h-8 items-center gap-2 border-b border-line-subtle bg-surface-muted px-5 text-xs text-content-muted">
           <span class="font-medium text-content-body">Not confirmed yet</span>
@@ -161,11 +165,11 @@ defmodule NervesHubWeb.Components.AlarmDetections do
           </span>
         </div>
 
-        <.row :for={detection <- elem(@suspected, 0)} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
-        <.show_more stage={:suspected} more={elem(@suspected, 1)} />
+        <.row :for={detection <- @suspected} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
+        <.show_more stage={:suspected} more={@more_suspected} />
 
         <p :if={@cut_short?} id="alarms-open-more" class="flex h-10 items-center px-5 text-xs text-content-muted">
-          The list holds the first {delimited(length(@open))} of {delimited(@total)} open. Pick one alarm above to see the rest of it.
+          The list holds the first {delimited(length(@open))} of {delimited(@total)} open. Pick an alarm above to narrow it.
         </p>
 
         <div :if={@open == []} id="alarms-none-open" class="flex flex-col items-center gap-2 px-4 py-10 text-center">

@@ -6,8 +6,7 @@ defmodule NervesHub.HealthDetections.AlarmList do
 
   Every read is for a person and goes through
   `NervesHub.Devices.Visibility.where_visible/2`, so a member who sees only
-  some devices sees only theirs. The open ones are read through the index on
-  each product's open alarm detections.
+  some devices sees only theirs.
   """
 
   import Ecto.Query
