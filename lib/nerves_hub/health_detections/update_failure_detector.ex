@@ -27,7 +27,8 @@ defmodule NervesHub.HealthDetections.UpdateFailureDetector do
   left the group that sent it.
 
   A dismissed one keeps the device quiet until it takes firmware or is sent
-  different firmware, which clears it (`cleared_at`).
+  different firmware, which clears it (`cleared_at`), or until failing
+  updates are turned off, which clears every one in the product.
 
   Status is worked out again in the same transaction whenever one is
   confirmed or a confirmed one ends, and announced once it commits

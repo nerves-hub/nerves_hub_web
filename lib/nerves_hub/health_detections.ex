@@ -352,7 +352,8 @@ defmodule NervesHub.HealthDetections do
   After a threshold, nothing opens for its metric until the metric has been
   back within its warning threshold (`ThresholdDetector`). After failing
   updates, nothing opens until the device takes firmware or is sent
-  different firmware (`UpdateFailureDetector`).
+  different firmware (`UpdateFailureDetector`), or failing updates are
+  turned off.
 
   Writes an Activity entry on the device naming who dismissed it, in the
   same transaction. Finds the detection through `scope`, among the devices

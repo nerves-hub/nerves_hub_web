@@ -214,7 +214,9 @@ defmodule NervesHub.HealthDetections.Detection do
 
   @doc """
   A failing updates detection's failures, oldest first: when each ended and
-  how. Only the latest are kept, so a long run has fewer than `latest`.
+  how.
+
+  Only the latest are kept, so a long run has fewer than `latest`.
   """
   @spec update_failures(t()) :: [{DateTime.t(), update_failure_how()}]
   def update_failures(%__MODULE__{metadata: %{"failures" => failures}}) when is_list(failures) do

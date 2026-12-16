@@ -303,7 +303,7 @@ Failing updates rows have `kind` `update_failure`, `detector`
 | `latest` | How many failures in a row. |
 | `latest_at`, `last_outside_at` | The last failure. |
 | `metadata` | `failures` (the last 50, each `[unix, how]`), `counts` by how, `target` and `source` (`uuid` and `version` of the firmware it was sent and ran), `targets` (the last 10 sent, each with its `failures`), `deployment_id`, and the last failure's `how`, `reason` and, for one that timed out, `progress`. |
-| `cleared_at` | For a dismissed one, when its device took firmware or was sent other firmware. |
+| `cleared_at` | For a dismissed one, when its device took firmware or was sent other firmware, or the product's members turned failing updates off. |
 
 The `AddUpdateFailureDetections` migration opened one for each device
 failing when it ran, from its update attempts since its failure counter
