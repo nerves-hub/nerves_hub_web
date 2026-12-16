@@ -6,8 +6,10 @@ defmodule NervesHub.HealthDetections.AlarmStats do
   under other settings.
 
   Read from the product's alarm detections in PostgreSQL, so it goes back
-  only as far as they do. Each figure is drawn from every device in the
-  product, so the page shows them only to a member who sees every device.
+  only as far as they do. The settings' figures are drawn from every device
+  in the product, so the page shows them only to a member who sees every
+  device. `worst_levels/2` counts only the devices its query reads, which
+  the Alarms tab has already narrowed to those the member sees.
   Which rule covers a name is worked out here, with
   `NervesHub.HealthDetections.AlarmSettings.rule_for/2`, and only the names
   go to the database.
@@ -102,8 +104,7 @@ defmodule NervesHub.HealthDetections.AlarmStats do
     for %AlarmSettings{} = one <- settings do
       levels = Map.new(names, &{&1, AlarmSettings.counts_as(one, &1)})
 
-      %{unhealthy: unhealthy, warning: warning} =
-        worst_by_device(confirmed, Enum.filter(names, &(levels[&1] != :none)), levels)
+      %{unhealthy: unhealthy, warning: warning} = worst_by_device(confirmed, names, levels)
 
       %{confirmed: devices, warning: warning, unhealthy: unhealthy}
     end
@@ -115,22 +116,49 @@ defmodule NervesHub.HealthDetections.AlarmStats do
     |> Repo.one()
   end
 
-  # How many devices are worst at each level, among the names that count.
-  defp worst_by_device(_query, [], _levels), do: %{unhealthy: 0, warning: 0}
+  @doc """
+  How many devices among the alarm detections `query` reads are worst at
+  each level under `settings`.
 
+  `unhealthy` counts the devices worst at Unhealthy and `warning` those
+  worst at Warning; a device whose alarms count for nothing is in neither.
+  `query` must name its detections' binding `:alarm`.
+  """
+  @spec worst_levels(Ecto.Queryable.t(), AlarmSettings.t()) :: %{
+          unhealthy: non_neg_integer(),
+          warning: non_neg_integer()
+        }
+  def worst_levels(query, %AlarmSettings{} = settings) do
+    names =
+      query
+      |> distinct([alarm: f], f.key)
+      |> select([alarm: f], f.key)
+      |> Repo.all()
+
+    worst_by_device(query, names, Map.new(names, &{&1, AlarmSettings.counts_as(settings, &1)}))
+  end
+
+  # How many devices are worst at each level, among the names that count.
   defp worst_by_device(query, names, levels) do
+    case Enum.filter(names, &(levels[&1] != :none)) do
+      [] -> %{unhealthy: 0, warning: 0}
+      counting -> count_worst(query, counting, levels)
+    end
+  end
+
+  defp count_worst(query, names, levels) do
     ranks = Enum.map(names, &if(levels[&1] == :unhealthy, do: 2, else: 1))
 
     by_device =
       query
       |> join(
         :inner,
-        [f],
+        [alarm: f],
         m in fragment("SELECT * FROM unnest(?::text[], ?::integer[]) AS m(name, rank)", ^names, ^ranks),
         as: :names,
         on: m.name == f.key
       )
-      |> group_by([f], f.device_id)
+      |> group_by([alarm: f], f.device_id)
       |> select([names: m], %{rank: max(m.rank)})
 
     counts =
@@ -155,6 +183,7 @@ defmodule NervesHub.HealthDetections.AlarmStats do
   # devices not deleted.
   defp open_since(%Product{id: product_id}, since) do
     from(f in Detection,
+      as: :alarm,
       join: d in Device,
       on: d.id == f.device_id and d.product_id == f.product_id and is_nil(d.deleted_at),
       where: f.product_id == ^product_id and f.kind == :alarm,

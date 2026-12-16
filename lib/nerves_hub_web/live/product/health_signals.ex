@@ -78,6 +78,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHub.Devices.Device
   alias NervesHub.Firmwares
   alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.AlarmList
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.History
   alias NervesHub.HealthDetections.Overview
@@ -87,6 +88,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.HealthProfiles
+  alias NervesHubWeb.Components.AlarmDetections, as: AlarmView
   alias NervesHubWeb.Components.AlarmSettings
   alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.AnomalySettings
@@ -117,11 +119,20 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     "flapping_ended" => :flapping_ended,
     "failing" => :failing,
     "failing_ended" => :failing_ended,
+    "alarms" => :alarms,
+    "alarms_ended" => :alarms_ended,
     "settings" => :settings
   }
 
   @flapping_tabs [:flapping, :flapping_ended]
   @failing_tabs [:failing, :failing_ended]
+  @alarm_tabs [:alarms, :alarms_ended]
+
+  # The longest alarm name, as `NervesHub.Devices.Alarms` stores them.
+  @alarm_name_max 255
+
+  # The most of the alarms that ended in the last day the Alarms tab lists.
+  @recent_alarms 100
 
   # The networks a flapping connection can be narrowed to.
   @interfaces ["wifi", "ethernet", "cellular"]
@@ -190,6 +201,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:failing, nil)
     |> assign(:failing_dismissing, nil)
     |> assign(:failing_show_all?, false)
+    |> assign(:alarms, nil)
+    |> assign(:alarm_dismissing, nil)
+    |> assign(:alarms_show_all, [])
+    |> assign(:alarm_count, 0)
     |> assign(:last_day, %{})
     |> assign(:last_day_for, nil)
     |> assign(:found, nil)
@@ -235,6 +250,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:outlier_filters, parse_outlier_filters(params, tab))
     |> assign(:interface, if(tab in @flapping_tabs, do: one_of(params["interface"], @interfaces)))
     |> assign_failing_params(params, tab)
+    |> assign(:alarm_name, if(tab in @alarm_tabs, do: alarm_name_param(params["alarm"])))
     |> assign(:settings_section, section_param(params, socket.assigns))
     |> assign_threshold_profile_id(params)
     |> assign(:history_days, if(tab == :history, do: days_param(params), else: socket.assigns.history_days))
@@ -260,6 +276,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       if(outliers?, do: [:outliers], else: []),
       if(flapping?, do: @flapping_tabs, else: []),
       @failing_tabs,
+      @alarm_tabs,
       [:settings]
     ])
   end
@@ -739,6 +756,81 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
         socket
         |> assign(:flapping_dismissing, nil)
         |> put_flash(:error, "That flapping connection has already ended.")
+        |> load()
+        |> noreply()
+    end
+  end
+
+  # The Alarms tab's alarm name, kept in the URL.
+  @decorate requires_membership()
+  def handle_event("alarm-filter", params, socket) do
+    socket
+    |> patch_to(%{"alarm" => alarm_name_param(params["alarm"]), "page" => "1"})
+    |> noreply()
+  end
+
+  @decorate requires_membership()
+  def handle_event("alarm-show-all", %{"stage" => stage}, socket) when stage in ["confirmed", "suspected"] do
+    socket
+    |> update(:alarms_show_all, &Enum.uniq([String.to_existing_atom(stage) | &1]))
+    |> noreply()
+  end
+
+  # Dismiss, on an open one's row, asks what it was.
+  @decorate requires_permission(:"health_detection:dismiss")
+  def handle_event("alarm-dismiss-open", %{"id" => id}, socket) do
+    open = if socket.assigns.alarms, do: socket.assigns.alarms.open, else: []
+
+    case Enum.find(open, &(Integer.to_string(&1.id) == to_string(id))) do
+      nil ->
+        noreply(socket)
+
+      detection ->
+        socket
+        |> assign(:alarm_dismissing, %{detection: detection, feedback: "expected", note: ""})
+        |> noreply()
+    end
+  end
+
+  @decorate requires_permission(:"health_detection:dismiss")
+  def handle_event("alarm-dismiss-change", params, socket) do
+    with %{detection: %{id: id}} = dismissing <- socket.assigns.alarm_dismissing,
+         true <- params["detection_id"] == Integer.to_string(id) do
+      socket
+      |> assign(:alarm_dismissing, AnomalyDismissal.change(dismissing, params))
+      |> noreply()
+    else
+      _closed_or_another -> noreply(socket)
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("alarm-dismiss-cancel", _params, socket) do
+    socket
+    |> assign(:alarm_dismissing, nil)
+    |> noreply()
+  end
+
+  @decorate requires_permission(:"health_detection:dismiss")
+  def handle_event("alarm-dismiss", %{"detection_id" => id, "feedback" => feedback} = params, socket) do
+    with {id, ""} <- Integer.parse(to_string(id)),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
+         {:ok, _detection} <- HealthDetections.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
+      socket
+      |> assign(:alarm_dismissing, nil)
+      |> put_flash(:info, "Alarm dismissed. It isn't cleared on the device.")
+      |> load()
+      |> noreply()
+    else
+      {:error, %Ecto.Changeset{}} ->
+        socket
+        |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
+        |> noreply()
+
+      _not_found ->
+        socket
+        |> assign(:alarm_dismissing, nil)
+        |> put_flash(:error, "That alarm has already ended.")
         |> load()
         |> noreply()
     end
@@ -1244,6 +1336,42 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> start_last_day(now)
   end
 
+  # The Alarms tab: the open ones and the ones that ended in the last day,
+  # or a page of the ones that ended in the last 30 days.
+  defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in @alarm_tabs do
+    %{current_scope: scope, product: product, alarm_name: name} = assigns
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+    month = DateTime.add(now, -30, :day)
+    settings = HealthDetections.alarm_settings(product)
+
+    alarms = %{
+      settings: settings,
+      counts: AlarmList.counts(scope, product, name, settings, now),
+      names: AlarmList.names(scope, product, month)
+    }
+
+    alarms =
+      if tab == :alarms do
+        open = AlarmList.list_open(scope, product, name, settings)
+        recent = AlarmList.list_ended(scope, product, name, DateTime.add(now, -1, :day), 1, @recent_alarms)
+
+        Map.merge(alarms, %{open: open, recent: recent, ended: []})
+      else
+        page = AlarmList.list_ended(scope, product, name, month, assigns.page_number, assigns.page_size)
+        Map.merge(alarms, %{open: [], recent: [], ended: page})
+      end
+
+    socket
+    |> assign(:now, now)
+    |> assign(:anomalies, [])
+    |> assign(:total, if(tab == :alarms_ended, do: alarms.counts.ended_month, else: 0))
+    |> assign(:alarms, alarms)
+    |> assign_signals()
+    |> assign(:ranges, nil)
+    |> assign(:recently_updated, [])
+    |> start_last_day(now)
+  end
+
   # The Settings and Outliers tabs list no anomalies, but their tabs still
   # count them.
   defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in [:settings, :outliers] do
@@ -1312,6 +1440,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:anomaly_since, Anomalies.open_since_by_device(scope, product))
     |> assign(:flapping_count, flapping_count)
     |> assign(:update_failure_count, UpdateFailures.open_count(scope, product))
+    |> assign(:alarm_count, AlarmList.open_count(scope, product))
   end
 
   # The open ones split by firmware, when the tab is grouped, with each
@@ -1690,6 +1819,14 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   defp one_of(value, allowed), do: if(value in allowed, do: value)
 
+  # An alarm name to narrow the Alarms tab to, or nil for every one. Its
+  # length is counted in code points, as `NervesHub.Devices.Alarms` counts it.
+  defp alarm_name_param(name) when is_binary(name) and name != "" do
+    if String.valid?(name) and length(String.to_charlist(name)) <= @alarm_name_max, do: name
+  end
+
+  defp alarm_name_param(_name), do: nil
+
   defp atom_param(value, allowed), do: Enum.find(allowed, &(Atom.to_string(&1) == value))
 
   defp integer_param(params, key, default) do
@@ -1779,6 +1916,14 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     })
   end
 
+  defp tab_path(assigns, tab) when tab in @alarm_tabs do
+    list_path(assigns, %{
+      "tab" => Atom.to_string(tab),
+      "alarm" => assigns[:alarm_name],
+      "page_size" => to_string(assigns.page_size)
+    })
+  end
+
   defp tab_path(assigns, :outliers), do: list_path(assigns, %{"tab" => "outliers", "period" => assigns.outliers_period})
 
   defp tab_path(assigns, tab) do
@@ -1822,6 +1967,15 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       "firmware" => assigns.failing_target,
       "group" => if(assigns.failing_grouped?, do: "firmware"),
       "last" => with({uuid, key} <- assigns.failing_last, do: "#{uuid}:#{key}"),
+      "page" => to_string(assigns.page_number),
+      "page_size" => to_string(assigns.page_size)
+    }
+  end
+
+  defp current_params(%{tab: tab} = assigns) when tab in @alarm_tabs do
+    %{
+      "tab" => Atom.to_string(tab),
+      "alarm" => assigns.alarm_name,
       "page" => to_string(assigns.page_number),
       "page_size" => to_string(assigns.page_size)
     }

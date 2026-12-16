@@ -417,11 +417,11 @@ when adding or removing one.
   product has a Health signals page (`live/product/health_signals.ex`, at
   `/health`; the old `/anomalies` address redirects to its Anomalies tab).
   It opens on an Overview tab, then a History tab, an Anomalies
-  tab, an Outliers tab, a Flapping connections tab and a Settings tab. The
-  Anomalies, Outliers and Flapping connections tabs show only where their
-  signal is (anomalies visible, outliers on for a member who sees every
-  device, analytics on for flapping connections). Its Anomalies tab lists
-  the open and the ended,
+  tab, an Outliers tab, a Flapping connections tab, an Alarms tab and a
+  Settings tab. The Anomalies, Outliers and Flapping connections tabs
+  show only where their signal is (anomalies visible, outliers on for a
+  member who sees every device, analytics on for flapping connections).
+  Its Anomalies tab lists the open and the ended,
   filtered by metric family, stage or ending, firmware and device, through
   `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
@@ -553,7 +553,9 @@ when adding or removing one.
   `save_alarms/3`, in the Settings tab's Alarms section,
   `Components.AlarmSettings`, with how many devices each rule covers from
   `AlarmStats`), and none counts until the product's members add one.
-  Dismissing one ends the detection, not the alarm.
+  Dismissing one ends the detection, not the alarm. The Health signals
+  page lists them on its Alarms tab (`AlarmList`, drawn by
+  `Components.AlarmDetections`), narrowed by name in its `alarm` param.
   A device's health status is worked out from its detections
   (`HealthDetections.Status`): the worst level among those that count, by
   what each kind counts as in the product (`products.health_status`,

@@ -484,6 +484,21 @@ The migration that added them opened one for every alarm raised then, up to
 a device's limit of names, started when it was raised, and confirmed if that
 was at least 10 minutes before.
 
+### Where it shows
+
+The product's Health signals page has an Alarms tab
+(`HealthDetections.AlarmList`, drawn by `Components.AlarmDetections`): the
+open ones, confirmed then suspected, the confirmed that count for most at
+the top, and the ones that ended in the last day; or every one that ended
+in the last 30 days. Each row names the alarm whole, with what the device
+said about it, when and how often it was raised, its raises and clears over
+the last day on a strip, and what it does to the device's health by its
+rule. The header counts the devices the confirmed ones make Unhealthy and
+Warning, and the list narrows to one alarm name. A member with
+`health_detection:dismiss` dismisses one from its row. Every read goes
+through `Visibility.where_visible/2`, so a member who sees only some
+devices sees only theirs.
+
 ### What it counts as
 
 A product's alarm rules say what a confirmed alarm counts as, by name. A
