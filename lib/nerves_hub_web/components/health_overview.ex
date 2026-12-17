@@ -217,9 +217,12 @@ defmodule NervesHubWeb.Components.HealthOverview do
           <div role="cell" class="flex w-75 shrink-0 items-center gap-2.5 max-lg:w-full">
             <.swatch kind={driver.kind} />
             <div class="flex min-w-0 flex-col gap-px">
+              <%!-- The link covers the row, the detail under it too, so its title is the detail's,
+                    which is cut short where it's long (the names of the alarms that don't count). --%>
               <.link
                 :if={path}
                 patch={path}
+                title={driver_detail(driver)}
                 class={["truncate text-ui/4 text-content-strong after:absolute after:inset-0 hover:underline", driver.kind == :alarm && driver.key && "font-mono font-medium"]}
               >
                 {driver_name(driver, @labels)}
@@ -227,7 +230,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
               <span :if={!path} class={["truncate text-ui/4 text-content-strong", driver.kind == :alarm && driver.key && "font-mono font-medium"]}>
                 {driver_name(driver, @labels)}
               </span>
-              <span class={["truncate text-2xs text-content-muted", driver.kind == :alarm && !driver.key && "font-mono"]} title={driver_detail(driver)}>
+              <span class={["truncate text-2xs text-content-muted", driver.kind == :alarm && !driver.key && "font-mono"]} title={!path && driver_detail(driver)}>
                 {driver_detail(driver)}
               </span>
             </div>

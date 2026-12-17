@@ -109,6 +109,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     |> refute_has("#health-driver-flapping-connection a[href*='detail=']")
     |> assert_has(driver_link("alarm", "others"))
     |> refute_has("#health-driver-alarm-others a[href*='detail=']")
+    # The link covers the row's detail, so it carries the detail's full text.
+    |> assert_has("#health-driver-alarm-others a[title='disk_full']")
     |> click_link("#health-driver-threshold-cpu_usage_percent a", "CPU over its threshold")
     |> assert_path(page_path(org, product),
       query_params: %{tab: "detections", kind: "threshold", detail: "cpu_usage_percent"}
