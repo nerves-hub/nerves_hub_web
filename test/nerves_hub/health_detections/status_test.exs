@@ -4,6 +4,7 @@ defmodule NervesHub.HealthDetections.StatusTest do
   alias NervesHub.Accounts
   alias NervesHub.Accounts.Scope
   alias NervesHub.AuditLogs.AuditLog
+  alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Fixtures
@@ -13,6 +14,7 @@ defmodule NervesHub.HealthDetections.StatusTest do
   alias NervesHub.HealthDetections.Status
   alias NervesHub.HealthDetections.ThresholdDetector
   alias NervesHub.Products.Product
+  alias NervesHub.Support.Queries
   alias NervesHub.Webhooks.Payloads
   alias NervesHub.Workers.RefreshHealthStatus
   alias Phoenix.Socket.Broadcast
@@ -124,6 +126,17 @@ defmodule NervesHub.HealthDetections.StatusTest do
       end)
     end
 
+    test "lock every device with no row in one query", %{org: org, product: product, firmware: firmware} do
+      ids = for _ <- 1..5, do: Fixtures.device_fixture(org, product, firmware).id
+
+      Repo.transact(fn ->
+        assert {:ok, queries} = Queries.capture(fn -> Status.lock_all(ids) end)
+        assert [_lock] = Enum.filter(queries, &(&1 =~ "pg_advisory_xact_lock"))
+        assert length(advisory_locks()) == 5
+        {:ok, nil}
+      end)
+    end
+
     test "lock a device with no health row by its id", %{device: device} do
       Repo.transact(fn ->
         assert Status.lock(device.id) == nil
@@ -153,6 +166,34 @@ defmodule NervesHub.HealthDetections.StatusTest do
   end
 
   describe "update/1" do
+    test "saves every device whose status changed in one INSERT", context do
+      %{org: org, product: product, firmware: firmware, device: device} = context
+      devices = [device | for(_ <- 1..4, do: Fixtures.device_fixture(org, product, firmware))]
+      for device <- devices, do: threshold(device, "cpu_usage_percent", :warning)
+
+      # One device already has the status it would be given, so it's left as it is.
+      [unchanged | changing] = devices
+      [_change] = Status.update([unchanged.id])
+      %DeviceHealth{updated_at: kept} = health(unchanged)
+
+      {changes, queries} =
+        Queries.capture(fn ->
+          Repo.transact(fn -> {:ok, Status.update(Enum.map(devices, & &1.id))} end) |> elem(1)
+        end)
+
+      assert [_insert] = Enum.filter(queries, &(&1 =~ ~s(INSERT INTO "device_health")))
+      assert length(changes) == 4
+
+      for {%Device{id: id}, %DeviceHealth{device_id: device_id, status: :warning}, nil} <- changes do
+        assert id == device_id
+      end
+
+      assert Enum.sort(for {device, _health, _previous} <- changes, do: device.id) ==
+               Enum.sort(Enum.map(changing, & &1.id))
+
+      assert %DeviceHealth{status: :warning, updated_at: ^kept} = health(unchanged)
+    end
+
     test "keep a status a node on an earlier release judged, which leaves metrics_judged unset", %{device: device} do
       Repo.insert!(%DeviceHealth{device_id: device.id, status: :healthy, status_reasons: %{}})
       assert [{_device, %DeviceHealth{status: :healthy, metrics_judged: true}, :healthy}] = Status.update([device.id])

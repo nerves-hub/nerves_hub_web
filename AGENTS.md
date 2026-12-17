@@ -620,7 +620,8 @@ when adding or removing one.
   (`Components.CountsTowardHealth`).
   Whatever opens, confirms, moves or ends a detection works it out again in
   the same transaction, locking the device's `device_health` row before
-  reading its detections (`Status.update/1`, or `Status.save/4` from health
+  reading its detections (`Status.update/1`, which saves every device whose
+  status changed in one INSERT, or `Status.save/4` from health
   evaluation), and announces it once committed (`Status.announce/1`); a
   change to a whole product queues `Workers.RefreshHealthStatus`. The row
   keeps the detections that count (`causes`) and when the status began
