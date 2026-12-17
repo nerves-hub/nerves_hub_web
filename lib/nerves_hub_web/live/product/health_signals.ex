@@ -1,8 +1,7 @@
 defmodule NervesHubWeb.Live.Product.HealthSignals do
   @moduledoc """
-  A product's health, each part on its own tab: Overview, which it opens
-  on, History, Anomalies, Outliers, Flapping connections, Failing updates
-  and Settings.
+  A product's health, on four tabs: Overview, which it opens on, History,
+  Detections and Settings.
 
   The Overview tab counts the devices at each status, what drives them and
   the devices unhealthy longest (`NervesHub.HealthDetections.Overview`, from
@@ -20,45 +19,48 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   profiles ask first while the open one has unsaved changes. The product
   settings' old Device health address opens the Thresholds section.
 
-  The Anomalies tab lists the open and ended anomalies (a device unlike its
-  own usual range), where a member says whether an ended one was useful, and
-  the Settings tab the metrics watched
-  (`NervesHubWeb.Components.AnomalySettings`). Both show only where
+  The Detections tab lists every detection the member may see, of each
+  kind the product has on (`NervesHub.HealthDetections.DetectionList`, drawn
+  by `NervesHubWeb.Components.Detections`): thresholds and alarms always,
+  failing updates and flapping connections unless they're switched off
+  (flapping connections only where analytics is on), anomalies where
   `NervesHub.Anomalies.visible?/2` allows, so in preview only to server
-  admins. Every read of anomalies takes the member's scope, so a member who
-  sees only some devices sees only theirs, and the peers detector's episodes
-  are left out, since the devices list shows them. Rows come from PostgreSQL;
-  each open one's last day comes from ClickHouse in a task, and a sparkline
-  shows a dash if it doesn't answer. Beside the tabs is how far the usual
-  ranges have got with the metrics watched now (`Anomalies.ranges_status/2`).
+  admins, and outliers where `Outliers.enabled?/1` allows, for a member who
+  sees every device, since a device's peers are drawn from all of them.
+  Every read takes the member's scope.
 
-  The Outliers tab, the devices unlike the others on their firmware and
-  memory size, shows only where `Outliers.enabled?/1` allows, and only to a
-  member who sees every device, since a device's peers are drawn from all
-  of them. Outliers are found once as the page opens (`Outliers.find/3`, in a
-  task), for the tab's count and the rows' "Also an outlier", and again
-  only when the tab's period changes. The tab opens on the group with the
-  most outliers: strips of its devices (`Outliers.spread/5`) over a list of
-  its outliers, each with its furthest metric over the period
-  (`Outliers.lines/5`), both read in one task as the tab opens and when its
-  group or period changes. Another tab reads neither.
+  Open, the list is split by what each detection does to health
+  (`health=` keeps one part), or by device (`group=device`); ended
+  (`view=ended`), it's the last 30 days by the day each ended. Either is
+  narrowed by metric, alarm, network or firmware sent (`detail=`), by the
+  device's firmware (`firmware=`) and by identifier (`search=`). A member who
+  may dismiss a detection does it from its row, in one dialog for every
+  kind, and a member with `anomaly:feedback` says whether an ended anomaly
+  was useful.
 
-  The Flapping connections tab shows devices that keep dropping their
-  connection and coming back (`NervesHub.HealthDetections`), wherever
-  analytics is on: the open ones and the ones that ended in the last day,
-  or every one that ended in the last 30 days, drawn by
-  `NervesHubWeb.Components.FlappingConnections`. Its settings are a section
-  of the Settings tab (`NervesHubWeb.Components.FlappingSettings`), beside
-  the anomalies'.
-
-  The Failing updates tab shows devices that keep failing to take the
-  firmware they're sent (`NervesHub.HealthDetections.UpdateFailures`), for
-  every product: the open ones and the ones that ended in the last day, or
-  every one that ended in the last 30 days, narrowed to one firmware
-  (`firmware=`) or grouped by it (`group=firmware`, narrowed by how each
-  device's last failure ended with `last=`), drawn by
-  `NervesHubWeb.Components.FailingUpdates`. Its settings are a section of
-  the Settings tab (`NervesHubWeb.Components.UpdateFailureSettings`).
+  A rail of kinds narrows the list to those picked (`kind=`, comma
+  separated), each picked or unpicked with a click, and lists every kind
+  while none is. One kind picked alone brings its own tools. Anomalies get each open one's last day from ClickHouse
+  in a task, which shows a dash if it doesn't answer, and how far the
+  usual ranges have got with the metrics watched now
+  (`Anomalies.ranges_status/2`). Outliers get the strips of a group's
+  devices over the list: outliers are found once as the page opens
+  (`Outliers.find/3`, in a task), and the group picked (`peers_firmware=`
+  and `peers_ram=`, else the one with the most) has its strips read
+  (`Outliers.spread/5`) in a task, only while outliers are picked. Where
+  the peers detector keeps no outliers, because the product's anomalies are
+  off (`Anomalies.judged?/1`) or in preview for a member who isn't a
+  server admin, outliers picked list the ones found instead,
+  narrowed by `metric=` and `search=`, each with a line of
+  its furthest metric over the group's band (`Outliers.lines/5`), read with
+  the strips. They aren't detections, so they're picked alone: picking
+  them unpicks the other kinds, and picking another kind unpicks them.
+  Failing
+  updates can be grouped by the firmware they can't take (`group=firmware`,
+  narrowed by how each device last failed with `last=`), drawn by
+  `NervesHubWeb.Components.FailingUpdates`, and alarms by name
+  (`group=alarm`), drawn by `NervesHubWeb.Components.AlarmDetections`. The
+  tabs each kind had before open here, on that kind.
 
   Every product has the page, since every device has a status. Filters
   live in the URL, and what's listed, the status and the product are read
@@ -75,11 +77,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Anomalies.BasicDetector
-  alias NervesHub.Devices.Device
   alias NervesHub.Firmwares
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.AlarmList
   alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.DetectionList
   alias NervesHub.HealthDetections.History
   alias NervesHub.HealthDetections.Overview
   alias NervesHub.HealthDetections.Status
@@ -92,53 +94,48 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   alias NervesHubWeb.Components.AlarmSettings
   alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.AnomalySettings
-  alias NervesHubWeb.Components.DeviceSleep
-  alias NervesHubWeb.Components.Dialog
+  alias NervesHubWeb.Components.DetectionDismissal
+  alias NervesHubWeb.Components.Detections
+  alias NervesHubWeb.Components.DevicePage.HealthTimeline
   alias NervesHubWeb.Components.EarlyRelease
   alias NervesHubWeb.Components.FailingUpdates, as: FailingView
-  alias NervesHubWeb.Components.FlappingConnections, as: FlappingView
   alias NervesHubWeb.Components.FlappingSettings
   alias NervesHubWeb.Components.HealthOverview
   alias NervesHubWeb.Components.HealthSignals, as: HealthSignalsView
   alias NervesHubWeb.Components.HealthStatusSection
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.OutlierSettings
-  alias NervesHubWeb.Components.ProductList
   alias NervesHubWeb.Components.ThresholdSettings
   alias NervesHubWeb.Components.UpdateFailureSettings
   alias Phoenix.LiveView.AsyncResult
 
-  @page_sizes [25, 50, 100]
   @tabs %{
     "overview" => :overview,
     "history" => :history,
-    "open" => :open,
-    "ended" => :ended,
-    "outliers" => :outliers,
-    "flapping" => :flapping,
-    "flapping_ended" => :flapping_ended,
-    "failing" => :failing,
-    "failing_ended" => :failing_ended,
-    "alarms" => :alarms,
-    "alarms_ended" => :alarms_ended,
+    "detections" => :detections,
     "settings" => :settings
   }
 
-  @flapping_tabs [:flapping, :flapping_ended]
-  @failing_tabs [:failing, :failing_ended]
-  @alarm_tabs [:alarms, :alarms_ended]
+  # The tabs each kind had before the Detections tab, and the kind and view
+  # each was.
+  @legacy_tabs %{
+    "open" => {"anomaly", nil},
+    "ended" => {"anomaly", "ended"},
+    "outliers" => {"outlier", nil},
+    "flapping" => {"flapping", nil},
+    "flapping_ended" => {"flapping", "ended"},
+    "failing" => {"update_failure", nil},
+    "failing_ended" => {"update_failure", "ended"},
+    "alarms" => {"alarm", nil},
+    "alarms_ended" => {"alarm", "ended"}
+  }
 
-  # The longest alarm name, as `NervesHub.Devices.Alarms` stores them.
-  @alarm_name_max 255
-
-  # The most of the alarms that ended in the last day the Alarms tab lists.
-  @recent_alarms 100
+  # The longest alarm name, as `NervesHub.Devices.Alarms` stores them: no
+  # metric or alarm the list narrows to is longer.
+  @detail_max 255
 
   # The networks a flapping connection can be narrowed to.
   @interfaces ["wifi", "ethernet", "cellular"]
-
-  # "Ended" counts the anomalies that ended in this many days.
-  @recent_days 7
 
   @refresh_every to_timeout(minute: 1)
 
@@ -154,7 +151,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   @decorate requires_membership()
   def mount(params, _session, %{assigns: %{current_scope: scope, live_action: :redirect}} = socket) do
     # The old address was the anomalies' own page.
-    query = params |> Map.drop(["org_name", "product_name"]) |> Map.put_new("tab", "open")
+    params = params |> Map.drop(["org_name", "product_name"]) |> Map.put_new("tab", "open")
+    query = legacy_query(params) || params
 
     socket
     |> push_navigate(to: ~p"/org/#{scope.org}/#{scope.product}/health?#{query}")
@@ -181,6 +179,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:anomalies?, Anomalies.visible?(scope, scope.product))
     |> assign(:anomaly_settings?, anomaly_settings_shown?(scope, scope.product))
     |> assign(:outliers?, outliers_shown?(scope))
+    |> assign(:outliers_live?, outliers_live?(scope))
     |> assign(:flapping?, HealthDetections.available?())
     |> assign(:history?, HealthDetections.available?() and not Scope.devices_limited?(scope))
     |> assign(:thresholds?, not Scope.devices_limited?(scope))
@@ -193,31 +192,38 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:threshold_unsaved, 0)
     |> assign(:threshold_select_resets, 0)
     |> assign(:product_labels, Products.custom_health_metrics_labels(scope.product))
-    |> assign(:recent_days, @recent_days)
-    |> assign(:dismissing, nil)
-    |> assign(:flapping, nil)
-    |> assign(:flapping_dismissing, nil)
-    |> assign(:flapping_show_all?, false)
-    |> assign(:failing, nil)
-    |> assign(:failing_dismissing, nil)
+    |> assign(:detection_view, :open)
+    |> assign(:detection_group, :detection)
+    |> assign(:detection_filters, nil)
+    |> assign(:detection_expanded, [])
+    |> assign(:detection_dismiss, nil)
+    |> assign_no_selection()
+    |> assign(:bulk_dismiss, nil)
+    |> assign(:detections, nil)
+    |> assign(:counting, Status.counting(scope.product))
+    |> assign(:failing_last, nil)
     |> assign(:failing_show_all?, false)
-    |> assign(:alarms, nil)
-    |> assign(:alarm_dismissing, nil)
+    |> assign(:failing_firmware, nil)
     |> assign(:alarms_show_all, [])
-    |> assign(:alarm_count, 0)
+    |> assign(:alarm_names, nil)
+    |> assign(:ranges, nil)
+    |> assign(:recently_updated, [])
+    |> assign(:flapping_count, 0)
+    |> assign(:update_failure_count, 0)
     |> assign(:last_day, %{})
     |> assign(:last_day_for, nil)
     |> assign(:found, nil)
-    |> assign(:searching_period, nil)
     |> assign(:found_at, nil)
-    |> assign(:outlier_ids, MapSet.new())
-    |> assign(:outliers_period, period_param(params))
+    |> assign(:outlier_metric, nil)
+    |> assign(:outlier_rows, [])
+    |> assign(:outlier_metric_options, [])
+    |> assign(:outlier_devices, %{})
+    |> assign(:outliers_period, Outliers.default_period())
     |> assign(:history_days, days_param(params))
-    |> assign(:outlier_group, group_param(params))
+    |> assign(:outlier_group, group_param(legacy_query(params) || params))
     |> assign(:group_reads, AsyncResult.loading())
     |> assign(:group_reading, nil)
     |> assign(:group_reads_for, nil)
-    |> assign(:outlier_devices, %{})
     |> assign(:peer_strips, DisplayPreferences.peer_strips(scope.user.display_preferences))
     |> assign(:changes, nil)
     |> assign(:changes_at, nil)
@@ -233,6 +239,13 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # member who sees only some of them sees none of this.
   defp outliers_shown?(scope), do: Outliers.enabled?(scope.product) and not Scope.devices_limited?(scope)
 
+  # Where the peers detector keeps no outliers, or keeps them for a product
+  # in preview that this member doesn't see, they're listed as found.
+  defp outliers_live?(scope) do
+    %{product: product} = scope
+    outliers_shown?(scope) and not (Anomalies.judged?(product) and Anomalies.visible?(scope, product))
+  end
+
   # The Anomalies settings, with the switch that turns them on, are there
   # whenever the server has anomalies, except while the product is in
   # preview for a member who doesn't see it then.
@@ -242,23 +255,17 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   @impl Phoenix.LiveView
   @decorate requires_membership()
   def handle_params(params, _uri, socket) do
+    # A link to a tab one kind had opens the Detections tab on that kind.
+    params = legacy_query(params) || params
     tab = tab_param(params, socket.assigns)
 
     socket
     |> assign(:tab, tab)
-    |> assign(:filters, parse_filters(params, tab))
-    |> assign(:outlier_filters, parse_outlier_filters(params, tab))
-    |> assign(:interface, if(tab in @flapping_tabs, do: one_of(params["interface"], @interfaces)))
-    |> assign_failing_params(params, tab)
-    |> assign(:alarm_name, if(tab in @alarm_tabs, do: alarm_name_param(params["alarm"])))
-    |> assign(:alarm_grouped?, tab == :alarms and params["group"] == "alarm")
+    |> assign_detection_params(params, tab)
     |> assign(:settings_section, section_param(params, socket.assigns))
     |> assign_threshold_profile_id(params)
     |> assign(:history_days, if(tab == :history, do: days_param(params), else: socket.assigns.history_days))
-    |> assign(:page_number, integer_param(params, "page", 1))
-    |> assign(:page_size, page_size_param(params))
-    |> follow_outlier_params(params, tab)
-    |> assign_outlier_list()
+    |> follow_outlier_params(params)
     |> load()
     |> noreply()
   end
@@ -269,18 +276,153 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     if tab in available_tabs(assigns), do: tab, else: :overview
   end
 
-  defp available_tabs(%{anomalies?: anomalies?, outliers?: outliers?, flapping?: flapping?} = assigns) do
-    Enum.concat([
-      [:overview],
-      if(assigns.history?, do: [:history], else: []),
-      if(anomalies?, do: [:open, :ended], else: []),
-      if(outliers?, do: [:outliers], else: []),
-      if(flapping?, do: @flapping_tabs, else: []),
-      @failing_tabs,
-      @alarm_tabs,
-      [:settings]
-    ])
+  defp available_tabs(assigns) do
+    Enum.concat([[:overview], if(assigns.history?, do: [:history], else: []), [:detections, :settings]])
   end
+
+  # The Detections tab's view, grouping and filters, from its URL. A kind
+  # the member doesn't get, or that's switched off, isn't picked, and a
+  # grouping the kinds picked don't have is By detection. `kind` is the one
+  # kind picked alone, whose tools the tab shows.
+  defp assign_detection_params(%{assigns: assigns} = socket, params, tab) do
+    picked = if tab == :detections, do: picked_param(params["kind"], assigns), else: []
+    kind = only_kind(picked)
+    live? = kind == :outlier and assigns.outliers_live?
+    {view, group} = view_and_group(params, kind, live?)
+    filters = detection_filters(params, assigns, {picked, kind}, view, group)
+
+    socket
+    |> reset_shown({view, group, filters})
+    |> assign(:detection_view, view)
+    |> assign(:detection_group, group)
+    |> assign(:detection_filters, filters)
+    |> assign(:failing_last, if(group == :firmware, do: last_param(params["last"])))
+    |> assign(:outlier_metric, if(live? and params["metric"] in Outliers.families(), do: params["metric"]))
+  end
+
+  # Outliers listed as found have no Ended view and no grouping but their own.
+  defp view_and_group(_params, _kind, true = _live?), do: {:open, :live}
+
+  defp view_and_group(params, kind, false = _live?) do
+    view = if params["view"] == "ended", do: :ended, else: :open
+    {view, group_choice(params["group"], kind, view)}
+  end
+
+  # The filters a view takes from its URL: health only while it's open and
+  # listed, firmware only while it's listed, and a search while it's listed
+  # or outliers are listed as found.
+  defp detection_filters(params, assigns, {picked, kind}, view, group) do
+    listed? = group in [:detection, :device]
+
+    %{
+      kinds: detection_kinds(assigns),
+      picked: picked,
+      kind: kind,
+      health: if(view == :open and listed?, do: atom_param(params["health"], DetectionList.sections())),
+      detail: detail_param(params["detail"], kind),
+      firmware: if(listed?, do: text_param(params["firmware"])),
+      search: if(listed? or group == :live, do: text_param(params["search"]))
+    }
+  end
+
+  # What's shown in full goes back to the first few whenever the view,
+  # grouping or filters change.
+  defp reset_shown(%{assigns: assigns} = socket, {view, group, filters}) do
+    if {assigns.detection_view, assigns.detection_group, assigns.detection_filters} == {view, group, filters} do
+      socket
+    else
+      socket
+      |> assign(:detection_expanded, [])
+      |> assign(:failing_show_all?, false)
+      |> assign(:alarms_show_all, [])
+      |> assign_no_selection()
+    end
+  end
+
+  # By device for any kind, and a kind's own grouping while it's open.
+  defp group_choice("device", _kind, _view), do: :device
+  defp group_choice("firmware", :update_failure, :open), do: :firmware
+  defp group_choice("alarm", :alarm, :open), do: :alarm
+  defp group_choice(_group, _kind, _view), do: :detection
+
+  # The kinds the Detections tab lists for the member, in the rail's order:
+  # thresholds and alarms always, failing updates and flapping connections
+  # unless they're switched off (flapping connections only where analytics
+  # is on), anomalies where they're visible and outliers where they're
+  # shown.
+  defp detection_kinds(%{product: product} = assigns) do
+    Enum.filter(DetectionList.kinds(), fn
+      :update_failure -> HealthDetections.update_failures(product).enabled
+      :flapping -> assigns.flapping? and product.flapping.enabled
+      :anomaly -> assigns.anomalies?
+      :outlier -> assigns.outliers?
+      _always -> true
+    end)
+  end
+
+  # The kinds picked in the URL, in the rail's order, of those the member
+  # gets. Outliers listed as found aren't detections, so they're picked
+  # alone.
+  defp picked_param(value, assigns) when is_binary(value) do
+    named = String.split(value, ",", trim: true)
+    picked = Enum.filter(detection_kinds(assigns), &(Atom.to_string(&1) in named))
+    if assigns.outliers_live? and :outlier in picked, do: [:outlier], else: picked
+  end
+
+  defp picked_param(_value, _assigns), do: []
+
+  defp only_kind([kind]), do: kind
+  defp only_kind(_picked), do: nil
+
+  # The filters as the page lists them now: a save on the Settings tab may
+  # have switched a kind off since they were read from the URL.
+  defp current_filters(%{detection_filters: filters} = assigns) do
+    kinds = detection_kinds(assigns)
+
+    %{
+      filters
+      | kinds: kinds,
+        picked: Enum.filter(filters.picked, &(&1 in kinds)),
+        kind: if(filters.kind in kinds, do: filters.kind)
+    }
+  end
+
+  # A link to one of the tabs each kind had, as the same list on the
+  # Detections tab; nil for any other link.
+  defp legacy_query(%{"tab" => tab} = params) when is_map_key(@legacy_tabs, tab) do
+    {kind, view} = Map.fetch!(@legacy_tabs, tab)
+    group = legacy_group(kind, view, params["group"])
+
+    %{
+      "tab" => "detections",
+      "kind" => kind,
+      "view" => view,
+      "group" => group,
+      "detail" => legacy_detail(kind, params),
+      "last" => if(group == "firmware", do: params["last"]),
+      "search" => params["search"]
+    }
+    |> Map.merge(legacy_firmware(kind, params))
+    |> compact()
+  end
+
+  defp legacy_query(_params), do: nil
+
+  # What each old tab narrowed its list to, now the Detections tab's detail.
+  defp legacy_detail("flapping", params), do: params["interface"]
+  defp legacy_detail("alarm", params), do: params["alarm"]
+  defp legacy_detail("update_failure", params), do: params["firmware"]
+  defp legacy_detail(_kind, _params), do: nil
+
+  defp legacy_group("update_failure", nil, "firmware"), do: "firmware"
+  defp legacy_group("alarm", nil, "alarm"), do: "alarm"
+  defp legacy_group(_kind, _view, _group), do: nil
+
+  # The firmware the Anomalies tab was narrowed to, or the Outliers tab's
+  # group.
+  defp legacy_firmware("anomaly", params), do: %{"firmware" => params["firmware"]}
+  defp legacy_firmware("outlier", params), do: %{"peers_firmware" => params["firmware"], "peers_ram" => params["ram"]}
+  defp legacy_firmware(_kind, _params), do: %{}
 
   # Which settings the Settings tab shows: health status first, then
   # thresholds, flapping connections, failing updates, anomalies and
@@ -448,58 +590,65 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
+  # The Detections tab's filters, kept in the URL. The kind, the view and
+  # the grouping are links.
   @decorate requires_membership()
-  def handle_event("filter", params, socket) do
-    filters = socket.assigns.filters
+  def handle_event("detections-filter", params, socket) do
+    filters = socket.assigns.detection_filters
 
     socket
     |> patch_to(%{
-      "stage" => Map.get(params, "stage", to_param(filters.stage)),
-      "ending" => Map.get(params, "ending", to_param(filters.ending)),
+      "health" => Map.get(params, "health", to_param(filters.health)),
+      "detail" => Map.get(params, "detail", filters.detail),
       "firmware" => Map.get(params, "firmware", filters.firmware),
       "search" => Map.get(params, "search", filters.search),
-      "page" => "1"
+      "last" => nil
     })
     |> noreply()
   end
 
+  # Show N more under a part of the list: a section, a status, a day, or
+  # every device that ended one.
   @decorate requires_membership()
-  def handle_event("paginate", %{"page" => page}, socket) do
-    socket
-    |> patch_to(%{"page" => page})
-    |> noreply()
+  def handle_event("detections-expand", %{"part" => part}, socket) do
+    case expand_part(part) do
+      nil ->
+        noreply(socket)
+
+      part ->
+        socket
+        |> update(:detection_expanded, &Enum.uniq([part | &1]))
+        |> load()
+        |> noreply()
+    end
   end
 
-  @decorate requires_membership()
-  def handle_event("set-paginate-opts", %{"page-size" => page_size}, socket) do
-    socket
-    |> patch_to(%{"page_size" => page_size, "page" => "1"})
-    |> noreply()
-  end
+  # Dismiss, on a row of any kind, asks what it was. Who may depends on its
+  # kind.
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("detection-dismiss-open", %{"id" => id}, socket) do
+    %{current_scope: scope, product: product} = socket.assigns
 
-  # Expected change and Not a problem, from an open one's menu, ask "What
-  # was it?" with that answer picked.
-  @decorate requires_permission(:"anomaly:dismiss")
-  def handle_event("dismiss-open", %{"id" => id, "feedback" => feedback}, socket) do
-    anomaly = Enum.find(socket.assigns.anomalies, &(Integer.to_string(&1.id) == to_string(id) and is_nil(&1.ended_at)))
+    with {id, ""} <- Integer.parse(to_string(id)),
+         {:ok, detection} <- DetectionList.fetch_open(scope, product, detection_kinds(socket.assigns), id) do
+      authorized!(HealthDetections.dismiss_permission(detection), scope)
 
-    if anomaly && match?({:ok, _}, Anomalies.parse_feedback(feedback)) do
       socket
-      |> assign(:dismissing, %{anomaly: anomaly, feedback: feedback, note: ""})
+      |> assign(:detection_dismiss, %{detection: detection, feedback: "expected", note: ""})
       |> noreply()
     else
-      noreply(socket)
+      _ended_or_unseen -> noreply(socket)
     end
   end
 
   # Keeps the answer and the note as they change, so the minute's reload
-  # doesn't put back what the menu picked.
-  @decorate requires_permission(:"anomaly:dismiss")
-  def handle_event("dismiss-change", params, socket) do
-    with %{anomaly: %Anomaly{id: id}} = dismissing <- socket.assigns.dismissing,
-         true <- params["anomaly_id"] == Integer.to_string(id) do
+  # doesn't put back the answer the dialog opened with.
+  @decorate requires_membership()
+  def handle_event("detection-dismiss-change", params, socket) do
+    with %{detection: %{id: id}} = dismissing <- socket.assigns.detection_dismiss,
+         true <- params["detection_id"] == Integer.to_string(id) do
       socket
-      |> assign(:dismissing, AnomalyDismissal.change(dismissing, params))
+      |> assign(:detection_dismiss, AnomalyDismissal.change(dismissing, params))
       |> noreply()
     else
       _closed_or_another -> noreply(socket)
@@ -507,34 +656,168 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   @decorate requires_membership()
-  def handle_event("dismiss-cancel", _params, socket) do
+  def handle_event("detection-dismiss-cancel", _params, socket) do
     socket
-    |> assign(:dismissing, nil)
+    |> assign(:detection_dismiss, nil)
     |> noreply()
   end
 
-  @decorate requires_permission(:"anomaly:dismiss")
-  def handle_event("dismiss", %{"anomaly_id" => id, "feedback" => feedback} = params, socket) do
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("detection-dismiss", %{"detection_id" => id, "feedback" => feedback} = params, socket) do
+    %{current_scope: scope, product: product} = socket.assigns
+
     with {id, ""} <- Integer.parse(to_string(id)),
          {:ok, feedback} <- Anomalies.parse_feedback(feedback),
-         {:ok, _anomaly} <- Anomalies.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
+         {:ok, detection} <- DetectionList.fetch_open(scope, product, detection_kinds(socket.assigns), id),
+         true <- authorized!(HealthDetections.dismiss_permission(detection), scope),
+         {:ok, _dismissed} <- HealthDetections.dismiss_detection(scope, detection, feedback, params["note"]) do
       socket
-      |> assign(:dismissing, nil)
-      |> put_flash(:info, "Anomaly dismissed.")
+      |> assign(:detection_dismiss, nil)
+      |> put_flash(:info, dismissed_text(detection, socket.assigns.product_labels))
       |> load()
       |> noreply()
     else
       {:error, %Ecto.Changeset{}} ->
         socket
-        |> put_flash(:error, "A note can be up to #{Anomaly.note_max_length()} characters.")
+        |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
         |> noreply()
 
       _not_found ->
         socket
-        |> assign(:dismissing, nil)
-        |> put_flash(:error, "That anomaly has already ended.")
+        |> assign(:detection_dismiss, nil)
+        |> put_flash(:error, "That has already ended.")
         |> load()
         |> noreply()
+    end
+  end
+
+  # Selecting open detections to dismiss together, By detection: a row's
+  # checkbox (or on a phone, a card tapped while selecting), a section's,
+  # the header's, and the bulk bar's Select all. Only those the member may
+  # dismiss can be selected (`selectable`).
+  @decorate requires_membership()
+  def handle_event("detection-select", %{"id" => id}, socket) do
+    socket = with_selectable(socket)
+
+    with {id, ""} <- Integer.parse(to_string(id)),
+         true <- Enum.any?(socket.assigns.selectable.ids, &(elem(&1, 0) == id)) do
+      socket
+      |> update(:selected, &if(MapSet.member?(&1, id), do: MapSet.delete(&1, id), else: MapSet.put(&1, id)))
+      |> settle_selection()
+      |> noreply()
+    else
+      _not_selectable -> socket |> settle_selection() |> noreply()
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("detection-select-section", %{"section" => section}, socket) do
+    socket = with_selectable(socket)
+
+    case atom_param(section, DetectionList.sections()) do
+      nil -> socket |> settle_selection() |> noreply()
+      section -> socket |> toggle_selected(for({id, ^section} <- socket.assigns.selectable.ids, do: id)) |> noreply()
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("detection-select-all", params, socket) do
+    socket = with_selectable(socket)
+    ids = Enum.map(socket.assigns.selectable.ids, &elem(&1, 0))
+
+    if params["toggle"] == "true",
+      do: socket |> toggle_selected(ids) |> noreply(),
+      else: socket |> assign(:selected, MapSet.new(ids)) |> settle_selection() |> noreply()
+  end
+
+  @decorate requires_membership()
+  def handle_event("detection-deselect-all", _params, socket) do
+    socket
+    |> assign_no_selection()
+    |> read_selectable_when_capped()
+    |> noreply()
+  end
+
+  # On a phone, Select beside the filters: tapping a card selects it until
+  # Done.
+  @decorate requires_membership()
+  def handle_event("detection-start-selecting", _params, socket) do
+    socket
+    |> assign(:selecting?, true)
+    |> with_selectable()
+    |> noreply()
+  end
+
+  # The bulk bar's Dismiss asks what they were, for every one selected.
+  # Who may depends on the kinds selected.
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("detections-bulk-open", _params, socket) do
+    open_bulk_dismiss(socket, MapSet.to_list(socket.assigns.selected))
+  end
+
+  # Dismiss all on an alarm's card, grouped by alarm: every open one it lists.
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("alarm-dismiss-all", %{"name" => name}, socket) do
+    ids =
+      case socket.assigns.alarm_names do
+        %{open: open} -> for %Detection{key: ^name, id: id} <- open, do: id
+        nil -> []
+      end
+
+    open_bulk_dismiss(socket, ids)
+  end
+
+  # Dismiss all on a firmware's card, grouped by firmware: every open one it
+  # lists, only those of the last failure picked when one is.
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("failing-dismiss-all", params, socket) do
+    open_bulk_dismiss(socket, failing_card_ids(socket.assigns, params["firmware"]))
+  end
+
+  # Keeps the answer and the note as they change, as the single dialog does.
+  @decorate requires_membership()
+  def handle_event("detections-bulk-dismiss-change", params, socket) do
+    case socket.assigns.bulk_dismiss do
+      nil -> noreply(socket)
+      dismissing -> socket |> assign(:bulk_dismiss, AnomalyDismissal.change(dismissing, params)) |> noreply()
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("detections-bulk-dismiss-cancel", _params, socket) do
+    socket
+    |> assign(:bulk_dismiss, nil)
+    |> noreply()
+  end
+
+  # Dismisses what the dialog was opened on, each read again through the
+  # scope: one that ended meanwhile is left as it ended, and one of a kind
+  # the member may no longer dismiss refuses them all.
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("detections-bulk-dismiss", %{"feedback" => feedback} = params, socket) do
+    %{current_scope: scope, product: product} = socket.assigns
+
+    with %{ids: ids} <- socket.assigns.bulk_dismiss,
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback) do
+      detections = DetectionList.fetch_open_all(scope, product, detection_kinds(socket.assigns), ids)
+      :ok = authorize_kinds!(detections, scope)
+
+      case HealthDetections.dismiss_all(scope, Enum.map(detections, & &1.id), feedback, params["note"]) do
+        {:ok, dismissed} ->
+          socket
+          |> assign(:bulk_dismiss, nil)
+          |> assign_no_selection()
+          |> put_flash(:info, bulk_dismissed_text(dismissed, length(ids)))
+          |> load()
+          |> noreply()
+
+        {:error, %Ecto.Changeset{}} ->
+          socket
+          |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
+          |> noreply()
+      end
+    else
+      _closed_or_unknown -> noreply(socket)
     end
   end
 
@@ -568,18 +851,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
-  # The Outliers tab's period and search, kept in the URL. The metric and
-  # the group are links.
-  @decorate requires_membership()
-  def handle_event("outlier-filter", params, socket) do
-    socket
-    |> patch_to(%{
-      "period" => Map.get(params, "period", socket.assigns.outliers_period),
-      "search" => Map.get(params, "search", socket.assigns.outlier_filters.search)
-    })
-    |> noreply()
-  end
-
   # Whether the strips of the group's devices are open, kept for the user.
   @decorate requires_membership()
   def handle_event("toggle-peer-strips", _params, %{assigns: %{current_scope: scope}} = socket) do
@@ -592,39 +863,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
-  # The Flapping connections tab's network, kept in the URL.
-  @decorate requires_membership()
-  def handle_event("flapping-filter", params, socket) do
-    socket
-    |> patch_to(%{"interface" => one_of(params["interface"], @interfaces), "page" => "1"})
-    |> noreply()
-  end
-
-  @decorate requires_membership()
-  def handle_event("flapping-show-all", _params, socket) do
-    socket
-    |> assign(:flapping_show_all?, true)
-    |> noreply()
-  end
-
-  # The Failing updates tab's firmware, kept in the URL. Picking another
-  # drops a card's last-failure choice.
-  @decorate requires_membership()
-  def handle_event("failing-filter", params, socket) do
-    socket
-    |> patch_to(%{"firmware" => uuid_param(params["firmware"]), "last" => nil, "page" => "1"})
-    |> noreply()
-  end
-
-  @decorate requires_membership()
-  def handle_event("failing-group", _params, socket) do
-    socket
-    |> patch_to(%{"group" => if(!socket.assigns.failing_grouped?, do: "firmware"), "last" => nil})
-    |> noreply()
-  end
-
-  # A card's last-failure chip narrows it to those devices; picking it again
-  # shows them all.
+  # A firmware card's last-failure chip narrows it to those devices; picking
+  # it again shows them all.
   @decorate requires_membership()
   def handle_event("failing-last", %{"last" => key} = params, socket) do
     picked = {params["firmware"], key}
@@ -642,150 +882,14 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
-  # Dismiss, on an open one's row, asks what it was.
-  @decorate requires_permission(:"health_detection:dismiss")
-  def handle_event("failing-dismiss-open", %{"id" => id}, socket) do
-    open = if socket.assigns.failing, do: socket.assigns.failing.open, else: []
-
-    case Enum.find(open, &(Integer.to_string(&1.id) == to_string(id))) do
-      nil ->
-        noreply(socket)
-
-      detection ->
-        socket
-        |> assign(:failing_dismissing, %{detection: detection, feedback: "expected", note: ""})
-        |> noreply()
-    end
-  end
-
-  @decorate requires_permission(:"health_detection:dismiss")
-  def handle_event("failing-dismiss-change", params, socket) do
-    with %{detection: %{id: id}} = dismissing <- socket.assigns.failing_dismissing,
-         true <- params["detection_id"] == Integer.to_string(id) do
-      socket
-      |> assign(:failing_dismissing, AnomalyDismissal.change(dismissing, params))
-      |> noreply()
-    else
-      _closed_or_another -> noreply(socket)
-    end
-  end
-
-  @decorate requires_membership()
-  def handle_event("failing-dismiss-cancel", _params, socket) do
-    socket
-    |> assign(:failing_dismissing, nil)
-    |> noreply()
-  end
-
-  @decorate requires_permission(:"health_detection:dismiss")
-  def handle_event("failing-dismiss", %{"detection_id" => id, "feedback" => feedback} = params, socket) do
-    with {id, ""} <- Integer.parse(to_string(id)),
-         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
-         {:ok, _detection} <- HealthDetections.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
-      socket
-      |> assign(:failing_dismissing, nil)
-      |> put_flash(:info, "Failing updates dismissed.")
-      |> load()
-      |> noreply()
-    else
-      {:error, %Ecto.Changeset{}} ->
-        socket
-        |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
-        |> noreply()
-
-      _not_found ->
-        socket
-        |> assign(:failing_dismissing, nil)
-        |> put_flash(:error, "Those failing updates have already ended.")
-        |> load()
-        |> noreply()
-    end
-  end
-
-  # Dismiss, on an open one's row, asks what it was.
-  @decorate requires_permission(:"health_detection:dismiss")
-  def handle_event("flapping-dismiss-open", %{"id" => id}, socket) do
-    open = if socket.assigns.flapping, do: socket.assigns.flapping.open, else: []
-
-    case Enum.find(open, &(Integer.to_string(&1.id) == to_string(id))) do
-      nil ->
-        noreply(socket)
-
-      detection ->
-        socket
-        |> assign(:flapping_dismissing, %{detection: detection, feedback: "expected", note: ""})
-        |> noreply()
-    end
-  end
-
-  @decorate requires_permission(:"health_detection:dismiss")
-  def handle_event("flapping-dismiss-change", params, socket) do
-    with %{detection: %{id: id}} = dismissing <- socket.assigns.flapping_dismissing,
-         true <- params["detection_id"] == Integer.to_string(id) do
-      socket
-      |> assign(:flapping_dismissing, AnomalyDismissal.change(dismissing, params))
-      |> noreply()
-    else
-      _closed_or_another -> noreply(socket)
-    end
-  end
-
-  @decorate requires_membership()
-  def handle_event("flapping-dismiss-cancel", _params, socket) do
-    socket
-    |> assign(:flapping_dismissing, nil)
-    |> noreply()
-  end
-
-  @decorate requires_permission(:"health_detection:dismiss")
-  def handle_event("flapping-dismiss", %{"detection_id" => id, "feedback" => feedback} = params, socket) do
-    with {id, ""} <- Integer.parse(to_string(id)),
-         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
-         {:ok, _detection} <- HealthDetections.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
-      socket
-      |> assign(:flapping_dismissing, nil)
-      |> put_flash(:info, "Flapping connection dismissed.")
-      |> load()
-      |> noreply()
-    else
-      {:error, %Ecto.Changeset{}} ->
-        socket
-        |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
-        |> noreply()
-
-      _not_found ->
-        socket
-        |> assign(:flapping_dismissing, nil)
-        |> put_flash(:error, "That flapping connection has already ended.")
-        |> load()
-        |> noreply()
-    end
-  end
-
-  # The Alarms tab's alarm name, kept in the URL.
-  @decorate requires_membership()
-  def handle_event("alarm-filter", params, socket) do
-    socket
-    |> patch_to(%{"alarm" => alarm_name_param(params["alarm"]), "page" => "1"})
-    |> noreply()
-  end
-
-  # Grouping the open ones by alarm name, kept in the URL.
-  @decorate requires_membership()
-  def handle_event("alarm-group", _params, socket) do
-    socket
-    |> patch_to(%{"group" => if(!socket.assigns.alarm_grouped?, do: "alarm")})
-    |> noreply()
-  end
-
-  # Show N more, in the list or in one name's card when grouped.
+  # Show N more in one name's card, grouped by alarm.
   @decorate requires_membership()
   def handle_event("alarm-show-all", %{"stage" => stage} = params, socket) when stage in ["confirmed", "suspected"] do
     stage = String.to_existing_atom(stage)
 
     shown =
       case params do
-        %{"name" => name} -> with(name when is_binary(name) <- alarm_name_param(name), do: {name, stage})
+        %{"name" => name} -> with(name when is_binary(name) <- detail_param(name, :alarm), do: {name, stage})
         _ -> stage
       end
 
@@ -794,64 +898,173 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
-  # Dismiss, on an open one's row, asks what it was.
-  @decorate requires_permission(:"health_detection:dismiss")
-  def handle_event("alarm-dismiss-open", %{"id" => id}, socket) do
-    open = if socket.assigns.alarms, do: socket.assigns.alarms.open, else: []
+  defp expand_part("all"), do: :all
 
-    case Enum.find(open, &(Integer.to_string(&1.id) == to_string(id))) do
-      nil ->
-        noreply(socket)
-
-      detection ->
-        socket
-        |> assign(:alarm_dismissing, %{detection: detection, feedback: "expected", note: ""})
-        |> noreply()
+  defp expand_part(part) do
+    with nil <- atom_param(part, DetectionList.sections() ++ DetectionList.statuses()) do
+      case Date.from_iso8601(to_string(part)) do
+        {:ok, date} -> date
+        {:error, _reason} -> nil
+      end
     end
   end
 
-  @decorate requires_permission(:"health_detection:dismiss")
-  def handle_event("alarm-dismiss-change", params, socket) do
-    with %{detection: %{id: id}} = dismissing <- socket.assigns.alarm_dismissing,
-         true <- params["detection_id"] == Integer.to_string(id) do
-      socket
-      |> assign(:alarm_dismissing, AnomalyDismissal.change(dismissing, params))
-      |> noreply()
-    else
-      _closed_or_another -> noreply(socket)
-    end
+  defp dismissed_text(%Detection{kind: :alarm} = detection, labels),
+    do: "#{HealthTimeline.name(detection, labels)} dismissed. It isn't cleared on the device."
+
+  defp dismissed_text(detection, labels), do: "#{HealthTimeline.name(detection, labels)} dismissed."
+
+  defp bulk_dismissed_text([], _asked), do: "Those had already ended, so they’re left as they ended."
+
+  defp bulk_dismissed_text(dismissed, asked) do
+    ended = asked - length(dismissed)
+
+    [
+      "Dismissed #{delimited(length(dismissed))}.",
+      if(ended > 0, do: "#{delimited(ended)} had already ended, so they’re left as they ended."),
+      if(Enum.any?(dismissed, &match?(%Detection{kind: :alarm}, &1)), do: "The alarms aren’t cleared on the devices.")
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
   end
 
-  @decorate requires_membership()
-  def handle_event("alarm-dismiss-cancel", _params, socket) do
+  # Nothing selected, and not choosing on a phone.
+  defp assign_no_selection(socket) do
     socket
-    |> assign(:alarm_dismissing, nil)
-    |> noreply()
+    |> assign(:selected, MapSet.new())
+    |> assign(:selectable, nil)
+    |> assign(:selecting?, false)
   end
 
-  @decorate requires_permission(:"health_detection:dismiss")
-  def handle_event("alarm-dismiss", %{"detection_id" => id, "feedback" => feedback} = params, socket) do
-    with {id, ""} <- Integer.parse(to_string(id)),
-         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
-         {:ok, _detection} <- HealthDetections.dismiss(socket.assigns.current_scope, id, feedback, params["note"]) do
-      socket
-      |> assign(:alarm_dismissing, nil)
-      |> put_flash(:info, "Alarm dismissed. It isn't cleared on the device.")
-      |> load()
-      |> noreply()
-    else
-      {:error, %Ecto.Changeset{}} ->
-        socket
-        |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
-        |> noreply()
+  # The open detections the member may select under the list's filters,
+  # read while any are selected or a phone is selecting. Only the open list
+  # By detection has a selection.
+  defp with_selectable(%{assigns: %{selectable: %{}}} = socket), do: socket
 
-      _not_found ->
+  defp with_selectable(%{assigns: assigns} = socket) do
+    if selection?(assigns) do
+      %{current_scope: scope, product: product} = assigns
+      filters = %{current_filters(assigns) | kinds: dismissible_kinds(assigns)}
+      {ids, more?} = DetectionList.selectable(scope, product, filters)
+      assign(socket, :selectable, %{ids: ids, more?: more?})
+    else
+      assign(socket, :selectable, %{ids: [], more?: false})
+    end
+  end
+
+  defp selection?(%{tab: :detections, detection_view: :open, detection_group: :detection}), do: true
+  defp selection?(_assigns), do: false
+
+  # The kinds listed that the member may dismiss.
+  defp dismissible_kinds(%{current_scope: scope} = assigns) do
+    Enum.filter(
+      detection_kinds(assigns),
+      &authorized?(HealthDetections.dismiss_permission(%Detection{kind: &1}), scope)
+    )
+  end
+
+  # Selects every one of `ids`, unless they all are, when it unselects them.
+  defp toggle_selected(socket, ids) do
+    selected = socket.assigns.selected
+
+    selected =
+      if ids != [] and Enum.all?(ids, &MapSet.member?(selected, &1)),
+        do: MapSet.difference(selected, MapSet.new(ids)),
+        else: MapSet.union(selected, MapSet.new(ids))
+
+    socket
+    |> assign(:selected, selected)
+    |> settle_selection()
+  end
+
+  # Keeps the selectable ones only while there's a selection to check them
+  # against, or more are listed than a selection takes.
+  defp settle_selection(%{assigns: assigns} = socket) do
+    if assigns.selecting? or MapSet.size(assigns.selected) > 0 or match?(%{more?: true}, assigns.selectable),
+      do: socket,
+      else: assign(socket, :selectable, nil)
+  end
+
+  # Where more are listed than a selection takes, which it takes is read
+  # with the list, so the rows past them show no checkbox rather than one
+  # that does nothing.
+  defp read_selectable_when_capped(%{assigns: %{selectable: nil, detections: %{list: {:sections, sections}}}} = socket) do
+    listed = sections |> Map.values() |> Enum.map(& &1.count) |> Enum.sum()
+
+    if listed > DetectionList.most(:open) and selection?(socket.assigns),
+      do: with_selectable(socket),
+      else: socket
+  end
+
+  defp read_selectable_when_capped(socket), do: socket
+
+  # After each reload: what's selected that can't be any more (it ended,
+  # or a filter hides it) is dropped.
+  defp refresh_selection(%{assigns: %{selectable: nil}} = socket), do: socket
+
+  defp refresh_selection(socket) do
+    socket = socket |> assign(:selectable, nil) |> with_selectable()
+    selectable = MapSet.new(socket.assigns.selectable.ids, &elem(&1, 0))
+
+    socket
+    |> update(:selected, &MapSet.intersection(&1, selectable))
+    |> settle_selection()
+  end
+
+  # Opens the dialog on the open ones among `ids` the member sees, once
+  # they may dismiss each kind among them.
+  defp open_bulk_dismiss(socket, ids) do
+    %{current_scope: scope, product: product} = socket.assigns
+
+    case DetectionList.fetch_open_all(scope, product, detection_kinds(socket.assigns), ids) do
+      [] ->
         socket
-        |> assign(:alarm_dismissing, nil)
-        |> put_flash(:error, "That alarm has already ended.")
+        |> put_flash(:error, "Those have already ended.")
         |> load()
         |> noreply()
+
+      detections ->
+        :ok = authorize_kinds!(detections, scope)
+
+        socket
+        |> assign(:bulk_dismiss, %{
+          ids: Enum.map(detections, & &1.id),
+          detections: detections,
+          feedback: "expected",
+          note: ""
+        })
+        |> noreply()
     end
+  end
+
+  # The open failing updates a firmware's card lists: those failing to
+  # reach `uuid` (none for firmware the detections don't name), only those
+  # of the card's last failure picked when one is.
+  defp failing_card_ids(%{failing_firmware: %{firmware_groups: groups}} = assigns, uuid) do
+    last =
+      case assigns.failing_last do
+        {^uuid, key} -> key
+        _other -> nil
+      end
+
+    for %{target: target, detections: detections} <- groups,
+        target_uuid(target) == uuid,
+        detection <- detections,
+        is_nil(last) or FailingView.last_key(detection) == last,
+        do: detection.id
+  end
+
+  defp failing_card_ids(_assigns, _uuid), do: []
+
+  defp target_uuid(%{uuid: uuid}), do: uuid
+  defp target_uuid(_none), do: nil
+
+  # Raises unless the member may dismiss every kind among `detections`.
+  defp authorize_kinds!(detections, scope) do
+    detections
+    |> Enum.map(&HealthDetections.dismiss_permission/1)
+    |> Enum.uniq()
+    |> Enum.each(&authorized!(&1, scope))
   end
 
   @impl Phoenix.LiveView
@@ -1035,6 +1248,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:anomalies?, Anomalies.visible?(scope, product))
     |> assign(:anomaly_settings?, anomaly_settings_shown?(scope, product))
     |> assign(:outliers?, outliers_shown?(scope))
+    |> assign(:outliers_live?, outliers_live?(scope))
   end
 
   # The product as saved now, with the tabs its switches bring.
@@ -1143,72 +1357,37 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
-  # Outliers found for a period since left are kept up, dimmed, while the
-  # period wanted now is found: one search at a time, since ClickHouse keeps
-  # running a search nobody waits for, and a week of a product's readings
-  # takes seconds.
   # A search cancelled because outliers were turned off has nowhere to land.
   def handle_async(:outliers, _result, %{assigns: %{found: nil}} = socket), do: noreply(socket)
 
   def handle_async(:outliers, {:ok, found}, %{assigns: assigns} = socket) do
-    socket =
-      socket
-      |> assign(:found, AsyncResult.ok(assigns.found, found))
-      |> assign(:found_at, DateTime.utc_now())
-      |> assign(:outlier_ids, MapSet.new(found.devices, & &1.id))
-      |> assign(
-        :outlier_devices,
-        HealthSignals.devices(assigns.current_scope, assigns.product, Enum.map(found.devices, & &1.id))
-      )
-
-    socket =
-      if found.period == assigns.outliers_period do
-        socket |> settle_group() |> load_group_reads()
-      else
-        find_outliers(socket)
-      end
+    devices =
+      if assigns.outliers_live?,
+        do: HealthSignals.devices(assigns.current_scope, assigns.product, Enum.map(found.devices, & &1.id)),
+        else: %{}
 
     socket
+    |> assign(:found, AsyncResult.ok(assigns.found, found))
+    |> assign(:found_at, DateTime.utc_now())
+    |> assign(:outlier_devices, devices)
+    |> settle_group()
+    |> load_group_reads()
     |> assign_outlier_list()
+    |> recount_live_outliers()
     |> noreply()
   end
 
   # Outliers that couldn't be found leave the last ones up, or say so if
-  # there were none. A period picked while the search ran is searched now.
-  # Otherwise last ones found over another period put the period back to
-  # theirs, in the select and the URL, and say the one picked couldn't be
-  # searched, so they're never shown under a period they weren't found over.
-  def handle_async(:outliers, {:exit, reason}, %{assigns: %{found: found} = assigns} = socket) do
-    socket = assign(socket, :found, AsyncResult.failed(found, {:exit, reason}))
-    shown = found.result && found.result.period
-
-    cond do
-      shown == assigns.outliers_period ->
-        noreply(socket)
-
-      assigns.searching_period != assigns.outliers_period ->
-        socket |> find_outliers() |> noreply()
-
-      shown ->
-        picked = assigns.outliers_period |> HealthSignalsView.period_label() |> String.downcase()
-
-        socket
-        |> assign(:outliers_period, shown)
-        |> put_flash(
-          :error,
-          "The devices couldn't be compared over the #{picked} just now. Pick it again to try once more."
-        )
-        |> patch_period()
-        |> noreply()
-
-      true ->
-        noreply(socket)
-    end
+  # there were none.
+  def handle_async(:outliers, {:exit, reason}, %{assigns: %{found: found}} = socket) do
+    socket
+    |> assign(:found, AsyncResult.failed(found, {:exit, reason}))
+    |> noreply()
   end
 
-  # The strips and lines are for the group, period and metrics
-  # `group_reading` names. Those for a group or period since left are
-  # dropped, and what's wanted now is read in their place.
+  # The strips are for the group, period and metrics `group_reading` names.
+  # Those for a group since left are dropped, and what's wanted now is read
+  # in their place.
   def handle_async(:group_reads, result, %{assigns: assigns} = socket) do
     socket = assign(socket, :group_reading, nil)
 
@@ -1239,13 +1418,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
     socket
     |> assign(:now, now)
-    |> assign(:anomalies, [])
-    |> assign(:total, 0)
     |> assign_signals()
     |> assign(:drivers, Overview.drivers(scope, product, kinds))
     |> assign(:longest, Overview.longest(scope, product, kinds))
-    |> assign(:ranges, nil)
-    |> assign(:recently_updated, [])
     |> start_changes(now)
     |> start_last_day(now)
   end
@@ -1255,216 +1430,113 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
     socket
     |> assign(:now, now)
-    |> assign(:anomalies, [])
-    |> assign(:total, 0)
     |> assign_signals()
-    |> assign(:ranges, nil)
-    |> assign(:recently_updated, [])
     |> start_history(now)
     |> start_last_day(now)
   end
 
-  # The Flapping connections tab: the open ones and the ones that ended in
-  # the last day, or a page of the ones that ended in the last 30 days.
-  defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in @flapping_tabs do
-    %{current_scope: scope, product: product, interface: interface} = assigns
+  # The Detections tab: the open ones by what they do to health or by
+  # device, or the ones that ended by day or by device, with the rail's
+  # counts, the summary and the filters' choices, and what the kind picked
+  # brings.
+  defp load(%{assigns: %{tab: :detections} = assigns} = socket) do
+    %{current_scope: scope, product: product, detection_group: group, detection_expanded: expanded} = assigns
     now = DateTime.truncate(DateTime.utc_now(), :second)
+    filters = current_filters(assigns)
 
-    flapping = %{
-      counts: HealthDetections.counts(scope, product, interface, now),
-      interfaces: HealthDetections.open_interfaces(scope, product)
-    }
-
-    flapping =
-      if tab == :flapping do
-        open = HealthDetections.list_open(scope, product, interface)
-        recent = HealthDetections.list_ended(scope, product, interface, DateTime.add(now, -1, :day), 1, 100)
-
-        Map.merge(flapping, %{open: open, recent: recent})
+    data =
+      if assigns.detection_view == :open do
+        %{
+          rail: DetectionList.rail(scope, product, filters),
+          summary: DetectionList.summary(scope, product, filters),
+          facets: DetectionList.facets(scope, product, :open, filters, now),
+          list:
+            case group do
+              :device -> {:devices, DetectionList.by_device(scope, product, filters, expanded)}
+              :detection -> {:sections, DetectionList.by_section(scope, product, filters, expanded)}
+              _own -> nil
+            end
+        }
+        |> count_live_outliers(assigns)
       else
-        page =
-          HealthDetections.list_ended(
-            scope,
-            product,
-            interface,
-            DateTime.add(now, -30, :day),
-            assigns.page_number,
-            assigns.page_size
-          )
-
-        Map.merge(flapping, %{open: [], recent: page})
+        %{
+          rail: DetectionList.ended_rail(scope, product, filters, now),
+          summary: DetectionList.ended_summary(scope, product, filters, now),
+          facets: DetectionList.facets(scope, product, :ended, filters, now),
+          list:
+            if(group == :device,
+              do: {:ended_devices, DetectionList.ended_by_device(scope, product, filters, now, :all in expanded)},
+              else: {:days, DetectionList.by_day(scope, product, filters, assigns.time_zone, now, expanded)}
+            )
+        }
       end
 
     socket
     |> assign(:now, now)
-    |> assign(:anomalies, [])
-    |> assign(:total, if(tab == :flapping_ended, do: flapping.counts.ended_month, else: 0))
-    |> assign(:flapping, flapping)
+    |> assign(:detection_filters, filters)
+    |> assign(:detections, Map.put(data, :totals, DetectionList.totals(scope, product, filters, now)))
+    |> assign(:counting, Status.counting(product))
     |> assign_signals()
-    |> assign(:ranges, nil)
-    |> assign(:recently_updated, [])
+    |> assign_kind_tools(filters, now)
+    |> assign_outlier_list()
+    |> refresh_selection()
+    |> read_selectable_when_capped()
     |> start_last_day(now)
   end
 
-  # The Failing updates tab: the open ones and the ones that ended in the
-  # last day, or a page of the ones that ended in the last 30 days. Grouped
-  # by firmware, each firmware's release stats too, for a member who sees
-  # every device.
-  defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in @failing_tabs do
-    %{current_scope: scope, product: product, failing_target: target} = assigns
+  # The Settings tab, with how many flapping connections and failing
+  # updates are open for their sections.
+  defp load(%{assigns: %{tab: :settings} = assigns} = socket) do
+    %{current_scope: scope, product: product} = assigns
     now = DateTime.truncate(DateTime.utc_now(), :second)
-
-    failing = %{
-      counts: UpdateFailures.counts(scope, product, target, now),
-      targets: UpdateFailures.open_targets(scope, product),
-      firmware_groups: [],
-      stats: %{}
-    }
-
-    failing =
-      if tab == :failing do
-        open = UpdateFailures.list_open(scope, product, target)
-        recent = UpdateFailures.list_ended(scope, product, target, DateTime.add(now, -1, :day), 1, 100)
-        Map.merge(failing, Map.merge(%{open: open, recent: recent}, by_firmware(assigns, open)))
-      else
-        page =
-          UpdateFailures.list_ended(
-            scope,
-            product,
-            target,
-            DateTime.add(now, -30, :day),
-            assigns.page_number,
-            assigns.page_size
-          )
-
-        Map.merge(failing, %{open: [], recent: page})
-      end
-
-    socket
-    |> assign(:now, now)
-    |> assign(:anomalies, [])
-    |> assign(:total, if(tab == :failing_ended, do: failing.counts.ended_month, else: 0))
-    |> assign(
-      :failing,
-      Map.put(failing, :groups, UpdateFailures.deployment_groups(product, failing.open ++ failing.recent))
-    )
-    |> assign_signals()
-    |> assign(:ranges, nil)
-    |> assign(:recently_updated, [])
-    |> start_last_day(now)
-  end
-
-  # The Alarms tab: the open ones and the ones that ended in the last day,
-  # or a page of the ones that ended in the last 30 days.
-  defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in @alarm_tabs do
-    %{current_scope: scope, product: product, alarm_name: name} = assigns
-    now = DateTime.truncate(DateTime.utc_now(), :second)
-    month = DateTime.add(now, -30, :day)
-    settings = HealthDetections.alarm_settings(product)
-
-    alarms = %{
-      settings: settings,
-      counts: AlarmList.counts(scope, product, name, settings, now),
-      names: AlarmList.names(scope, product, month),
-      ignored: length(HealthDetections.AlarmSettings.ignore_patterns(settings))
-    }
-
-    alarms =
-      if tab == :alarms do
-        open = AlarmList.list_open(scope, product, name, settings)
-        recent = AlarmList.list_ended(scope, product, name, DateTime.add(now, -1, :day), 1, @recent_alarms)
-
-        Map.merge(alarms, %{open: open, recent: recent, ended: []})
-      else
-        page = AlarmList.list_ended(scope, product, name, month, assigns.page_number, assigns.page_size)
-        Map.merge(alarms, %{open: [], recent: [], ended: page})
-      end
-
-    socket
-    |> assign(:now, now)
-    |> assign(:anomalies, [])
-    |> assign(:total, if(tab == :alarms_ended, do: alarms.counts.ended_month, else: 0))
-    |> assign(:alarms, alarms)
-    |> assign_signals()
-    |> assign(:ranges, nil)
-    |> assign(:recently_updated, [])
-    |> start_last_day(now)
-  end
-
-  # The Settings and Outliers tabs list no anomalies, but their tabs still
-  # count them.
-  defp load(%{assigns: %{tab: tab} = assigns} = socket) when tab in [:settings, :outliers] do
-    now = DateTime.truncate(DateTime.utc_now(), :second)
-
-    socket
-    |> assign(:now, now)
-    |> assign(:anomalies, [])
-    |> assign(:total, 0)
-    |> assign_signals()
-    |> assign(:ranges, if(assigns.anomalies?, do: Anomalies.ranges_status(assigns.product, now)))
-    |> assign(:recently_updated, [])
-    |> assign_thresholds()
-    |> start_last_day(now)
-  end
-
-  defp load(%{assigns: assigns} = socket) do
-    %{current_scope: scope, product: product, tab: tab, filters: filters} = assigns
-    now = DateTime.truncate(DateTime.utc_now(), :second)
-
-    page = Anomalies.page(scope, product, tab, query_filters(filters), assigns.page_number, assigns.page_size)
-    last_page = max(ceil(page.total / assigns.page_size), 1)
-
-    if page.entries == [] and assigns.page_number > last_page do
-      # Past the last page, which dismissing the only row on it leaves you:
-      # show the last page there is.
-      socket
-      |> assign(:page_number, last_page)
-      |> load()
-    else
-      judging? = BasicDetector.raises_in?(product.anomalies)
-
-      socket
-      |> assign(:now, now)
-      |> assign(:anomalies, page.entries)
-      |> assign(:total, page.total)
-      |> assign_signals()
-      |> assign(:facets, Anomalies.facets(scope, product, tab, query_filters(filters)))
-      |> assign(:versions, Anomalies.firmware_versions(product, page.entries))
-      |> assign(:reset_versions, Anomalies.reset_versions(page.entries))
-      |> assign(:ranges, Anomalies.ranges_status(product, now))
-      |> assign(
-        :recently_updated,
-        if(judging? and tab == :open, do: Anomalies.recently_updated(scope, product, now), else: [])
-      )
-      |> start_last_day(now)
-    end
-  end
-
-  # The devices by status, for the summary over every tab, the anomalies,
-  # flapping connections and failing updates counted on the tabs and
-  # settings, and which devices have an anomaly open, which the Outliers tab
-  # marks.
-  defp assign_signals(%{assigns: %{current_scope: scope, product: product}} = socket) do
-    since = DateTime.add(DateTime.truncate(DateTime.utc_now(), :second), -@recent_days, :day)
 
     # A device has at most one open, so the count is the set's size.
     flapping_count =
-      if socket.assigns.flapping?,
+      if assigns.flapping?,
         do: MapSet.size(HealthDetections.open_device_ids(scope, product)),
         else: 0
 
     socket
-    |> assign(:status_counts, Overview.counts(scope, product, overview_kinds(socket.assigns)))
-    |> assign(:counts, Anomalies.page_counts(scope, product, since))
-    |> assign(:anomaly_since, Anomalies.open_since_by_device(scope, product))
+    |> assign(:now, now)
+    |> assign_signals()
     |> assign(:flapping_count, flapping_count)
     |> assign(:update_failure_count, UpdateFailures.open_count(scope, product))
-    |> assign(:alarm_count, AlarmList.open_count(scope, product))
+    |> assign(:ranges, if(assigns.anomalies?, do: Anomalies.ranges_status(product, now)))
+    |> assign_thresholds()
+    |> start_last_day(now)
   end
 
-  # The open ones split by firmware, when the tab is grouped, with each
-  # firmware's release stats for a member who sees every device.
-  defp by_firmware(%{failing_grouped?: true, current_scope: scope, product: product}, open) do
+  # The devices by status, for the summary over every tab, and the open
+  # detections, counted on the Detections tab.
+  defp assign_signals(%{assigns: %{current_scope: scope, product: product} = assigns} = socket) do
+    socket
+    |> assign(:status_counts, Overview.counts(scope, product, overview_kinds(assigns)))
+    |> assign(:detection_count, DetectionList.open_count(scope, product, detection_kinds(assigns)))
+  end
+
+  # What the kind picked brings: failing updates grouped by firmware, alarms
+  # grouped by name, and for anomalies how far the usual ranges have got and
+  # the devices not judged yet after an update.
+  defp assign_kind_tools(%{assigns: assigns} = socket, filters, now) do
+    %{current_scope: scope, product: product, detection_group: group} = assigns
+    anomalies? = filters.kind == :anomaly
+
+    recently_updated =
+      if anomalies? and assigns.detection_view == :open and BasicDetector.raises_in?(product.anomalies),
+        do: Anomalies.recently_updated(scope, product, now),
+        else: []
+
+    socket
+    |> assign(:failing_firmware, if(group == :firmware, do: failing_by_firmware(scope, product, filters.detail)))
+    |> assign(:alarm_names, if(group == :alarm, do: alarms_by_name(scope, product, filters.detail, now)))
+    |> assign(:ranges, if(anomalies?, do: Anomalies.ranges_status(product, now)))
+    |> assign(:recently_updated, recently_updated)
+  end
+
+  # The open failing updates split by the firmware they can't take, with
+  # each firmware's release stats for a member who sees every device.
+  defp failing_by_firmware(scope, product, target) do
+    open = UpdateFailures.list_open(scope, product, target)
     firmware_groups = FailingView.by_firmware(open)
 
     stats =
@@ -1475,20 +1547,23 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
         UpdateFailures.release_stats(product, pairs)
       end
 
-    %{firmware_groups: firmware_groups, stats: stats}
+    %{
+      open: open,
+      firmware_groups: firmware_groups,
+      stats: stats,
+      groups: UpdateFailures.deployment_groups(product, open)
+    }
   end
 
-  defp by_firmware(_assigns, _open), do: %{}
+  # The open alarms, for a card per name.
+  defp alarms_by_name(scope, product, name, now) do
+    settings = HealthDetections.alarm_settings(product)
 
-  # The Failing updates tab's firmware, whether it's grouped by firmware,
-  # and a card's last-failure choice, from the URL.
-  defp assign_failing_params(socket, params, tab) do
-    failing? = tab in @failing_tabs
-
-    socket
-    |> assign(:failing_target, if(failing?, do: uuid_param(params["firmware"])))
-    |> assign(:failing_grouped?, failing? and params["group"] == "firmware")
-    |> assign(:failing_last, if(failing? and params["group"] == "firmware", do: last_param(params["last"])))
+    %{
+      open: AlarmList.list_open(scope, product, name, settings),
+      counts: AlarmList.counts(scope, product, name, settings, now),
+      settings: settings
+    }
   end
 
   defp uuid_param(value) when is_binary(value) do
@@ -1632,31 +1707,31 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp searching?(%AsyncResult{loading: loading}), do: not is_nil(loading)
   defp searching?(_found), do: false
 
-  # The Outliers tab's period and group, from its URL. A search under way
-  # finds the period wanted once it ends.
-  defp follow_outlier_params(%{assigns: %{outliers?: true}} = socket, params, :outliers) do
-    socket = assign(socket, :outliers_period, period_param(params))
+  # The group whose strips the outliers banner shows, from the URL, while
+  # outliers are picked on the Detections tab.
+  defp follow_outlier_params(socket, params) do
+    if banner?(socket.assigns) do
+      socket =
+        case group_param(params) do
+          nil -> socket
+          group -> pick_group(socket, group)
+        end
 
-    socket =
-      case socket.assigns.found do
-        %AsyncResult{result: %{period: period}} when period == socket.assigns.outliers_period -> socket
-        _other -> find_outliers(socket)
-      end
-
-    socket =
-      case group_param(params) do
-        nil -> socket
-        group -> pick_group(socket, group)
-      end
-
-    read_group_if_unread(socket)
+      read_group_if_unread(socket)
+    else
+      socket
+    end
   end
 
-  defp follow_outlier_params(socket, _params, _tab), do: socket
+  # Only the Detections tab with outliers picked draws the strips, so
+  # nothing else reads them: ClickHouse would spend seconds on reads nobody
+  # sees.
+  defp banner?(%{outliers?: true, tab: :detections, detection_filters: %{kind: :outlier}}), do: true
+  defp banner?(_assigns), do: false
 
-  # Outliers found while another tab was open had their group's strips and
-  # lines left unread, so entering the Outliers tab reads them, unless
-  # they're already read for the group, period and metrics it shows.
+  # Outliers found while another kind or tab was open had their group's
+  # strips left unread, so picking outliers reads them, unless they're
+  # already read for the group, period and metrics it shows.
   defp read_group_if_unread(%{assigns: assigns} = socket) do
     case group_wanted(assigns) do
       nil -> socket
@@ -1698,53 +1773,77 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
-  # Only the Outliers tab draws the strips and lines, so no other tab reads
-  # them: ClickHouse would spend seconds on reads nobody sees.
-  defp load_group_reads(%{assigns: %{tab: tab}} = socket) when tab != :outliers, do: socket
-
-  # One read at a time: a newer one doesn't stop ClickHouse running the one
-  # before. A group picked while one runs waits for it, and then whichever
-  # group is picked by then is read.
-  defp load_group_reads(%{assigns: %{group_reading: {_group, _period, _keys, _pairs}}} = socket),
-    do: update(socket, :group_reads, &AsyncResult.loading/1)
-
-  defp load_group_reads(socket) do
-    case group_wanted(socket.assigns) do
-      nil ->
+  defp load_group_reads(%{assigns: assigns} = socket) do
+    cond do
+      not banner?(assigns) ->
         socket
 
-      {group, period, keys, pairs} = wanted ->
-        product = socket.assigns.product
+      # One read at a time: a newer one doesn't stop ClickHouse running the
+      # one before. A group picked while one runs waits for it, and then
+      # whichever group is picked by then is read.
+      not is_nil(assigns.group_reading) ->
+        update(socket, :group_reads, &AsyncResult.loading/1)
 
-        socket
-        |> assign(:group_reading, wanted)
-        |> update(:group_reads, &AsyncResult.loading/1)
-        |> start_async(:group_reads, fn ->
-          %{
-            period: period,
-            spread: Outliers.spread(product, group, period, keys),
-            lines: Outliers.lines(product, group, pairs, period)
-          }
-        end)
+      true ->
+        read_group(socket, group_wanted(assigns))
     end
   end
 
-  # The group, period and metrics the strips draw, and each of the group's
-  # outliers with the metric its row draws: its furthest. Nil until outliers
-  # have been found.
-  defp group_wanted(%{found: %AsyncResult{result: %{} = found}, outlier_group: group}) when not is_nil(group) do
-    pairs = for device <- HealthSignalsView.group_outliers(found, group), do: {device.id, hd(device.metrics).key}
+  defp read_group(socket, nil), do: socket
+
+  defp read_group(socket, {group, period, keys, pairs} = wanted) do
+    product = socket.assigns.product
+
+    socket
+    |> assign(:group_reading, wanted)
+    |> update(:group_reads, &AsyncResult.loading/1)
+    |> start_async(:group_reads, fn ->
+      %{
+        period: period,
+        spread: Outliers.spread(product, group, period, keys),
+        lines: if(pairs == [], do: %{}, else: Outliers.lines(product, group, pairs, period))
+      }
+    end)
+  end
+
+  # The group, period and metrics the strips draw, and where outliers are
+  # listed as found, each of the group's with the metric its row draws: its
+  # furthest. Nil until outliers have been found.
+  defp group_wanted(%{found: %AsyncResult{result: %{} = found}, outlier_group: group} = assigns)
+       when not is_nil(group) do
+    pairs =
+      if assigns.outliers_live?,
+        do: for(device <- HealthSignalsView.group_outliers(found, group), do: {device.id, hd(device.metrics).key}),
+        else: []
 
     {group, found.period, OutliersView.strip_keys(found, group), pairs}
   end
 
   defp group_wanted(_assigns), do: nil
 
-  # The Outliers tab's rows (the group's outliers, filtered) and its metric
-  # control's choices (All, then each family, with how many of the group's
-  # outliers are out on it), worked out once whenever the outliers found,
-  # the group or the filters change, rather than on every render.
-  defp assign_outlier_list(%{assigns: assigns} = socket) do
+  # Outliers listed as found count in the rail beside the kinds kept as
+  # detections, as not counting toward health: being unlike its peers
+  # doesn't change a device's status until the peers detector keeps it.
+  defp count_live_outliers(data, %{outliers_live?: true, found: found}) do
+    count = live_outlier_count(found) || 0
+    put_in(data, [:rail, :outlier], %{unhealthy: 0, warning: 0, none: count, suspected: 0, total: count})
+  end
+
+  defp count_live_outliers(data, _assigns), do: data
+
+  # The rail's count of them once they're found, without reading the rest
+  # of the tab again.
+  defp recount_live_outliers(%{assigns: %{tab: :detections, detection_view: :open, detections: %{} = data}} = socket),
+    do: assign(socket, :detections, count_live_outliers(data, socket.assigns))
+
+  defp recount_live_outliers(socket), do: socket
+
+  # The live list's rows (the group's outliers, narrowed by metric and
+  # search) and its metric control's choices (All, then each family, with
+  # how many of the group's outliers are out on it), worked out whenever
+  # the outliers found, the group or the filters change, rather than on
+  # every render.
+  defp assign_outlier_list(%{assigns: %{detection_group: :live} = assigns} = socket) do
     outliers = assigns.found |> found_result() |> HealthSignalsView.group_outliers(assigns.outlier_group)
     counts = HealthSignalsView.family_counts(outliers)
 
@@ -1754,64 +1853,65 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
             family != "other" or Map.has_key?(counts, family),
             do: {family, OutliersView.family_label(family), Map.get(counts, family, 0)}
 
+    filters = %{metric: assigns.outlier_metric, search: assigns.detection_filters.search || ""}
+
     socket
-    |> assign(:outlier_rows, HealthSignalsView.filter_outliers(outliers, assigns.outlier_filters))
+    |> assign(:outlier_rows, HealthSignalsView.filter_outliers(outliers, filters))
     |> assign(:outlier_metric_options, options)
   end
+
+  defp assign_outlier_list(socket), do: socket |> assign(:outlier_rows, []) |> assign(:outlier_metric_options, [])
 
   defp found_result(%AsyncResult{result: result}), do: result
   defp found_result(_found), do: nil
 
-  defp start_last_day(%{assigns: %{tab: :open, anomalies: [_ | _] = anomalies}} = socket, now) do
-    ids = Enum.map(anomalies, & &1.id)
+  defp live_outlier_count(%AsyncResult{result: %{devices: devices}}), do: length(devices)
+  defp live_outlier_count(_found), do: nil
 
-    if fresh_last_day?(socket.assigns, ids, now) do
-      socket
-    else
-      product = socket.assigns.product
+  # Each open anomaly's last day, while the Detections tab lists anomalies.
+  defp start_last_day(%{assigns: %{tab: :detections, detection_view: :open} = assigns} = socket, now) do
+    case listed_anomalies(assigns) do
+      [] ->
+        clear_last_day(socket)
 
-      socket
-      |> assign(:last_day, if(socket.assigns.last_day_for == ids, do: socket.assigns.last_day, else: :loading))
-      |> assign(:last_day_for, ids)
-      |> assign(:last_day_at, now)
-      |> start_async(:last_day, fn -> {ids, Anomalies.last_day(product, anomalies, now)} end)
+      anomalies ->
+        ids = Enum.map(anomalies, & &1.id)
+
+        if fresh_last_day?(assigns, ids, now) do
+          socket
+        else
+          product = assigns.product
+
+          socket
+          |> assign(:last_day, if(assigns.last_day_for == ids, do: assigns.last_day, else: :loading))
+          |> assign(:last_day_for, ids)
+          |> assign(:last_day_at, now)
+          |> start_async(:last_day, fn -> {ids, Anomalies.last_day(product, anomalies, now)} end)
+        end
     end
   end
 
-  defp start_last_day(socket, _now) do
+  defp start_last_day(socket, _now), do: clear_last_day(socket)
+
+  defp clear_last_day(socket) do
     socket
     |> assign(:last_day, %{})
     |> assign(:last_day_for, nil)
   end
+
+  # The anomalies listed with anomalies picked: only then are their last
+  # days drawn.
+  defp listed_anomalies(%{detection_filters: %{kind: :anomaly}, detections: %{list: {:sections, sections}}}) do
+    for {_section, %{rows: rows}} <- sections, %{detection: %{kind: :anomaly} = detection} <- rows, do: detection
+  end
+
+  defp listed_anomalies(_assigns), do: []
 
   defp fresh_last_day?(%{last_day_for: ids, last_day: last_day} = assigns, ids, now) when is_map(last_day) do
     DateTime.diff(now, assigns.last_day_at) < @last_day_fresh_for
   end
 
   defp fresh_last_day?(_assigns, _ids, _now), do: false
-
-  # The Anomalies tab's filters, empty on the others.
-  defp parse_filters(_params, tab) when tab not in [:open, :ended],
-    do: %{metric: nil, stage: nil, ending: nil, firmware: "", search: ""}
-
-  defp parse_filters(params, tab) do
-    %{
-      metric: one_of(params["metric"], Enum.map(Anomalies.metric_families(), &elem(&1, 0)) ++ ["other"]),
-      stage: if(tab == :open, do: atom_param(params["stage"], Anomaly.stages())),
-      ending: if(tab == :ended, do: atom_param(params["ending"], Anomaly.end_reasons())),
-      firmware: params |> Map.get("firmware", "") |> to_string() |> String.trim(),
-      search: params |> Map.get("search", "") |> to_string() |> String.trim()
-    }
-  end
-
-  defp parse_outlier_filters(params, :outliers) do
-    %{
-      metric: one_of(params["metric"], Outliers.families()),
-      search: params |> Map.get("search", "") |> to_string() |> String.trim()
-    }
-  end
-
-  defp parse_outlier_filters(_params, _tab), do: %{metric: nil, search: ""}
 
   defp days_param(params) do
     case Integer.parse(to_string(params["days"])) do
@@ -1820,12 +1920,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
-  defp period_param(params) do
-    if params["period"] in Outliers.periods(), do: params["period"], else: Outliers.default_period()
-  end
-
-  # A device's Health tab links to its own group, as `firmware` and `ram`.
-  defp group_param(%{"firmware" => firmware_uuid, "ram" => ram}) when is_binary(firmware_uuid) and is_binary(ram) do
+  # A device's Health tab links to its own group, as `peers_firmware` and
+  # `peers_ram`.
+  defp group_param(%{"peers_firmware" => firmware_uuid, "peers_ram" => ram})
+       when is_binary(firmware_uuid) and is_binary(ram) do
     case Integer.parse(ram) do
       {ram_mb, ""} -> {firmware_uuid, ram_mb}
       _ -> nil
@@ -1834,41 +1932,44 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   defp group_param(_params), do: nil
 
-  defp query_filters(filters), do: filters |> Enum.reject(fn {_key, value} -> value in [nil, ""] end) |> Map.new()
+  # What a kind is narrowed to: the firmware failing updates can't take, a
+  # flapping connection's network, or any other kind's metric or alarm
+  # name, whose length is counted in code points, as
+  # `NervesHub.Devices.Alarms` counts it.
+  defp detail_param(value, :update_failure), do: uuid_param(value)
+  defp detail_param(value, :flapping), do: if(value in @interfaces, do: value)
 
-  defp one_of(value, allowed), do: if(value in allowed, do: value)
-
-  # An alarm name to narrow the Alarms tab to, or nil for every one. Its
-  # length is counted in code points, as `NervesHub.Devices.Alarms` counts it.
-  defp alarm_name_param(name) when is_binary(name) and name != "" do
-    if String.valid?(name) and length(String.to_charlist(name)) <= @alarm_name_max, do: name
-  end
-
-  defp alarm_name_param(_name), do: nil
-
-  defp atom_param(value, allowed), do: Enum.find(allowed, &(Atom.to_string(&1) == value))
-
-  defp integer_param(params, key, default) do
-    case Integer.parse(to_string(Map.get(params, key, ""))) do
-      {value, ""} when value > 0 -> value
-      _ -> default
+  defp detail_param(value, _kind) do
+    with text when is_binary(text) <- text_param(value) do
+      if length(String.to_charlist(text)) <= @detail_max, do: text
     end
   end
 
-  defp page_size_param(params) do
-    size = integer_param(params, "page_size", 25)
-    if size in @page_sizes, do: size, else: 25
+  defp text_param(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      text -> if String.valid?(text), do: text
+    end
   end
 
-  defp filtering?(filters), do: Enum.any?(filters, fn {_key, value} -> value not in [nil, ""] end)
+  defp text_param(_value), do: nil
 
-  defp patch_to(%{assigns: assigns} = socket, overrides) do
-    push_patch(socket, to: list_path(assigns, Map.merge(current_params(assigns), overrides)))
+  defp atom_param(value, allowed), do: Enum.find(allowed, &(Atom.to_string(&1) == value))
+
+  defp patch_to(%{assigns: assigns} = socket, overrides), do: push_patch(socket, to: path_with(assigns, overrides))
+
+  # The URL of the page as it is, with `overrides`.
+  defp path_with(assigns, overrides) do
+    params = Map.merge(current_params(assigns), overrides)
+
+    # The group and metric belong to outliers, so another kind drops them.
+    params =
+      if params["kind"] == "outlier",
+        do: params,
+        else: Map.drop(params, ["peers_firmware", "peers_ram", "metric"])
+
+    list_path(assigns, params)
   end
-
-  # The URL of the Outliers tab, with the period it shows, when it's open.
-  defp patch_period(%{assigns: %{tab: :outliers}} = socket), do: patch_to(socket, %{})
-  defp patch_period(socket), do: socket
 
   @doc false
   def devices_path(assigns, filters) do
@@ -1881,10 +1982,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   def history_paths(assigns) do
     %{
       threshold: devices_path(assigns, %{"health_status" => "unhealthy,warning"}),
-      flapping: tab_path(assigns, :flapping),
-      update_failure: tab_path(assigns, :failing),
-      anomaly: tab_path(assigns, :open),
-      outlier: tab_path(assigns, :outliers),
+      flapping: kind_path(assigns, :flapping),
+      update_failure: kind_path(assigns, :update_failure),
+      anomaly: kind_path(assigns, :anomaly),
+      outlier: kind_path(assigns, :outlier),
       settings: settings_path(assigns, :health_status)
     }
   end
@@ -1899,69 +2000,27 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     do: list_path(assigns, %{"tab" => "settings", "section" => "thresholds", "profile" => to_param(profile_id)})
 
   @doc false
+  # The Detections tab as it is, with `overrides`, for its links.
+  def detections_path(assigns, overrides), do: path_with(assigns, overrides)
+
+  @doc false
+  # The Detections tab open on one kind.
+  def kind_path(assigns, kind), do: list_path(assigns, %{"tab" => "detections", "kind" => Atom.to_string(kind)})
+
+  @doc false
   def list_path(assigns, params) do
     scope = assigns.current_scope
     ~p"/org/#{scope.org}/#{scope.product}/health?#{compact(params)}"
   end
 
-  # The URL of the page as it is, with `overrides`, back on its first page.
-  defp path_with(assigns, overrides) do
-    list_path(assigns, assigns |> current_params() |> Map.put("page", "1") |> Map.merge(overrides))
-  end
-
-  # A tab's URL: its own filters don't carry over, but the Outliers and
-  # History tabs keep their period, so coming back to one doesn't read it
-  # again.
-  defp tab_path(assigns, :settings), do: list_path(assigns, %{"tab" => "settings"})
+  # A tab's URL: its own filters don't carry over, but the History tab
+  # keeps its period, so coming back to it doesn't read it again.
   defp tab_path(assigns, :overview), do: list_path(assigns, %{"tab" => "overview"})
 
   defp tab_path(assigns, :history),
     do: list_path(assigns, %{"tab" => "history", "days" => Integer.to_string(assigns.history_days)})
 
-  defp tab_path(assigns, tab) when tab in @flapping_tabs do
-    list_path(assigns, %{
-      "tab" => Atom.to_string(tab),
-      "interface" => assigns[:interface],
-      "page_size" => to_string(assigns.page_size)
-    })
-  end
-
-  defp tab_path(assigns, tab) when tab in @failing_tabs do
-    list_path(assigns, %{
-      "tab" => Atom.to_string(tab),
-      "firmware" => assigns[:failing_target],
-      "group" => if(tab == :failing and assigns[:failing_grouped?], do: "firmware"),
-      "page_size" => to_string(assigns.page_size)
-    })
-  end
-
-  defp tab_path(assigns, tab) when tab in @alarm_tabs do
-    list_path(assigns, %{
-      "tab" => Atom.to_string(tab),
-      "alarm" => assigns[:alarm_name],
-      "group" => if(tab == :alarms and assigns[:alarm_grouped?], do: "alarm"),
-      "page_size" => to_string(assigns.page_size)
-    })
-  end
-
-  defp tab_path(assigns, :outliers), do: list_path(assigns, %{"tab" => "outliers", "period" => assigns.outliers_period})
-
-  defp tab_path(assigns, tab) do
-    list_path(assigns, %{"tab" => Atom.to_string(tab), "page_size" => to_string(assigns.page_size)})
-  end
-
-  defp current_params(%{tab: :outliers, outlier_filters: filters} = assigns) do
-    {firmware_uuid, ram_mb} = assigns.outlier_group || {nil, nil}
-
-    %{
-      "tab" => "outliers",
-      "metric" => filters.metric,
-      "period" => assigns.outliers_period,
-      "firmware" => firmware_uuid,
-      "ram" => ram_mb && Integer.to_string(ram_mb),
-      "search" => filters.search
-    }
-  end
+  defp tab_path(assigns, tab), do: list_path(assigns, %{"tab" => Atom.to_string(tab)})
 
   defp current_params(%{tab: :overview}), do: %{"tab" => "overview"}
 
@@ -1972,46 +2031,22 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     %{"tab" => "settings", "section" => to_param(assigns.settings_section), "profile" => assigns.threshold_profile_id}
   end
 
-  defp current_params(%{tab: tab} = assigns) when tab in @flapping_tabs do
-    %{
-      "tab" => Atom.to_string(tab),
-      "interface" => assigns.interface,
-      "page" => to_string(assigns.page_number),
-      "page_size" => to_string(assigns.page_size)
-    }
-  end
+  defp current_params(%{tab: :detections, detection_filters: filters} = assigns) do
+    {firmware_uuid, ram_mb} = if filters.kind == :outlier, do: assigns.outlier_group || {nil, nil}, else: {nil, nil}
 
-  defp current_params(%{tab: tab} = assigns) when tab in @failing_tabs do
     %{
-      "tab" => Atom.to_string(tab),
-      "firmware" => assigns.failing_target,
-      "group" => if(assigns.failing_grouped?, do: "firmware"),
-      "last" => with({uuid, key} <- assigns.failing_last, do: "#{uuid}:#{key}"),
-      "page" => to_string(assigns.page_number),
-      "page_size" => to_string(assigns.page_size)
-    }
-  end
-
-  defp current_params(%{tab: tab} = assigns) when tab in @alarm_tabs do
-    %{
-      "tab" => Atom.to_string(tab),
-      "alarm" => assigns.alarm_name,
-      "group" => if(assigns.alarm_grouped?, do: "alarm"),
-      "page" => to_string(assigns.page_number),
-      "page_size" => to_string(assigns.page_size)
-    }
-  end
-
-  defp current_params(%{filters: filters} = assigns) do
-    %{
-      "tab" => Atom.to_string(assigns.tab),
-      "metric" => filters.metric,
-      "stage" => to_param(filters.stage),
-      "ending" => to_param(filters.ending),
+      "tab" => "detections",
+      "kind" => kinds_param(filters.picked),
+      "view" => if(assigns.detection_view == :ended, do: "ended"),
+      "group" => if(assigns.detection_group not in [:detection, :live], do: to_param(assigns.detection_group)),
+      "health" => to_param(filters.health),
+      "detail" => filters.detail,
       "firmware" => filters.firmware,
       "search" => filters.search,
-      "page" => to_string(assigns.page_number),
-      "page_size" => to_string(assigns.page_size)
+      "last" => with({uuid, key} <- assigns.failing_last, do: "#{uuid}:#{key}"),
+      "metric" => assigns.outlier_metric,
+      "peers_firmware" => firmware_uuid,
+      "peers_ram" => ram_mb && Integer.to_string(ram_mb)
     }
   end
 
@@ -2019,64 +2054,19 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp to_param(atom) when is_atom(atom), do: Atom.to_string(atom)
   defp to_param(value), do: to_string(value)
 
+  defp kinds_param([]), do: nil
+  defp kinds_param(picked), do: Enum.map_join(picked, ",", &Atom.to_string/1)
+
   defp compact(params) do
     params
     |> Enum.reject(fn {key, value} ->
       value in [nil, ""] or
-        {key, value} in [
-          {"tab", "overview"},
-          {"page", "1"},
-          {"page_size", "25"},
-          {"period", Outliers.default_period()},
-          {"days", Integer.to_string(History.default_period())}
-        ]
+        {key, value} in [{"tab", "overview"}, {"days", Integer.to_string(History.default_period())}]
     end)
     |> Map.new()
   end
 
   ## What the template shows
-
-  @doc false
-  def pager(assigns) do
-    %{
-      current_page: assigns.page_number,
-      page_size: assigns.page_size,
-      total_count: assigns.total,
-      total_pages: ceil(assigns.total / assigns.page_size)
-    }
-  end
-
-  @doc false
-  def metric_options(facets) do
-    families = [{"all", "All metrics"} | Anomalies.metric_families()]
-    other = Map.get(facets.metrics, "other", 0)
-
-    families
-    |> Enum.map(fn {family, label} -> {family, label, Map.get(facets.metrics, family, 0)} end)
-    |> then(&if(other > 0, do: &1 ++ [{"other", "Other", other}], else: &1))
-  end
-
-  @doc false
-  def stage_options(), do: [{"Any stage", ""}, {"Confirmed", "confirmed"}, {"Suspected", "suspected"}]
-
-  @doc false
-  def ending_options() do
-    [
-      {"Any ending", ""},
-      {"Back in range", "recovered"},
-      {"Reset by an update", "reset"},
-      {"Went offline", "offline"},
-      {"Dismissed", "dismissed"},
-      {"Switched off", "switched_off"},
-      {"Moved", "moved"}
-    ]
-  end
-
-  @doc false
-  def firmware_options(versions, selected) do
-    versions = if selected != "" and selected not in versions, do: [selected | versions], else: versions
-    [{"Any firmware", ""} | Enum.map(versions, &{&1, &1})]
-  end
 
   attr(:id, :string, required: true)
   attr(:look, :atom, required: true, values: [:link, :button])
@@ -2178,462 +2168,44 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   @doc false
-  # How many devices are outliers, once they've been found.
-  def outlier_count(%AsyncResult{result: %{devices: devices}}), do: length(devices)
-  def outlier_count(_found), do: nil
-
-  @doc false
-  # A row's line: its hours once read over the period its row shows, else
-  # whether they're on the way. Lines read over another period would be
-  # stretched across this one, so the row waits for its own.
-  def outlier_line(%AsyncResult{ok?: true, result: %{period: period, lines: lines}}, period, outlier) do
-    Map.get(lines, {outlier.id, hd(outlier.metrics).key}, [])
-  end
-
-  def outlier_line(%AsyncResult{failed: failed, loading: nil}, _period, _outlier) when not is_nil(failed), do: :failed
-  def outlier_line(_reads, _period, _outlier), do: :loading
-
-  @doc false
-  # The Outliers tab with `group` picked, its other filters kept.
+  # The outliers listed with `group`'s strips over them.
   def group_path(assigns, group) do
-    list_path(
-      assigns,
-      Map.merge(current_params(assigns), %{"firmware" => group.firmware_uuid, "ram" => Integer.to_string(group.ram_mb)})
-    )
+    path_with(assigns, %{"peers_firmware" => group.firmware_uuid, "peers_ram" => Integer.to_string(group.ram_mb)})
   end
+
+  @doc false
+  # How many rules ignore alarms in the product, built-ins included.
+  def ignored_alarm_rules(product),
+    do: product |> HealthDetections.alarm_settings() |> HealthDetections.AlarmSettings.ignore_patterns() |> length()
 
   @doc false
   def outlier_health_path(scope, identifier), do: ~p"/org/#{scope.org}/#{scope.product}/devices/#{identifier}/health"
 
   @doc false
+  # An outlier's line in the live list: its hours once the group's reads
+  # for the period shown are in, else loading, or failed.
+  def outlier_line(%AsyncResult{ok?: true, result: %{period: period, lines: lines}}, period, outlier),
+    do: Map.get(lines, {outlier.id, hd(outlier.metrics).key}, [])
+
+  def outlier_line(%AsyncResult{failed: failed, loading: nil}, _period, _outlier) when not is_nil(failed), do: :failed
+  def outlier_line(_reads, _period, _outlier), do: :loading
+
+  @doc false
+  # What the header says over outliers listed as found.
+  def live_outliers_summary(%AsyncResult{result: %{devices: devices, period: period}}) do
+    window = if period == "7d", do: "over the last week", else: "over the last day"
+
+    "#{count_noun(length(devices), "device", "devices")} unlike #{if length(devices) == 1, do: "its", else: "their"} peers #{window}"
+  end
+
+  def live_outliers_summary(%AsyncResult{failed: failed}) when not is_nil(failed),
+    do: "The devices couldn’t be compared just now"
+
+  def live_outliers_summary(_found), do: "Comparing each device with its peers…"
+
+  @doc false
   def not_judged_text([{version, count} | rest]) do
     others = Enum.map_join(rest, fn {version, count} -> " and #{delimited(count)} to #{version}" end)
     "#{count_noun(count, "device", "devices")} updated to #{version}#{others} in the last day."
-  end
-
-  ## Rows
-
-  attr(:anomaly, Anomaly, required: true)
-  attr(:versions, :map, required: true)
-  attr(:last_day, :any, required: true)
-  attr(:now, DateTime, required: true)
-  attr(:time_zone, :string, required: true)
-  attr(:current_scope, :any, required: true)
-  attr(:outlier, :boolean, default: false, doc: "whether the device is unlike its peers too")
-
-  def open_row(assigns) do
-    ~H"""
-    <div
-      id={"anomaly-#{@anomaly.id}"}
-      role="row"
-      class={[
-        "group/row relative flex h-14 items-center gap-4 border-b border-line-subtle px-6 hover:bg-surface-muted",
-        "@max-4xl:mx-4 @max-4xl:mb-2 @max-4xl:h-auto @max-4xl:flex-wrap @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:rounded-card @max-4xl:border @max-4xl:border-line-default @max-4xl:bg-surface-raised @max-4xl:p-3"
-      ]}
-    >
-      <.device_cell device={@anomaly.device} now={@now} current_scope={@current_scope} />
-
-      <div role="cell" class="flex min-w-0 flex-1 flex-col gap-0.75 @max-4xl:order-1 @max-4xl:basis-full">
-        <span class="flex items-center gap-2">
-          <span class="text-ui/4 font-medium text-content-strong">{Anomalies.metric_name(@anomaly.key)}</span>
-          <HealthSignalsView.also_chip :if={@outlier} signal={:outlier} />
-        </span>
-        <span class="truncate text-xs text-content-body">{now_text(@anomaly)}, usually {usual(@anomaly)}</span>
-      </div>
-
-      <div role="cell" class="flex w-23 shrink-0 @max-4xl:w-auto">
-        <.stage_pill stage={@anomaly.stage} />
-      </div>
-
-      <div role="cell" class="flex w-32 shrink-0 flex-col gap-0.75 text-xs @max-4xl:order-2 @max-4xl:w-auto @max-4xl:flex-row @max-4xl:gap-1">
-        <span class="text-content-body">{started(@anomaly.started_at, @time_zone)}</span>
-        <span class="text-content-muted"><span class="@4xl:hidden">· </span>{Anomalies.format_duration(DateTime.diff(@now, @anomaly.started_at))}</span>
-      </div>
-
-      <div
-        role="cell"
-        class={[
-          "w-18 shrink-0 truncate font-mono text-xs text-content-body @max-4xl:order-2 @max-4xl:w-auto",
-          !Map.has_key?(@versions, @anomaly.firmware_uuid) && "@max-4xl:hidden"
-        ]}
-      >
-        <span class="font-sans text-content-muted @4xl:hidden">on </span>{Map.get(@versions, @anomaly.firmware_uuid, "—")}
-      </div>
-
-      <div role="cell" class="w-33 shrink-0 @max-5xl:hidden">
-        <%= case @last_day do %>
-          <% :loading -> %>
-            <span class="block h-1.5 w-32 animate-pulse rounded-full bg-line-subtle" aria-label="Loading"></span>
-          <% :failed -> %>
-            <span class="text-content-faint" title="Couldn’t load this right now">—</span>
-          <% points -> %>
-            <.sparkline anomaly={@anomaly} points={Map.get(points, {@anomaly.device_id, @anomaly.key}, [])} now={@now} />
-        <% end %>
-      </div>
-
-      <div role="cell" class="relative z-10 w-7 shrink-0 @max-4xl:-my-1 @max-4xl:-mr-1">
-        <button
-          type="button"
-          id={"anomaly-#{@anomaly.id}-menu-toggle"}
-          phx-click={toggle_menu(@anomaly.id)}
-          aria-haspopup="menu"
-          aria-label={"Actions for the #{Anomalies.metric_name(@anomaly.key)} anomaly on #{@anomaly.device.identifier}"}
-          aria-expanded="false"
-          class="flex size-7 items-center justify-center rounded text-content-muted hover:cursor-pointer hover:bg-surface-muted hover:text-content-strong aria-expanded:bg-surface-muted aria-expanded:text-content-strong"
-        >
-          <span class="lucide-ellipsis size-4" aria-hidden="true"></span>
-        </button>
-        <div id={"anomaly-#{@anomaly.id}-menu"} class="hidden" phx-click-away={hide_menu(@anomaly.id)} phx-window-keydown={hide_menu(@anomaly.id)} phx-key="escape">
-          <div role="menu" class="absolute top-8 right-0 z-30 flex w-56 flex-col rounded-md border border-line-default bg-surface-overlay p-1 shadow-overlay">
-            <.link
-              role="menuitem"
-              navigate={health_path(@current_scope, @anomaly.device)}
-              class="flex h-8 items-center gap-2 rounded px-2 text-ui/4 text-content-body hover:bg-surface-muted"
-            >
-              <span class="lucide-activity size-3.5 text-content-muted" aria-hidden="true"></span> Open the device’s health
-            </.link>
-            <%= if authorized?(:"anomaly:dismiss", @current_scope) do %>
-              <button
-                :for={{feedback, label, icon} <- [{"expected", "Expected change", "lucide-check"}, {"not_a_problem", "Not a problem", "lucide-x"}]}
-                type="button"
-                role="menuitem"
-                phx-click={hide_menu(@anomaly.id) |> JS.push("dismiss-open", value: %{id: @anomaly.id, feedback: feedback})}
-                class="flex h-8 items-center gap-2 rounded px-2 text-left text-ui/4 text-content-body hover:cursor-pointer hover:bg-surface-muted"
-              >
-                <span class={[icon, "size-3.5 text-content-muted"]} aria-hidden="true"></span> {label}…
-              </button>
-            <% end %>
-          </div>
-        </div>
-      </div>
-    </div>
-    """
-  end
-
-  # The column headers over `ended_row/1`, whose cells' widths they share.
-  def ended_header(assigns) do
-    ~H"""
-    <div
-      role="row"
-      class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
-    >
-      <span role="columnheader" class="w-49 shrink-0">Device</span>
-      <span role="columnheader" class="min-w-0 flex-1">Change</span>
-      <span role="columnheader" class="w-70 shrink-0 @max-6xl:w-56">How it ended</span>
-      <span role="columnheader" class="w-36 shrink-0 @max-6xl:hidden">Lasted</span>
-      <span role="columnheader" class="w-50 shrink-0">Feedback</span>
-    </div>
-    """
-  end
-
-  attr(:anomaly, Anomaly, required: true)
-  attr(:reset_versions, :map, required: true)
-  attr(:now, DateTime, required: true)
-  attr(:time_zone, :string, required: true)
-  attr(:current_scope, :any, required: true)
-
-  def ended_row(assigns) do
-    ~H"""
-    <div
-      id={"anomaly-#{@anomaly.id}"}
-      role="row"
-      class={[
-        "flex h-14 items-center gap-4 border-b border-line-subtle px-6",
-        "@max-4xl:mx-4 @max-4xl:mb-2 @max-4xl:h-auto @max-4xl:flex-wrap @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:rounded-card @max-4xl:border @max-4xl:border-line-default @max-4xl:bg-surface-raised @max-4xl:p-3"
-      ]}
-    >
-      <.device_cell device={@anomaly.device} now={@now} current_scope={@current_scope} />
-
-      <div role="cell" class="flex min-w-0 flex-1 flex-col gap-0.75 @max-4xl:basis-full">
-        <span class="text-ui/4 font-medium text-content-strong">{Anomalies.metric_name(@anomaly.key)}</span>
-        <span class="truncate text-xs text-content-body">
-          {Anomalies.format_value(@anomaly.key, @anomaly.peak)} at its {if @anomaly.direction == :down, do: "lowest", else: "peak"}, usually {usual(@anomaly)}
-        </span>
-      </div>
-
-      <div role="cell" class="flex w-70 shrink-0 items-start gap-2 @max-6xl:w-56 @max-4xl:w-auto @max-4xl:basis-full">
-        <% {icon, color, title, detail} = ending(@anomaly, @reset_versions) %>
-        <span class="flex pt-px"><span class={[icon, "size-3.75", color]} aria-hidden="true"></span></span>
-        <span class="flex min-w-0 flex-col gap-0.75">
-          <span class="text-xs font-medium text-content-strong">{title}</span>
-          <span :if={detail} class="truncate text-xs text-content-muted" title={detail}>{detail}</span>
-        </span>
-      </div>
-
-      <div role="cell" class="flex w-36 shrink-0 flex-col gap-0.75 text-xs whitespace-nowrap @max-6xl:hidden @max-4xl:flex @max-4xl:w-auto @max-4xl:flex-row @max-4xl:gap-1">
-        <span class="text-content-body">{Anomalies.format_duration(DateTime.diff(@anomaly.ended_at, @anomaly.started_at))}</span>
-        <span class="text-content-muted">
-          <span class="@4xl:hidden">· </span>ended {to_local_string(@anomaly.ended_at, @time_zone, :short_datetime, false)}
-        </span>
-      </div>
-
-      <div role="cell" class="flex w-50 shrink-0 items-center gap-1.5 @max-4xl:w-auto @max-4xl:basis-full">
-        <.feedback anomaly={@anomaly} current_scope={@current_scope} />
-      </div>
-    </div>
-    """
-  end
-
-  attr(:device, Device, required: true)
-  attr(:now, DateTime, required: true)
-  attr(:current_scope, :any, required: true)
-
-  defp device_cell(assigns) do
-    ~H"""
-    <div role="cell" class="flex w-49 shrink-0 items-center gap-1.25 @max-4xl:w-auto @max-4xl:min-w-0 @max-4xl:flex-1">
-      <DeviceSleep.status_mark status={DeviceSleep.list_status(@device.latest_connection, @now)} connection={@device.latest_connection} />
-      <.link navigate={health_path(@current_scope, @device)} class="min-w-0 truncate font-mono text-ui/4 text-content-strong hover:underline">
-        {@device.identifier}
-      </.link>
-    </div>
-    """
-  end
-
-  attr(:stage, :atom, required: true)
-
-  defp stage_pill(%{stage: :confirmed} = assigns) do
-    ~H"""
-    <span class="flex h-5 shrink-0 items-center rounded-full bg-anomaly-strong px-1.75 text-xs font-medium text-white">Confirmed</span>
-    """
-  end
-
-  defp stage_pill(assigns) do
-    ~H"""
-    <span class="flex h-5 shrink-0 items-center rounded-full border border-anomaly-line bg-surface-raised px-1.75 text-xs font-medium text-anomaly-content">
-      Suspected
-    </span>
-    """
-  end
-
-  attr(:anomaly, Anomaly, required: true)
-  attr(:current_scope, :any, required: true)
-
-  # What a person said of it: the answer they gave when dismissing it, or
-  # whether it was useful, and who said so. With nothing said yet, the two
-  # buttons that say it, for a member who may.
-  defp feedback(%{anomaly: %Anomaly{end_reason: :dismissed}} = assigns) do
-    ~H"""
-    <.feedback_chip
-      icon={if @anomaly.feedback == :expected, do: "lucide-check", else: "lucide-x"}
-      label={if @anomaly.feedback == :expected, do: "Expected", else: "Not a problem"}
-      by={@anomaly.feedback_by}
-    />
-    """
-  end
-
-  defp feedback(%{anomaly: %Anomaly{rating: rating}} = assigns) when not is_nil(rating) do
-    ~H"""
-    <.feedback_chip
-      icon={if @anomaly.rating == :useful, do: "lucide-thumbs-up", else: "lucide-thumbs-down"}
-      label={if @anomaly.rating == :useful, do: "Useful", else: "Not useful"}
-      by={@anomaly.rated_by}
-    />
-    """
-  end
-
-  defp feedback(assigns) do
-    ~H"""
-    <%= if authorized?(:"anomaly:feedback", @current_scope) do %>
-      <button
-        :for={{rating, label, icon} <- [{"useful", "Useful", "lucide-thumbs-up"}, {"not_useful", "Not useful", "lucide-thumbs-down"}]}
-        type="button"
-        phx-click="rate"
-        phx-value-id={@anomaly.id}
-        phx-value-rating={rating}
-        class="flex h-6 items-center gap-1.25 rounded border border-line-control bg-surface-raised px-2 text-xs text-content-body hover:cursor-pointer hover:border-line-strong hover:text-content-strong"
-      >
-        <span class={[icon, "pointer-events-none size-3.25 text-content-muted"]} aria-hidden="true"></span> {label}
-      </button>
-    <% else %>
-      <span class="text-xs text-content-faint">—</span>
-    <% end %>
-    """
-  end
-
-  attr(:icon, :string, required: true)
-  attr(:label, :string, required: true)
-  attr(:by, :any, required: true)
-
-  defp feedback_chip(assigns) do
-    ~H"""
-    <span class="flex h-5.5 max-w-full min-w-0 items-center gap-1.25 rounded bg-surface-muted px-1.75 text-xs text-content-body">
-      <span class={[@icon, "size-3.25 shrink-0 text-content-muted"]} aria-hidden="true"></span>
-      <span class="truncate">{@label}<span :if={@by}> · {short_name(@by)}</span></span>
-    </span>
-    """
-  end
-
-  attr(:anomaly, Anomaly, required: true)
-  attr(:points, :list, required: true, doc: "`{at, mean}`, oldest first")
-  attr(:now, DateTime, required: true)
-
-  # The last day of the metric, in the chart's blue, over its usual range,
-  # with the time since it started shaded.
-  defp sparkline(%{points: []} = assigns) do
-    ~H"""
-    <span class="text-xs text-content-faint" title="No readings in the last day">—</span>
-    """
-  end
-
-  defp sparkline(assigns) do
-    %{anomaly: anomaly, points: points, now: now} = assigns
-    from = DateTime.add(now, -1, :day)
-    values = Enum.map(points, &elem(&1, 1))
-    low = Enum.min([anomaly.usual_low | values])
-    high = Enum.max([anomaly.usual_high | values])
-    span = max(high - low, 1.0e-9)
-
-    x = fn at -> Float.round(min(max(DateTime.diff(at, from) / 86_400, 0.0), 1.0) * 128, 1) end
-    y = fn value -> Float.round(24 - (value - low) / span * 20, 1) end
-
-    path =
-      points
-      |> Enum.with_index()
-      |> Enum.map_join(" ", fn {{at, value}, index} -> "#{if index == 0, do: "M", else: "L"}#{x.(at)} #{y.(value)}" end)
-
-    {last_at, last_value} = List.last(points)
-    band_top = y.(anomaly.usual_high)
-
-    assigns =
-      assign(assigns,
-        path: path,
-        window: x.(anomaly.started_at),
-        band_top: band_top,
-        band_height: max(Float.round(y.(anomaly.usual_low) - band_top, 1), 1.0),
-        end_x: x.(last_at),
-        end_y: y.(last_value)
-      )
-
-    ~H"""
-    <svg viewBox="0 0 132 28" width="132" height="28" aria-hidden="true" class="block">
-      <rect x={@window} y="0" width={128 - @window} height="28" class="fill-anomaly/8" />
-      <rect x="0" y={@band_top} width="128" height={@band_height} class="fill-anomaly/18" />
-      <path d={@path} fill="none" stroke-width="1.5" stroke-linejoin="round" class="stroke-(--color-chart-1)" />
-      <circle cx={@end_x} cy={@end_y} r="2" class="fill-(--color-chart-1)" />
-    </svg>
-    """
-  end
-
-  defp toggle_menu(id) do
-    [
-      to: "#anomaly-#{id}-menu",
-      in: {"ease-out duration-150", "opacity-0", "opacity-100"},
-      out: {"ease-out duration-150", "opacity-100", "opacity-0"}
-    ]
-    |> JS.toggle()
-    |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#anomaly-#{id}-menu-toggle")
-  end
-
-  defp hide_menu(js \\ %JS{}, id) do
-    js
-    |> JS.hide(to: "#anomaly-#{id}-menu", transition: {"ease-out duration-150", "opacity-100", "opacity-0"})
-    |> JS.set_attribute({"aria-expanded", "false"}, to: "#anomaly-#{id}-menu-toggle")
-  end
-
-  defp health_path(scope, %Device{} = device), do: ~p"/org/#{scope.org}/#{device.product}/devices/#{device}/health"
-
-  # "1,288 MB now", or for a share of something used, "26% used".
-  defp now_text(%Anomaly{key: key, latest: latest}) when key in ["disk_used_percentage", "mem_used_percent"],
-    do: "#{Anomalies.format_value(key, latest)} used"
-
-  defp now_text(%Anomaly{key: key, latest: latest}), do: "#{Anomalies.format_value(key, latest)} now"
-
-  defp usual(%Anomaly{key: key, usual_low: low, usual_high: high}), do: Anomalies.format_range(key, low, high)
-
-  # Today's start is a time; any other day's, its date and time.
-  defp started(at, time_zone) do
-    if day_label(at, time_zone) == "Today",
-      do: to_local_string(at, time_zone, :time, false),
-      else: to_local_string(at, time_zone, :short_datetime, false)
-  end
-
-  # How it ended: an icon, its colour, what happened, and a detail.
-  defp ending(%Anomaly{end_reason: :recovered} = anomaly, _reset_versions) do
-    {"lucide-circle-check", "text-success", "Back in its usual range",
-     "at #{Anomalies.format_value(anomaly.key, anomaly.latest)} when it came back"}
-  end
-
-  defp ending(%Anomaly{end_reason: :reset} = anomaly, reset_versions) do
-    detail =
-      case Map.get(reset_versions, anomaly.id) do
-        nil -> "judged again after a day on the new firmware"
-        version -> "to #{version}; judged again after a day on it"
-      end
-
-    {"lucide-download", "text-content-muted", "Reset by an update", detail}
-  end
-
-  defp ending(%Anomaly{end_reason: :dismissed} = anomaly, _reset_versions) do
-    title = if anomaly.feedback == :expected, do: "Marked as an expected change", else: "Marked as not a problem"
-    {"lucide-circle-minus", "text-content-muted", title, anomaly.note && "“#{anomaly.note}”"}
-  end
-
-  defp ending(%Anomaly{end_reason: :offline} = anomaly, _reset_versions) do
-    detail =
-      if DeviceSleep.list_status(anomaly.device.latest_connection) == "online",
-        do: "back online now",
-        else: "still offline"
-
-    {"lucide-wifi-off", "text-content-muted", "Device went offline", detail}
-  end
-
-  defp ending(%Anomaly{end_reason: :switched_off}, _reset_versions) do
-    {"lucide-power-off", "text-content-muted", "Anomalies switched off", "for this product"}
-  end
-
-  defp ending(%Anomaly{end_reason: :moved}, _reset_versions) do
-    {"lucide-arrow-right-left", "text-content-muted", "Moved to another product", "judged there from its own readings"}
-  end
-
-  # "Sam R." for Sam Rivera.
-  defp short_name(%{name: name}) when is_binary(name) do
-    case String.split(name) do
-      [first, _ | _] = words -> "#{first} #{words |> List.last() |> String.first()}."
-      _one -> name
-    end
-  end
-
-  defp short_name(_user), do: nil
-
-  @doc false
-  def dialog(assigns) do
-    ~H"""
-    <Dialog.confirm id="anomaly-dismiss" title="What was it?" on_cancel={JS.push("dismiss-cancel")}>
-      <:subtitle>
-        {Anomalies.metric_name(@dismissing.anomaly.key)} on <span class="font-mono">{@dismissing.anomaly.device.identifier}</span>
-      </:subtitle>
-      <form id="anomaly-dismiss-form" phx-change="dismiss-change" phx-submit="dismiss" class="flex flex-col gap-3">
-        <input type="hidden" name="anomaly_id" value={@dismissing.anomaly.id} />
-        <div role="radiogroup" aria-label="What was it?" class="flex flex-col gap-1">
-          <label :for={{value, title, detail} <- AnomalyDismissal.options()} class="flex cursor-pointer items-start gap-2.5 py-1.5">
-            <span class="flex h-4.5 shrink-0 items-center">
-              <input
-                type="radio"
-                name="feedback"
-                value={value}
-                checked={@dismissing.feedback == value}
-                class="size-4 border-line-strong bg-surface-raised text-primary checked:border-current checked:bg-current checked:bg-none checked:inset-ring-3 checked:inset-ring-surface-raised focus:ring-0 focus:ring-offset-0 focus-visible:ring-2 focus-visible:ring-focus-ring light:text-indigo-600"
-              />
-            </span>
-            <span class="flex flex-col gap-0.5">
-              <span class="text-ui/4.5 font-medium text-content-strong">{title}</span>
-              <span class="text-xs text-content-muted">{detail}</span>
-            </span>
-          </label>
-        </div>
-        <textarea
-          name="note"
-          phx-debounce="300"
-          maxlength={Anomaly.note_max_length()}
-          aria-label="Note"
-          placeholder="Add a note (optional)"
-          class="h-16 w-full resize-none rounded border border-line-control border-b-line-strong bg-surface-raised px-2.5 py-2 text-ui/4.5 text-content-strong placeholder:text-content-faint focus:border-primary focus:ring-3 focus:ring-primary/20 focus:outline-none max-sm:text-base"
-        >{@dismissing.note}</textarea>
-      </form>
-      <:actions>
-        <.button style="primary" type="submit" form="anomaly-dismiss-form">Dismiss</.button>
-      </:actions>
-    </Dialog.confirm>
-    """
   end
 end

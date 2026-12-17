@@ -230,6 +230,36 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
     """
   end
 
+  attr(:detection, Detection, required: true)
+  attr(:counting, :map, required: true, doc: "what each kind counts as in the product, `Status.counting/1`")
+  attr(:from, DateTime, required: true)
+  attr(:until, DateTime, required: true)
+  attr(:now, DateTime, required: true, doc: "where an open detection's bar ends")
+  attr(:class, :any, default: nil)
+
+  @doc """
+  One detection's bar from `from` to `until`, drawn as a row of the table
+  draws it: a threshold's coloured by the level it counted at, any other
+  kind striped while suspected and solid once confirmed, paler once ended,
+  and failing updates with a tick for each failure.
+  """
+  def strip(assigns) do
+    %{detection: detection, from: from, until: until, now: now} = assigns
+    counted = Timeline.counted(detection, assigns.counting, now)
+
+    assigns =
+      assigns
+      |> assign(:bars, bars(detection, counted, from, until, now))
+      |> assign(:ticks, ticks(detection, from, until))
+
+    ~H"""
+    <div class={["relative h-4 overflow-hidden rounded-xs bg-surface-muted", @class]} aria-hidden="true">
+      <span :for={bar <- @bars} class={["absolute inset-y-0 rounded-xs", bar.class]} style={"#{span_style(bar)}; min-width: 3px"}></span>
+      <span :for={left <- @ticks} class="absolute inset-y-0.75 w-px -translate-x-1/2 bg-surface-raised" style={"left: #{left}%"}></span>
+    </div>
+    """
+  end
+
   @doc """
   A detection as a dialog or a flash names it: "Memory over 85%", "Flapping
   connections", "Memory anomaly", "CPU outlier", or an alarm by its whole

@@ -21,7 +21,7 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
   defp turn_off(), do: Application.put_env(:nerves_hub, :anomalies_enabled, false)
 
   describe "a product's pages, with anomalies off for the instance" do
-    test "have no Anomalies tab, and no Health signals page where outliers are off too", %{
+    test "list no anomalies, and no outliers once those are off too", %{
       conn: conn,
       org: org,
       product: product
@@ -32,9 +32,9 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
       stub(NervesHub.HealthDetections, :available?, fn -> false end)
 
       conn
-      |> visit("/org/#{org.name}/#{product.name}/health")
-      |> assert_has("#signal-tab-outliers")
-      |> refute_has("#signal-tab-anomalies")
+      |> visit("/org/#{org.name}/#{product.name}/health?tab=detections")
+      |> assert_has("#detection-kind-outlier")
+      |> refute_has("#detection-kind-anomaly")
       |> visit("/org/#{org.name}/#{product.name}/health?tab=settings&section=anomalies")
       |> assert_has("#settings-section-health_status[aria-current=page]")
       |> refute_has("#settings-section-anomalies")
@@ -45,8 +45,10 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/health?tab=open")
-      |> assert_has("#signal-tab-overview[aria-current=page]")
-      |> refute_has("#signal-tab-anomalies")
+      |> assert_has("#signal-tab-detections[aria-current=page]")
+      |> refute_has("#detection-kinds [aria-pressed=true]")
+      |> refute_has("#detection-kind-anomaly")
+      |> refute_has("#detection-kind-outlier")
       |> visit("/org/#{org.name}/#{product.name}/devices")
       |> refute_has("#nav-health-signals", text: "open")
     end

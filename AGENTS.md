@@ -399,10 +399,10 @@ when adding or removing one.
   only thing stored is what the peers
   detector keeps (`anomalies/` below), which runs `find/3` once an hour;
   otherwise `find/3` runs when Insights opens (its Device health signals
-  card) and when the Health signals page opens, again when the Outliers
-  tab's period changes, `spread/5` and `lines/5` as that tab opens and when
-  its group or period changes, and `compare/3` when a device's Health tab or
-  a peek in the devices list opens.
+  card) and when the Health signals page opens, `spread/5` (and `lines/5`,
+  where outliers are listed as found) once the Detections tab has outliers
+  picked and when its group changes, and `compare/3` when a device's Health
+  tab or a peek in the devices list opens.
   All of it needs analytics on, and none of it is shown to a member who sees
   only some devices, since every group is drawn from all of them. The one
   exception is an outlier that counts toward a device's health status: its
@@ -435,24 +435,40 @@ when adding or removing one.
   guarded by `Mounts.RequireServerRole`), and dismissing one needs
   `anomaly:dismiss`, checked in the scope's organization. The dialogs that
   dismiss one with a note share their two answers (`Components.AnomalyDismissal`),
-  and every dismissal reads its answer with `parse_feedback/1`. Flapping
-  connections and thresholds are dismissed through one dialog,
+  and every dismissal reads its answer with `parse_feedback/1`. Every kind
+  of detection is dismissed through one dialog,
   `Components.DetectionDismissal`. Saying whether an anomaly
   that ended was useful (`rate/3`, its own `rating` columns, once, never for a
   dismissed one or the peers detector's) needs `anomaly:feedback`. Every
   product has a Health signals page (`live/product/health_signals.ex`, at
-  `/health`; the old `/anomalies` address redirects to its Anomalies tab).
-  It opens on an Overview tab, then a History tab, an Anomalies
-  tab, an Outliers tab, a Flapping connections tab, an Alarms tab and a
-  Settings tab. The Anomalies, Outliers and Flapping connections tabs
-  show only where their signal is (anomalies visible, outliers on for a
-  member who sees every device, analytics on for flapping connections).
-  Its Anomalies tab lists the open and the ended,
-  filtered by metric family, stage or ending, firmware and device, through
-  `page/6`, `page_counts/3` and `facets/4`, with each open one's last day read
+  `/health`; the old `/anomalies` address redirects to its Detections tab
+  with Anomalies picked). It opens on an Overview tab, then a History tab, a
+  Detections tab and a Settings tab. The Detections tab
+  (`HealthDetections.DetectionList`, drawn by `Components.Detections`) lists
+  every detection the member may see in one list, split by what each does to
+  health or by device, or the ended ones by day, beside a rail of kinds
+  that only has a kind where its signal is (anomalies visible, outliers on
+  for a member who sees every device, analytics on for flapping
+  connections, failing updates and flapping connections not switched off).
+  A click picks or unpicks a kind (`kind=`, comma separated), and every
+  kind is listed while none is picked. One kind picked alone brings its own
+  tools: each open anomaly's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
-  answer; its sidebar link carries `open_count/2` plus
-  `HealthDetections.open_count/2`. Each product watches up to
+  answer, a group's outlier strips, failing updates by firmware and alarms
+  by name. Each open row has an X that dismisses it
+  (`Detections.dismiss_button/1`). Open and by detection, rows have
+  checkboxes, and the selected
+  ones are dismissed together, across kinds, through
+  `HealthDetections.dismiss_all/4`, which writes each one's Activity entry
+  and works each device's status out once; the alarm-name and firmware
+  cards have Dismiss all. A link to a tab each kind had before (`tab=flapping` and the
+  rest) opens it on that kind. Where the peers detector keeps no outliers
+  (`judged?/1`: the product's anomalies are off), or keeps them in preview
+  for a member who isn't a server admin, outliers list the ones
+  `Insights.Outliers.find/3` finds instead. Those aren't detections, so
+  they're picked alone: picking them unpicks the other kinds. The
+  sidebar link carries `open_count/2` plus `HealthDetections.open_count/2`.
+  Each product watches up to
   seven metrics, each for a rise or a fall with a minimum change
   (`Anomalies.metrics/1`, the defaults until it saves its own with
   `save_metrics/3`). A save moves `products.anomaly_metrics_version` on, ends
@@ -528,9 +544,9 @@ when adding or removing one.
   `Connections.unplanned_drops/3`. A dismissed one (`health_detection:dismiss`)
   keeps its device quiet until it has held a connection for the hold
   (`cleared_at`). Every read for a person goes through `where_visible/2`.
-  The Health signals page shows them on its Flapping connections tab
-  (`Components.FlappingConnections`) and edits the numbers in a section of
-  its Settings tab (`Components.FlappingSettings`), beside the anomalies'.
+  The Health signals page lists them on its Detections tab and edits the
+  numbers in a section of its Settings tab (`Components.FlappingSettings`),
+  beside the anomalies'.
   Failing updates: a device that keeps failing to take the firmware it's
   sent, kept as an `update_failure` row (`UpdateFailureDetector`), opened,
   confirmed and ended inside the transaction that records each update's
@@ -542,8 +558,9 @@ when adding or removing one.
   device has nothing left to take (`Workers.CheckUpdateFailures`), and a
   confirmed one is the devices list's `failing` reason, not the penalty box.
   Reads for a person are in `HealthDetections.UpdateFailures`. The Health
-  signals page's Failing updates tab (`Components.FailingUpdates`) lists
-  them, or groups them by the firmware they can't take (`group=firmware`),
+  signals page's Detections tab lists them, or with Failing updates picked
+  groups them by the firmware they can't take (`group=firmware`, drawn by
+  `Components.FailingUpdates`),
   and a confirmed one shows on the device's Firmware History tab as a strip
   under the run of failures it's about (`UpdateFailures.for_runs/3`).
   Health evaluation also keeps a `threshold` detection for each metric over
@@ -588,9 +605,9 @@ when adding or removing one.
   the minute check ends any left, and saving rules that stop ignoring one
   queues `Workers.OpenAlarmDetections` to open one for each device with it
   raised. Dismissing one ends the detection, not the alarm. The Health signals
-  page lists them on its Alarms tab (`AlarmList`, drawn by
-  `Components.AlarmDetections`), narrowed by name in its `alarm` param and
-  grouped by name with `group=alarm`.
+  page lists them on its Detections tab, narrowed by name in its `detail`
+  param, and with Alarms picked groups them by name with `group=alarm`
+  (`AlarmList`, drawn by `Components.AlarmDetections`).
   A device's health status is worked out from its detections
   (`HealthDetections.Status`): the worst level among those that count, by
   what each kind counts as in the product (`products.health_status`,
@@ -748,11 +765,11 @@ when adding or removing one.
 - `components/` - shared function/live components. `components/fleet_composition.ex`
   draws `NervesHub.Insights` on a product's Insights page, and
   `components/fleet_trends.ex` its trends row as SVG drawn on the server.
-  `components/health_signals.ex` draws the Health signals page's Outliers
-  tab (a banner of a group's strips, whose group picker also sets the list
-  under it, and each outlier with a line of its furthest metric over the
-  group's band) and the Insights page's Device health signals card. Whether
-  the strips are open is the user's `peer_strips` preference.
+  `components/health_signals.ex` draws the banner of a group's strips over
+  the Health signals page's Detections tab with outliers picked, and, where
+  outliers are listed as found, each one with a line of its furthest metric
+  over the group's band, and the Insights page's Device health signals card.
+  Whether the strips are open is the user's `peer_strips` preference.
   `components/outliers.ex` draws a device that's unlike its peers wherever
   it shows (the devices list's chip and peek, the Health signals page's
   strips per group, the Health tab's chip), and writes the copy, all in

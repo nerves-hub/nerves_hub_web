@@ -511,8 +511,8 @@ warning on boot if it isn't.
 
 Read in every environment. Outliers are devices whose metrics are unlike the
 others on the same firmware and memory size: devices unlike their peers under
-the devices list's Needs attention tab, the Outliers tab of a product's Health
-signals page and the Device health signals card on its Insights page, and the
+the devices list's Needs attention tab, the Detections tab of a product's
+Health signals page and the Device health signals card on its Insights page, and the
 peers on a device's Health tab. Those pages and the devices list's peek work
 them out from ClickHouse as they open, and the peers detector does once an
 hour, keeping what it finds as anomalies for Needs attention

@@ -1,15 +1,12 @@
 defmodule NervesHubWeb.Components.AlarmDetections do
   @moduledoc """
-  The Health signals page's Alarms tab: the alarms devices have raised,
-  kept as detections (`NervesHub.HealthDetections.AlarmList`).
+  Alarms grouped by name, on the Health signals page's Detections tab with
+  alarms picked and `group=alarm`: a card for each name open, the worst
+  first (`name_cards/1`), read by `NervesHub.HealthDetections.AlarmList`.
 
-  The open ones, confirmed then suspected, each with its raises and clears
-  over the last day on a strip and what it does to its device's health, and
-  the ones that ended in the last day under them; or, in the Ended view,
-  every one that ended in the last 30 days, a page at a time. The open ones
-  can be grouped by alarm name instead (`name_cards/1`), a card for each
-  name, the worst first. Alarms are blue (`alarm` in `app.css`) and named
-  whole, in mono.
+  Each card lists its devices with their raises and clears over the last
+  day on a strip and what the alarm does to their health. Alarms are blue
+  (`alarm` in `app.css`) and named whole, in mono.
   `NervesHubWeb.Live.Product.HealthSignals` reads them and handles the
   events; these only draw.
   """
@@ -21,212 +18,18 @@ defmodule NervesHubWeb.Components.AlarmDetections do
 
   alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.Detection
-  alias NervesHubWeb.Components.DetectionDismissal
+  alias NervesHubWeb.Components.Detections
   alias NervesHubWeb.Components.DevicePage.ConnectionLane
   alias Phoenix.LiveView.JS
 
-  # The ones of each stage listed before "Show N more", in the list and in
-  # each name's card.
-  @shown %{confirmed: 10, suspected: 5}
+  # The ones of each stage a name's card lists before "Show N more".
   @shown_by_name %{confirmed: 5, suspected: 5}
 
   @day 86_400
 
-  ## The header
+  ## Listing a card
 
-  attr(:counts, :map, required: true)
-  attr(:names, :list, required: true, doc: "`{name, open}` for the filter, most open first")
-  attr(:name, :string, default: nil)
-  attr(:view, :atom, required: true, values: [:open, :ended])
-  attr(:open_path, :string, required: true)
-  attr(:ended_path, :string, required: true)
-  attr(:settings_path, :string, required: true)
-  attr(:ignored, :integer, default: 0, doc: "how many rules ignore alarms, built-ins included")
-  attr(:grouped?, :boolean, default: false)
-
-  @doc "The tab's title and open counts, the Open and Ended switch, the alarm filter and a link to its settings."
-  def header(assigns) do
-    ~H"""
-    <div id="alarms-header" class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-6 pt-5 pb-4 max-sm:px-4 max-sm:pt-3">
-      <div class="flex min-w-0 flex-col gap-1">
-        <h2 class="flex items-center gap-2 text-section-title text-content-strong">
-          <span class="size-2.5 shrink-0 rounded-xs bg-alarm" aria-hidden="true"></span> Alarms
-        </h2>
-        <p id="alarms-summary" class="text-xs/4.5 text-content-body">
-          <span class="font-semibold text-content-strong">{delimited(@counts.confirmed)}</span>
-          confirmed{if making(@counts), do: ", #{making(@counts)}"} · <span class="font-semibold text-content-strong">{delimited(@counts.suspected)}</span>
-          suspected{if @counts.devices > 0, do: " · raised by #{count_noun(@counts.devices, "device", "devices")}"}
-          <span :if={@ignored > 0}>
-            ·
-            <.link
-              id="alarms-ignored-link"
-              patch={@settings_path}
-              class="text-content-muted underline decoration-line-strong underline-offset-2 hover:text-content-strong"
-            >{count_noun(@ignored, "rule ignores", "rules ignore")} alarms</.link>
-          </span>
-        </p>
-      </div>
-
-      <form id="alarms-filters" phx-change="alarm-filter" class="flex flex-wrap items-center gap-2 max-sm:basis-full">
-        <nav aria-label="Open or ended" class="flex shrink-0 rounded border border-line-control bg-surface-raised max-sm:flex-1">
-          <.link
-            id="alarms-view-open"
-            patch={@open_path}
-            aria-current={if @view == :open, do: "true"}
-            class="flex h-7 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap text-content-body hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong max-sm:flex-1 max-sm:justify-center"
-          >
-            Open <span class="font-normal text-content-muted">{delimited(@counts.confirmed + @counts.suspected)}</span>
-          </.link>
-          <.link
-            id="alarms-view-ended"
-            patch={@ended_path}
-            aria-current={if @view == :ended, do: "true"}
-            class="flex h-7 items-center gap-1.5 px-2.5 text-xs whitespace-nowrap text-content-body hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong max-sm:flex-1 max-sm:justify-center"
-          >
-            Ended <span class="font-normal text-content-muted">{delimited(@counts.ended_month)}</span>
-          </.link>
-        </nav>
-
-        <label class="grid h-7.5 max-w-60 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:max-w-none max-sm:flex-1">
-          <span class="sr-only">Alarm</span>
-          <select
-            id="alarms-filter-name"
-            name="alarm"
-            class="col-start-1 row-start-1 h-full min-w-0 cursor-pointer appearance-none truncate border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
-          >
-            {Phoenix.HTML.Form.options_for_select(name_options(@names, @name), @name || "")}
-          </select>
-          <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
-        </label>
-
-        <.tooltip :if={@view == :open} id="alarms-group-tooltip" placement="bottom" class="z-20 flex">
-          <button
-            id="alarms-group"
-            type="button"
-            phx-click="alarm-group"
-            aria-pressed={to_string(@grouped?)}
-            aria-label="Group by alarm"
-            class={[
-              "flex size-7.5 items-center justify-center rounded border border-line-control bg-surface-raised text-content-body hover:cursor-pointer hover:text-content-strong",
-              "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-              "aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary",
-              "light:aria-pressed:border-indigo-300 light:aria-pressed:bg-indigo-50 light:aria-pressed:text-indigo-700"
-            ]}
-          >
-            <span class="lucide-list-tree size-3.5" aria-hidden="true"></span>
-          </button>
-          <:content>Group by alarm</:content>
-        </.tooltip>
-
-        <.link
-          id="alarms-settings-link"
-          patch={@settings_path}
-          class="flex h-7.5 items-center gap-1.5 rounded border border-line-control bg-surface-raised px-2.5 text-xs font-medium text-content-body hover:text-content-strong"
-        >
-          <span class="lucide-settings-2 size-3.5 text-content-muted" aria-hidden="true"></span> Settings
-        </.link>
-      </form>
-    </div>
-    """
-  end
-
-  # "making 1 device Unhealthy and 4 Warning", for what the confirmed ones
-  # make their devices, or nil when they count for nothing.
-  defp making(%{unhealthy: 0, warning: 0}), do: nil
-  defp making(%{unhealthy: unhealthy, warning: 0}), do: "making #{count_noun(unhealthy, "device", "devices")} Unhealthy"
-  defp making(%{unhealthy: 0, warning: warning}), do: "making #{count_noun(warning, "device", "devices")} Warning"
-
-  defp making(%{unhealthy: unhealthy, warning: warning}),
-    do: "making #{count_noun(unhealthy, "device", "devices")} Unhealthy and #{delimited(warning)} Warning"
-
-  defp name_options(names, selected) do
-    listed = for {name, open} <- names, do: {"#{name} (#{delimited(open)})", name}
-
-    # One picked that isn't listed, as from an old link.
-    picked = if selected && !List.keymember?(listed, selected, 1), do: [{selected, selected}], else: []
-
-    [{"Every alarm", ""} | listed ++ picked]
-  end
-
-  ## The open list
-
-  attr(:open, :list, required: true, doc: "the open ones, confirmed first, as `AlarmList.list_open/4` orders them")
-  attr(:counts, :map, required: true, doc: "how many are open at each stage, from `AlarmList.counts/5`")
-  attr(:show_all, :list, default: [], doc: "the stages listed in full")
-  attr(:settings, AlarmSettings, required: true)
-  attr(:filtered?, :boolean, default: false)
-  attr(:now, DateTime, required: true)
-  attr(:time_zone, :string, required: true)
-  attr(:current_scope, :any, required: true)
-
-  @doc """
-  The open ones in a card: the confirmed, then the suspected under their own
-  heading.
-
-  `AlarmList.list_open/4` reads at most 500, so the suspected count and the
-  open total come from `counts`, and a line says when the list stops short.
-  """
-  def open_card(assigns) do
-    {confirmed, suspected} = Enum.split_with(assigns.open, &(&1.stage == :confirmed))
-    {confirmed, more_confirmed} = shown(confirmed, :confirmed, assigns.show_all)
-    {suspected, more_suspected} = shown(suspected, :suspected, assigns.show_all)
-    total = assigns.counts.confirmed + assigns.counts.suspected
-
-    assigns =
-      assign(assigns,
-        confirmed: confirmed,
-        more_confirmed: more_confirmed,
-        suspected: suspected,
-        more_suspected: more_suspected,
-        suspected_count: assigns.counts.suspected,
-        total: total,
-        cut_short?: length(assigns.open) < total
-      )
-
-    ~H"""
-    <section id="alarms-open" aria-label="Open" class="mx-6 overflow-hidden rounded-card border border-line-default bg-surface-raised max-sm:mx-4">
-      <div role="table" aria-label="Open alarms" class="flex flex-col">
-        <.column_headers :if={@open != []} />
-
-        <.row :for={detection <- @confirmed} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
-        <.show_more stage={:confirmed} more={@more_confirmed} />
-
-        <div :if={@suspected_count > 0} id="alarms-not-confirmed" class="flex h-8 items-center gap-2 border-b border-line-subtle bg-surface-muted px-5 text-xs text-content-muted">
-          <span class="font-medium text-content-body">Not confirmed yet</span>
-          <span class="truncate">
-            {delimited(@suspected_count)} · confirmed if still raised {count_noun(@settings.confirm_minutes, "minute", "minutes")} after it was raised, or once it’s raised a third time
-          </span>
-        </div>
-
-        <.row :for={detection <- @suspected} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
-        <.show_more stage={:suspected} more={@more_suspected} />
-
-        <p :if={@cut_short?} id="alarms-open-more" class="flex h-10 items-center px-5 text-xs text-content-muted">
-          The list holds the first {delimited(length(@open))} of {delimited(@total)} open. Pick an alarm above to narrow it.
-        </p>
-
-        <div :if={@open == []} id="alarms-none-open" class="flex flex-col items-center gap-2 px-4 py-10 text-center">
-          <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
-          <span class="text-sm font-medium text-content-strong">
-            {if @filtered?, do: "No device has this alarm raised", else: "No device has an alarm raised"}
-          </span>
-          <span class="max-w-lg text-ui text-content-muted">
-            An alarm shows here once a device raises it, and stays until it has been clear for {count_noun(@settings.clear_minutes, "minute", "minutes")}.
-          </span>
-        </div>
-      </div>
-    </section>
-    """
-  end
-
-  # The ones of a stage listed, and how many more there are.
-  defp shown(detections, stage, show_all) do
-    if stage in show_all,
-      do: {detections, 0},
-      else: {Enum.take(detections, @shown[stage]), max(length(detections) - @shown[stage], 0)}
-  end
-
-  # The same in a name's card, which lists fewer until asked for the rest.
+  # The ones of a stage a name's card lists, and how many more there are.
   defp shown(detections, stage, name, show_all) do
     if {name, stage} in show_all,
       do: {detections, 0},
@@ -268,72 +71,8 @@ defmodule NervesHubWeb.Components.AlarmDetections do
         <span>24 h ago</span><span>Now</span>
       </span>
       <span role="columnheader" class="w-24 shrink-0">Health</span>
-      <span class="w-14 shrink-0"><span class="sr-only">Actions</span></span>
+      <span class="w-7 shrink-0"><span class="sr-only">Actions</span></span>
     </div>
-    """
-  end
-
-  ## The ended
-
-  attr(:ended, :list, required: true)
-  attr(:counts, :map, required: true)
-  attr(:all_path, :string, required: true)
-  attr(:settings, AlarmSettings, required: true)
-  attr(:now, DateTime, required: true)
-  attr(:time_zone, :string, required: true)
-  attr(:current_scope, :any, required: true)
-
-  @doc "The ones that ended in the last day, in a card under the open ones."
-  def recent_card(assigns) do
-    ~H"""
-    <section id="alarms-recent" aria-label="Ended in the last 24 hours" class="mx-6 mt-4 overflow-hidden rounded-card border border-line-default bg-surface-raised max-sm:mx-4">
-      <div class="flex h-11 items-center justify-between gap-4 border-b border-line-default px-5">
-        <div class="flex min-w-0 items-baseline gap-2">
-          <h3 class="text-sm font-semibold text-content-strong">Ended in the last 24 hours</h3>
-          <span class="truncate text-xs text-content-muted">
-            {delimited(@counts.ended_day)} of {delimited(@counts.ended_month)} in 30 days
-          </span>
-        </div>
-        <.link id="alarms-all-ended" patch={@all_path} class="shrink-0 text-xs font-medium text-primary hover:underline light:text-indigo-600">
-          All ended →
-        </.link>
-      </div>
-      <div role="table" aria-label="Ended in the last 24 hours" class="flex flex-col">
-        <.row :for={detection <- @ended} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
-        <p :if={@ended == []} id="alarms-none-recent" class="px-5 py-4 text-xs text-content-muted">None ended in the last 24 hours.</p>
-        <p :if={length(@ended) < @counts.ended_day} id="alarms-recent-more" class="flex h-10 items-center gap-1.5 px-5 text-xs text-content-muted">
-          Showing the latest {delimited(length(@ended))} of {delimited(@counts.ended_day)}.
-          <.link patch={@all_path} class="font-medium text-primary hover:underline light:text-indigo-600">All ended →</.link>
-        </p>
-      </div>
-    </section>
-    """
-  end
-
-  attr(:ended, :list, required: true)
-  attr(:settings, AlarmSettings, required: true)
-  attr(:filtered?, :boolean, default: false)
-  attr(:now, DateTime, required: true)
-  attr(:time_zone, :string, required: true)
-  attr(:current_scope, :any, required: true)
-
-  @doc "The Ended view's page of the ones that ended in the last 30 days."
-  def ended_card(assigns) do
-    ~H"""
-    <section id="alarms-ended" aria-label="Ended" class="mx-6 overflow-hidden rounded-card border border-line-default bg-surface-raised max-sm:mx-4">
-      <div role="table" aria-label="Ended alarms" class="flex flex-col">
-        <.column_headers :if={@ended != []} />
-        <.row :for={detection <- @ended} detection={detection} settings={@settings} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
-        <div :if={@ended == []} id="alarms-none-ended" class="flex flex-col items-center gap-2 px-4 py-10 text-center">
-          <span class="text-sm font-medium text-content-strong">
-            {if @filtered?, do: "None with this name ended in the last 30 days", else: "None ended in the last 30 days"}
-          </span>
-          <span class="max-w-lg text-ui text-content-muted">
-            One ends once its alarm has been clear for {count_noun(@settings.clear_minutes, "minute", "minutes")}, or when someone dismisses it.
-          </span>
-        </div>
-      </div>
-    </section>
     """
   end
 
@@ -372,7 +111,7 @@ defmodule NervesHubWeb.Components.AlarmDetections do
         time_zone={@time_zone}
         current_scope={@current_scope}
       />
-      <p :if={length(@open) < @total} id="alarms-open-more" class="px-6 text-xs text-content-muted max-sm:px-4">
+      <p :if={length(@open) < @total} id="alarms-open-more" class="text-xs text-content-muted">
         These hold the first {delimited(length(@open))} of {delimited(@total)} open. Pick an alarm above to narrow them.
       </p>
     </div>
@@ -426,7 +165,7 @@ defmodule NervesHubWeb.Components.AlarmDetections do
       )
 
     ~H"""
-    <section id={@id} aria-label={@group.name} class="mx-6 overflow-hidden rounded-card border border-line-default bg-surface-raised max-sm:mx-4">
+    <section id={@id} aria-label={@group.name} class="overflow-hidden rounded-card border border-line-default bg-surface-raised">
       <div class="flex flex-wrap items-center gap-x-8 gap-y-3 border-b border-line-default px-5 py-4">
         <div class="flex min-w-0 flex-col gap-0.5 @4xl:w-85">
           <span class="truncate font-mono text-base/5.5 font-semibold text-content-strong" title={@group.name}>{@group.name}</span>
@@ -447,7 +186,7 @@ defmodule NervesHubWeb.Components.AlarmDetections do
           </span>
           <span class="text-xs text-content-muted">{stages_line(length(@group.confirmed), length(@group.suspected))}</span>
         </div>
-        <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div class="flex min-w-50 flex-1 flex-col gap-0.5">
           <span class="flex items-center gap-2">
             <span class={["inline-flex items-center gap-1.25 rounded-full py-px pr-2 pl-1.75 text-xs font-medium", group_pill(@group.level)]}>
               <span class={["size-1.5 shrink-0 rounded-full", group_dot(@group.level)]} aria-hidden="true"></span>
@@ -457,13 +196,20 @@ defmodule NervesHubWeb.Components.AlarmDetections do
           </span>
           <span class="text-xs text-content-muted">{makes_line(@group.level, length(@group.confirmed))}</span>
         </div>
-        <.link
-          id={"#{@id}-rule"}
-          patch={@settings_path}
-          class="ml-auto shrink-0 text-xs font-medium text-primary hover:underline light:text-indigo-600"
-        >
-          Its rule →
-        </.link>
+        <div class="ml-auto flex shrink-0 items-center gap-4">
+          <.link id={"#{@id}-rule"} patch={@settings_path} class="text-xs font-medium text-primary hover:underline light:text-indigo-600">
+            Its rule →
+          </.link>
+          <.button
+            :if={authorized?(:"health_detection:dismiss", @current_scope)}
+            id={"#{@id}-dismiss-all"}
+            size="sm"
+            phx-click="alarm-dismiss-all"
+            phx-value-name={@group.name}
+          >
+            Dismiss all <span class="font-mono">{delimited(@devices)}</span>
+          </.button>
+        </div>
       </div>
 
       <div role="table" aria-label={"Devices raising #{@group.name}"} class="flex flex-col">
@@ -589,17 +335,13 @@ defmodule NervesHubWeb.Components.AlarmDetections do
         <.health detection={@detection} settings={@settings} />
       </div>
 
-      <div role="cell" class="flex w-14 shrink-0 justify-end @max-4xl:w-auto">
-        <button
+      <div role="cell" class="flex w-7 shrink-0 justify-end @max-4xl:w-auto">
+        <Detections.dismiss_button
           :if={is_nil(@detection.ended_at) && authorized?(:"health_detection:dismiss", @current_scope)}
           id={"alarm-#{@detection.id}-dismiss"}
-          type="button"
-          phx-click={JS.push("alarm-dismiss-open", value: %{id: @detection.id})}
-          aria-label={"Dismiss the #{@detection.key} alarm on #{@device.identifier}"}
-          class="text-xs font-medium text-primary hover:cursor-pointer hover:underline light:text-indigo-600"
-        >
-          Dismiss
-        </button>
+          detection={@detection}
+          label={"Dismiss the #{@detection.key} alarm on #{@device.identifier}"}
+        />
       </div>
     </div>
     """
@@ -830,22 +572,4 @@ defmodule NervesHubWeb.Components.AlarmDetections do
 
   # How far through the day `at` is, as a percentage with one decimal.
   defp share(at, from), do: Float.round(min(max(DateTime.diff(at, from) / @day, 0.0), 1.0) * 100, 1)
-
-  ## Dismissing one
-
-  attr(:dismissing, :map, required: true, doc: "`%{detection: detection, feedback: value, note: text}`")
-  attr(:settings, AlarmSettings, required: true)
-
-  @doc "Asks what it was before dismissing one."
-  def dialog(assigns) do
-    ~H"""
-    <DetectionDismissal.dialog id="alarm-dismiss" dismissing={@dismissing} options={DetectionDismissal.options(:alarm)}>
-      <:subtitle>
-        <span class="font-mono">{@dismissing.detection.key}</span> on <span class="font-mono">{@dismissing.detection.device.identifier}</span>
-      </:subtitle>
-      Dismissing it stops it counting toward the device’s health, and doesn’t clear the alarm on the device.
-      <:note>Not looked at again until it has been clear for {count_noun(@settings.clear_minutes, "minute", "minutes")}.</:note>
-    </DetectionDismissal.dialog>
-    """
-  end
 end

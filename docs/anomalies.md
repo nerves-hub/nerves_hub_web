@@ -50,7 +50,7 @@ It ends in one of six ways (`end_reason`):
 
 A member with `anomaly:dismiss` dismisses an open anomaly of any detector but
 the peers detector from the device's Health tab, its peek in the devices list
-or the Anomalies tab of the product's Health signals page, as either:
+or the Detections tab of the product's Health signals page, as either:
 
 - **Expected change:** it changed on purpose.
 - **Not a problem:** nothing was wrong. It counts as a false alarm.
@@ -146,37 +146,33 @@ other open anomalies under "Also needs attention for".
 Where a product's anomalies are visible, its sidebar links to its Health
 signals page (`/org/:org_name/:product_name/health`,
 `NervesHubWeb.Live.Product.HealthSignals`) with the number open. The old
-`/anomalies` address redirects there. Where only outliers are on, the sidebar
-links to it for a member who sees every device, and the page has an Outliers
-tab alone. Its Anomalies tab lists every anomaly but the peers detector's,
-whose devices the devices list already shows, and none of a deleted device. It
-reads through the person's scope like every other read, so a member limited to
-tagged devices sees only theirs, and the sidebar counts only those.
+`/anomalies` address redirects to its Detections tab with Anomalies picked.
+The tab lists every detection the member may see in one list (see
+[health_detections.md](health_detections.md)); a rail beside it picks
+Anomalies, where they're visible, and Outliers, where they're shown, alone
+or with other kinds. It
+reads through the person's scope like every other read, so a member limited
+to tagged devices sees only theirs, and the sidebar counts only those, and
+leaves out a deleted device's.
 
-It has three tabs, Anomalies and Settings only where anomalies are visible and
-Outliers only where outliers are shown:
+- **Anomalies:** open, split by what each does to health (the suspected
+  last), each with what the metric reads now against its usual range, when it
+  started and its last day. The last day is read from ClickHouse in a task
+  and shows a dash when there is nothing to draw, or when analytics is off or
+  doesn't answer. Ended, by the day each ended, with how it ended and the
+  dismissal or rating it got, or the Useful and Not useful buttons.
+- **Outliers:** the strips of one group's devices for each metric, over the
+  peers detector's episodes. Where the product's anomalies are off, the
+  peers detector keeps none, so the list is the devices `Outliers.find/3`
+  finds unlike the others in the group instead, each with a line of its
+  furthest metric.
 
-- **Anomalies:** open or ended, picked at the start of its filters.
-  - **Open:** the confirmed first, then the suspected, each the longest
-    running first, with what the metric reads now against its usual range,
-    when it started, the firmware it was raised on and its last day. The last
-    day is read from ClickHouse in a task and shows a dash when there is
-    nothing to draw, or when analytics is off or doesn't answer. A row's menu
-    opens the device's health or dismisses it.
-  - **Ended:** newest first, with how each ended, how long it lasted and the
-    dismissal or rating it got, or the Useful and Not useful buttons.
-- **Outliers:** the devices unlike the others on their firmware and memory
-  size, for one group at a time, with strips of the group's devices for each
-  metric. An anomaly row whose device is an outlier says so, and the reverse.
-- **Settings:** the metrics the product watches (below).
-
-Open and Ended filter by family of metric (`Anomalies.metric_families/0`; a
-metric from a detector in another application is "other"), stage or ending,
-firmware version and device, and the Open tab's footer names the devices
-updated in the last day, which aren't judged until their new firmware has a day
-of readings. A note beside the tabs says how far the usual ranges have got with
-the metrics watched now (`Anomalies.ranges_status/2`, read from Postgres): not
-worked out yet, being worked out again after a save, or when they were last
+The list filters by metric, firmware version and device, and with
+Anomalies picked its footnote names the devices updated in the last day,
+which aren't judged until their new firmware has a day of readings. A note
+over the list says how far the usual ranges have got with the metrics
+watched now (`Anomalies.ranges_status/2`, read from Postgres): not worked
+out yet, being worked out again after a save, or when they were last
 updated. It counts the basic detector where it raises anomalies in the product,
 and any other detector that recorded ranges for the product in the last day.
 The page, the product included, reloads every minute.
@@ -277,7 +273,7 @@ they're drawn from all of them:
   the resolution back.
 
 Where a metric is watched for a fall, the device's Health tab, its
-detections table and the Ended tab say it fell, rather than climbed.
+detections table and the Detections tab's ended list say it fell, rather than climbed.
 
 ## The basic detector
 

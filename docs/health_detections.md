@@ -120,6 +120,17 @@ what the device's status becomes. A threshold, a flapping connection,
 failing updates or an alarm need `health_detection:dismiss`, an anomaly or
 an outlier `anomaly:dismiss`.
 
+Several can be dismissed at once, of one kind or of several, with one
+answer and one note kept on each (`HealthDetections.dismiss_all/4`). It
+reads each one again through the member's scope, leaves alone any that
+ended meanwhile, and dismisses the rest in one transaction: each writes
+its own Activity entry as a single dismissal does, and each device's
+status is worked out once. Anomalies and outliers among them go through
+`Anomalies.open_visible/2` and `Anomalies.dismiss_locked/4`, so they keep
+to the product's anomalies mode as one dismissed alone does. The page
+checks the member's permission for every kind among them first, and one
+kind they may not dismiss refuses them all.
+
 Every product's Health signals page opens on its Overview tab: how many
 devices are at each status, with what drives each count; each kind and
 metric open, with how many devices it makes Unhealthy and Warning and how
@@ -144,6 +155,51 @@ many are still open, ended and dismissed, and how many devices it made
 Unhealthy and Warning, by what it counts as in the product now. The chart
 marks the day a firmware version was first sent out by a deployment
 release.
+
+The Detections tab lists every detection the member may see, of every
+kind the product has on, in one list (`HealthDetections.DetectionList`,
+drawn by `Components.Detections`). Open, it's split by what each does to
+its device's health: making devices Unhealthy, making them Warning, not
+counting, and not confirmed yet, each showing five until asked for the
+rest, from the device's `causes`; or by device (`group=device`), under each
+device's status. Ended (`view=ended`), it's every one that ended in the
+last 30 days, by the day it ended, saying how it ended and what it did to
+health while it was open. Each row has the device, what it is, a strip of
+its recent history and its stage, with an X that dismisses it for a
+member with the kind's permission, through one dialog for every kind. Filters narrow it by
+health, by a metric, alarm name, network or firmware sent (`detail`,
+depending on the kind), by the device's firmware and by identifier.
+
+Open and by detection, each row the member may dismiss has a checkbox, as
+does each section (every one in it, past Show more) and the header. While
+any are selected, a bar floats at the foot of the page with how many,
+Select all (up to 500, `DetectionList.selectable/3`, which reads only the
+kinds the member may dismiss) and Dismiss, which opens a dialog for all
+of them. It names up to five, each with when it can be raised again and
+what its device's status becomes; more, it counts them by kind and by how
+their devices' statuses change. On a phone, Select beside the filters
+shows the checkboxes, and tapping a card selects it until Done. The
+selection is cleared whenever the list changes (kind, filters, grouping,
+view), and a reload drops any that ended. The kinds' own groupings have
+Dismiss all on each card instead: an alarm name's card takes every device
+raising it, and a firmware's card the devices it lists, only those of the
+last failure picked when one is.
+
+A rail beside the list counts the open ones of each kind, split by what
+they do to health. A click picks or unpicks a kind (`kind`, comma
+separated), and every kind is listed while none is picked. One kind picked
+alone brings its own tools: failing updates group by the firmware they can't take
+(`group=firmware`), alarms group by name (`group=alarm`), anomalies show
+each one's last day and how far their usual ranges have got, and outliers
+put the strips of a group's devices over the list. Where the peers
+detector keeps no outliers (anomalies are off for the product,
+`Anomalies.judged?/1`), or keeps them in preview for a member who isn't a
+server admin (`Anomalies.visible?/2`), outliers list the ones
+`Outliers.find/3` finds instead. Those aren't detections, so they're
+picked alone: picking them unpicks the other kinds, and picking another
+kind unpicks them. A link
+to one of the tabs each kind had before opens this tab on that kind. Every
+read takes the member's scope.
 
 The Health signals page's Settings tab opens on Health status, where a
 member with `product:update` chooses what each kind counts as, beside how
@@ -237,10 +293,9 @@ table shares with anomalies mean:
 
 ### Where it shows
 
-The product's Health signals page has a Flapping connections tab: the open
-ones, confirmed then suspected, with their drops over the last day on a
-strip, and the ones that ended in the last day; or every one that ended in
-the last 30 days. The Settings tab has a Flapping connections section, where
+The product's Health signals page lists them on its Detections tab, under
+Flapping connections, each with a strip of when it was suspected and
+confirmed over the last day, and narrows them to a network (`detail`). The Settings tab has a Flapping connections section, where
 a member with `product:update` changes the numbers or turns flapping off.
 Beside the numbers is how many devices they would have suspected and
 confirmed over the last week (`HealthDetections.replay_flapping/3`), shown
@@ -326,15 +381,13 @@ them.
 
 ### Where it shows
 
-The Health signals page has a Failing updates tab (`Components.FailingUpdates`):
-the open ones, confirmed first, with the ones ended in the last day under
-them, and every one ended in the last 30 days on its Ended view. Each row
-has the device, its stage, how many in a row and how the last one ended,
-the firmware it was sent, a strip of its failures over 14 days, and what it
-counts as, with Dismiss for a member with `health_detection:dismiss`. A
-select narrows it to the devices failing to reach one firmware (`firmware`
-in the URL), and a button beside it groups them by firmware instead
-(`group=firmware`): a card for each, with how many attempts to send it
+The Health signals page lists them on its Detections tab, under Failing
+updates. Each row has the device, its stage, how the last one ended, and a
+strip of its failures over 14 days, with an X that dismisses it for a
+member with `health_detection:dismiss`. A select narrows it to the devices failing to
+reach one firmware (`detail` in the URL), and By firmware groups them
+instead (`group=firmware`, drawn by `Components.FailingUpdates`): a card
+for each, with how many attempts to send it
 failed since its release and how many devices took it
 (`UpdateFailures.release_stats/2`, only for a member who sees every device,
 since a deployment group's pages are closed to the others), and chips that
@@ -488,24 +541,22 @@ was at least 10 minutes before.
 
 ### Where it shows
 
-The product's Health signals page has an Alarms tab
-(`HealthDetections.AlarmList`, drawn by `Components.AlarmDetections`): the
-open ones, confirmed then suspected, the confirmed that count for most at
-the top, and the ones that ended in the last day; or every one that ended
-in the last 30 days. One that ended because its name is now ignored reads
-Ignored. Each row names the alarm whole, with what the device
-said about it, when and how often it was raised, its raises and clears over
-the last day on a strip, and what it does to the device's health by its
-rule. The header counts the devices the confirmed ones make Unhealthy and
-Warning, and how many of the product's rules ignore alarms, built-ins
-included, linked to its settings, and the list narrows to one alarm name.
-The open ones can be grouped by
-name instead (`group=alarm`): a card for each name, those that count as
+The product's Health signals page lists them on its Detections tab, under
+Alarms. One that ended because its name is now ignored reads Ignored. Each
+row names the alarm whole, with what the device said about it, how often
+it was raised and whether it has cleared, and a strip of when it was
+suspected and confirmed over the last day. The note under the list says how many of the
+product's rules ignore alarms, built-ins included, linked to its settings,
+and the list narrows to one alarm name (`detail`). The open ones can be
+grouped by name instead (`group=alarm`, read by
+`HealthDetections.AlarmList`, drawn by `Components.AlarmDetections`): a
+card for each name, those that count as
 Unhealthy once confirmed first, then Warning, then those that don't count,
 and within each the name the most devices raise. A card says which rule
 decides the name, how many devices raise it, and what it makes them now,
 with a link to the rules, then lists those devices with what each said
-about it, five of each stage until asked for the rest. A member with
+about it and a strip of each stretch its alarm was raised over the last
+day, five of each stage until asked for the rest. A member with
 `health_detection:dismiss` dismisses one from its row. Every read goes
 through `Visibility.where_visible/2`, so a member who sees only some
 devices sees only theirs.

@@ -37,7 +37,8 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     firmware: firmware,
     busy: busy
   } do
-    peers = "/org/#{org.name}/#{product.name}/health?tab=outliers&firmware=#{firmware.uuid}&ram=2048"
+    peers =
+      "/org/#{org.name}/#{product.name}/health?tab=detections&kind=outlier&peers_firmware=#{firmware.uuid}&peers_ram=2048"
 
     conn
     |> visit(health_path(org, product, busy))

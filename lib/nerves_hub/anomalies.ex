@@ -187,6 +187,17 @@ defmodule NervesHub.Anomalies do
   def enabled?(), do: Application.get_env(:nerves_hub, :anomalies_enabled, true)
 
   @doc """
+  Whether the detectors judge `product`'s devices, as `judged_product_ids/0`
+  has it: the instance has anomalies on and the product isn't `:off`.
+
+  The peers detector keeps a product's outliers only while it's judged, so
+  where it isn't, a page that lists outliers shows the ones
+  `NervesHub.Insights.Outliers.find/3` finds instead.
+  """
+  @spec judged?(Product.t()) :: boolean()
+  def judged?(%Product{anomalies: mode, deleted_at: deleted_at}), do: enabled?() and mode != :off and is_nil(deleted_at)
+
+  @doc """
   Whether `scope` sees anomalies in `product` at all: always when it's `:on`,
   only for a server admin when it's in `:preview`, and never where the
   instance has them off (`enabled?/0`).
@@ -1018,9 +1029,7 @@ defmodule NervesHub.Anomalies do
       with {:ok, visible} <- fetch_open_visible(scope, id),
            :ok <- Status.lock_all([visible.device_id]),
            {:ok, anomaly} <- lock_open(visible.id),
-           {:ok, anomaly} <-
-             anomaly |> Anomaly.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
-        :ok = audit(:dismissed, anomaly, user)
+           {:ok, anomaly} <- dismiss_locked_one(anomaly, user, feedback, note) do
         {:ok, {anomaly, Status.update([anomaly.device_id])}}
       end
     end)
@@ -1029,6 +1038,74 @@ defmodule NervesHub.Anomalies do
       {:ok, anomaly} -> broadcast(anomaly)
       _error -> :ok
     end)
+  end
+
+  @doc """
+  The open anomalies and outliers among `ids` that `scope` sees, as
+  `dismiss/4` finds one, each as `{id, device_id}`: for
+  `NervesHub.HealthDetections.dismiss_all/4` to lock their devices' health
+  rows before `dismiss_locked/4`.
+  """
+  @spec open_visible(Scope.t(), [pos_integer()]) :: [{pos_integer(), pos_integer()}]
+  def open_visible(_scope, []), do: []
+
+  def open_visible(%Scope{org: %Org{id: org_id}} = scope, ids) when is_list(ids) do
+    Device
+    |> where([d], d.org_id == ^org_id)
+    |> visible_anomalies(scope)
+    |> where([_d, a], a.id in ^ids and is_nil(a.ended_at))
+    |> maybe_without_peers(Scope.devices_limited?(scope))
+    |> exclude(:select)
+    |> select([_d, a], {a.id, a.device_id})
+    |> Repo.all()
+  end
+
+  @doc """
+  Dismisses each of `ids` that is still open, as `dismiss/4` dismisses one,
+  inside the caller's transaction, as `user`. The caller found them with
+  `open_visible/2` and locked their devices' health rows
+  (`NervesHub.HealthDetections.Status.lock_all/1`), and works out the
+  devices' status afterwards. Gives the ones dismissed, for
+  `broadcast_dismissed/1` once the transaction commits, or the first
+  changeset that failed (a note too long), which the caller rolls back.
+  """
+  @spec dismiss_locked([pos_integer()], User.t(), :expected | :not_a_problem, String.t() | nil) ::
+          {:ok, [Anomaly.t()]} | {:error, Ecto.Changeset.t()}
+  def dismiss_locked([], _user, _feedback, _note), do: {:ok, []}
+
+  def dismiss_locked(ids, %User{} = user, feedback, note) when feedback in [:expected, :not_a_problem] do
+    episodes()
+    |> where([a], a.id in ^ids and is_nil(a.ended_at))
+    |> order_by([a], a.id)
+    |> lock("FOR UPDATE")
+    |> Repo.all()
+    |> Repo.preload([:device, :product])
+    |> Enum.reduce_while({:ok, []}, fn anomaly, {:ok, dismissed} ->
+      case dismiss_locked_one(anomaly, user, feedback, note) do
+        {:ok, anomaly} -> {:cont, {:ok, [anomaly | dismissed]}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, dismissed} -> {:ok, Enum.reverse(dismissed)}
+      error -> error
+    end
+  end
+
+  @doc """
+  Tells the device pages open on `anomalies`, which `dismiss_locked/4`
+  dismissed, once the transaction that did it has committed.
+  """
+  @spec broadcast_dismissed([Anomaly.t()]) :: :ok
+  def broadcast_dismissed(anomalies) when is_list(anomalies), do: Enum.each(anomalies, &broadcast/1)
+
+  # An open anomaly, locked, dismissed with its Activity entry.
+  defp dismiss_locked_one(anomaly, user, feedback, note) do
+    with {:ok, dismissed} <-
+           anomaly |> Anomaly.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
+      :ok = audit(:dismissed, dismissed, user)
+      {:ok, dismissed}
+    end
   end
 
   @doc """
@@ -1088,63 +1165,14 @@ defmodule NervesHub.Anomalies do
     end)
   end
 
-  ## The Anomalies tab of the product's Health signals page
-
-  # The metrics the page filters by, in its order, and the keys each covers.
-  # A metric in none of them, from a detector in another application, is
-  # "other".
-  @families [
-    {"memory", "Memory", ~w(mem_used_mb mem_used_percent)},
-    {"load", "Load", ~w(load_1min load_5min load_15min)},
-    {"cpu", "CPU", ~w(cpu_usage_percent)},
-    {"disk", "Disk", ~w(disk_used_percentage)}
-  ]
-
-  @family_keys Enum.flat_map(@families, fn {_family, _label, keys} -> keys end)
-
-  @doc """
-  The families of metrics the Anomalies tab filters by, as `{family, label}`, in its order.
-
-  `"other"` covers the rest and isn't listed.
-  """
-  @spec metric_families() :: [{String.t(), String.t()}, ...]
-  def metric_families(), do: Enum.map(@families, fn {family, label, _keys} -> {family, label} end)
-
-  @doc "The family a metric is filtered under on the Anomalies tab: one of `metric_families/0`, or `\"other\"`."
-  @spec metric_family(String.t()) :: String.t()
-  def metric_family(key) do
-    Enum.find_value(@families, "other", fn {family, _label, keys} -> key in keys && family end)
-  end
-
-  @doc """
-  What the Anomalies tab counts, for `scope` in `product`: the open
-  anomalies, and those that ended since `since`.
-
-  The peers detector's are left out (the devices list shows them), and so
-  are those of deleted devices. Both zero where the scope can't see the
-  product's anomalies.
-  """
-  @spec page_counts(Scope.t(), Product.t(), DateTime.t()) :: %{open: non_neg_integer(), ended: non_neg_integer()}
-  def page_counts(%Scope{} = scope, %Product{} = product, %DateTime{} = since) do
-    if visible?(scope, product) do
-      scope
-      |> page_query(product)
-      |> where([_d, a], is_nil(a.ended_at) or a.ended_at >= ^since)
-      |> exclude(:select)
-      |> select([_d, a], %{
-        open: filter(count(), is_nil(a.ended_at)),
-        ended: filter(count(), not is_nil(a.ended_at))
-      })
-      |> Repo.one()
-    else
-      %{open: 0, ended: 0}
-    end
-  end
+  ## The product's Health signals page
 
   @doc """
   How many anomalies are open in `product` that `scope` can see, for the sidebar's link to the Health signals page.
 
-  Counts the ones `page_counts/3` counts open.
+  The peers detector's are left out (the devices list shows them), and so
+  are those of deleted devices. Zero where the scope can't see the
+  product's anomalies.
   """
   @spec open_count(Scope.t(), Product.t()) :: non_neg_integer()
   def open_count(%Scope{} = scope, %Product{} = product) do
@@ -1187,7 +1215,7 @@ defmodule NervesHub.Anomalies do
   The open anomalies of each of `device_ids` that `scope` can see, the
   longest running first, keyed by device ID.
 
-  The peers detector's are left out, as `page/6` leaves them out. A device
+  The peers detector's are left out, as `open_count/2` leaves them out. A device
   with none isn't a key, and the map is empty where the scope can't see the
   product's anomalies. Each comes with its device, with its latest
   connection.
@@ -1206,97 +1234,6 @@ defmodule NervesHub.Anomalies do
       |> Enum.group_by(& &1.device_id)
     else
       %{}
-    end
-  end
-
-  @doc """
-  A page of the anomalies `scope` can see in `product`, newest first for
-  `:ended`, and for `:open` the confirmed before the suspected, each the
-  longest running first.
-
-  Each has its device, with its latest connection and product, and the users
-  who dismissed or rated it. `filters` narrows them:
-
-    * `:metric` - a family from `metric_families/0`, or `"other"`;
-    * `:stage` - `:suspected` or `:confirmed`, for `:open`;
-    * `:ending` - one of `Anomaly.end_reasons/0`, for `:ended`;
-    * `:firmware` - the version of the firmware it was raised on;
-    * `:search` - part of the device's identifier.
-
-  Leaves out what `page_counts/3` leaves out.
-  """
-  @spec page(Scope.t(), Product.t(), :open | :ended, map(), pos_integer(), pos_integer()) ::
-          %{entries: [Anomaly.t()], total: non_neg_integer()}
-  def page(%Scope{} = scope, %Product{} = product, tab, filters, page_number, page_size) when tab in [:open, :ended] do
-    if visible?(scope, product) do
-      query =
-        scope
-        |> page_query(product)
-        |> where_tab(tab)
-        |> where_filters(product, filters)
-
-      entries =
-        query
-        |> order_tab(tab)
-        |> limit(^page_size)
-        |> offset(^((page_number - 1) * page_size))
-        |> Repo.all()
-        |> Repo.preload([:feedback_by, :rated_by, device: [:latest_connection, :product]])
-
-      %{entries: entries, total: Repo.aggregate(query, :count)}
-    else
-      %{entries: [], total: 0}
-    end
-  end
-
-  @doc """
-  What the Anomalies tab's filters offer for `tab`.
-
-  `:metrics` counts the anomalies in each family of metrics with every other
-  filter in `filters` applied, and `"all"` for them all. `:versions` are the
-  firmware versions any anomaly in the tab was raised on, unfiltered, newest
-  upload first.
-  """
-  @spec facets(Scope.t(), Product.t(), :open | :ended, map()) :: %{
-          metrics: %{String.t() => non_neg_integer()},
-          versions: [String.t()]
-        }
-  def facets(%Scope{} = scope, %Product{} = product, tab, filters) when tab in [:open, :ended] do
-    if visible?(scope, product) do
-      in_tab = scope |> page_query(product) |> where_tab(tab)
-
-      metrics =
-        in_tab
-        |> where_filters(product, Map.delete(filters, :metric))
-        |> group_by([_d, a], a.key)
-        |> exclude(:select)
-        |> select([_d, a], {a.key, count()})
-        |> Repo.all()
-        |> Enum.reduce(%{"all" => 0}, fn {key, count}, totals ->
-          totals
-          |> Map.update(metric_family(key), count, &(&1 + count))
-          |> Map.update!("all", &(&1 + count))
-        end)
-
-      uuids =
-        in_tab
-        |> where([_d, a], not is_nil(a.firmware_uuid))
-        |> exclude(:select)
-        |> select([_d, a], a.firmware_uuid)
-        |> distinct(true)
-        |> Repo.all()
-
-      versions =
-        Firmware
-        |> where([f], f.product_id == ^product.id and f.uuid in ^uuids)
-        |> group_by([f], f.version)
-        |> order_by([f], desc: max(f.inserted_at))
-        |> select([f], f.version)
-        |> Repo.all()
-
-      %{metrics: metrics, versions: versions}
-    else
-      %{metrics: %{"all" => 0}, versions: []}
     end
   end
 
@@ -1460,48 +1397,6 @@ defmodule NervesHub.Anomalies do
     |> where([d], is_nil(d.deleted_at))
     |> visible_anomalies(scope)
     |> where([_d, a], a.product_id == ^product.id and a.detector != ^PeersDetector.detector())
-  end
-
-  defp where_tab(query, :open), do: where(query, [_d, a], is_nil(a.ended_at))
-  defp where_tab(query, :ended), do: where(query, [_d, a], not is_nil(a.ended_at))
-
-  # The confirmed before the suspected ("confirmed" sorts first), each the
-  # longest running first; or the latest to end first.
-  defp order_tab(query, :open), do: order_by(query, [_d, a], asc: a.stage, asc: a.started_at, asc: a.id)
-  defp order_tab(query, :ended), do: order_by(query, [_d, a], desc: a.ended_at, desc: a.id)
-
-  defp where_filters(query, product, filters) do
-    Enum.reduce(filters, query, fn
-      {:metric, "other"}, query ->
-        where(query, [_d, a], a.key not in ^@family_keys)
-
-      {:metric, family}, query when is_binary(family) ->
-        keys = Enum.find_value(@families, [], fn {name, _label, keys} -> name == family && keys end)
-        where(query, [_d, a], a.key in ^keys)
-
-      {:stage, stage}, query when stage in [:suspected, :confirmed] ->
-        where(query, [_d, a], a.stage == ^stage)
-
-      {:ending, reason}, query when is_atom(reason) and not is_nil(reason) ->
-        where(query, [_d, a], a.end_reason == ^reason)
-
-      {:firmware, version}, query when is_binary(version) and version != "" ->
-        uuids =
-          Firmware
-          |> where([f], f.product_id == ^product.id and f.version == ^version)
-          |> select([f], f.uuid)
-          |> Repo.all()
-
-        uuids = for uuid <- uuids, {:ok, uuid} <- [Ecto.UUID.cast(uuid)], do: uuid
-
-        where(query, [_d, a], a.firmware_uuid in ^uuids)
-
-      {:search, search}, query when is_binary(search) and search != "" ->
-        where(query, [d], ilike(d.identifier, ^"%#{ListQuery.escape_like(search)}%"))
-
-      _none, query ->
-        query
-    end)
   end
 
   ## A server admin's reads

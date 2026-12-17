@@ -25,7 +25,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   alias NervesHubWeb.Components.DeviceHealth.MetricLabels
   alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DevicePage.HealthTimeline
-  alias NervesHubWeb.Components.Fleet
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.Utils
   alias Phoenix.LiveView.AsyncResult
@@ -777,9 +776,9 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         title={"Dismiss #{HealthTimeline.name(@detection_dismiss.detection, @custom_health_labels)}?"}
         dismissing={@detection_dismiss}
         options={DetectionDismissal.options(@detection_dismiss.detection)}
-        effect={dismiss_effect(@detection_dismiss.detection, @device.latest_health, @custom_health_labels)}
+        effect={DetectionDismissal.effect(@detection_dismiss.detection, @device.latest_health, @custom_health_labels)}
       >
-        {dismiss_description(@detection_dismiss.detection, @product, @device.latest_health, @custom_health_labels)}
+        {DetectionDismissal.description(@detection_dismiss.detection, @product, @device.latest_health, @custom_health_labels)}
       </DetectionDismissal.dialog>
     </div>
     """
@@ -957,80 +956,6 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
        when status in [:healthy, :warning, :unhealthy], do: StatusBadge.since(since, time_zone, "")
 
   defp status_since(_health, _stale?, _time_zone), do: nil
-
-  # What dismissing it does to the device's status, when it counts toward
-  # it: the status now, the status after, and what still counts.
-  defp dismiss_effect(%Detection{} = detection, health, labels) do
-    {mine, others} = health |> StatusBadge.causes() |> Enum.split_with(&cause_of?(&1, detection))
-
-    if mine != [] do
-      to =
-        cond do
-          Enum.any?(others, &(&1["level"] == "unhealthy")) -> :unhealthy
-          others != [] -> :warning
-          health.metrics_judged -> :healthy
-          true -> :unknown
-        end
-
-      text =
-        case others do
-          [] -> "Nothing else on this device counts"
-          [other] -> "#{Names.cause(other, labels)} still counts"
-          [other | rest] -> "#{Names.cause(other, labels)} and #{length(rest)} more still count"
-        end
-
-      %{from: health.status, to: to, text: text}
-    end
-  end
-
-  defp cause_of?(%{"id" => id}, %Detection{id: detection_id}) when not is_nil(id), do: id == detection_id
-  defp cause_of?(%{"kind" => "threshold", "key" => key}, %Detection{kind: :threshold, key: key}), do: true
-  defp cause_of?(_cause, _detection), do: false
-
-  # What dismissing it does, over the dialog's answers.
-  defp dismiss_description(%Detection{kind: :anomaly, key: key}, _product, _health, labels),
-    do: "It ends here, and the usual range of #{Names.in_sentence(key, labels)} is relearned from where it is now."
-
-  defp dismiss_description(%Detection{} = detection, product, health, labels) do
-    lead =
-      if health |> StatusBadge.causes() |> Enum.any?(&cause_of?(&1, detection)),
-        do: "It stops counting toward this device's health",
-        else: "Nothing new is raised for it"
-
-    "#{lead} #{until_text(detection, product, labels)}."
-  end
-
-  defp until_text(%Detection{kind: :threshold} = detection, _product, labels) do
-    metric = Names.in_sentence(detection.key, labels)
-    {back, again} = if detection.direction == :down, do: {"over", "under"}, else: {"under", "over"}
-
-    back_to =
-      case detection.metadata["warning"] do
-        value when is_number(value) -> "#{back} #{Names.value(detection.key, value)}"
-        _none -> "within its Warning threshold"
-      end
-
-    "until #{metric} is back #{back_to}. If it goes #{again} again, that's a new detection"
-  end
-
-  defp until_text(%Detection{kind: :flapping}, product, _labels),
-    do:
-      "until the device holds one connection for #{Fleet.count_noun(product.flapping.hold_hours, "hour", "hours")}. If it flaps after that, that's a new detection"
-
-  defp until_text(%Detection{kind: :update_failure}, _product, _labels),
-    do:
-      "until the device takes firmware or its group sends different firmware. Its deployment group still holds it in the penalty box as before"
-
-  defp until_text(%Detection{kind: :alarm}, product, _labels) do
-    minutes = HealthDetections.alarm_settings(product).clear_minutes
-
-    "until the alarm has been clear for #{Fleet.count_noun(minutes, "minute", "minutes")}. " <>
-      "Dismissing doesn't clear the alarm on the device, and raising it again after that is a new detection"
-  end
-
-  defp until_text(%Detection{kind: :outlier, key: key}, _product, labels),
-    do:
-      "until the device is back with its peers on #{Names.in_sentence(key, labels)}, or runs other firmware. If it stands out again, that's a new detection"
 
   defp after_dismissal(socket) do
     socket
@@ -1545,9 +1470,10 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   defp peer_window("load_15min"), do: ", 15 min"
   defp peer_window(_key), do: ""
 
-  # The Outliers tab of the product's Health signals page, open on this group.
+  # The product's Health signals page, open on its outliers with this group's
+  # strips over them.
   defp peers_path(org, product, group) do
-    ~p"/org/#{org}/#{product}/health?#{[tab: "outliers", firmware: group.firmware_uuid, ram: group.ram_mb]}"
+    ~p"/org/#{org}/#{product}/health?#{[tab: "detections", kind: "outlier", peers_firmware: group.firmware_uuid, peers_ram: group.ram_mb]}"
   end
 
   defp update_from_and_until_timestamps(socket) do

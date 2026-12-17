@@ -1,8 +1,8 @@
 defmodule NervesHub.HealthDetections.AlarmList do
   @moduledoc """
-  The alarm detections a product's Health signals page lists on its Alarms
-  tab: the open ones, confirmed then suspected, and the ones that ended,
-  narrowed to one alarm name where one is given.
+  The open alarm detections a product's Health signals page groups by name
+  on its Detections tab, with Alarms picked, and their counts, narrowed to
+  one alarm name where one is given.
 
   Every read is for a person and goes through
   `NervesHub.Devices.Visibility.where_visible/2`, so a member who sees only
@@ -20,22 +20,12 @@ defmodule NervesHub.HealthDetections.AlarmList do
   alias NervesHub.Products.Product
   alias NervesHub.Repo
 
-  # The most open ones `list_open/4` gives, and names `names/3` gives.
+  # The most open ones `list_open/4` gives.
   @open_limit 500
-  @names_limit 200
-
-  @doc "How many alarm detections are open in `product` on devices `scope` sees, for the tab's count."
-  @spec open_count(Scope.t(), Product.t()) :: non_neg_integer()
-  def open_count(%Scope{} = scope, %Product{} = product) do
-    scope
-    |> product_query(product)
-    |> where([alarm: f], is_nil(f.ended_at))
-    |> Repo.aggregate(:count)
-  end
 
   @doc """
   Counts the alarm detections of `product` that `scope` sees, named `name`
-  where one is given, for the tab's header.
+  where one is given, for the alarms grouped by name.
 
   `confirmed` and `suspected` count the open ones and `devices` the devices
   with one open. `unhealthy` and `warning` count the devices the confirmed
@@ -76,24 +66,6 @@ defmodule NervesHub.HealthDetections.AlarmList do
           query |> where([alarm: f], is_nil(f.ended_at) and f.stage == :confirmed) |> AlarmStats.worst_levels(settings)
 
     Map.merge(totals, levels)
-  end
-
-  @doc """
-  The alarm names of `product` that `scope` sees open, or ended since
-  `since`, each with how many are open, for the tab's filter.
-
-  The most open come first. At most #{@names_limit}.
-  """
-  @spec names(Scope.t(), Product.t(), DateTime.t()) :: [{String.t(), non_neg_integer()}]
-  def names(%Scope{} = scope, %Product{} = product, %DateTime{} = since) do
-    scope
-    |> product_query(product)
-    |> where([alarm: f], is_nil(f.ended_at) or f.ended_at >= ^since)
-    |> group_by([alarm: f], f.key)
-    |> order_by([alarm: f], desc: filter(count(f.id), is_nil(f.ended_at)), asc: f.key)
-    |> limit(@names_limit)
-    |> select([alarm: f], {f.key, filter(count(f.id), is_nil(f.ended_at))})
-    |> Repo.all()
   end
 
   @doc """
@@ -140,29 +112,6 @@ defmodule NervesHub.HealthDetections.AlarmList do
   defp rank(:unhealthy), do: 0
   defp rank(:warning), do: 1
   defp rank(:none), do: 2
-
-  @doc """
-  A page of the alarm detections of `product` that `scope` sees that ended
-  since `since`, named `name` where one is given, newest first, each with
-  its device and who dismissed it.
-
-  `counts/5` gives the total for paging.
-  """
-  @spec list_ended(Scope.t(), Product.t(), String.t() | nil, DateTime.t(), pos_integer(), pos_integer()) ::
-          [Detection.t()]
-  def list_ended(%Scope{} = scope, %Product{} = product, name, %DateTime{} = since, page_number, page_size) do
-    scope
-    |> product_query(product)
-    |> where_name(name)
-    |> where([alarm: f], f.ended_at >= ^since)
-    |> join(:left, [alarm: f], u in assoc(f, :feedback_by), as: :user)
-    |> order_by([alarm: f], desc: f.ended_at, desc: f.id)
-    |> offset(^((page_number - 1) * page_size))
-    |> limit(^page_size)
-    |> select([d, alarm: f, user: u], {f, d, u})
-    |> Repo.all()
-    |> Enum.map(fn {detection, device, user} -> %{detection | device: device, feedback_by: user} end)
-  end
 
   # The alarm detections of `product` on devices `scope` sees, raised in the
   # device's organization. `where_visible/2` needs the device as the first

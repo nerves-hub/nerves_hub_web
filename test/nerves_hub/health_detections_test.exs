@@ -3,13 +3,16 @@ defmodule NervesHub.HealthDetectionsTest do
 
   alias NervesHub.Accounts
   alias NervesHub.Accounts.Scope
+  alias NervesHub.Anomalies
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Devices
+  alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.FlappingDetector
   alias NervesHub.HealthDetections.FlappingSettings
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Products.Product
 
   @moduletag :tmp_dir
@@ -26,6 +29,15 @@ defmodule NervesHub.HealthDetectionsTest do
   end
 
   defp scope(user, org), do: user |> Repo.reload!() |> Scope.for_user() |> Scope.put_org(org)
+
+  defp device_kinds(device) do
+    AuditLog
+    |> where(resource_id: ^device.id, resource_type: ^Devices.Device)
+    |> where([a], not is_nil(a.kind))
+    |> select([a], a.kind)
+    |> Repo.all()
+    |> Enum.sort()
+  end
 
   defp audit_descriptions(product) do
     AuditLog
@@ -221,6 +233,109 @@ defmodule NervesHub.HealthDetectionsTest do
     end
   end
 
+  describe "dismiss_all/4" do
+    setup %{org: org, product: product, firmware: firmware, device: device} do
+      product = product |> Product.anomalies_changeset(:on) |> Repo.update!()
+      other = Fixtures.device_fixture(org, product, firmware)
+
+      over =
+        Fixtures.flapping_detection_fixture(device, %{
+          kind: :threshold,
+          key: "cpu_usage_percent",
+          detector: "threshold",
+          level: :unhealthy,
+          latest: 96.0,
+          metadata: %{"warning" => 80.0, "alert" => 90.0}
+        })
+
+      flapping = Fixtures.flapping_detection_fixture(device)
+
+      alarm =
+        Fixtures.flapping_detection_fixture(other, %{kind: :alarm, key: "Probe.Lost", detector: "alarm", latest: 1.0})
+
+      {:ok, %{id: anomaly_id}} =
+        Anomalies.suspect(product.id, %{
+          device_id: other.id,
+          key: "mem_used_mb",
+          detector: "basic",
+          detector_version: "1",
+          started_at: DateTime.add(DateTime.utc_now(:second), -45, :minute),
+          detected_at: DateTime.utc_now(:second),
+          usual_low: 1180.0,
+          typical: 1210.0,
+          usual_high: 1240.0,
+          latest: 1302.0,
+          latest_at: DateTime.utc_now(:second),
+          peak: 1302.0,
+          last_outside_at: DateTime.utc_now(:second)
+        })
+
+      Status.update([device.id, other.id])
+
+      %{product: product, other: other, over: over, flapping: flapping, alarm: alarm, anomaly_id: anomaly_id}
+    end
+
+    test "dismisses open ones of every kind together, each with its own Activity entry", context do
+      %{owner: owner, org: org, device: device, other: other} = context
+      %{over: over, flapping: flapping, alarm: alarm, anomaly_id: anomaly_id} = context
+      assert Repo.get_by!(DeviceHealth, device_id: device.id).causes != []
+
+      assert {:ok, dismissed} =
+               HealthDetections.dismiss_all(
+                 scope(owner, org),
+                 [over.id, flapping.id, alarm.id, anomaly_id],
+                 :not_a_problem,
+                 " Bench units "
+               )
+
+      assert dismissed |> Enum.map(& &1.id) |> Enum.sort() == Enum.sort([over.id, flapping.id, alarm.id, anomaly_id])
+
+      for id <- [over.id, flapping.id, alarm.id, anomaly_id] do
+        assert %Detection{end_reason: :dismissed, feedback: :not_a_problem, note: "Bench units"} =
+                 Repo.get!(Detection, id)
+      end
+
+      assert device_kinds(device) == [:flapping_dismissed, :threshold_dismissed]
+      assert device_kinds(other) == [:alarm_dismissed, :anomaly_dismissed, :anomaly_suspected]
+      assert Repo.get_by!(DeviceHealth, device_id: device.id).causes == []
+    end
+
+    test "leaves alone one that ended, and one the scope can't see", context do
+      %{org: org, product: product, firmware: firmware, flapping: flapping, over: over} = context
+      tagged = Fixtures.device_fixture(org, product, firmware, %{tags: ["support"]})
+      shown = Fixtures.flapping_detection_fixture(tagged)
+
+      ended =
+        Fixtures.flapping_detection_fixture(tagged, %{ended_at: DateTime.utc_now(:second), end_reason: :recovered})
+
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["support"], permissions: ["health_detection:dismiss"]})
+      limited = Fixtures.user_fixture()
+      {:ok, _} = Accounts.add_org_user(org, limited, %{org_role_id: role.id})
+
+      assert {:ok, [%Detection{id: id}]} =
+               HealthDetections.dismiss_all(scope(limited, org), [shown.id, ended.id, flapping.id], :expected, nil)
+
+      assert id == shown.id
+      assert %Detection{end_reason: :recovered} = Repo.reload!(ended)
+      assert %Detection{ended_at: nil} = Repo.reload!(flapping)
+
+      other_owner = Fixtures.user_fixture()
+      other_org = Fixtures.org_fixture(other_owner, %{name: "elsewhere"})
+      assert {:ok, []} = HealthDetections.dismiss_all(scope(other_owner, other_org), [over.id], :expected, nil)
+      assert %Detection{ended_at: nil} = Repo.reload!(over)
+    end
+
+    test "dismisses none when the note is too long", %{owner: owner, org: org, over: over, anomaly_id: anomaly_id} do
+      note = String.duplicate("a", Detection.note_max_length() + 1)
+
+      assert {:error, %Ecto.Changeset{}} =
+               HealthDetections.dismiss_all(scope(owner, org), [over.id, anomaly_id], :expected, note)
+
+      assert %Detection{ended_at: nil} = Repo.reload!(over)
+      assert %Detection{ended_at: nil} = Repo.get!(Detection, anomaly_id)
+    end
+  end
+
   test "a device moving to another product ends its open ones", %{owner: owner, org: org, device: device} do
     detection = Fixtures.flapping_detection_fixture(device)
     other = Fixtures.product_fixture(owner, org, %{name: "other"})
@@ -268,22 +383,8 @@ defmodule NervesHub.HealthDetectionsTest do
 
       assert HealthDetections.open_count(scope, product) == 2
 
-      assert %{confirmed: 1, suspected: 1, ended_day: 1, ended_month: 2} =
-               HealthDetections.counts(scope, product, nil, context.now)
-
-      assert HealthDetections.open_interfaces(scope, product) == [{"cellular", 1}, {"wifi", 1}]
-
-      assert [confirmed, suspected] = HealthDetections.list_open(scope, product, nil)
-      assert {confirmed.id, suspected.id} == {context.confirmed.id, context.suspected.id}
-      assert confirmed.device.id == context.device.id
-
-      assert [%{id: id}] = HealthDetections.list_open(scope, product, "cellular")
-      assert id == context.suspected.id
-
-      since = DateTime.add(context.now, -30, :day)
-      assert [first, second] = HealthDetections.list_ended(scope, product, nil, since, 1, 25)
-      assert {first.id, second.id} == {context.recovered.id, context.last_week.id}
-      assert [_one] = HealthDetections.list_ended(scope, product, nil, since, 2, 1)
+      assert HealthDetections.open_device_ids(scope, product) ==
+               MapSet.new([context.confirmed.device_id, context.suspected.device_id])
     end
 
     test "is only their devices' for a member limited to tagged devices", %{org: org, product: product} = context do
@@ -293,9 +394,7 @@ defmodule NervesHub.HealthDetectionsTest do
       limited = scope(member, org)
 
       assert HealthDetections.open_count(limited, product) == 1
-      assert [%{id: id}] = HealthDetections.list_open(limited, product, nil)
-      assert id == context.suspected.id
-      assert %{confirmed: 0, suspected: 1, ended_month: 0} = HealthDetections.counts(limited, product, nil, context.now)
+      assert HealthDetections.open_device_ids(limited, product) == MapSet.new([context.suspected.device_id])
       assert HealthDetections.dismiss(limited, context.confirmed.id, :expected, nil) == {:error, :not_found}
     end
 

@@ -1,17 +1,17 @@
 defmodule NervesHubWeb.Components.FailingUpdates do
   @moduledoc """
-  The Health signals page's Failing updates tab: devices that keep failing
-  to take the firmware they're sent (`NervesHub.HealthDetections.UpdateFailures`).
+  Failing updates grouped by firmware, on the Health signals page's
+  Detections tab with failing updates picked and `group=firmware`: devices
+  that keep failing to take the firmware they're sent
+  (`NervesHub.HealthDetections.UpdateFailures`).
 
-  The open ones, confirmed then suspected, each with its failures over the
-  last 14 days on a strip, and the ones that ended in the last day under
-  them; or, in the Ended view, every one that ended in the last 30 days, a
-  page at a time. Grouped by firmware, the open ones are split into a card
-  for each firmware they're failing to reach, which says how that firmware
-  has gone in the deployment group sending it and counts how each card's
-  devices last failed, any of which narrows the card to those devices.
+  A card for each firmware they're failing to reach says how that firmware
+  has gone in the deployment group sending it and counts how its devices
+  last failed, any of which narrows the card to those devices. Each device
+  has its failures over the last 14 days on a strip.
   `NervesHubWeb.Live.Product.HealthSignals` reads them and handles the
-  events; these only draw.
+  events; these only draw. The device page's Firmware History tab asks
+  `dialog/1` before dismissing one.
   """
 
   use NervesHubWeb, :component
@@ -23,11 +23,11 @@ defmodule NervesHubWeb.Components.FailingUpdates do
   alias NervesHub.HealthDetections.Names
   alias NervesHub.HealthDetections.UpdateFailureSettings
   alias NervesHubWeb.Components.DetectionDismissal
+  alias NervesHubWeb.Components.Detections
   alias NervesHubWeb.Components.DevicePage.ConnectionLane
   alias NervesHubWeb.Components.FlappingConnections
-  alias Phoenix.LiveView.JS
 
-  # The confirmed ones listed before "Show N more", in the list or a card.
+  # The confirmed ones a card lists before "Show N more".
   @confirmed_shown 10
 
   @strip_days 14
@@ -88,188 +88,9 @@ defmodule NervesHubWeb.Components.FailingUpdates do
     end
   end
 
-  ## The header
+  ## Listing a card
 
-  attr(:counts, :map, required: true)
-
-  attr(:targets, :list,
-    required: true,
-    doc: "`{target, count}` of the open ones, most first (`UpdateFailures.open_targets/2`)"
-  )
-
-  attr(:target, :string, default: nil, doc: "the firmware UUID the list is narrowed to")
-  attr(:grouped?, :boolean, default: false)
-  attr(:level, :atom, required: true, doc: "what a confirmed one counts as in the product")
-  attr(:view, :atom, required: true, values: [:open, :ended])
-  attr(:open_path, :string, required: true)
-  attr(:ended_path, :string, required: true)
-  attr(:settings_path, :string, required: true)
-
-  @doc """
-  The tab's title and open counts, the Open and Ended switch, the firmware
-  filter, the button that groups the open ones by firmware and a link to its
-  settings.
-  """
-  def header(assigns) do
-    ~H"""
-    <div id="failing-header" class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-6 pt-5 pb-4 max-sm:px-4 max-sm:pt-3">
-      <div class="flex min-w-0 flex-col gap-1">
-        <h2 class="flex items-center gap-2 text-section-title text-content-strong">
-          <span class="size-2.5 shrink-0 rounded-xs bg-update-failure" aria-hidden="true"></span> Failing updates
-        </h2>
-        <p id="failing-summary" class="text-xs/4.5 text-content-body">
-          {if @grouped? && @view == :open && @targets != [], do: reaching(@targets)}
-          <span class="font-semibold text-content-strong">{delimited(@counts.confirmed)}</span>
-          confirmed{if @counts.confirmed > 0 && @level != :none,
-            do: ", making #{count_noun(@counts.confirmed, "device", "devices")} #{level_name(@level)}"} · <span class="font-semibold text-content-strong">{delimited(@counts.suspected)}</span>
-          suspected{if !@grouped?, do: on_most(@targets, @target)}
-        </p>
-      </div>
-
-      <form id="failing-filters" phx-change="failing-filter" class="flex flex-wrap items-center gap-2 max-sm:basis-full">
-        <nav aria-label="Open or ended" class="flex shrink-0 rounded border border-line-control bg-surface-raised max-sm:flex-1">
-          <.link
-            id="failing-view-open"
-            patch={@open_path}
-            aria-current={if @view == :open, do: "true"}
-            class="flex h-7 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap text-content-body hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong max-sm:flex-1 max-sm:justify-center"
-          >
-            Open <span class="font-normal text-content-muted">{delimited(@counts.confirmed + @counts.suspected)}</span>
-          </.link>
-          <.link
-            id="failing-view-ended"
-            patch={@ended_path}
-            aria-current={if @view == :ended, do: "true"}
-            class="flex h-7 items-center gap-1.5 px-2.5 text-xs whitespace-nowrap text-content-body hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong max-sm:flex-1 max-sm:justify-center"
-          >
-            Ended <span class="font-normal text-content-muted">{delimited(@counts.ended_month)}</span>
-          </.link>
-        </nav>
-
-        <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
-          <span class="sr-only">Firmware</span>
-          <select
-            name="firmware"
-            class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
-          >
-            {Phoenix.HTML.Form.options_for_select(target_options(@targets, @target), @target || "")}
-          </select>
-          <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
-        </label>
-
-        <.tooltip :if={@view == :open} id="failing-group-tooltip" placement="bottom" class="z-20 flex">
-          <button
-            id="failing-group"
-            type="button"
-            phx-click="failing-group"
-            aria-pressed={to_string(@grouped?)}
-            aria-label="Group by firmware"
-            class={[
-              "flex size-7.5 items-center justify-center rounded border border-line-control bg-surface-raised text-content-body hover:cursor-pointer hover:text-content-strong",
-              "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-              "aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary",
-              "light:aria-pressed:border-indigo-300 light:aria-pressed:bg-indigo-50 light:aria-pressed:text-indigo-700"
-            ]}
-          >
-            <span class="lucide-list-tree size-3.5" aria-hidden="true"></span>
-          </button>
-          <:content>Group by firmware</:content>
-        </.tooltip>
-
-        <.link
-          id="failing-settings-link"
-          patch={@settings_path}
-          class="flex h-7.5 items-center gap-1.5 rounded border border-line-control bg-surface-raised px-2.5 text-xs font-medium text-content-body hover:text-content-strong"
-        >
-          <span class="lucide-settings-2 size-3.5 text-content-muted" aria-hidden="true"></span> Settings
-        </.link>
-      </form>
-    </div>
-    """
-  end
-
-  defp open_total(targets), do: targets |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-
-  # "12 devices failing to reach 2 firmware versions · ", leading the
-  # summary when the open ones are grouped by firmware.
-  defp reaching(targets) do
-    "#{count_noun(open_total(targets), "device", "devices")} failing to reach " <>
-      "#{count_noun(length(targets), "firmware version", "firmware versions")} · "
-  end
-
-  # " · 10 of the 12 updating to 2.5.0", for the firmware most of the open
-  # ones are failing to reach, unless the list is narrowed to one.
-  defp on_most([{target, count} | _rest] = targets, nil) do
-    total = open_total(targets)
-
-    cond do
-      total > 1 and count == total ->
-        " · all updating to #{Names.firmware_name(target)}"
-
-      total > 1 and count * 2 > total ->
-        " · #{delimited(count)} of the #{delimited(total)} updating to #{Names.firmware_name(target)}"
-
-      true ->
-        nil
-    end
-  end
-
-  defp on_most(_targets, _target), do: nil
-
-  defp target_options(targets, selected) do
-    known = for {target, count} <- targets, do: {"#{Names.firmware_name(target)} (#{count})", target.uuid}
-
-    # One picked that none of the open ones is failing to reach now, as from an old link.
-    picked =
-      if selected && !List.keymember?(known, selected, 1), do: [{String.slice(selected, 0, 8), selected}], else: []
-
-    [{"Updating to any firmware", ""} | known ++ picked]
-  end
-
-  ## The open list
-
-  attr(:confirmed, :list, required: true)
-  attr(:suspected, :list, required: true)
-  attr(:show_all?, :boolean, default: false)
-  attr(:settings, UpdateFailureSettings, required: true)
-  attr(:level, :atom, required: true)
-  attr(:groups, :map, required: true, doc: "the deployment groups the detections name, by ID")
-  attr(:now, DateTime, required: true)
-  attr(:time_zone, :string, required: true)
-  attr(:current_scope, :any, required: true)
-
-  @doc "The open ones in a card: the confirmed, then the suspected under their own heading."
-  def open_card(assigns) do
-    assigns = assign_shown(assigns)
-
-    ~H"""
-    <section id="failing-open" aria-label="Open" class="mx-6 overflow-hidden rounded-card border border-line-default bg-surface-raised max-sm:mx-4">
-      <div role="table" aria-label="Open failing updates" class="flex flex-col">
-        <.column_headers target?={true} />
-        <.rows
-          id="failing"
-          shown={@shown}
-          more={@more}
-          show_all?={@show_all?}
-          suspected={@suspected}
-          settings={@settings}
-          level={@level}
-          groups={@groups}
-          target?={true}
-          now={@now}
-          time_zone={@time_zone}
-          current_scope={@current_scope}
-        />
-        <div :if={@confirmed == [] && @suspected == []} id="failing-none-open" class="flex flex-col items-center gap-2 px-4 py-10 text-center">
-          <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
-          <span class="text-sm font-medium text-content-strong">No device is failing updates</span>
-          <span class="max-w-lg text-ui text-content-muted">None of these devices has failed to take the firmware it was last sent.</span>
-        </div>
-      </div>
-    </section>
-    """
-  end
-
+  # The confirmed a card lists before "Show N more", unless it's listed in full.
   defp assign_shown(assigns) do
     assign(assigns,
       shown: if(assigns.show_all?, do: assigns.confirmed, else: Enum.take(assigns.confirmed, @confirmed_shown)),
@@ -356,7 +177,7 @@ defmodule NervesHubWeb.Components.FailingUpdates do
         <span>{@strip_days} days ago</span><span>Now</span>
       </span>
       <span role="columnheader" class="w-32 shrink-0">Health</span>
-      <span class="w-16 shrink-0"><span class="sr-only">Actions</span></span>
+      <span class="w-7 shrink-0"><span class="sr-only">Actions</span></span>
     </div>
     """
   end
@@ -405,7 +226,7 @@ defmodule NervesHubWeb.Components.FailingUpdates do
       <section
         :if={@firmware_groups == []}
         id="failing-none-open"
-        class="mx-6 flex flex-col items-center gap-2 rounded-card border border-line-default bg-surface-raised px-4 py-10 text-center max-sm:mx-4"
+        class="flex flex-col items-center gap-2 rounded-card border border-line-default bg-surface-raised px-4 py-10 text-center"
       >
         <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
         <span class="text-sm font-medium text-content-strong">No device is failing updates</span>
@@ -449,7 +270,7 @@ defmodule NervesHubWeb.Components.FailingUpdates do
       |> assign_shown()
 
     ~H"""
-    <section id={@id} aria-label={"Updating to #{Names.firmware_name(@firmware_group.target)}"} class="mx-6 overflow-hidden rounded-card border border-line-default bg-surface-raised max-sm:mx-4">
+    <section id={@id} aria-label={"Updating to #{Names.firmware_name(@firmware_group.target)}"} class="overflow-hidden rounded-card border border-line-default bg-surface-raised">
       <div class="flex flex-wrap items-center gap-x-10 gap-y-3 border-b border-line-default px-5 py-4">
         <div class="flex min-w-0 flex-col gap-0.5 @4xl:w-93">
           <span class="flex items-baseline gap-2 text-ui text-content-body">
@@ -465,7 +286,7 @@ defmodule NervesHubWeb.Components.FailingUpdates do
           </span>
           <span class="text-xs text-content-muted">{confirmed_line(@all_confirmed, length(@firmware_group.detections) - @all_confirmed)}</span>
         </div>
-        <div :if={@stats && @stats.attempts > 0} class="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div :if={@stats && @stats.attempts > 0} class="flex min-w-50 flex-1 flex-col gap-0.5">
           <span class="text-ui text-content-strong">
             <span class="font-medium">{delimited(@stats.failed)} of {delimited(@stats.attempts)}</span> attempts to send it failed
           </span>
@@ -475,14 +296,27 @@ defmodule NervesHubWeb.Components.FailingUpdates do
               else: "these #{delimited(length(@firmware_group.detections))} haven’t"}
           </span>
         </div>
-        <.link
-          :if={@stats && @group}
-          id={"#{@id}-stats"}
-          navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/deployment_groups/#{@group}/stats?release=#{@stats.number}"}
-          class="ml-auto shrink-0 text-xs font-medium text-primary hover:underline light:text-indigo-600"
-        >
-          Release stats →
-        </.link>
+        <div class="ml-auto flex shrink-0 items-center gap-4">
+          <.link
+            :if={@stats && @group}
+            id={"#{@id}-stats"}
+            navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/deployment_groups/#{@group}/stats?release=#{@stats.number}"}
+            class="text-xs font-medium text-primary hover:underline light:text-indigo-600"
+          >
+            Release stats →
+          </.link>
+          <%!-- Dismiss all takes the devices listed: only those of the last
+                failure picked, when one is. --%>
+          <.button
+            :if={authorized?(:"health_detection:dismiss", @current_scope)}
+            id={"#{@id}-dismiss-all"}
+            size="sm"
+            phx-click="failing-dismiss-all"
+            phx-value-firmware={@firmware_group.target && @firmware_group.target.uuid}
+          >
+            Dismiss all <span class="font-mono">{delimited(length(@confirmed) + length(@suspected))}</span>
+          </.button>
+        </div>
       </div>
 
       <div :if={length(@chips) > 1 || @last} class="flex flex-wrap items-center gap-2 border-b border-line-default px-5 py-2.5">
@@ -550,90 +384,6 @@ defmodule NervesHubWeb.Components.FailingUpdates do
   defp chip_label("abandoned"), do: {"Came back without it", false}
   defp chip_label("reverted"), do: {"Reverted after booting", false}
   defp chip_label(_unknown), do: {"Unknown", false}
-
-  ## The ended
-
-  attr(:ended, :list, required: true)
-  attr(:counts, :map, required: true)
-  attr(:all_path, :string, required: true)
-  attr(:settings, UpdateFailureSettings, required: true)
-  attr(:level, :atom, required: true)
-  attr(:groups, :map, required: true)
-  attr(:now, DateTime, required: true)
-  attr(:time_zone, :string, required: true)
-  attr(:current_scope, :any, required: true)
-
-  @doc "The ones that ended in the last day, in a card under the open ones."
-  def recent_card(assigns) do
-    ~H"""
-    <section id="failing-recent" aria-label="Ended in the last 24 hours" class="mx-6 mt-4 overflow-hidden rounded-card border border-line-default bg-surface-raised max-sm:mx-4">
-      <div class="flex h-11 items-center justify-between gap-4 border-b border-line-default px-5">
-        <div class="flex min-w-0 items-baseline gap-2">
-          <h3 class="text-sm font-semibold text-content-strong">Ended in the last 24 hours</h3>
-          <span class="truncate text-xs text-content-muted">
-            {delimited(@counts.ended_day)} of {delimited(@counts.ended_month)} in 30 days
-          </span>
-        </div>
-        <.link id="failing-all-ended" patch={@all_path} class="shrink-0 text-xs font-medium text-primary hover:underline light:text-indigo-600">
-          All ended →
-        </.link>
-      </div>
-      <div role="table" aria-label="Ended in the last 24 hours" class="flex flex-col">
-        <.row
-          :for={detection <- @ended}
-          detection={detection}
-          settings={@settings}
-          level={@level}
-          groups={@groups}
-          target?={true}
-          now={@now}
-          time_zone={@time_zone}
-          current_scope={@current_scope}
-        />
-        <p :if={@ended == []} id="failing-none-recent" class="px-5 py-4 text-xs text-content-muted">None ended in the last 24 hours.</p>
-      </div>
-    </section>
-    """
-  end
-
-  attr(:ended, :list, required: true)
-  attr(:settings, UpdateFailureSettings, required: true)
-  attr(:level, :atom, required: true)
-  attr(:groups, :map, required: true)
-  attr(:filtered?, :boolean, default: false)
-  attr(:now, DateTime, required: true)
-  attr(:time_zone, :string, required: true)
-  attr(:current_scope, :any, required: true)
-
-  @doc "The Ended view's page of the ones that ended in the last 30 days."
-  def ended_card(assigns) do
-    ~H"""
-    <section id="failing-ended" aria-label="Ended" class="mx-6 overflow-hidden rounded-card border border-line-default bg-surface-raised max-sm:mx-4">
-      <div role="table" aria-label="Ended failing updates" class="flex flex-col">
-        <.column_headers :if={@ended != []} target?={true} />
-        <.row
-          :for={detection <- @ended}
-          detection={detection}
-          settings={@settings}
-          level={@level}
-          groups={@groups}
-          target?={true}
-          now={@now}
-          time_zone={@time_zone}
-          current_scope={@current_scope}
-        />
-        <div :if={@ended == []} id="failing-none-ended" class="flex flex-col items-center gap-2 px-4 py-10 text-center">
-          <span class="text-sm font-medium text-content-strong">
-            {if @filtered?, do: "None updating to this firmware ended in the last 30 days", else: "None ended in the last 30 days"}
-          </span>
-          <span class="max-w-lg text-ui text-content-muted">
-            One ends when its device takes firmware, when it has nothing left to take, or when someone dismisses it.
-          </span>
-        </div>
-      </div>
-    </section>
-    """
-  end
 
   ## A row
 
@@ -705,17 +455,13 @@ defmodule NervesHubWeb.Components.FailingUpdates do
         <.health detection={@detection} level={@level} />
       </div>
 
-      <div role="cell" class="flex w-16 shrink-0 justify-end @max-4xl:w-auto">
-        <button
+      <div role="cell" class="flex w-7 shrink-0 justify-end @max-4xl:w-auto">
+        <Detections.dismiss_button
           :if={is_nil(@detection.ended_at) && authorized?(:"health_detection:dismiss", @current_scope)}
           id={"failing-#{@detection.id}-dismiss"}
-          type="button"
-          phx-click={JS.push("failing-dismiss-open", value: %{id: @detection.id})}
-          aria-label={"Dismiss the failing updates on #{@device.identifier}"}
-          class="text-xs font-medium text-primary hover:cursor-pointer hover:underline light:text-indigo-600"
-        >
-          Dismiss
-        </button>
+          detection={@detection}
+          label={"Dismiss the failing updates on #{@device.identifier}"}
+        />
       </div>
     </div>
     """
@@ -954,22 +700,6 @@ defmodule NervesHubWeb.Components.FailingUpdates do
 
   # How far through the 14 days `at` is, as a percentage with one decimal.
   defp share(at, from), do: Float.round(min(max(DateTime.diff(at, from) / @strip_seconds, 0.0), 1.0) * 100, 1)
-
-  ## When it's off
-
-  attr(:settings_path, :string, required: true)
-
-  @doc "The tab where the product's members turned failing updates off."
-  def off(assigns) do
-    ~H"""
-    <div id="failing-off" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
-      <span class="lucide-power-off size-7 text-content-muted" aria-hidden="true"></span>
-      <span class="text-sm font-medium text-content-strong">Failing updates are off for this product</span>
-      <span class="max-w-lg text-ui text-content-muted">No device here is looked at for failing to take the firmware it’s sent.</span>
-      <.link patch={@settings_path} class="text-ui font-medium text-primary hover:underline light:text-indigo-600">Go to Settings</.link>
-    </div>
-    """
-  end
 
   ## Dismissing one
 

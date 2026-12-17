@@ -52,7 +52,7 @@
       signals={@signals}
       anomalies?={@anomalies?}
       outliers_failed={@outliers_failed}
-      path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/health?#{[tab: if(@anomalies?, do: "open", else: "outliers")]}"}
+      path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/health?#{[tab: "detections", kind: if(@anomalies?, do: "anomaly", else: "outlier")]}"}
       now={@updated_at}
       time_zone={@time_zone}
       health_path={&~p"/org/#{@current_scope.org}/#{@current_scope.product}/devices/#{&1.identifier}/health"}

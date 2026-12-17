@@ -1,15 +1,17 @@
 defmodule NervesHubWeb.Components.HealthSignals do
   @moduledoc """
-  What the Health signals page's Outliers tab draws, and the Device health
-  signals card on the Insights page.
+  The banner over the Health signals page's Detections tab with outliers
+  picked, the outliers listed under it where the peers detector keeps none,
+  and the Device health signals card on the Insights page.
 
-  The Outliers tab is a group's devices compared with each other: a banner
-  of strips, one per metric, with a picker for the group, which sets the
-  list under it too, then the group's outliers, each with what it's unlike
-  its peers on, how many hours it was, and a line of its furthest metric
-  over the group's band. The card is the devices to look at first
-  (`NervesHub.HealthSignals.leading/4`): those with both signals, then the
-  anomaly open longest, then the outliers. Anomalies are violet and
+  The banner is a group's devices compared with each other: a strip per
+  metric, with a picker for the group. Where the product's anomalies are off
+  (`NervesHub.Anomalies.judged?/1`), the peers detector keeps no outliers,
+  so the page lists the ones `NervesHub.Insights.Outliers.find/3` finds in
+  the group instead, each with a line of its furthest metric over the
+  group's band (`outlier_row/1`). The card is the devices to look at
+  first (`NervesHub.HealthSignals.leading/4`): those with both signals,
+  then the anomaly open longest, then the outliers. Anomalies are violet and
   outliers fuchsia: neither is a health status.
   """
   use NervesHubWeb, :component
@@ -27,28 +29,9 @@ defmodule NervesHubWeb.Components.HealthSignals do
   @period_labels %{"24h" => "Last 24 hours", "7d" => "Last 7 days"}
   @period_columns %{"24h" => "Last 24 h", "7d" => "Last 7 days"}
 
-  attr(:signal, :atom, required: true, values: [:anomaly, :outlier])
+  ## The outliers banner
 
-  @doc ~s("Also an outlier", or "Also an anomaly": beside a device the other tab lists too.)
-  def also_chip(%{signal: :outlier} = assigns) do
-    ~H"""
-    <span class="inline-flex h-4.5 shrink-0 items-center gap-1 rounded-sm bg-outlier-soft px-1.5 text-2xs font-medium text-outlier-content">
-      <span class="size-1.25 rounded-full bg-outlier" aria-hidden="true"></span> Also an outlier
-    </span>
-    """
-  end
-
-  def also_chip(assigns) do
-    ~H"""
-    <span class="inline-flex h-4.5 shrink-0 items-center gap-1 rounded-sm bg-anomaly-soft px-1.5 text-2xs font-medium text-anomaly-content">
-      <span class="size-1.25 rounded-full bg-anomaly" aria-hidden="true"></span> Also an anomaly
-    </span>
-    """
-  end
-
-  ## The Outliers tab
-
-  @doc "What a period of `Outliers.periods/0` is called in the period select: \"Last 24 hours\"."
+  @doc "What a period of `Outliers.periods/0` is called: \"Last 24 hours\"."
   @spec period_label(String.t()) :: String.t()
   def period_label(period), do: Map.fetch!(@period_labels, period)
 
@@ -92,7 +75,7 @@ defmodule NervesHubWeb.Components.HealthSignals do
   attr(:group_path, :any, required: true, doc: "a function from a group to the tab's URL with it picked")
 
   @doc """
-  The banner over the Outliers tab's list: the group picked, how its
+  The banner over the Detections tab's outliers: the group picked, how its
   outliers compare with the rest, and a strip of its devices for each
   metric.
 
@@ -118,7 +101,7 @@ defmodule NervesHubWeb.Components.HealthSignals do
       )
 
     ~H"""
-    <section id="peers-banner" class="px-6 pt-4 pb-1 max-sm:px-4">
+    <section id="peers-banner">
       <div class={[
         "flex flex-col gap-2.5 rounded-card border border-line-default bg-surface-raised px-5 pt-3 pb-3.5 transition-opacity max-sm:px-4",
         @found.loading && @result && "opacity-60"
@@ -356,20 +339,20 @@ defmodule NervesHubWeb.Components.HealthSignals do
   defp window("24h"), do: "over the last day"
   defp window("7d"), do: "over the last week"
 
-  @doc "What the Outliers tab's list calls its line column for `period`."
+  @doc "What the live outliers list calls its line column for `period`."
   @spec period_column(String.t()) :: String.t()
   def period_column(period), do: Map.fetch!(@period_columns, period)
 
   attr(:outlier, :map, required: true, doc: "the device's entry in `Outliers.find/3`, its metrics one per family")
   attr(:device, :any, required: true, doc: "the device, with its latest connection, or nil")
-  attr(:anomaly, :boolean, required: true, doc: "whether the device has an anomaly open too")
   attr(:line, :any, required: true, doc: "its furthest metric's hours, `:loading` or `:failed`")
   attr(:period, :string, required: true)
   attr(:now, DateTime, required: true)
   attr(:health_path, :string, required: true)
 
   @doc """
-  An outlier in the Outliers tab's list: what it's unlike its peers on, its
+  An outlier in the live list the Detections tab shows for outliers where
+  the peers detector doesn't keep them: what it's unlike its peers on, its
   value beside theirs, for how many of the hours it reported it was far
   off, and a line of its furthest metric over the group's band.
   """
@@ -396,10 +379,7 @@ defmodule NervesHubWeb.Components.HealthSignals do
       </div>
 
       <div role="cell" class="flex min-w-0 flex-1 flex-col gap-0.75 @max-4xl:order-1 @max-4xl:basis-full">
-        <span class="flex min-w-0 items-center gap-2">
-          <span class="truncate text-ui/4 font-medium text-content-strong">{Enum.map_join(@outlier.metrics, ", ", &OutliersView.label(&1.key))}</span>
-          <.also_chip :if={@anomaly} signal={:anomaly} />
-        </span>
+        <span class="truncate text-ui/4 font-medium text-content-strong">{Enum.map_join(@outlier.metrics, ", ", &OutliersView.label(&1.key))}</span>
         <span class="truncate text-xs text-content-body">
           <%= for {metric, index} <- Enum.with_index(@outlier.metrics) do %>
             {if index > 0, do: " · "}<span class="text-outlier-content">{OutliersView.label(metric.key)} {OutliersView.value(metric.key, metric.value)}</span>
