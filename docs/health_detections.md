@@ -132,14 +132,20 @@ checks the member's permission for every kind among them first, and one
 kind they may not dismiss refuses them all.
 
 Every product's Health signals page opens on its Overview tab: how many
-devices are at each status, with what drives each count; each kind and
-metric open, with how many devices it makes Unhealthy and Warning and how
-many open ones don't count; and the five devices unhealthy longest, each
-with what else it has open. Alarms are listed by name, one row for each
-name a rule makes count, and one row for all the names that don't. It reads Postgres alone, through the member's
-scope, so a member who sees only some devices sees only theirs. A member
-who sees every device also gets the change since yesterday under each
-count, read from `device_health_history` in ClickHouse.
+devices are at each status, with what drives each count; then the five
+devices Unhealthy or Warning longest, Unhealthy first, each with what else it has
+open; then each kind and metric open, with how many devices it makes
+Unhealthy and Warning and how many open ones don't count. Alarms are
+listed by name, one row for each name a rule makes count, and one row for
+all the names that don't. Each of those rows opens the Detections tab on
+its kind, narrowed to its metric or alarm (`detail=`) when it has one;
+flapping connections, failing updates and the alarms that don't count
+open on the whole kind. A row whose detections that tab doesn't list for
+the member, such as outliers it lists as found, has no link. It reads
+Postgres alone, through the member's scope, so a member who sees only
+some devices sees only theirs. A member who sees every device also gets
+the change since yesterday under each count, read from
+`device_health_history` in ClickHouse.
 
 The History tab, for a member who sees every device where analytics is
 on, covers the last 7, 30 or 90 days in the member's time zone. From

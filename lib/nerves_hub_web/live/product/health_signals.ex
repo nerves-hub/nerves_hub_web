@@ -3,10 +3,13 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   A product's health, on four tabs: Overview, which it opens on, History,
   Detections and Settings.
 
-  The Overview tab counts the devices at each status, what drives them and
-  the devices unhealthy longest (`NervesHub.HealthDetections.Overview`, from
-  PostgreSQL, through the member's scope), with the change since yesterday
-  from ClickHouse in a task for a member who sees every device. The History
+  The Overview tab counts the devices at each status, then lists the
+  devices Unhealthy or Warning longest and what drives them
+  (`NervesHub.HealthDetections.Overview`, from PostgreSQL, through the
+  member's scope), with the change since yesterday from ClickHouse in a task
+  for a member who sees every device. Each driver opens the Detections tab
+  on its kind and, for a metric or an alarm, on it (`detail=`), wherever
+  that tab lists those detections for the member. The History
   tab is how it went over 7, 30 or 90 days
   (`NervesHub.HealthDetections.History`, in a task), for a member who sees
   every device where analytics is on. The Settings tab opens on what each
@@ -1409,8 +1412,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
-  # The Overview tab: the devices by status, what drives them and the ones
-  # unhealthy longest, all through the member's scope.
+  # The Overview tab: the devices by status, the ones Unhealthy or Warning longest
+  # and what drives them, all through the member's scope.
   defp load(%{assigns: %{tab: :overview} = assigns} = socket) do
     %{current_scope: scope, product: product} = assigns
     now = DateTime.truncate(DateTime.utc_now(), :second)
@@ -2006,6 +2009,27 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   @doc false
   # The Detections tab open on one kind.
   def kind_path(assigns, kind), do: list_path(assigns, %{"tab" => "detections", "kind" => Atom.to_string(kind)})
+
+  @doc false
+  # An Overview driver's detections on the Detections tab: its kind, and
+  # its metric or alarm when it has one. Flapping connections and failing
+  # updates are a row each, and the alarms that don't count are one row of
+  # several names, so those open on the whole kind. Nil for a kind the tab
+  # doesn't list for the member, and for outliers it lists as found, which
+  # aren't the detections the row counts.
+  def driver_path(assigns, %{kind: kind, key: key}) do
+    cond do
+      kind not in detection_kinds(assigns) ->
+        nil
+
+      kind == :outlier and assigns.outliers_live? ->
+        nil
+
+      true ->
+        detail = if kind in [:threshold, :anomaly, :outlier, :alarm], do: key
+        list_path(assigns, %{"tab" => "detections", "kind" => Atom.to_string(kind), "detail" => detail})
+    end
+  end
 
   @doc false
   def list_path(assigns, params) do

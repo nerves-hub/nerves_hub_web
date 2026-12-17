@@ -623,11 +623,14 @@ when adding or removing one.
   keeps the detections that count (`causes`) and when the status began
   (`status_since`). The Health signals page's Overview tab
   (`HealthDetections.Overview`, drawn by `Components.HealthOverview`) counts
-  the devices at each status, what drives them (each kind and metric open,
-  read from `causes`, with alarms by name and the names that don't count
-  rolled into one row) and the five unhealthy longest, all from Postgres
-  through the member's scope; the change since yesterday under each count
-  is read from ClickHouse in a task, for a member who sees every device.
+  the devices at each status, then lists the five devices Unhealthy or
+  Warning longest and what drives them (each kind and metric open, read from `causes`, with
+  alarms by name and the names that don't count rolled into one row), all
+  from Postgres through the member's scope; the change since yesterday
+  under each count is read from ClickHouse in a task, for a member who sees
+  every device. Each driver row opens the Detections tab on its kind and,
+  for a metric or an alarm, on it (`detail=`), only where that tab lists
+  those detections for the member.
   Its History tab (`HealthDetections.History`, 7, 30 or 90 days in its
   `days` param) is only for a member who sees every device, with analytics
   on: each day's worst statuses and the median time back to healthy from
