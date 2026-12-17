@@ -229,6 +229,20 @@ when adding or removing one.
   keeps the current release's firmware: steps stage firmware, so it gets
   none. Each step transition is announced to webhooks and Slack
   (`WorkflowEvents`).
+  A `monitor` step updates nothing: it watches the devices earlier update
+  steps updated (or only the last one's, `watch: previous_step`) for
+  `duration_minutes`, and stops the rollout once as many as its
+  `failure_tolerance` get worse (`Monitor`). A device gets worse when its
+  health status reaches the step's level (Unhealthy, or Warning too),
+  reverts to other firmware, or hasn't connected for an hour since updating
+  and isn't asleep. With `compare_to_before` (the default) a status counts
+  only if it's worse than the one the device had before updating, which
+  each attempt keeps (`device_update_attempts.health_status_before`, read
+  as the update is scheduled). Watch again is `retry_step`, which starts a
+  new watch of the same devices, judged on their status now, so it's refused
+  while as many are still worse as stop the step (`Monitor.still_stopped/2`).
+  Ending a watch early is `act_on_held_step(:end_watch, ...)`, which skips
+  it. A monitor step with nothing to watch completes at once.
   `Rollout` is how far a release has got, for the web UI: each group's and
   step's device counts from Postgres alone, the group's status (paused,
   stopped, awaiting approval, ...), and the devices it won't reach without
@@ -921,15 +935,24 @@ when adding or removing one.
   share: the footer pager, the sort arrow, and how a UUID, a size and an
   upload time are written.
   A product's deployment groups (`live/deployment_groups/index.ex`) are split
-  into Needs you (a step waiting for approval or stopped on failures, with the
-  button that moves it on) and Running on their own, shown as rows or cards
+  into Needs you (a step waiting for approval or stopped on failures, or a
+  monitor step stopped, with the button that moves it on) and Running on
+  their own (a group whose monitor step is watching is Monitoring there), shown as rows or cards
   by the user's `deployment_group_view` preference. A group's page
   (`live/deployment_groups/show.ex`) opens on its Overview
   (`components/deployment_group_page/overview.ex`): a callout for a held
   step, the rollout and its steps, how each component artifact the release
   carries is going (`components/deployment_group_page/component_rollout.ex`,
   only for a release that carries some), the devices the release didn't
-  reach, and the release and matching rules. What both share (status badges, step bars,
+  reach, and the release and matching rules. While a monitor step watches,
+  or once it stops, the watch card
+  (`components/deployment_group_page/watch_card.ex`) takes the place of the
+  devices the release didn't reach: how long is left, a square per device
+  that changed (every device with Show all, the user's choice for the
+  visit), and a table of those that got worse, each with an X that
+  dismisses the detection behind its status, through the same dialog as the
+  Health tab (`Components.DetectionDismissal`), checked against the kind's
+  permission. Its rows are read with `Monitor.devices/4` on each refresh. What both share (status badges, step bars,
   the approve and skip dialogs, and `DeploymentGroups.act/3`, which acts
   through `Workflows.act_on_held_step/3` so a step somebody already dealt with
   is refused) is in `components/deployment_groups.ex`, along

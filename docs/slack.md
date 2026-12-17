@@ -27,8 +27,8 @@ An organization admin clicks **Add to Slack** (or, once the organization has int
 | Error reopened | An error that was marked resolved happens again. A muted error does not reopen. |
 | Workflow step started | A deployment group's workflow begins a step, or begins it again after somebody retries it. |
 | Workflow waiting for approval | A workflow reaches a step that holds the rollout until somebody approves it. |
-| Workflow step completed | Every device a step covers is on the release's firmware, or somebody approved an approval step. |
-| Workflow step failed | Too many of a step's devices fail to update, and the rollout stops there. |
+| Workflow step completed | Every device a step covers is on the release's firmware, somebody approved an approval step, or a monitor step watched its devices for its whole time without too many getting worse. |
+| Workflow step failed | Too many of a step's devices fail to update, or too many of the devices a monitor step watches get worse, and the rollout stops there. |
 | Workflow step skipped | Somebody skips a step. |
 | Product notifications | NervesHub adds something to a product's Notifications page, such as a halted deployment workflow or a webhook it turned off. A notification that recurs is posted only the first time. A channel that also gets "Workflow waiting for approval" or "Workflow step failed" hears about a halted workflow from both. |
 
@@ -61,7 +61,7 @@ A device asked to reboot from Slack is not asked again from Slack for a minute, 
 
 ## Acting on deployment workflows from Slack
 
-A workflow waiting for approval has an **Approve** button, and a workflow step that failed has **Retry** and **Skip**. Each asks for confirmation, then does what the same button on the deployment group's page does, as the linked NervesHub user. Both kinds of message also have **Open in NervesHub**, which opens the deployment group.
+A workflow waiting for approval has an **Approve** button, and a workflow step that failed has **Retry** and **Skip** (**Watch again** and **Skip** for a monitor step, where Watch again starts a new watch of the same devices, and is refused while as many of them are still worse as stopped it). Each asks for confirmation, then does what the same button on the deployment group's page does, as the linked NervesHub user. Both kinds of message also have **Open in NervesHub**, which opens the deployment group.
 
 The checks are the device buttons' (above): the deployment group's organization is connected to the workspace, and the linked user's role there can change deployment groups, which takes `manage`. A message can be clicked long after it was posted, so NervesHub also checks that the step still belongs to the deployment group's current release and is still waiting for approval, or still failed. If it was approved or skipped since, the person who clicked is told by whom.
 

@@ -24,7 +24,7 @@
           "type": {
             "description": "Defaults to update_devices when omitted",
             "type": "string",
-            "enum": ["update_devices", "approval_required", "catch_all"]
+            "enum": ["update_devices", "approval_required", "monitor", "catch_all"]
           },
           "name": { "type": "string", "maxLength": 50 },
           "description": { "type": "string", "maxLength": 100 },
@@ -58,8 +58,27 @@
             "type": "integer",
             "exclusiveMinimum": 0
           },
+          "duration_minutes": {
+            "description": "For a monitor step: how long it watches the devices earlier steps updated before the workflow carries on",
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "watch": {
+            "description": "For a monitor step: every device the release's earlier steps updated (all_updated), or only the previous update step's (previous_step). Defaults to all_updated.",
+            "type": "string",
+            "enum": ["all_updated", "previous_step"]
+          },
+          "level": {
+            "description": "For a monitor step: the health status that counts as getting worse. warning counts Unhealthy too. Defaults to unhealthy.",
+            "type": "string",
+            "enum": ["unhealthy", "warning"]
+          },
+          "compare_to_before": {
+            "description": "For a monitor step: count a device only when its health is worse than before its update, so one already Unhealthy that stays that way doesn't count. Defaults to true.",
+            "type": "boolean"
+          },
           "failure_tolerance": {
-            "description": "How many of this step's devices may fail before the step itself is failed. Give either a count or a percentage, not both. Defaults to one device; a catch_all step never fails.",
+            "description": "How many of this step's devices may fail before the step itself is failed, or for a monitor step, how many may get worse. Give either a count or a percentage, not both. Defaults to one device; a catch_all step never fails.",
             "type": "object",
             "additionalProperties": false,
             "oneOf": [

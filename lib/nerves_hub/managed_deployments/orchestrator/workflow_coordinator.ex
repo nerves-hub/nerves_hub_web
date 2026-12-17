@@ -22,6 +22,12 @@ defmodule NervesHub.ManagedDeployments.Orchestrator.WorkflowCoordinator do
   A step that cannot update enough of its devices fails outright rather than
   waiting, and the workflow stops there until somebody retries or skips it. How
   many failures it takes is the step's own `failure_tolerance`.
+
+  A `:monitor` step updates nothing. It watches the devices earlier steps
+  updated for its `duration_minutes` and completes when that's over, or fails
+  as soon as `failure_tolerance` of them get worse (`ManagedDeployments.Monitor`).
+  Nothing tells the orchestrator when a device's health changes, so its
+  periodic trigger is what brings each look.
   """
 
   use NervesHub.ManagedDeployments.Orchestrator.Coordinator
@@ -29,6 +35,7 @@ defmodule NervesHub.ManagedDeployments.Orchestrator.WorkflowCoordinator do
   alias NervesHub.Devices.Updates
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentWorkflowStep
+  alias NervesHub.ManagedDeployments.Monitor
   alias NervesHub.ManagedDeployments.Orchestrator.Coordinator
   alias NervesHub.ManagedDeployments.Workflows
 
@@ -54,7 +61,7 @@ defmodule NervesHub.ManagedDeployments.Orchestrator.WorkflowCoordinator do
           # One answer for the whole pass; a step asks for it several times over
           deployment_group
           |> ManagedDeployments.load_earlier_required_release()
-          |> run_step(step)
+          |> run_step(step, steps)
       end
     end
   end
@@ -62,11 +69,41 @@ defmodule NervesHub.ManagedDeployments.Orchestrator.WorkflowCoordinator do
   # Nothing to schedule while a workflow waits on a person. The step is completed
   # on the pass after somebody approves it, and the orchestrator's periodic
   # trigger is what brings us back to notice.
-  defp run_step(deployment_group, %DeploymentWorkflowStep{type: :approval_required} = step) do
+  defp run_step(deployment_group, %DeploymentWorkflowStep{type: :approval_required} = step, _steps) do
     complete_if_done(deployment_group, step, false)
   end
 
-  defp run_step(deployment_group, step) do
+  # A step with nothing to watch, because the steps before it updated nothing,
+  # completes at once, as an update step with no devices does.
+  defp run_step(deployment_group, %DeploymentWorkflowStep{type: :monitor} = step, steps) do
+    summary = Monitor.summary(deployment_group, step, steps)
+
+    cond do
+      Monitor.stops?(step, summary) ->
+        # Not failed when somebody moved the step during this pass, such as by
+        # ending its watch early.
+        _ =
+          with {:ok, step} <- Workflows.fail_step(deployment_group, step, summary.worse) do
+            Logger.warning("Workflow monitor step stopped the rollout",
+              deployment_id: deployment_group.id,
+              step_number: step.number,
+              watched: summary.watched,
+              got_worse: summary.worse,
+              tolerance: Workflows.failure_limit(step, summary.watched)
+            )
+          end
+
+        false
+
+      summary.watched == 0 or Monitor.over?(step) ->
+        complete_monitor(deployment_group, step, summary)
+
+      true ->
+        false
+    end
+  end
+
+  defp run_step(deployment_group, step, _steps) do
     claimed = Workflows.claim_devices(deployment_group, step)
 
     if claimed > 0 do
@@ -111,6 +148,22 @@ defmodule NervesHub.ManagedDeployments.Orchestrator.WorkflowCoordinator do
     else
       false
     end
+  end
+
+  # Run again either way, as `complete_if_done/3` does.
+  defp complete_monitor(deployment_group, step, summary) do
+    _ =
+      with {:ok, step} <- Workflows.complete_step(step) do
+        Logger.info("Workflow step completed",
+          deployment_id: deployment_group.id,
+          step_number: step.number,
+          step_type: step.type,
+          watched: summary.watched,
+          got_worse: summary.worse
+        )
+      end
+
+    true
   end
 
   # `run_again?` carries whether scheduling alone warrants another pass. A step

@@ -6,7 +6,8 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
   group's status and the buttons to pause it, import devices into it from a
   CSV, or make a new release. The Overview shows how far the current release has got: a callout when the
   group needs someone, the rollout bar and its steps, the devices the release
-  didn't reach, and a rail with the release and how the group matches devices.
+  didn't reach (or, while a monitor step watches or once it stops, the devices
+  it watches), and a rail with the release and how the group matches devices.
   Its counts come from `NervesHub.ManagedDeployments.Rollout` and are reloaded
   every few seconds while the page is open.
   """
@@ -15,16 +16,23 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
   import NervesHubWeb.Components.Fleet, only: [count_noun: 3]
 
   alias NervesHub.Accounts.User
+  alias NervesHub.Anomalies
   alias NervesHub.AuditLogs.DeploymentGroupTemplates
   alias NervesHub.ComponentUpdates
   alias NervesHub.Devices.BulkActions
   alias NervesHub.Devices.Deployments
   alias NervesHub.Firmwares
+  alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.DetectionList
   alias NervesHub.Helpers.Logging
+  alias NervesHub.Insights.Outliers
   alias NervesHub.ManagedDeployments
+  alias NervesHub.ManagedDeployments.Monitor
   alias NervesHub.ManagedDeployments.Rollout
   alias NervesHub.Products
   alias NervesHub.Products.ApiKey
+  alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.DeploymentGroupPage.Activity, as: ActivityTab
   alias NervesHubWeb.Components.DeploymentGroupPage.Dialogs
   alias NervesHubWeb.Components.DeploymentGroupPage.Overview
@@ -32,6 +40,8 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
   alias NervesHubWeb.Components.DeploymentGroupPage.Settings, as: SettingsTab
   alias NervesHubWeb.Components.DeploymentGroupPage.Stats, as: StatsTab
   alias NervesHubWeb.Components.DeploymentGroups
+  alias NervesHubWeb.Components.DetectionDismissal
+  alias NervesHubWeb.Components.DevicePage.HealthTimeline
   alias NervesHubWeb.Mounts.RequireEveryDevice
   alias NimbleCSV.RFC4180, as: CSV
   alias Phoenix.Socket.Broadcast
@@ -64,6 +74,10 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
     |> assign(%{org: org, product: product, user: user})
     |> assign(:delta_target_firmware_ids, [])
     |> assign(:confirm, nil)
+    |> assign(:watch_show_all, false)
+    |> assign(:watch_rows, [])
+    |> assign(:watch_dismiss, nil)
+    |> assign(:labels, Products.custom_health_metrics_labels(product))
     |> allow_csv_import()
     |> follow_delta_targets(deployment_group)
     |> page_title("Deployment Group - #{deployment_group.name} - #{product.name}")
@@ -138,9 +152,99 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
   def handle_event("confirm-skip", _params, socket), do: act(socket, :skip)
 
   # Retrying only offers the update again to the devices that failed it, so
-  # it runs straight away.
+  # it runs straight away. On a monitor step it's Watch again, which starts a
+  # new watch and sends nothing.
   @decorate requires_permission(:"deployment_group:release:manage")
   def handle_event("retry", _params, socket), do: act(socket, :retry)
+
+  # Ending a watch early sends the release to the next step's devices, so it
+  # asks first, as skipping does.
+  @decorate requires_permission(:"deployment_group:release:manage")
+  def handle_event("end-watch", _params, socket) do
+    socket
+    |> ask(:end_watch, socket.assigns.entry.watching_step)
+    |> noreply()
+  end
+
+  @decorate requires_permission(:"deployment_group:release:manage")
+  def handle_event("confirm-end-watch", _params, socket), do: act(socket, :end_watch)
+
+  @decorate requires_membership()
+  def handle_event("toggle-watch-all", _params, socket) do
+    socket
+    |> update(:watch_show_all, &(!&1))
+    |> assign_watch_rows()
+    |> noreply()
+  end
+
+  # The X on a watched device that got worse dismisses the detection its
+  # status names, which takes it off the watch's count. Who may depends on
+  # its kind.
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("watch-dismiss-open", %{"id" => id}, socket) do
+    %{current_scope: scope, product: product} = socket.assigns
+
+    with {id, ""} <- Integer.parse(to_string(id)),
+         {:ok, detection} <- DetectionList.fetch_open(scope, product, detection_kinds(scope), id) do
+      authorized!(HealthDetections.dismiss_permission(detection), scope)
+
+      socket
+      |> assign(:watch_dismiss, %{detection: detection, feedback: "expected", note: ""})
+      |> noreply()
+    else
+      _ended_or_unseen -> noreply(socket)
+    end
+  end
+
+  # Keeps the answer and the note as they change, so the page's refresh
+  # doesn't put back the answer the dialog opened with.
+  @decorate requires_membership()
+  def handle_event("watch-dismiss-change", params, socket) do
+    with %{detection: %{id: id}} = dismissing <- socket.assigns.watch_dismiss,
+         true <- params["detection_id"] == Integer.to_string(id) do
+      socket
+      |> assign(:watch_dismiss, AnomalyDismissal.change(dismissing, params))
+      |> noreply()
+    else
+      _closed_or_another -> noreply(socket)
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("watch-dismiss-cancel", _params, socket) do
+    socket
+    |> assign(:watch_dismiss, nil)
+    |> noreply()
+  end
+
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("watch-dismiss", %{"detection_id" => id, "feedback" => feedback} = params, socket) do
+    %{current_scope: scope, product: product, labels: labels} = socket.assigns
+
+    with {id, ""} <- Integer.parse(to_string(id)),
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback),
+         {:ok, detection} <- DetectionList.fetch_open(scope, product, detection_kinds(scope), id),
+         true <- authorized!(HealthDetections.dismiss_permission(detection), scope),
+         {:ok, _dismissed} <- HealthDetections.dismiss_detection(scope, detection, feedback, params["note"]) do
+      socket
+      |> assign(:watch_dismiss, nil)
+      |> put_flash(:info, "#{HealthTimeline.name(detection, labels)} dismissed on #{detection.device.identifier}.")
+      |> reload()
+      |> noreply()
+    else
+      {:error, %Ecto.Changeset{}} ->
+        socket
+        |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
+        |> noreply()
+
+      _not_found ->
+        socket
+        |> assign(:watch_dismiss, nil)
+        |> put_flash(:error, "That has already ended.")
+        |> reload()
+        |> noreply()
+    end
+  end
 
   @decorate requires_permission(:"deployment_group:delete")
   def handle_event("delete", _params, socket) do
@@ -524,6 +628,27 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
     |> assign(:deltas, Firmwares.get_deltas_by_target_firmware(release.firmware))
     |> assign(:released_by, released_by(release))
     |> assign(:components, ComponentUpdates.Rollout.for_group(deployment_group))
+    |> assign_watch_rows()
+  end
+
+  # The devices a monitor step watching or stopped sees: all of them with
+  # Show all, otherwise those that changed, which are all the squares and the
+  # table need.
+  defp assign_watch_rows(%{assigns: %{entry: %{watch: %{step: step}} = entry, tab: :summary}} = socket) do
+    verdicts = if socket.assigns.watch_show_all, do: [:worse, :better, :not_counted, :same], else: [:worse, :better]
+    assign(socket, :watch_rows, Monitor.devices(socket.assigns.deployment_group, step, entry.steps, verdicts: verdicts))
+  end
+
+  defp assign_watch_rows(socket), do: assign(socket, :watch_rows, [])
+
+  # The kinds of detection the member may dismiss from the watch. A group's
+  # pages are only for members who see every device.
+  defp detection_kinds(scope) do
+    Enum.filter(DetectionList.kinds(), fn
+      :anomaly -> Anomalies.visible?(scope, scope.product)
+      :outlier -> Outliers.enabled?(scope.product)
+      _platform -> true
+    end)
   end
 
   defp released_by(release) do
@@ -544,6 +669,9 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show do
 
   defp refresh_confirm(%{assigns: %{confirm: {:skip, _entry}, entry: %{failed_step: %{}} = entry}} = socket),
     do: assign(socket, :confirm, {:skip, entry})
+
+  defp refresh_confirm(%{assigns: %{confirm: {:end_watch, _entry}, entry: %{watching_step: %{}} = entry}} = socket),
+    do: assign(socket, :confirm, {:end_watch, entry})
 
   defp refresh_confirm(%{assigns: %{confirm: {:pause, _entry}, entry: %{group: %{is_active: true}} = entry}} = socket),
     do: assign(socket, :confirm, {:pause, entry})
