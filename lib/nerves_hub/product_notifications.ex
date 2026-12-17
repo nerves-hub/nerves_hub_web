@@ -521,6 +521,7 @@ defmodule NervesHub.ProductNotifications do
     {reason, level, failed} =
       case reason do
         {:failed, failed_count} -> {"failed", :error, %{failed_count: failed_count}}
+        {:got_worse, failed_count} -> {"got_worse", :error, %{failed_count: failed_count}}
         :awaiting_approval -> {"awaiting_approval", :info, %{}}
       end
 

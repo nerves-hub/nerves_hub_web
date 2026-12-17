@@ -23,7 +23,10 @@ defmodule NervesHub.ManagedDeployments.DeploymentWorkflowStep do
     field(:name, :string)
     field(:description, :string)
 
-    field(:type, Ecto.Enum, values: [:update_devices, :approval_required, :catch_all], default: :update_devices)
+    field(:type, Ecto.Enum,
+      values: [:update_devices, :approval_required, :monitor, :catch_all],
+      default: :update_devices
+    )
 
     field(:status, Ecto.Enum, values: [:waiting, :in_progress, :completed, :skipped, :error], default: :waiting)
 
@@ -53,6 +56,27 @@ defmodule NervesHub.ManagedDeployments.DeploymentWorkflowStep do
       field(:percent, :integer)
     end
 
+    # What a `monitor` step watches, for how long, and what counts as getting
+    # worse. A monitor step updates nothing: it holds the workflow while the
+    # devices earlier steps updated show whether the release suits them, and
+    # stops it when `failure_tolerance` of them get worse (see
+    # `NervesHub.ManagedDeployments.Monitor`). Nil on every other type.
+    #
+    #   * `duration_minutes` - how long it watches, from when it starts
+    #   * `watch` - `:all_updated`, every device the release's earlier steps
+    #     updated, or `:previous_step`, only the last update step's
+    #   * `level` - the health status that counts, `:unhealthy` or, stricter,
+    #     `:warning` (which counts Unhealthy too)
+    #   * `compare_to_before` - whether a device counts only when it's worse
+    #     than it was before its update, so one that was already Unhealthy
+    #     and stayed that way doesn't
+    embeds_one :monitor, __MODULE__.Monitor, primary_key: false, on_replace: :update do
+      field(:duration_minutes, :integer)
+      field(:watch, Ecto.Enum, values: [:all_updated, :previous_step], default: :all_updated)
+      field(:level, Ecto.Enum, values: [:unhealthy, :warning], default: :unhealthy)
+      field(:compare_to_before, :boolean, default: true)
+    end
+
     field(:approved_at, :naive_datetime)
     field(:started_at, :naive_datetime)
     field(:skipped_at, :naive_datetime)
@@ -70,6 +94,7 @@ defmodule NervesHub.ManagedDeployments.DeploymentWorkflowStep do
   def label(%__MODULE__{name: name}) when is_binary(name) and name != "", do: name
   def label(%__MODULE__{type: :approval_required}), do: "Approval required"
   def label(%__MODULE__{type: :catch_all}), do: "Remaining devices"
+  def label(%__MODULE__{type: :monitor}), do: "Monitor"
   def label(%__MODULE__{number: number}), do: "Step #{number}"
 
   def new_catch_all(number) do
@@ -96,6 +121,20 @@ defmodule NervesHub.ManagedDeployments.DeploymentWorkflowStep do
     |> put_change(:type, :approval_required)
     |> maybe_put_change(:name, step_definition["name"])
     |> maybe_put_change(:description, step_definition["description"])
+    |> put_change(:number, number)
+  end
+
+  # A monitor step watches devices other steps updated, so it has no
+  # conditions or concurrency of its own. Its tolerance is how many of those
+  # devices may get worse, one unless it says otherwise.
+  def new_changeset(%{"type" => "monitor"} = step_definition, number) do
+    %__MODULE__{}
+    |> change()
+    |> put_change(:type, :monitor)
+    |> maybe_put_change(:name, step_definition["name"])
+    |> maybe_put_change(:description, step_definition["description"])
+    |> put_embed(:monitor, monitor(step_definition))
+    |> put_embed(:failure_tolerance, failure_tolerance(step_definition["failure_tolerance"]))
     |> put_change(:number, number)
   end
 
@@ -128,6 +167,7 @@ defmodule NervesHub.ManagedDeployments.DeploymentWorkflowStep do
   # An unrecognised type is left unset for the changeset to reject.
   defp step_type("update_devices"), do: :update_devices
   defp step_type("approval_required"), do: :approval_required
+  defp step_type("monitor"), do: :monitor
   defp step_type("catch_all"), do: :catch_all
   defp step_type(_other), do: nil
 
@@ -146,6 +186,20 @@ defmodule NervesHub.ManagedDeployments.DeploymentWorkflowStep do
 
   defp cast_failure_tolerance(params) do
     cast(%__MODULE__.FailureTolerance{}, params, [:devices, :percent])
+  end
+
+  # The schema requires `duration_minutes` of a monitor step and checks each
+  # field's type and values, so casting here only turns the strings into the
+  # enums. Cast rather than put, as `matching_conditions/1` is, so anything the
+  # schema let through that the fields can't hold fails the changeset.
+  defp monitor(definition) do
+    cast(
+      %__MODULE__.Monitor{},
+      Map.take(definition, ["duration_minutes", "watch", "level", "compare_to_before"]),
+      [:duration_minutes, :watch, :level, :compare_to_before]
+    )
+    |> validate_required([:duration_minutes])
+    |> validate_number(:duration_minutes, greater_than: 0)
   end
 
   defp matching_conditions(nil), do: nil

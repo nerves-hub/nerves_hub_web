@@ -53,6 +53,22 @@ defmodule NervesHub.ProductNotifications.CopyTest do
       assert Copy.full(:workflow_halted, failed).message =~ "of the workflow for deployment group 'Canary'"
     end
 
+    test "a monitor step says the devices it watches got worse" do
+      metadata = %{
+        deployment_group: "Canary",
+        step_number: 2,
+        step: "Watch canaries",
+        reason: "got_worse",
+        failed_count: 1
+      }
+
+      assert %{title: "A deployment workflow stopped after updated devices got worse.", message: message} =
+               Copy.card(notification(:workflow_halted, metadata))
+
+      assert message =~ "1 device it watches got worse after updating."
+      assert message =~ "until somebody watches again or skips the step."
+    end
+
     test "a device import says how it went" do
       assert Copy.card(notification(:device_bulk_create, %{created: 240, failed: 3})).message ==
                "240 devices were added, and 3 could not be. Check the manifest for the ones that failed."

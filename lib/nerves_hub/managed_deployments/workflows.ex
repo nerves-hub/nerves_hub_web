@@ -132,6 +132,20 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   end
 
   @doc """
+  The monitor step watching the devices a release's earlier steps updated,
+  if one is.
+  """
+  @spec watching(integer() | nil) :: DeploymentWorkflowStep.t() | nil
+  def watching(nil), do: nil
+
+  def watching(deployment_release_id) do
+    DeploymentWorkflowStep
+    |> where([s], s.deployment_release_id == ^deployment_release_id)
+    |> where([s], s.type == :monitor and s.status == :in_progress)
+    |> Repo.one()
+  end
+
+  @doc """
   The step whose failure has stopped the workflow, if one has.
   """
   @spec failed_step(integer() | nil) :: DeploymentWorkflowStep.t() | nil
@@ -154,6 +168,9 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   """
   @spec claim_devices(DeploymentGroup.t(), DeploymentWorkflowStep.t()) :: non_neg_integer()
   def claim_devices(_deployment_group, %DeploymentWorkflowStep{type: :approval_required}), do: 0
+
+  # A monitor step watches the devices earlier steps claimed, and updates none.
+  def claim_devices(_deployment_group, %DeploymentWorkflowStep{type: :monitor}), do: 0
 
   # A catch_all covers whatever the other steps left, which is a question that can
   # be asked of the other steps' claims. Recording it as well would mean a row per
@@ -193,7 +210,8 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   count towards its failure tolerance.
   """
   @spec claimed_device_count(DeploymentGroup.t(), DeploymentWorkflowStep.t()) :: non_neg_integer()
-  def claimed_device_count(_deployment_group, %DeploymentWorkflowStep{type: :catch_all}), do: 0
+  def claimed_device_count(_deployment_group, %DeploymentWorkflowStep{type: type}) when type in [:catch_all, :monitor],
+    do: 0
 
   def claimed_device_count(deployment_group, step) do
     deployment_group
@@ -472,7 +490,8 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   next one.
 
   `failed_devices`, how many of the step's devices could not take the update,
-  is passed on in the announcement, and in the halt raised with it.
+  or for a monitor step how many of the devices it watches got worse, is
+  passed on in the announcement, and in the halt raised with it.
 
   `{:error, :not_in_progress}` when the step has moved since it was read, as
   when somebody skipped it during the pass that found it failing.
@@ -485,7 +504,7 @@ defmodule NervesHub.ManagedDeployments.Workflows do
         step = update_step!(step, status: :error, finished_at: now())
 
         :ok = WorkflowEvents.announce(step, "failed", failed_devices: failed_devices)
-        notice = raise_halt(deployment_group, step, {:failed, failed_devices})
+        notice = raise_halt(deployment_group, step, halt_reason(step, failed_devices))
 
         {:ok, {step, notice}}
       end
@@ -496,6 +515,9 @@ defmodule NervesHub.ManagedDeployments.Workflows do
       {:ok, step}
     end
   end
+
+  defp halt_reason(%DeploymentWorkflowStep{type: :monitor}, devices), do: {:got_worse, devices}
+  defp halt_reason(_step, devices), do: {:failed, devices}
 
   @doc """
   Whether a step can be skipped.
@@ -587,17 +609,25 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   Approves, skips or retries the step a deployment group's current release is
   held on, as `user`, and tells the group's orchestrator to look again. Approve
   acts on the step awaiting approval, skip and retry on the failed one.
+  `:end_watch` skips the monitor step that's watching, which ends its watch
+  early and lets the release carry on.
 
   The step is looked up afresh rather than taken from a page, so one somebody
   else has already dealt with is refused with `:moved_on` instead of acted on
   twice.
   """
-  @spec act_on_held_step(:approve | :skip | :retry, DeploymentGroup.t(), User.t()) ::
+  @spec act_on_held_step(:approve | :skip | :retry | :end_watch, DeploymentGroup.t(), User.t()) ::
           {:ok, DeploymentWorkflowStep.t()} | {:error, :moved_on}
   def act_on_held_step(action, %DeploymentGroup{} = deployment_group, %User{} = user)
-      when action in [:approve, :skip, :retry] do
+      when action in [:approve, :skip, :retry, :end_watch] do
     release_id = deployment_group.current_deployment_release_id
-    step = if action == :approve, do: awaiting_approval(release_id), else: failed_step(release_id)
+
+    step =
+      case action do
+        :approve -> awaiting_approval(release_id)
+        :end_watch -> watching(release_id)
+        _skip_or_retry -> failed_step(release_id)
+      end
 
     with %DeploymentWorkflowStep{} <- step,
          {:ok, step} <- act_on_step(action, deployment_group, step, user) do
@@ -610,6 +640,7 @@ defmodule NervesHub.ManagedDeployments.Workflows do
 
   defp act_on_step(:approve, deployment_group, step, user), do: approve_step(deployment_group, step, user)
   defp act_on_step(:skip, deployment_group, step, user), do: skip_step(deployment_group, step, user)
+  defp act_on_step(:end_watch, deployment_group, step, user), do: skip_step(deployment_group, step, user)
   defp act_on_step(:retry, deployment_group, step, user), do: retry_step(deployment_group, step, user)
 
   # A workflow that has stopped raises a notification, since nothing else would
@@ -636,6 +667,13 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   # finds a step waiting for approval has nothing new to say.
   defp raise_halt(deployment_group, step, {:failed, failed_devices} = reason) do
     :ok = DeploymentGroupTemplates.audit_workflow_step_failed(deployment_group, step, failed_devices)
+    _ = ProductNotifications.create_workflow_halted_notification!(deployment_group, step, reason, broadcast: false)
+
+    {deployment_group.product_id, "created"}
+  end
+
+  defp raise_halt(deployment_group, step, {:got_worse, devices} = reason) do
+    :ok = DeploymentGroupTemplates.audit_monitor_step_failed(deployment_group, step, devices)
     _ = ProductNotifications.create_workflow_halted_notification!(deployment_group, step, reason, broadcast: false)
 
     {deployment_group.product_id, "created"}
@@ -715,9 +753,17 @@ defmodule NervesHub.ManagedDeployments.Workflows do
     exclude_devices_needing_required_release(query, deployment_group)
   end
 
-  # Checked up front so a group that has never marked a release required pays
-  # nothing for working out each device's next release.
-  defp exclude_devices_needing_required_release(query, deployment_group) do
+  @doc """
+  Leaves out of a device query, bound as `:device`, the devices that must
+  take a required release before the group's current one. The steps ahead of
+  the catch_all neither update nor wait for those, and a monitor step
+  doesn't watch them.
+
+  Checked up front so a group that has never marked a release required pays
+  nothing for working out each device's next release.
+  """
+  @spec exclude_devices_needing_required_release(Ecto.Queryable.t(), DeploymentGroup.t()) :: Ecto.Query.t()
+  def exclude_devices_needing_required_release(query, deployment_group) do
     if ManagedDeployments.earlier_required_release?(deployment_group) do
       query
       |> join(:inner, [device: d], dg in assoc(d, :deployment_group), as: :deployment_group)

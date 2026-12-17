@@ -260,6 +260,24 @@ defmodule NervesHub.Integrations.Slack.MessagesTest do
              ] = buttons(message)
     end
 
+    test "a monitor step that stopped says how many got worse, and can be watched again or skipped" do
+      message =
+        Messages.build("deployment_group.workflow_step.failed", [
+          step_event(%{"name" => "Watch canaries", "type" => "monitor"}, %{"failed_devices" => 2})
+        ])
+
+      assert message.text ==
+               "Watch canaries (step 1 of 3) failed for production: 2 devices got worse after updating. The rollout is stopped until the step is retried or skipped."
+
+      assert [
+               %{action_id: "workflow_step.retry", value: "42", text: %{text: "Watch again"}} = watch_again,
+               %{action_id: "workflow_step.skip", value: "42", style: "danger"},
+               %{action_id: "deployment_group.open"}
+             ] = buttons(message)
+
+      assert watch_again.confirm.title.text == "Watch Watch canaries again?"
+    end
+
     test "a step dealt with has a line saying so in place of its buttons" do
       events = [step_event(%{}), step_event(%{"id" => 43, "name" => "Second"})]
 
