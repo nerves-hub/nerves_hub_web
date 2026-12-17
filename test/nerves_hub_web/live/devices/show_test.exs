@@ -29,6 +29,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
   alias NervesHub.ManagedDeployments
   alias NervesHub.Products
   alias NervesHub.Repo
+  alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Endpoint
   alias Phoenix.Socket.Broadcast
 
@@ -957,6 +958,126 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> assert_has(~s(div#device-location-map[data-center-lat="1.5"]))
+    end
+
+    test "says when the location was reported, and on which connection", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      connection = connect(device)
+      reported_at = DateTime.add(DateTime.utc_now(), -3, :day)
+
+      {:ok, _} =
+        Locations.record(
+          %{to_device_info(device) | connection_ref: connection.id},
+          %{"latitude" => 1.5, "longitude" => 2.5},
+          reported_at
+        )
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#location-report-age", text: "Reported 3 days ago")
+      |> assert_has("#location-report [role=tooltip]",
+        text: DateTimes.to_local_string(reported_at, "UTC", :short_datetime, false)
+      )
+      |> assert_has("#location-report [role=tooltip]", text: "Sent on this connection")
+
+      :ok = Connections.device_disconnected(connection.id)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#location-report [role=tooltip]", text: "Sent on the device's last connection")
+
+      _connection = connect(device)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#location-report-age", text: "Reported 3 days ago")
+      |> assert_has("#location-report [role=tooltip]", text: "Sent before the device last connected")
+    end
+
+    test "a failed lookup after a location says so, and which location is shown", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      now = DateTime.utc_now()
+      reported_at = DateTime.add(now, -3, :day)
+      failed_at = DateTime.add(now, -2, :minute)
+
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => 1.5, "longitude" => 2.5}, reported_at)
+
+      {:ok, _} =
+        Locations.record(
+          to_device_info(device),
+          %{"error_code" => "HTTP_ERROR", "error_description" => "timeout"},
+          failed_at
+        )
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has(~s(div#device-location-map[data-center-lat="1.5"]))
+      |> assert_has("#location-report-age", text: "Lookup failed 2 minutes ago")
+      |> refute_has("#location-report-age", text: "Reported")
+      |> assert_has("#location-report [role=tooltip] .font-mono", text: "HTTP_ERROR")
+      |> assert_has("#location-report [role=tooltip]", text: "timeout")
+      |> assert_has("#location-report [role=tooltip]",
+        text:
+          "Failed #{DateTimes.to_local_string(failed_at, "UTC", :short_datetime, false)}. " <>
+            "Showing the location reported #{DateTimes.to_local_string(reported_at, "UTC", :short_datetime, false)}."
+      )
+
+      {:ok, _} =
+        Locations.record(
+          to_device_info(device),
+          %{"latitude" => 1.5, "longitude" => 2.5},
+          DateTime.add(now, -1, :minute)
+        )
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#location-report-age", text: "Reported 1 minute ago")
+      |> refute_has("#location-report-age", text: "Lookup failed")
+    end
+
+    test "a report with no usable coordinates after a location is an invalid location", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      now = DateTime.utc_now()
+      reported_at = DateTime.add(now, -3, :day)
+      sent_at = DateTime.add(now, -2, :minute)
+
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => 1.5, "longitude" => 2.5}, reported_at)
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => "", "longitude" => ""}, sent_at)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#location-report-age", text: "Invalid location 2 minutes ago")
+      |> assert_has("#location-report [role=tooltip] .font-mono", text: "INVALID_LOCATION")
+      |> assert_has("#location-report [role=tooltip]",
+        text: "Sent #{DateTimes.to_local_string(sent_at, "UTC", :short_datetime, false)}. Showing the location reported"
+      )
+    end
+
+    test "a location set by hand doesn't say when it was reported", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => 1.5, "longitude" => 2.5})
+      {:ok, device} = Devices.update_device(device, %{custom_location_coordinates: [3.0, 4.0]})
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has(~s(div#device-location-map[data-center-lat="3.0"]))
+      |> refute_has("#location-report-age")
     end
   end
 
@@ -3205,5 +3326,11 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       org_id: device.org_id,
       product_id: device.product_id
     }
+  end
+
+  defp connect(device) do
+    {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+    :ok = Connections.device_connected(connection.id)
+    connection
   end
 end

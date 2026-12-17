@@ -13,6 +13,7 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.Deployments
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceLocation, as: ReportedLocation
   alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
@@ -203,6 +204,7 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
             device={@device}
             enable_location_editor={!!assigns[:enable_location_editor]}
             map_style={DisplayPreferences.map_style(@user.display_preferences)}
+            time_zone={@time_zone}
           />
           <.network_identities_box :if={box == :network_identities} product={@product} device={@device} />
           <.support_scripts_box
@@ -751,6 +753,39 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
 
   defp extract_location_data(_), do: %{}
 
+  # When the location the map shows was reported, for the card's footer. A
+  # location set by hand has no report, and neither does a device that has
+  # only sent errors, whose card shows the error instead of a map.
+  defp location_report(%{custom_location_coordinates: coordinates}) when not is_nil(coordinates), do: nil
+
+  defp location_report(
+         %Device{latest_location: %ReportedLocation{latitude: latitude, reported_at: %DateTime{}} = location} = device
+       )
+       when not is_nil(latitude) do
+    %{
+      at: location.reported_at,
+      connection: reported_on(location.connection_ref, device.latest_connection),
+      failure: location_failure(location)
+    }
+  end
+
+  defp location_report(_device), do: nil
+
+  defp reported_on(nil, _connection), do: nil
+  defp reported_on(ref, %DeviceConnection{id: ref, status: :connected}), do: :current
+  defp reported_on(ref, %DeviceConnection{id: ref}), do: :last
+  defp reported_on(_ref, %DeviceConnection{}), do: :earlier
+  defp reported_on(_ref, _no_connection), do: nil
+
+  # A location clears the error before it, so an error alongside a location
+  # came after it.
+  defp location_failure(%ReportedLocation{error_code: code, error_at: %DateTime{} = at} = location)
+       when is_binary(code) do
+    %{code: code, description: location.error_description, at: at}
+  end
+
+  defp location_failure(_location), do: nil
+
   defp standard_keys(%{firmware_metadata: nil}), do: []
 
   defp standard_keys(%{firmware_metadata: firmware_metadata}),
@@ -1141,12 +1176,15 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
   attr(:device, Device, required: true)
   attr(:enable_location_editor, :boolean, required: true)
   attr(:map_style, :atom, required: true)
+  attr(:time_zone, :string, default: "UTC")
 
   defp location_box(assigns) do
     ~H"""
     <.card id="location-card" class="overflow-clip">
       <DeviceLocation.render
         location={extract_location_data(@device)}
+        report={location_report(@device)}
+        time_zone={@time_zone}
         enable_location_editor={@enable_location_editor}
         map_style={@map_style}
         editable={authorized?(:"device:update", @current_scope)}
