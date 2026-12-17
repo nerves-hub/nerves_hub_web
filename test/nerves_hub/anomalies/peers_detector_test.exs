@@ -13,6 +13,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.Product
+  alias NervesHub.Support.Queries
   alias NervesHub.Workers.RefreshHealthStatus
 
   @moduletag :tmp_dir
@@ -94,6 +95,31 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert {:ok, %{confirmed: 1}} = PeersDetector.check(product.id, now)
       confirmed_at = DateTime.truncate(now, :second)
       assert [%{stage: :confirmed, confirmed_at: ^confirmed_at}] = Anomalies.open_for_product(product.id, "peers")
+    end
+
+    test "raises, confirms and ends many episodes with one write each", %{product: product, now: now} = context do
+      for _ <- 1..5, do: hot_device(context)
+      # Every run also ends what's no longer compared, which is one UPDATE
+      # however many it ends. A stage's write joins a list of values.
+      writes = fn queries ->
+        Enum.filter(
+          queries,
+          &(&1 =~ ~r/^(INSERT INTO "device_health_detections"|UPDATE "device_health_detections".*VALUES)/s)
+        )
+      end
+
+      {{:ok, %{raised: 6}}, queries} = Queries.capture(fn -> PeersDetector.check(product.id, now) end)
+      assert [insert] = writes.(queries)
+      assert insert =~ "INSERT"
+
+      Repo.update_all(Anomaly, set: [started_at: DateTime.add(now, -25, :hour)])
+      {{:ok, %{confirmed: 6}}, queries} = Queries.capture(fn -> PeersDetector.check(product.id, now) end)
+      assert [_update] = writes.(queries)
+
+      later = DateTime.add(now, 3, :hour)
+      {{:ok, %{ended: 6, raised: 0}}, queries} = Queries.capture(fn -> PeersDetector.check(product.id, later) end)
+      assert [_update] = writes.(queries)
+      assert Anomaly |> where(end_reason: :offline) |> Repo.aggregate(:count) == 6
     end
 
     test "ends an episode as recovered once the device is back with its peers", context do

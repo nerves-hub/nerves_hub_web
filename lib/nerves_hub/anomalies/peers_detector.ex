@@ -208,23 +208,28 @@ defmodule NervesHub.Anomalies.PeersDetector do
 
     still_open = Enum.into(dismissed, still_open, &{&1.device_id, &1.key})
 
-    Enum.reduce(found, counts, fn {{device_id, key} = series, entry}, counts ->
-      with false <- MapSet.member?(still_open, series),
-           false <- silent?(Map.get(last, device_id), now),
-           {:ok, _anomaly} <- Anomalies.suspect(product.id, new_attrs(device_id, key, entry, now)) do
-        Map.update!(counts, :raised, &(&1 + 1))
-      else
-        true ->
-          counts
+    raising =
+      for {{device_id, key} = series, entry} <- found,
+          not MapSet.member?(still_open, series),
+          not silent?(Map.get(last, device_id), now),
+          do: new_attrs(device_id, key, entry, now)
+
+    raised =
+      product.id
+      |> Anomalies.suspect_all(raising)
+      |> Enum.count(fn
+        {:ok, _anomaly} ->
+          true
 
         {:error, reason} when reason in [:already_open, :off, :not_found] ->
-          counts
+          false
 
         {:error, error} ->
           Logger.warning("[PeersDetector] couldn't raise an anomaly: #{inspect(error)}")
-          counts
-      end
-    end)
+          false
+      end)
+
+    Map.put(counts, :raised, raised)
   end
 
   @doc """
@@ -278,19 +283,29 @@ defmodule NervesHub.Anomalies.PeersDetector do
   defp offline_at(anomaly, nil), do: anomaly.latest_at
   defp offline_at(anomaly, last), do: Enum.max([to_datetime(last.at), anomaly.started_at], DateTime)
 
-  # Each open episode with its outcome. Checks, which most episodes get every
-  # hour, are written together (`Anomalies.record_checks/1`), and the few
-  # that confirm or end one at a time.
+  # Each open episode with its outcome. A run's checks, confirmations and
+  # endings are each written together (`Anomalies.record_checks/1`,
+  # `confirm_all/1`, `finish_all/1`), so a run that changes many episodes
+  # takes no more queries than one that changes a few.
   defp apply_all(judged) do
-    {checks, others} = Enum.split_with(judged, &match?({_anomaly, {:check, _attrs}}, &1))
-    checked = Anomalies.record_checks(Enum.map(checks, fn {anomaly, {:check, attrs}} -> {anomaly.id, attrs} end))
+    checks = for {anomaly, {:check, attrs}} <- judged, do: {anomaly.id, attrs}
+    confirmations = for {anomaly, {:confirm, attrs}} <- judged, do: {anomaly.id, attrs}
+    endings = for {anomaly, {:finish, reason, attrs}} <- judged, do: {anomaly.id, reason, attrs}
 
-    Enum.map(checks, fn {anomaly, _check} -> {anomaly, outcome(Map.fetch!(checked, anomaly.id), :checked)} end) ++
-      Enum.map(others, fn {anomaly, judgement} -> {anomaly, apply_open(anomaly, judgement)} end)
+    results =
+      checks
+      |> Anomalies.record_checks()
+      |> Map.merge(Anomalies.confirm_all(confirmations))
+      |> Map.merge(Anomalies.finish_all(endings))
+
+    Enum.map(judged, fn {anomaly, judgement} ->
+      {anomaly, outcome(Map.fetch!(results, anomaly.id), outcome_of(judgement))}
+    end)
   end
 
-  defp apply_open(anomaly, {:finish, reason, attrs}), do: outcome(Anomalies.finish(anomaly.id, reason, attrs), :ended)
-  defp apply_open(anomaly, {:confirm, attrs}), do: outcome(Anomalies.confirm(anomaly.id, attrs), :confirmed)
+  defp outcome_of({:check, _attrs}), do: :checked
+  defp outcome_of({:confirm, _attrs}), do: :confirmed
+  defp outcome_of({:finish, _reason, _attrs}), do: :ended
 
   # An episode that ended while the check ran is no longer open, which isn't
   # a failure.
