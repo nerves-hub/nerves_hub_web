@@ -174,7 +174,6 @@ defmodule NervesHub.HealthDetections.ThresholdDetectorTest do
       scope = owner |> Repo.reload!() |> Scope.for_user() |> Scope.put_org(org)
 
       assert HealthDetections.open_count(scope, product) == 0
-      assert HealthDetections.list_open(scope, product, nil) == []
       assert HealthDetections.open_device_ids(scope, product) == MapSet.new()
       assert [_open] = open(device)
     end

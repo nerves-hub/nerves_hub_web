@@ -62,9 +62,6 @@ defmodule NervesHub.HealthDetections do
   # Postgres integer IDs; anything else from a URL is no product at all.
   @max_id 2_147_483_647
 
-  # The most open detections the page lists at once.
-  @open_limit 500
-
   # The platform's own kinds, which `dismiss/4` dismisses and a move ends.
   @dismissible [:flapping, :threshold, :update_failure, :alarm]
 
@@ -542,14 +539,6 @@ defmodule NervesHub.HealthDetections do
     |> where([_d, f], f.product_id == ^product_id)
   end
 
-  defp where_interface(query, nil), do: query
-
-  defp where_interface(query, interface) do
-    where(query, [_d, f], fragment("?->>'interface'", f.metadata) == ^interface)
-  end
-
-  defp with_device(rows), do: Enum.map(rows, fn {detection, device} -> %{detection | device: device} end)
-
   @doc """
   How many flapping detections are open in `product` on devices `scope`
   sees, for the sidebar. Callers check `available?/0` first.
@@ -564,8 +553,7 @@ defmodule NervesHub.HealthDetections do
 
   @doc """
   The devices with a flapping detection open in `product` that `scope`
-  sees, for the page's tab count and its summary of how many devices have
-  something open.
+  sees, for the Settings tab's count of them.
   """
   @spec open_device_ids(Scope.t(), Product.t()) :: MapSet.t(pos_integer())
   def open_device_ids(%Scope{} = scope, %Product{} = product) do
@@ -575,93 +563,5 @@ defmodule NervesHub.HealthDetections do
     |> select([d], d.id)
     |> Repo.all()
     |> MapSet.new()
-  end
-
-  @doc """
-  The flapping detections of `product` that `scope` sees, counted for the
-  page's header: open ones confirmed and suspected, and how many ended in
-  the day and in the 30 days before `now`, on `interface` alone where one is
-  given.
-  """
-  @spec counts(Scope.t(), Product.t(), String.t() | nil, DateTime.t()) :: %{
-          confirmed: non_neg_integer(),
-          suspected: non_neg_integer(),
-          ended_day: non_neg_integer(),
-          ended_month: non_neg_integer()
-        }
-  def counts(%Scope{} = scope, %Product{} = product, interface, %DateTime{} = now) do
-    day = DateTime.add(now, -1, :day)
-    month = DateTime.add(now, -30, :day)
-
-    scope
-    |> product_query(product)
-    |> where_interface(interface)
-    |> where([_d, f], is_nil(f.ended_at) or f.ended_at >= ^month)
-    |> select([_d, f], %{
-      confirmed: filter(count(f.id), is_nil(f.ended_at) and f.stage == :confirmed),
-      suspected: filter(count(f.id), is_nil(f.ended_at) and f.stage == :suspected),
-      ended_day: filter(count(f.id), f.ended_at >= ^day),
-      ended_month: filter(count(f.id), f.ended_at >= ^month)
-    })
-    |> Repo.one()
-  end
-
-  @doc """
-  The networks the open flapping detections of `product` that `scope` sees
-  last dropped on, with how many are on each, most first. A detection whose
-  network wasn't known is counted under nil.
-  """
-  @spec open_interfaces(Scope.t(), Product.t()) :: [{String.t() | nil, pos_integer()}]
-  def open_interfaces(%Scope{} = scope, %Product{} = product) do
-    scope
-    |> product_query(product)
-    |> where([_d, f], is_nil(f.ended_at))
-    |> group_by([_d, f], fragment("?->>'interface'", f.metadata))
-    |> select([_d, f], {fragment("?->>'interface'", f.metadata), count(f.id)})
-    |> Repo.all()
-    |> Enum.map(fn {interface, count} -> {if(interface not in ["", "unknown"], do: interface), count} end)
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-    |> Enum.map(fn {interface, counts} -> {interface, Enum.sum(counts)} end)
-    |> Enum.sort_by(fn {interface, count} -> {-count, interface || ""} end)
-  end
-
-  @doc """
-  The open flapping detections of `product` that `scope` sees, on
-  `interface` alone where one is given, each with its device: the confirmed
-  first, longest confirmed at the top, then the suspected, due to be
-  confirmed soonest at the top. At most 500.
-  """
-  @spec list_open(Scope.t(), Product.t(), String.t() | nil) :: [Detection.t()]
-  def list_open(%Scope{} = scope, %Product{} = product, interface) do
-    scope
-    |> product_query(product)
-    |> where_interface(interface)
-    |> where([_d, f], is_nil(f.ended_at))
-    |> order_by([_d, f], asc: f.stage, asc: f.confirmed_at, asc: f.detected_at, asc: f.id)
-    |> limit(@open_limit)
-    |> select([d, f], {f, d})
-    |> Repo.all()
-    |> with_device()
-  end
-
-  @doc """
-  A page of the flapping detections of `product` that `scope` sees that
-  ended since `since`, newest first, each with its device and who dismissed
-  it. `counts/4` gives how many there are.
-  """
-  @spec list_ended(Scope.t(), Product.t(), String.t() | nil, DateTime.t(), pos_integer(), pos_integer()) ::
-          [Detection.t()]
-  def list_ended(%Scope{} = scope, %Product{} = product, interface, %DateTime{} = since, page_number, page_size) do
-    scope
-    |> product_query(product)
-    |> where_interface(interface)
-    |> where([_d, f], f.ended_at >= ^since)
-    |> join(:left, [_d, f], u in assoc(f, :feedback_by))
-    |> order_by([_d, f], desc: f.ended_at, desc: f.id)
-    |> offset(^((page_number - 1) * page_size))
-    |> limit(^page_size)
-    |> select([d, f, u], {f, d, u})
-    |> Repo.all()
-    |> Enum.map(fn {detection, device, user} -> %{detection | device: device, feedback_by: user} end)
   end
 end

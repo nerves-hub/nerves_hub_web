@@ -80,26 +80,8 @@ defmodule NervesHub.HealthDetections.AlarmListTest do
       assert %{confirmed: 1, devices: 1} =
                AlarmList.counts(scope(limited, org, product), product, nil, @settings, DateTime.utc_now(:second))
 
-      assert AlarmList.open_count(scope(limited, org, product), product) == 1
-      assert AlarmList.open_count(context.scope, product) == 2
-    end
-  end
-
-  describe "names/3" do
-    test "lists the names open or ended since, the most open first", context do
-      %{scope: scope, product: product, one: one, two: two} = context
-
-      alarm(one, "disk_full")
-      alarm(two, "disk_full")
-      alarm(one, "Probe.Timeout")
-      alarm(two, "old", %{ended_at: ago(60), end_reason: :recovered})
-      alarm(two, "oldest", %{ended_at: ago(40 * 24 * 60), end_reason: :recovered})
-
-      assert AlarmList.names(scope, product, ago(30 * 24 * 60)) == [
-               {"disk_full", 2},
-               {"Probe.Timeout", 1},
-               {"old", 0}
-             ]
+      assert %{confirmed: 2, devices: 2} =
+               AlarmList.counts(context.scope, product, nil, @settings, DateTime.utc_now(:second))
     end
   end
 
@@ -157,33 +139,6 @@ defmodule NervesHub.HealthDetections.AlarmListTest do
       assert [first | _rest] = open = AlarmList.list_open(scope, product, nil, @settings)
       assert first.id == unhealthy.id
       assert length(open) == 500
-    end
-  end
-
-  describe "list_ended/6" do
-    test "pages the ended since, newest first, with who dismissed each", context do
-      %{scope: scope, owner: owner, product: product, one: one} = context
-
-      recovered = alarm(one, "disk_full", %{ended_at: ago(30), end_reason: :recovered})
-
-      dismissed =
-        alarm(one, "mem_high", %{
-          ended_at: ago(10),
-          end_reason: :dismissed,
-          feedback: :expected,
-          feedback_by_id: owner.id
-        })
-
-      alarm(one, "open")
-      alarm(one, "oldest", %{ended_at: ago(40 * 24 * 60), end_reason: :recovered})
-
-      since = ago(30 * 24 * 60)
-
-      assert [first, second] = AlarmList.list_ended(scope, product, nil, since, 1, 25)
-      assert {first.id, first.feedback_by.id, second.id} == {dismissed.id, owner.id, recovered.id}
-      assert [%{id: id}] = AlarmList.list_ended(scope, product, nil, since, 2, 1)
-      assert id == recovered.id
-      assert [] = AlarmList.list_ended(scope, product, "open", since, 1, 25)
     end
   end
 end

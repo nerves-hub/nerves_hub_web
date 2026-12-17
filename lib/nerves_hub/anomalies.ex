@@ -1099,63 +1099,14 @@ defmodule NervesHub.Anomalies do
     end)
   end
 
-  ## The Anomalies tab of the product's Health signals page
-
-  # The metrics the page filters by, in its order, and the keys each covers.
-  # A metric in none of them, from a detector in another application, is
-  # "other".
-  @families [
-    {"memory", "Memory", ~w(mem_used_mb mem_used_percent)},
-    {"load", "Load", ~w(load_1min load_5min load_15min)},
-    {"cpu", "CPU", ~w(cpu_usage_percent)},
-    {"disk", "Disk", ~w(disk_used_percentage)}
-  ]
-
-  @family_keys Enum.flat_map(@families, fn {_family, _label, keys} -> keys end)
-
-  @doc """
-  The families of metrics the Anomalies tab filters by, as `{family, label}`, in its order.
-
-  `"other"` covers the rest and isn't listed.
-  """
-  @spec metric_families() :: [{String.t(), String.t()}, ...]
-  def metric_families(), do: Enum.map(@families, fn {family, label, _keys} -> {family, label} end)
-
-  @doc "The family a metric is filtered under on the Anomalies tab: one of `metric_families/0`, or `\"other\"`."
-  @spec metric_family(String.t()) :: String.t()
-  def metric_family(key) do
-    Enum.find_value(@families, "other", fn {family, _label, keys} -> key in keys && family end)
-  end
-
-  @doc """
-  What the Anomalies tab counts, for `scope` in `product`: the open
-  anomalies, and those that ended since `since`.
-
-  The peers detector's are left out (the devices list shows them), and so
-  are those of deleted devices. Both zero where the scope can't see the
-  product's anomalies.
-  """
-  @spec page_counts(Scope.t(), Product.t(), DateTime.t()) :: %{open: non_neg_integer(), ended: non_neg_integer()}
-  def page_counts(%Scope{} = scope, %Product{} = product, %DateTime{} = since) do
-    if visible?(scope, product) do
-      scope
-      |> page_query(product)
-      |> where([_d, a], is_nil(a.ended_at) or a.ended_at >= ^since)
-      |> exclude(:select)
-      |> select([_d, a], %{
-        open: filter(count(), is_nil(a.ended_at)),
-        ended: filter(count(), not is_nil(a.ended_at))
-      })
-      |> Repo.one()
-    else
-      %{open: 0, ended: 0}
-    end
-  end
+  ## The product's Health signals page
 
   @doc """
   How many anomalies are open in `product` that `scope` can see, for the sidebar's link to the Health signals page.
 
-  Counts the ones `page_counts/3` counts open.
+  The peers detector's are left out (the devices list shows them), and so
+  are those of deleted devices. Zero where the scope can't see the
+  product's anomalies.
   """
   @spec open_count(Scope.t(), Product.t()) :: non_neg_integer()
   def open_count(%Scope{} = scope, %Product{} = product) do
@@ -1198,7 +1149,7 @@ defmodule NervesHub.Anomalies do
   The open anomalies of each of `device_ids` that `scope` can see, the
   longest running first, keyed by device ID.
 
-  The peers detector's are left out, as `page/6` leaves them out. A device
+  The peers detector's are left out, as `open_count/2` leaves them out. A device
   with none isn't a key, and the map is empty where the scope can't see the
   product's anomalies. Each comes with its device, with its latest
   connection.
@@ -1217,97 +1168,6 @@ defmodule NervesHub.Anomalies do
       |> Enum.group_by(& &1.device_id)
     else
       %{}
-    end
-  end
-
-  @doc """
-  A page of the anomalies `scope` can see in `product`, newest first for
-  `:ended`, and for `:open` the confirmed before the suspected, each the
-  longest running first.
-
-  Each has its device, with its latest connection and product, and the users
-  who dismissed or rated it. `filters` narrows them:
-
-    * `:metric` - a family from `metric_families/0`, or `"other"`;
-    * `:stage` - `:suspected` or `:confirmed`, for `:open`;
-    * `:ending` - one of `Anomaly.end_reasons/0`, for `:ended`;
-    * `:firmware` - the version of the firmware it was raised on;
-    * `:search` - part of the device's identifier.
-
-  Leaves out what `page_counts/3` leaves out.
-  """
-  @spec page(Scope.t(), Product.t(), :open | :ended, map(), pos_integer(), pos_integer()) ::
-          %{entries: [Anomaly.t()], total: non_neg_integer()}
-  def page(%Scope{} = scope, %Product{} = product, tab, filters, page_number, page_size) when tab in [:open, :ended] do
-    if visible?(scope, product) do
-      query =
-        scope
-        |> page_query(product)
-        |> where_tab(tab)
-        |> where_filters(product, filters)
-
-      entries =
-        query
-        |> order_tab(tab)
-        |> limit(^page_size)
-        |> offset(^((page_number - 1) * page_size))
-        |> Repo.all()
-        |> Repo.preload([:feedback_by, :rated_by, device: [:latest_connection, :product]])
-
-      %{entries: entries, total: Repo.aggregate(query, :count)}
-    else
-      %{entries: [], total: 0}
-    end
-  end
-
-  @doc """
-  What the Anomalies tab's filters offer for `tab`.
-
-  `:metrics` counts the anomalies in each family of metrics with every other
-  filter in `filters` applied, and `"all"` for them all. `:versions` are the
-  firmware versions any anomaly in the tab was raised on, unfiltered, newest
-  upload first.
-  """
-  @spec facets(Scope.t(), Product.t(), :open | :ended, map()) :: %{
-          metrics: %{String.t() => non_neg_integer()},
-          versions: [String.t()]
-        }
-  def facets(%Scope{} = scope, %Product{} = product, tab, filters) when tab in [:open, :ended] do
-    if visible?(scope, product) do
-      in_tab = scope |> page_query(product) |> where_tab(tab)
-
-      metrics =
-        in_tab
-        |> where_filters(product, Map.delete(filters, :metric))
-        |> group_by([_d, a], a.key)
-        |> exclude(:select)
-        |> select([_d, a], {a.key, count()})
-        |> Repo.all()
-        |> Enum.reduce(%{"all" => 0}, fn {key, count}, totals ->
-          totals
-          |> Map.update(metric_family(key), count, &(&1 + count))
-          |> Map.update!("all", &(&1 + count))
-        end)
-
-      uuids =
-        in_tab
-        |> where([_d, a], not is_nil(a.firmware_uuid))
-        |> exclude(:select)
-        |> select([_d, a], a.firmware_uuid)
-        |> distinct(true)
-        |> Repo.all()
-
-      versions =
-        Firmware
-        |> where([f], f.product_id == ^product.id and f.uuid in ^uuids)
-        |> group_by([f], f.version)
-        |> order_by([f], desc: max(f.inserted_at))
-        |> select([f], f.version)
-        |> Repo.all()
-
-      %{metrics: metrics, versions: versions}
-    else
-      %{metrics: %{"all" => 0}, versions: []}
     end
   end
 
@@ -1471,48 +1331,6 @@ defmodule NervesHub.Anomalies do
     |> where([d], is_nil(d.deleted_at))
     |> visible_anomalies(scope)
     |> where([_d, a], a.product_id == ^product.id and a.detector != ^PeersDetector.detector())
-  end
-
-  defp where_tab(query, :open), do: where(query, [_d, a], is_nil(a.ended_at))
-  defp where_tab(query, :ended), do: where(query, [_d, a], not is_nil(a.ended_at))
-
-  # The confirmed before the suspected ("confirmed" sorts first), each the
-  # longest running first; or the latest to end first.
-  defp order_tab(query, :open), do: order_by(query, [_d, a], asc: a.stage, asc: a.started_at, asc: a.id)
-  defp order_tab(query, :ended), do: order_by(query, [_d, a], desc: a.ended_at, desc: a.id)
-
-  defp where_filters(query, product, filters) do
-    Enum.reduce(filters, query, fn
-      {:metric, "other"}, query ->
-        where(query, [_d, a], a.key not in ^@family_keys)
-
-      {:metric, family}, query when is_binary(family) ->
-        keys = Enum.find_value(@families, [], fn {name, _label, keys} -> name == family && keys end)
-        where(query, [_d, a], a.key in ^keys)
-
-      {:stage, stage}, query when stage in [:suspected, :confirmed] ->
-        where(query, [_d, a], a.stage == ^stage)
-
-      {:ending, reason}, query when is_atom(reason) and not is_nil(reason) ->
-        where(query, [_d, a], a.end_reason == ^reason)
-
-      {:firmware, version}, query when is_binary(version) and version != "" ->
-        uuids =
-          Firmware
-          |> where([f], f.product_id == ^product.id and f.version == ^version)
-          |> select([f], f.uuid)
-          |> Repo.all()
-
-        uuids = for uuid <- uuids, {:ok, uuid} <- [Ecto.UUID.cast(uuid)], do: uuid
-
-        where(query, [_d, a], a.firmware_uuid in ^uuids)
-
-      {:search, search}, query when is_binary(search) and search != "" ->
-        where(query, [d], ilike(d.identifier, ^"%#{ListQuery.escape_like(search)}%"))
-
-      _none, query ->
-        query
-    end)
   end
 
   ## A server admin's reads

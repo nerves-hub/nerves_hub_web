@@ -268,22 +268,8 @@ defmodule NervesHub.HealthDetectionsTest do
 
       assert HealthDetections.open_count(scope, product) == 2
 
-      assert %{confirmed: 1, suspected: 1, ended_day: 1, ended_month: 2} =
-               HealthDetections.counts(scope, product, nil, context.now)
-
-      assert HealthDetections.open_interfaces(scope, product) == [{"cellular", 1}, {"wifi", 1}]
-
-      assert [confirmed, suspected] = HealthDetections.list_open(scope, product, nil)
-      assert {confirmed.id, suspected.id} == {context.confirmed.id, context.suspected.id}
-      assert confirmed.device.id == context.device.id
-
-      assert [%{id: id}] = HealthDetections.list_open(scope, product, "cellular")
-      assert id == context.suspected.id
-
-      since = DateTime.add(context.now, -30, :day)
-      assert [first, second] = HealthDetections.list_ended(scope, product, nil, since, 1, 25)
-      assert {first.id, second.id} == {context.recovered.id, context.last_week.id}
-      assert [_one] = HealthDetections.list_ended(scope, product, nil, since, 2, 1)
+      assert HealthDetections.open_device_ids(scope, product) ==
+               MapSet.new([context.confirmed.device_id, context.suspected.device_id])
     end
 
     test "is only their devices' for a member limited to tagged devices", %{org: org, product: product} = context do
@@ -293,9 +279,7 @@ defmodule NervesHub.HealthDetectionsTest do
       limited = scope(member, org)
 
       assert HealthDetections.open_count(limited, product) == 1
-      assert [%{id: id}] = HealthDetections.list_open(limited, product, nil)
-      assert id == context.suspected.id
-      assert %{confirmed: 0, suspected: 1, ended_month: 0} = HealthDetections.counts(limited, product, nil, context.now)
+      assert HealthDetections.open_device_ids(limited, product) == MapSet.new([context.suspected.device_id])
       assert HealthDetections.dismiss(limited, context.confirmed.id, :expected, nil) == {:error, :not_found}
     end
 

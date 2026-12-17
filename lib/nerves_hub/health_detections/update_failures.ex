@@ -26,7 +26,7 @@ defmodule NervesHub.HealthDetections.UpdateFailures do
 
   @doc """
   How many failing updates detections are open in `product` on devices
-  `scope` sees, for the sidebar and the page's tab.
+  `scope` sees, for the sidebar.
   """
   @spec open_count(Scope.t(), Product.t()) :: non_neg_integer()
   def open_count(%Scope{} = scope, %Product{} = product) do
@@ -53,56 +53,6 @@ defmodule NervesHub.HealthDetections.UpdateFailures do
   end
 
   @doc """
-  The firmware the open failing updates detections of `product` that `scope`
-  sees were last sent, with how many are failing to reach each, most first:
-  `{%{uuid, version}, count}`.
-  """
-  @spec open_targets(Scope.t(), Product.t()) :: [{%{uuid: String.t(), version: String.t() | nil}, pos_integer()}]
-  def open_targets(%Scope{} = scope, %Product{} = product) do
-    scope
-    |> product_query(product)
-    |> where([_d, f], is_nil(f.ended_at))
-    |> where([_d, f], not is_nil(fragment("?->'target'->>'uuid'", f.metadata)))
-    |> group_by([_d, f], fragment("?->'target'->>'uuid'", f.metadata))
-    |> select(
-      [_d, f],
-      {fragment("?->'target'->>'uuid'", f.metadata), max(fragment("?->'target'->>'version'", f.metadata)), count(f.id)}
-    )
-    |> Repo.all()
-    |> Enum.map(fn {uuid, version, count} -> {%{uuid: uuid, version: version}, count} end)
-    |> Enum.sort_by(fn {target, count} -> {-count, target.version || target.uuid} end)
-  end
-
-  @doc """
-  The failing updates detections of `product` that `scope` sees, counted for
-  the page's header: open ones confirmed and suspected, and how many ended
-  in the day and in the 30 days before `now`, for `target` alone (a
-  firmware UUID) where one is given.
-  """
-  @spec counts(Scope.t(), Product.t(), String.t() | nil, DateTime.t()) :: %{
-          confirmed: non_neg_integer(),
-          suspected: non_neg_integer(),
-          ended_day: non_neg_integer(),
-          ended_month: non_neg_integer()
-        }
-  def counts(%Scope{} = scope, %Product{} = product, target, %DateTime{} = now) do
-    day = DateTime.add(now, -1, :day)
-    month = DateTime.add(now, -30, :day)
-
-    scope
-    |> product_query(product)
-    |> where_target(target)
-    |> where([_d, f], is_nil(f.ended_at) or f.ended_at >= ^month)
-    |> select([_d, f], %{
-      confirmed: filter(count(f.id), is_nil(f.ended_at) and f.stage == :confirmed),
-      suspected: filter(count(f.id), is_nil(f.ended_at) and f.stage == :suspected),
-      ended_day: filter(count(f.id), f.ended_at >= ^day),
-      ended_month: filter(count(f.id), f.ended_at >= ^month)
-    })
-    |> Repo.one()
-  end
-
-  @doc """
   The open failing updates detections of `product` that `scope` sees, for
   `target` alone where one is given, each with its device: the confirmed
   first, the most failures in a row at the top, then the suspected, the
@@ -119,27 +69,6 @@ defmodule NervesHub.HealthDetections.UpdateFailures do
     |> select([d, f], {f, d})
     |> Repo.all()
     |> with_device()
-  end
-
-  @doc """
-  A page of the failing updates detections of `product` that `scope` sees
-  that ended since `since`, newest first, each with its device and who
-  dismissed it. `counts/4` gives how many there are.
-  """
-  @spec list_ended(Scope.t(), Product.t(), String.t() | nil, DateTime.t(), pos_integer(), pos_integer()) ::
-          [Detection.t()]
-  def list_ended(%Scope{} = scope, %Product{} = product, target, %DateTime{} = since, page_number, page_size) do
-    scope
-    |> product_query(product)
-    |> where_target(target)
-    |> where([_d, f], f.ended_at >= ^since)
-    |> join(:left, [_d, f], u in assoc(f, :feedback_by))
-    |> order_by([_d, f], desc: f.ended_at, desc: f.id)
-    |> offset(^((page_number - 1) * page_size))
-    |> limit(^page_size)
-    |> select([d, f, u], {f, d, u})
-    |> Repo.all()
-    |> Enum.map(fn {detection, device, user} -> %{detection | device: device, feedback_by: user} end)
   end
 
   @doc """
