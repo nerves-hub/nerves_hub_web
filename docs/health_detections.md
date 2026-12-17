@@ -445,6 +445,7 @@ Each product has its own numbers (`products.alarms`, `AlarmSettings`):
 | Ended, recovered | The alarm has stayed clear for `clear_minutes`. A raise before then carries the same detection on. |
 | Ended, dismissed | Someone with `health_detection:dismiss` said it was expected or not a problem. |
 | Ended, moved | The device moved to another product. |
+| Ended, switched off | Its product ignores its name now (see [Ignored alarms](#ignored-alarms)). |
 
 `Workers.CheckAlarms` runs every minute, and confirms or ends the ones that
 are due, stamped when they were due rather than when it ran. Times are the
@@ -459,7 +460,8 @@ later like any other. A node on an earlier release, during a rolling deploy,
 changes `device_alarms` without telling the detections.
 
 A device holds at most 10 alarm names: those with a detection open,
-dismissed and not cleared yet, or made in the last day. Each new name opens
+dismissed and not cleared yet, or made in the last day, other than the
+names its product ignores. Each new name opens
 one, so a device sending ever new names would otherwise add rows without
 end. A raise of a new name past that opens no detection, though the alarm is
 still kept in `device_alarms`. The node logs a warning, and the device's
@@ -490,11 +492,13 @@ The product's Health signals page has an Alarms tab
 (`HealthDetections.AlarmList`, drawn by `Components.AlarmDetections`): the
 open ones, confirmed then suspected, the confirmed that count for most at
 the top, and the ones that ended in the last day; or every one that ended
-in the last 30 days. Each row names the alarm whole, with what the device
+in the last 30 days. One that ended because its name is now ignored reads
+Ignored. Each row names the alarm whole, with what the device
 said about it, when and how often it was raised, its raises and clears over
 the last day on a strip, and what it does to the device's health by its
 rule. The header counts the devices the confirmed ones make Unhealthy and
-Warning, and the list narrows to one alarm name. A member with
+Warning, and how many alarms the product ignores, linked to its settings,
+and the list narrows to one alarm name. A member with
 `health_detection:dismiss` dismisses one from its row. Every read goes
 through `Visibility.where_visible/2`, so a member who sees only some
 devices sees only theirs.
@@ -505,7 +509,7 @@ A product's alarm rules say what a confirmed alarm counts as, by name. A
 rule names an alarm exactly, or the start of names when it ends in `*`
 (`SoilProbe.*`). An exact rule wins over a prefix, and a longer prefix over
 a shorter one. A name no rule matches counts as `default`, Nothing until
-the product's members change it. A product has at most 50 rules.
+the product's members change it. A product has at most 50 rules of its own.
 
 The Health signals page's Settings tab has an Alarms section, where a
 member with `product:update` edits the rules, the default and the minutes
@@ -515,6 +519,43 @@ names raised in the last 30 days, how many devices each rule covers, and
 how many devices last week's alarms would have made Warning and Unhealthy
 under the saved and the edited rules (`HealthDetections.AlarmStats`, from
 Postgres).
+
+### Ignored alarms
+
+A rule can ignore the alarms it matches instead of saying what they count
+as. An ignored alarm opens no detection: it never counts toward the
+device's health or its 10 names. The device still reports it, so it's
+still in `device_alarms`, on the device's Details tab (last, marked
+Ignored) and in the devices list's alarm filter.
+
+Every product also has built-in rules, kept in code
+(`AlarmSettings.built_in_rules/0`) rather than in `products.alarms`. There's
+one, which ignores `NervesHubLink.UpdateInProgress`: NervesHubLink raises
+it for the whole of every firmware update, so it says nothing the update
+doesn't, and would otherwise take one of each updating device's names. A
+product's own rule for the same name takes its place, and one that does
+just what the built-in does is dropped as it's saved. Built-ins don't count
+toward the 50 rules, and the Settings tab lists them after the product's
+own, marked Built in, with no way to remove them.
+
+A rule stores ignoring as `ignore: true`, with `counts_as` Nothing, rather
+than as a fourth value of `counts_as`. A node on an earlier release, during
+a rolling deploy, loads the rule as Nothing and opens detections for it,
+where an unknown `counts_as` would fail to load the product at all.
+
+Saving rules that ignore a name ends its open detections as switched off,
+and clears its dismissed ones, in the save's transaction, and the devices'
+status is worked out again. A raise or clear of an ignored name that still
+has a detection open does the same, and so does the minute check, for one
+opened before the save or by a node on an earlier release. Saving rules
+that stop ignoring a name queues `Workers.OpenAlarmDetections`, which opens
+a detection for each device with the name raised and none open, from when
+it was raised, up to the device's limit of names.
+
+The Settings tab gives the count of devices with an ignored rule's names
+raised now, from `device_alarms`, in place of the 30 days of detections a
+rule that keeps them shows. A rule the draft starts ignoring says how many
+open detections saving it ends.
 
 ### What a row holds
 

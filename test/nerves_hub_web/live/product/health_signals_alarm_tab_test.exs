@@ -128,6 +128,22 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
       |> refute_has("#alarm-#{twice.id}", text: "2 times")
     end
 
+    test "says how many alarms are ignored, and lists one ended because its name is", context do
+      %{conn: conn, user: user, org: org, product: product, device: device} = context
+      rules(product, user, [%{pattern: "disk_almost_full", counts_as: :warning}])
+      alarm(device, "disk_almost_full", %{confirmed_at: ago(60)})
+      rules(product, user, [%{pattern: "disk_almost_full", counts_as: "ignore"}])
+
+      conn
+      |> visit(page_path(org, product, "?tab=alarms"))
+      |> assert_has("#alarms-ignored-link", text: "2 alarms ignored")
+      |> assert_has("#alarms-recent [role=row]", text: "Ignored")
+      |> assert_has("#alarms-recent [role=row]", text: "its name is now ignored")
+      |> assert_has("#alarms-recent [role=row]", text: "Didn’t count")
+      |> click_link("#alarms-ignored-link", "2 alarms ignored")
+      |> assert_has("#alarm-settings")
+    end
+
     test "narrows to one alarm", %{conn: conn, org: org, product: product, firmware: firmware, device: device} do
       disk = alarm(device, "disk_full")
       probe = alarm(Fixtures.device_fixture(org, product, firmware), "Probe.Timeout")

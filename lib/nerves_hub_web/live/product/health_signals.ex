@@ -1347,7 +1347,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     alarms = %{
       settings: settings,
       counts: AlarmList.counts(scope, product, name, settings, now),
-      names: AlarmList.names(scope, product, month)
+      names: AlarmList.names(scope, product, month),
+      ignored: length(HealthDetections.AlarmSettings.ignore_patterns(settings))
     }
 
     alarms =

@@ -37,6 +37,7 @@ defmodule NervesHubWeb.Components.AlarmDetections do
   attr(:open_path, :string, required: true)
   attr(:ended_path, :string, required: true)
   attr(:settings_path, :string, required: true)
+  attr(:ignored, :integer, default: 0, doc: "how many rules ignore alarms, built-ins included")
 
   @doc "The tab's title and open counts, the Open and Ended switch, the alarm filter and a link to its settings."
   def header(assigns) do
@@ -50,6 +51,14 @@ defmodule NervesHubWeb.Components.AlarmDetections do
           <span class="font-semibold text-content-strong">{delimited(@counts.confirmed)}</span>
           confirmed{if making(@counts), do: ", #{making(@counts)}"} · <span class="font-semibold text-content-strong">{delimited(@counts.suspected)}</span>
           suspected{if @counts.devices > 0, do: " · raised by #{count_noun(@counts.devices, "device", "devices")}"}
+          <span :if={@ignored > 0}>
+            ·
+            <.link
+              id="alarms-ignored-link"
+              patch={@settings_path}
+              class="text-content-muted underline decoration-line-strong underline-offset-2 hover:text-content-strong"
+            >{count_noun(@ignored, "alarm", "alarms")} ignored</.link>
+          </span>
         </p>
       </div>
 
@@ -413,6 +422,12 @@ defmodule NervesHubWeb.Components.AlarmDetections do
 
   defp stage(%Detection{end_reason: :moved}, _settings, _time_zone) do
     {"Moved", "bg-surface-muted inset-ring inset-ring-line-strong", "to another product"}
+  end
+
+  # Ended because its product ignores its name now, by a save or as the
+  # device raised or cleared it.
+  defp stage(%Detection{end_reason: :switched_off}, _settings, _time_zone) do
+    {"Ignored", "bg-surface-muted inset-ring inset-ring-line-strong", "its name is now ignored"}
   end
 
   defp stage(%Detection{}, _settings, _time_zone) do

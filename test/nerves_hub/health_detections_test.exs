@@ -148,6 +148,25 @@ defmodule NervesHub.HealthDetectionsTest do
     end
   end
 
+  describe "ignoring alarms" do
+    test "audits a rule that ignores, and one that takes a built-in's place", %{owner: owner, product: product} do
+      {:ok, product} =
+        HealthDetections.save_alarms(product, %{rules: [%{pattern: "disk_full", counts_as: :warning}]}, owner)
+
+      rules = [
+        %{pattern: "disk_full", counts_as: "ignore"},
+        %{pattern: "NervesHubLink.UpdateInProgress", counts_as: :warning}
+      ]
+
+      {:ok, _product} = HealthDetections.save_alarms(product, %{rules: rules}, owner)
+
+      assert ("User #{owner.name} changed what alarms count as: \"disk_full\" from Warning to ignored, " <>
+                ~s("NervesHubLink.UpdateInProgress" from ignored to Warning in product #{product.name})) in audit_descriptions(
+               product
+             )
+    end
+  end
+
   describe "dismiss/4" do
     test "ends an open one with what it was", %{owner: owner, org: org, device: device} do
       detection = Fixtures.flapping_detection_fixture(device)

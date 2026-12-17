@@ -474,6 +474,7 @@
           open_path={tab_path(assigns, :alarms)}
           ended_path={tab_path(assigns, :alarms_ended)}
           settings_path={settings_path(assigns, :alarms)}
+          ignored={@alarms.ignored}
         />
 
         <%= if @tab == :alarms do %>
