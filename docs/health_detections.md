@@ -290,8 +290,8 @@ table shares with anomalies mean:
 ### Where it shows
 
 The product's Health signals page lists them on its Detections tab, under
-Flapping connections, each with its drops over the last day on a strip,
-and narrows them to a network (`detail`). The Settings tab has a Flapping connections section, where
+Flapping connections, each with a strip of when it was suspected and
+confirmed over the last day, and narrows them to a network (`detail`). The Settings tab has a Flapping connections section, where
 a member with `product:update` changes the numbers or turns flapping off.
 Beside the numbers is how many devices they would have suspected and
 confirmed over the last week (`HealthDetections.replay_flapping/3`), shown
@@ -540,8 +540,8 @@ was at least 10 minutes before.
 The product's Health signals page lists them on its Detections tab, under
 Alarms. One that ended because its name is now ignored reads Ignored. Each
 row names the alarm whole, with what the device said about it, how often
-it was raised and whether it has cleared, and its raises and clears over
-the last day on a strip. The note under the list says how many of the
+it was raised and whether it has cleared, and a strip of when it was
+suspected and confirmed over the last day. The note under the list says how many of the
 product's rules ignore alarms, built-ins included, linked to its settings,
 and the list narrows to one alarm name (`detail`). The open ones can be
 grouped by name instead (`group=alarm`, read by
@@ -551,7 +551,8 @@ Unhealthy once confirmed first, then Warning, then those that don't count,
 and within each the name the most devices raise. A card says which rule
 decides the name, how many devices raise it, and what it makes them now,
 with a link to the rules, then lists those devices with what each said
-about it, five of each stage until asked for the rest. A member with
+about it and a strip of each stretch its alarm was raised over the last
+day, five of each stage until asked for the rest. A member with
 `health_detection:dismiss` dismisses one from its row. Every read goes
 through `Visibility.where_visible/2`, so a member who sees only some
 devices sees only theirs.

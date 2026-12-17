@@ -710,15 +710,16 @@ defmodule NervesHub.HealthDetections.DetectionList do
     |> filter_by(filters)
   end
 
-  # The detections of `kinds` in `product` on the devices `scope` sees, with
-  # each device's health row where it has one. `where_visible/2` needs the
-  # device as the first binding.
+  # The detections of `kinds` made in `product` on the devices `scope` sees,
+  # with each device's health row where it has one. A device that has since
+  # moved to another product keeps its detections here, ended as moved.
+  # `where_visible/2` needs the device as the first binding.
   defp detections(scope, %Product{id: product_id}, kinds) do
-    from(d in Device, as: :device, where: d.product_id == ^product_id and is_nil(d.deleted_at))
+    from(d in Device, as: :device, where: is_nil(d.deleted_at))
     |> Visibility.where_visible(scope)
     |> join(:inner, [device: d], f in Detection,
       as: :detection,
-      on: f.device_id == d.id and f.org_id == d.org_id and f.product_id == d.product_id and f.kind in ^kinds
+      on: f.device_id == d.id and f.org_id == d.org_id and f.product_id == ^product_id and f.kind in ^kinds
     )
     |> join(:left, [device: d], h in assoc(d, :latest_health), as: :health)
   end
@@ -756,7 +757,7 @@ defmodule NervesHub.HealthDetections.DetectionList do
   defp load(ids) do
     Detection
     |> where([f], f.id in ^ids)
-    |> preload(:device)
+    |> preload(device: :product)
     |> Repo.all()
     |> Map.new(&{&1.id, &1})
   end

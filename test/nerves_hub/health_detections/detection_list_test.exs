@@ -229,7 +229,10 @@ defmodule NervesHub.HealthDetections.DetectionListTest do
 
   describe "ended" do
     setup context do
-      now = DateTime.utc_now(:second)
+      # At least ten minutes into the UTC day, so the two that ended a minute
+      # or two before `now` ended today whenever the test runs.
+      real_now = DateTime.utc_now(:second)
+      now = Enum.max([real_now, DateTime.new!(DateTime.to_date(real_now), ~T[00:10:00])], DateTime)
       recovered = finish(context.confirmed, %{ended_at: DateTime.add(now, -60)})
 
       dismissed =

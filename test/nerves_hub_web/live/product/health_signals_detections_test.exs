@@ -242,6 +242,20 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsDetectionsTest do
       |> assert_has("#detection-ended-devices #detection-ended-device-#{recovered.device_id}")
     end
 
+    test "keeps one whose device moved to another product, linking the device there", context do
+      %{conn: conn, org: org, product: product, user: user, confirmed: confirmed, flapping_device: flapping} = context
+      moved = finish(confirmed, :moved, %{})
+      elsewhere = Fixtures.product_fixture(user, org, %{name: "Elsewhere"})
+      flapping |> Ecto.Changeset.change(product_id: elsewhere.id) |> Repo.update!()
+
+      conn
+      |> visit(page_path(org, product, "?tab=detections&view=ended"))
+      |> assert_has("#detection-#{moved.id}", text: "Moved")
+      |> assert_has("#detection-#{moved.id} a[href='/org/#{org.name}/Elsewhere/devices/#{flapping.identifier}/health']")
+      |> visit(page_path(org, elsewhere, "?tab=detections&view=ended"))
+      |> refute_has("#detection-#{moved.id}")
+    end
+
     test "dismisses one of any kind, saying what its device's status becomes", context do
       %{conn: conn, org: org, product: product, device: hot, over: over} = context
 

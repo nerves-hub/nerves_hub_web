@@ -26,6 +26,7 @@ defmodule NervesHubWeb.Components.Detections do
 
   alias NervesHub.Anomalies
   alias NervesHub.Anomalies.Anomaly
+  alias NervesHub.Devices.Device
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.Detection
@@ -33,6 +34,7 @@ defmodule NervesHubWeb.Components.Detections do
   alias NervesHub.HealthDetections.Names
   alias NervesHub.HealthDetections.Status
   alias NervesHub.HealthDetections.Timeline
+  alias NervesHub.Products.Product
   alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Components.DevicePage.HealthTimeline
   alias NervesHubWeb.Components.FlappingConnections
@@ -1968,6 +1970,10 @@ defmodule NervesHubWeb.Components.Detections do
   end
 
   defp firmware_line(_device), do: nil
+
+  # A device that has moved to another product since is found under that one.
+  defp health_path(scope, %Device{product: %Product{} = product} = device),
+    do: ~p"/org/#{scope.org}/#{product}/devices/#{device}/health"
 
   defp health_path(scope, device), do: ~p"/org/#{scope.org}/#{scope.product}/devices/#{device}/health"
 end
