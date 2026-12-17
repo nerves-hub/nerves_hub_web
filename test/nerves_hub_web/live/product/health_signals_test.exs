@@ -127,7 +127,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
     conn
     |> visit("/org/#{org.name}/#{product.name}/anomalies?tab=ended")
     |> assert_path(page_path(org, product), query_params: %{tab: "detections", kind: "anomaly", view: "ended"})
-    |> assert_has("#detection-kind-anomaly[aria-current]")
+    |> assert_has("#detection-kind-anomaly[aria-pressed=true]")
     |> assert_has("#detections-ended[aria-current]")
   end
 
@@ -186,7 +186,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       |> visit(page_path(org, product) <> "?tab=detections")
       |> assert_has("#nav-health-signals", text: "1 open")
       |> click_link("#detection-kind-anomaly", "Anomalies")
-      |> assert_has("#detection-kind-anomaly[aria-current]", text: "1")
+      |> assert_has("#detection-kind-anomaly[aria-pressed=true]", text: "1")
       |> assert_has("#detection-#{open.id}", text: device.identifier)
       |> assert_has("#detection-#{open.id}", text: "Memory anomaly")
       |> assert_has("#detection-#{open.id}", text: "1,288 MB now, usually 1,150–1,210 MB")
@@ -260,7 +260,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
 
       conn
       |> visit(anomalies_path(org, product))
-      |> click_button("#detection-#{id}-dismiss", "Dismiss")
+      |> unwrap(&(&1 |> element("#detection-#{id}-dismiss") |> render_click()))
       |> assert_has("#detection-dismiss", text: "Dismiss Memory anomaly?")
       |> assert_has("#detection-dismiss", text: device.identifier)
       |> within("#detection-dismiss-form", fn session ->

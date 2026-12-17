@@ -24,13 +24,15 @@ defmodule NervesHub.HealthDetections.DetectionList do
   The filters are a map:
 
     * `:kinds` - the kinds the person may see, required;
-    * `:kind` - one of them to narrow to, or nil for all of them;
+    * `:picked` - those to narrow to, or none for all of them;
     * `:health` - a section to narrow the open ones to, or nil;
     * `:detail` - what a kind is narrowed by: a metric or alarm name, a
       flapping connection's network (`interface`), or the UUID of the
       firmware failing updates were last sent;
     * `:firmware` - the version of the firmware the device runs;
     * `:search` - part of the device's identifier.
+
+  Any other key, such as one the page keeps for itself, is ignored.
   """
 
   import Ecto.Query
@@ -51,11 +53,12 @@ defmodule NervesHub.HealthDetections.DetectionList do
 
   @type filters() :: %{
           required(:kinds) => [kind()],
-          optional(:kind) => kind() | nil,
+          optional(:picked) => [kind()],
           optional(:health) => section() | nil,
           optional(:detail) => String.t() | nil,
           optional(:firmware) => String.t() | nil,
-          optional(:search) => String.t() | nil
+          optional(:search) => String.t() | nil,
+          optional(atom()) => term()
         }
 
   @type row() :: %{detection: Detection.t(), section: section(), others: non_neg_integer()}
@@ -188,14 +191,14 @@ defmodule NervesHub.HealthDetections.DetectionList do
 
   @doc """
   How many open detections of each kind in `filters.kinds` are in each
-  section, under every filter but the kind picked and its detail, for the
+  section, under every filter but the kinds picked and the detail, for the
   page's kinds rail: `%{kind => %{unhealthy:, warning:, none:, suspected:, total:}}`.
   """
   @spec rail(Scope.t(), Product.t(), filters()) :: %{kind() => map()}
   def rail(%Scope{} = scope, %Product{} = product, filters) do
     counts =
       scope
-      |> open_query(product, Map.merge(filters, %{kind: nil, detail: nil}))
+      |> open_query(product, Map.merge(filters, %{picked: [], detail: nil}))
       |> group_by([detection: f, health: h], [f.kind, section(f, h)])
       |> select([detection: f, health: h], {f.kind, section(f, h), count(f.id)})
       |> Repo.all()
@@ -496,14 +499,14 @@ defmodule NervesHub.HealthDetections.DetectionList do
 
   @doc """
   How many detections of each kind in `filters.kinds` ended in the
-  #{@ended_days} days before `now`, under every filter but the kind picked
-  and its detail, for the page's kinds rail.
+  #{@ended_days} days before `now`, under every filter but the kinds
+  picked and the detail, for the page's kinds rail.
   """
   @spec ended_rail(Scope.t(), Product.t(), filters(), DateTime.t()) :: %{kind() => non_neg_integer()}
   def ended_rail(%Scope{} = scope, %Product{} = product, filters, %DateTime{} = now) do
     counts =
       scope
-      |> ended_query(product, Map.merge(filters, %{kind: nil, detail: nil}), now)
+      |> ended_query(product, Map.merge(filters, %{picked: [], detail: nil}), now)
       |> group_by([detection: f], f.kind)
       |> select([detection: f], {f.kind, count(f.id)})
       |> Repo.all()
@@ -640,11 +643,12 @@ defmodule NervesHub.HealthDetections.DetectionList do
   (`:open`) or those that ended in the #{@ended_days} days before `now`
   (`:ended`), each under the other filters:
 
-    * `details` - what the kind picked can be narrowed by, as
-      `%{value:, kind:, version:, count:}`, most first: metrics and alarm
-      names (`kind` is the kind that names them) with every kind or one
-      named by a metric or alarm, networks for flapping connections, and
-      the firmware failing updates were last sent, with its `version`;
+    * `details` - what the kinds picked can be narrowed by, as
+      `%{value:, kind:, version:, count:}`, most first: the metrics and
+      alarm names of those named by one (`kind` is the kind that names
+      them), or with one kind picked alone, its own: networks for flapping
+      connections, and the firmware failing updates were last sent, with
+      its `version`;
     * `firmware` - the firmware versions the devices run, as
       `{version, count}`, most first.
   """
@@ -656,7 +660,7 @@ defmodule NervesHub.HealthDetections.DetectionList do
     details =
       scope
       |> view_query(product, view, Map.put(filters, :detail, nil), now)
-      |> where([detection: f], f.kind in ^detail_kinds(filters[:kind]))
+      |> where([detection: f], f.kind in ^detail_kinds(filters[:picked]))
       |> group_by([detection: f], [detail(f), f.kind])
       |> select([detection: f], %{
         value: detail(f),
@@ -689,8 +693,9 @@ defmodule NervesHub.HealthDetections.DetectionList do
     |> Enum.sort_by(&{-&1.count, &1.value})
   end
 
-  defp detail_kinds(nil), do: @keyed
-  defp detail_kinds(kind), do: [kind]
+  defp detail_kinds([kind]), do: [kind]
+  defp detail_kinds(picked) when picked in [nil, []], do: @keyed
+  defp detail_kinds(picked), do: Enum.filter(picked, &(&1 in @keyed))
 
   ## Queries
 
@@ -732,14 +737,14 @@ defmodule NervesHub.HealthDetections.DetectionList do
 
   defp filter_by(query, filters) do
     query
-    |> filter_kind(filters[:kind])
+    |> filter_kinds(filters[:picked])
     |> filter_detail(filters[:detail])
     |> filter_firmware(filters[:firmware])
     |> filter_search(filters[:search])
   end
 
-  defp filter_kind(query, nil), do: query
-  defp filter_kind(query, kind), do: where(query, [detection: f], f.kind == ^kind)
+  defp filter_kinds(query, picked) when picked in [nil, []], do: query
+  defp filter_kinds(query, picked), do: where(query, [detection: f], f.kind in ^picked)
 
   defp filter_health(query, nil), do: query
 

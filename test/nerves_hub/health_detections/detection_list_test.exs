@@ -75,7 +75,7 @@ defmodule NervesHub.HealthDetections.DetectionListTest do
   defp ago(seconds), do: DateTime.add(DateTime.utc_now(:second), -seconds)
 
   defp filters(attrs \\ %{}),
-    do: Map.merge(%{kinds: @kinds, kind: nil, health: nil, detail: nil, firmware: nil, search: nil}, attrs)
+    do: Map.merge(%{kinds: @kinds, picked: [], health: nil, detail: nil, firmware: nil, search: nil}, attrs)
 
   defp ids(rows), do: Enum.map(rows, & &1.detection.id)
 
@@ -140,8 +140,14 @@ defmodule NervesHub.HealthDetections.DetectionListTest do
     test "narrows to a kind, a section, a detail, a firmware and a device", context do
       %{scope: scope, product: product} = context
 
-      assert %{none: %{rows: [row]}} = DetectionList.by_section(scope, product, filters(%{kind: :alarm}))
+      assert %{none: %{rows: [row]}} = DetectionList.by_section(scope, product, filters(%{picked: [:alarm]}))
       assert row.detection.id == context.alarm.id
+
+      sections = DetectionList.by_section(scope, product, filters(%{picked: [:alarm, :flapping]}))
+      assert ids(sections.none.rows) == [context.alarm.id]
+      assert ids(sections.warning.rows) == [context.confirmed.id]
+      assert ids(sections.suspected.rows) == [context.suspected.id]
+      assert sections.unhealthy.count == 0
 
       assert %{warning: %{count: 1}, unhealthy: %{count: 0}, none: %{count: 0}} =
                DetectionList.by_section(scope, product, filters(%{health: :warning}))
@@ -150,10 +156,10 @@ defmodule NervesHub.HealthDetections.DetectionListTest do
                DetectionList.by_section(scope, product, filters(%{detail: "cpu_usage_percent"}))
 
       assert %{warning: %{count: 1}, suspected: %{count: 1}} =
-               DetectionList.by_section(scope, product, filters(%{kind: :flapping, detail: "wifi"}))
+               DetectionList.by_section(scope, product, filters(%{picked: [:flapping], detail: "wifi"}))
 
       assert %{warning: %{count: 0}} =
-               DetectionList.by_section(scope, product, filters(%{kind: :flapping, detail: "cellular"}))
+               DetectionList.by_section(scope, product, filters(%{picked: [:flapping], detail: "cellular"}))
 
       assert %{unhealthy: %{count: 0}, warning: %{count: 0}} =
                DetectionList.by_section(scope, product, filters(%{firmware: "9.9.9"}))
@@ -186,7 +192,7 @@ defmodule NervesHub.HealthDetections.DetectionListTest do
 
   describe "rail/3 and summary/3" do
     test "counts each kind by section, under every filter but the kind", context do
-      rail = DetectionList.rail(context.scope, context.product, filters(%{kind: :alarm, detail: "x"}))
+      rail = DetectionList.rail(context.scope, context.product, filters(%{picked: [:alarm], detail: "x"}))
 
       assert rail.threshold == %{unhealthy: 1, warning: 0, none: 0, suspected: 0, total: 1}
       assert rail.flapping == %{unhealthy: 0, warning: 1, none: 0, suspected: 1, total: 2}
@@ -213,7 +219,7 @@ defmodule NervesHub.HealthDetections.DetectionListTest do
 
   describe "by_device/4" do
     test "puts each device under its status, with the detections that matched and the rest", context do
-      statuses = DetectionList.by_device(context.scope, context.product, filters(%{kind: :anomaly}))
+      statuses = DetectionList.by_device(context.scope, context.product, filters(%{picked: [:anomaly]}))
 
       assert %{unhealthy: %{count: 1, devices: [entry]}, warning: %{count: 0}} = statuses
       assert entry.device.id == context.hot.id
@@ -272,7 +278,7 @@ defmodule NervesHub.HealthDetections.DetectionListTest do
       %{scope: scope, product: product, now: now} = context
 
       assert %{flapping: 1, alarm: 1, anomaly: 1, threshold: 0} =
-               DetectionList.ended_rail(scope, product, filters(%{kind: :alarm}), now)
+               DetectionList.ended_rail(scope, product, filters(%{picked: [:alarm]}), now)
 
       assert DetectionList.ended_summary(scope, product, filters(), now) == %{
                total: 3,
@@ -343,7 +349,11 @@ defmodule NervesHub.HealthDetections.DetectionListTest do
                ~w(SoilProbe.SensorTimeout cpu_usage_percent mem_used_percent)
 
       assert %{details: [%{value: "wifi", count: 2}]} =
-               DetectionList.facets(scope, product, :open, filters(%{kind: :flapping}), now)
+               DetectionList.facets(scope, product, :open, filters(%{picked: [:flapping]}), now)
+
+      # With several picked, the metrics and alarm names of those named by one.
+      assert %{details: [%{value: "SoilProbe.SensorTimeout"}]} =
+               DetectionList.facets(scope, product, :open, filters(%{picked: [:alarm, :flapping]}), now)
     end
   end
 end

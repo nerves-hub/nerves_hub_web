@@ -165,8 +165,8 @@ rest, from the device's `causes`; or by device (`group=device`), under each
 device's status. Ended (`view=ended`), it's every one that ended in the
 last 30 days, by the day it ended, saying how it ended and what it did to
 health while it was open. Each row has the device, what it is, a strip of
-its recent history and its stage, with Dismiss for a member with the
-kind's permission, through one dialog for every kind. Filters narrow it by
+its recent history and its stage, with an X that dismisses it for a
+member with the kind's permission, through one dialog for every kind. Filters narrow it by
 health, by a metric, alarm name, network or firmware sent (`detail`,
 depending on the kind), by the device's firmware and by identifier.
 
@@ -186,15 +186,18 @@ raising it, and a firmware's card the devices it lists, only those of the
 last failure picked when one is.
 
 A rail beside the list counts the open ones of each kind, split by what
-they do to health, and picks one (`kind`), which brings the kind's own
-tools: failing updates group by the firmware they can't take
+they do to health. A click picks or unpicks a kind (`kind`, comma
+separated), and every kind is listed while none is picked. One kind picked
+alone brings its own tools: failing updates group by the firmware they can't take
 (`group=firmware`), alarms group by name (`group=alarm`), anomalies show
 each one's last day and how far their usual ranges have got, and outliers
 put the strips of a group's devices over the list. Where the peers
 detector keeps no outliers (anomalies are off for the product,
 `Anomalies.judged?/1`), or keeps them in preview for a member who isn't a
 server admin (`Anomalies.visible?/2`), outliers list the ones
-`Outliers.find/3` finds instead, apart from All in the rail since they aren't detections. A link
+`Outliers.find/3` finds instead. Those aren't detections, so they're
+picked alone: picking them unpicks the other kinds, and picking another
+kind unpicks them. A link
 to one of the tabs each kind had before opens this tab on that kind. Every
 read takes the member's scope.
 
@@ -380,8 +383,8 @@ them.
 
 The Health signals page lists them on its Detections tab, under Failing
 updates. Each row has the device, its stage, how the last one ended, and a
-strip of its failures over 14 days, with Dismiss for a member with
-`health_detection:dismiss`. A select narrows it to the devices failing to
+strip of its failures over 14 days, with an X that dismisses it for a
+member with `health_detection:dismiss`. A select narrows it to the devices failing to
 reach one firmware (`detail` in the URL), and By firmware groups them
 instead (`group=firmware`, drawn by `Components.FailingUpdates`): a card
 for each, with how many attempts to send it

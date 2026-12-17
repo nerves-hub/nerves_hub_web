@@ -65,7 +65,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
       |> assert_has("#nav-health-signals", text: "2 open")
       |> visit(page_path(org, product, "?tab=detections"))
       |> click_link("#detection-kind-update_failure", "Failing updates")
-      |> assert_has("#detection-kind-update_failure[aria-current]", text: "2")
+      |> assert_has("#detection-kind-update_failure[aria-pressed=true]", text: "2")
       |> assert_has("#detection-section-warning #detection-#{confirmed.id}", text: device.identifier)
       |> assert_has("#detection-#{confirmed.id}", text: "last: timed out at 62%")
       |> assert_has("#detection-section-suspected #detection-#{not_yet.id}", text: second.identifier)
@@ -229,7 +229,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
       conn
       |> visit(tab_path(org, product))
       |> refute_has("#detection-kind-update_failure")
-      |> assert_has("#detection-kind-all[aria-current]")
+      |> refute_has("#detection-kinds [aria-pressed=true]")
     end
   end
 

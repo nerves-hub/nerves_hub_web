@@ -38,8 +38,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   kind, and a member with `anomaly:feedback` says whether an ended anomaly
   was useful.
 
-  A rail of kinds narrows the list to one (`kind=`), which brings that
-  kind's own tools. Anomalies get each open one's last day from ClickHouse
+  A rail of kinds narrows the list to those picked (`kind=`, comma
+  separated), each picked or unpicked with a click, and lists every kind
+  while none is. One kind picked alone brings its own tools. Anomalies get each open one's last day from ClickHouse
   in a task, which shows a dash if it doesn't answer, and how far the
   usual ranges have got with the metrics watched now
   (`Anomalies.ranges_status/2`). Outliers get the strips of a group's
@@ -48,11 +49,13 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   and `peers_ram=`, else the one with the most) has its strips read
   (`Outliers.spread/5`) in a task, only while outliers are picked. Where
   the peers detector keeps no outliers, because the product's anomalies are
-  off (`Anomalies.judged?/1`), outliers picked list the ones found instead,
+  off (`Anomalies.judged?/1`) or in preview for a member who isn't a
+  server admin, outliers picked list the ones found instead,
   narrowed by `metric=` and `search=`, each with a line of
   its furthest metric over the group's band (`Outliers.lines/5`), read with
-  the strips. Their count stands apart from All in the rail, since they
-  aren't detections. Failing
+  the strips. They aren't detections, so they're picked alone: picking
+  them unpicks the other kinds, and picking another kind unpicks them.
+  Failing
   updates can be grouped by the firmware they can't take (`group=firmware`,
   narrowed by how each device last failed with `last=`), drawn by
   `NervesHubWeb.Components.FailingUpdates`, and alarms by name
@@ -278,13 +281,15 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   # The Detections tab's view, grouping and filters, from its URL. A kind
-  # the member doesn't get, or that's switched off, is every kind, and a
-  # grouping a kind doesn't have is By detection.
+  # the member doesn't get, or that's switched off, isn't picked, and a
+  # grouping the kinds picked don't have is By detection. `kind` is the one
+  # kind picked alone, whose tools the tab shows.
   defp assign_detection_params(%{assigns: assigns} = socket, params, tab) do
-    kind = if tab == :detections, do: atom_param(params["kind"], detection_kinds(assigns))
+    picked = if tab == :detections, do: picked_param(params["kind"], assigns), else: []
+    kind = only_kind(picked)
     live? = kind == :outlier and assigns.outliers_live?
     {view, group} = view_and_group(params, kind, live?)
-    filters = detection_filters(params, assigns, kind, view, group)
+    filters = detection_filters(params, assigns, {picked, kind}, view, group)
 
     socket
     |> reset_shown({view, group, filters})
@@ -306,11 +311,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # The filters a view takes from its URL: health only while it's open and
   # listed, firmware only while it's listed, and a search while it's listed
   # or outliers are listed as found.
-  defp detection_filters(params, assigns, kind, view, group) do
+  defp detection_filters(params, assigns, {picked, kind}, view, group) do
     listed? = group in [:detection, :device]
 
     %{
       kinds: detection_kinds(assigns),
+      picked: picked,
       kind: kind,
       health: if(view == :open and listed?, do: atom_param(params["health"], DetectionList.sections())),
       detail: detail_param(params["detail"], kind),
@@ -354,11 +360,31 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end)
   end
 
+  # The kinds picked in the URL, in the rail's order, of those the member
+  # gets. Outliers listed as found aren't detections, so they're picked
+  # alone.
+  defp picked_param(value, assigns) when is_binary(value) do
+    named = String.split(value, ",", trim: true)
+    picked = Enum.filter(detection_kinds(assigns), &(Atom.to_string(&1) in named))
+    if assigns.outliers_live? and :outlier in picked, do: [:outlier], else: picked
+  end
+
+  defp picked_param(_value, _assigns), do: []
+
+  defp only_kind([kind]), do: kind
+  defp only_kind(_picked), do: nil
+
   # The filters as the page lists them now: a save on the Settings tab may
   # have switched a kind off since they were read from the URL.
   defp current_filters(%{detection_filters: filters} = assigns) do
     kinds = detection_kinds(assigns)
-    %{filters | kinds: kinds, kind: if(filters.kind in kinds, do: filters.kind)}
+
+    %{
+      filters
+      | kinds: kinds,
+        picked: Enum.filter(filters.picked, &(&1 in kinds)),
+        kind: if(filters.kind in kinds, do: filters.kind)
+    }
   end
 
   # A link to one of the tabs each kind had, as the same list on the
@@ -2010,7 +2036,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
     %{
       "tab" => "detections",
-      "kind" => to_param(filters.kind),
+      "kind" => kinds_param(filters.picked),
       "view" => if(assigns.detection_view == :ended, do: "ended"),
       "group" => if(assigns.detection_group not in [:detection, :live], do: to_param(assigns.detection_group)),
       "health" => to_param(filters.health),
@@ -2027,6 +2053,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   defp to_param(nil), do: nil
   defp to_param(atom) when is_atom(atom), do: Atom.to_string(atom)
   defp to_param(value), do: to_string(value)
+
+  defp kinds_param([]), do: nil
+  defp kinds_param(picked), do: Enum.map_join(picked, ",", &Atom.to_string/1)
 
   defp compact(params) do
     params

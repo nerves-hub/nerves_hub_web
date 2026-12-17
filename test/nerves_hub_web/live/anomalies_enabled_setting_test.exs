@@ -46,7 +46,7 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
       conn
       |> visit("/org/#{org.name}/#{product.name}/health?tab=open")
       |> assert_has("#signal-tab-detections[aria-current=page]")
-      |> assert_has("#detection-kind-all[aria-current]")
+      |> refute_has("#detection-kinds [aria-pressed=true]")
       |> refute_has("#detection-kind-anomaly")
       |> refute_has("#detection-kind-outlier")
       |> visit("/org/#{org.name}/#{product.name}/devices")

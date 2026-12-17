@@ -126,7 +126,7 @@ defmodule NervesHubWeb.Components.Detections do
     doc: "for a kind listed as it's found rather than kept as detections, what the header says in place of its counts"
   )
 
-  attr(:apart, :list, default: [], doc: "the kinds the rail counts that aren't detections, left out of All")
+  attr(:apart, :list, default: [], doc: "the kinds the rail counts that aren't detections, which are picked alone")
 
   attr(:selection, :map,
     default: nil,
@@ -134,9 +134,9 @@ defmodule NervesHubWeb.Components.Detections do
       "while the open list is By detection, `%{selected: MapSet, selectable: %{ids: [{id, section}], more?: boolean} | nil, selecting?: boolean}`"
   )
 
-  slot(:above, doc: "the kind picked's own tools, over the list")
-  slot(:grouped, doc: "the kind picked's own grouping, in place of the list")
-  slot(:footnote, doc: "what the kind picked counts, under the list")
+  slot(:above, doc: "the own tools of the one kind picked alone, over the list")
+  slot(:grouped, doc: "the own grouping of the one kind picked alone, in place of the list")
+  slot(:footnote, doc: "what the one kind picked alone counts, under the list")
 
   def page(assigns) do
     assigns = assign(assigns, :selection, selection(assigns.selection, assigns.filters, assigns.current_scope))
@@ -170,8 +170,9 @@ defmodule NervesHubWeb.Components.Detections do
       <div class="flex items-start gap-5 @max-5xl:flex-col @max-5xl:items-stretch @max-5xl:gap-3">
         <.rail
           view={@view}
+          group={@group}
           kinds={@filters.kinds}
-          kind={@filters.kind}
+          picked={@filters.picked}
           rail={@data.rail}
           apart={@apart}
           counting={@counting}
@@ -193,6 +194,7 @@ defmodule NervesHubWeb.Components.Detections do
                   selection={@selection}
                   expanded={@expanded}
                   kind={@filters.kind}
+                  picked={@filters.picked}
                   filtered?={filtered?(@filters)}
                   rail={@data.rail}
                   counting={@counting}
@@ -209,6 +211,7 @@ defmodule NervesHubWeb.Components.Detections do
                   statuses={statuses}
                   expanded={@expanded}
                   kind={@filters.kind}
+                  picked={@filters.picked}
                   filtered?={filtered?(@filters)}
                   counting={@counting}
                   labels={@labels}
@@ -253,8 +256,8 @@ defmodule NervesHubWeb.Components.Detections do
   end
 
   @doc false
-  # Whether anything narrows the list but the kind: what an empty list says
-  # depends on it.
+  # Whether anything narrows the list but the kinds: what an empty list
+  # says depends on it.
   def filtered?(filters), do: Enum.any?([:health, :detail, :firmware, :search], &(filters[&1] not in [nil, ""]))
 
   # The selection, with what it takes to draw it, while the member may
@@ -723,14 +726,17 @@ defmodule NervesHubWeb.Components.Detections do
   ## The rail
 
   attr(:view, :atom, required: true)
+  attr(:group, :atom, required: true)
   attr(:kinds, :list, required: true)
-  attr(:kind, :atom, default: nil)
+  attr(:picked, :list, default: [])
   attr(:rail, :map, required: true)
   attr(:apart, :list, default: [])
   attr(:counting, :map, required: true)
   attr(:path, :any, required: true)
   attr(:settings_path, :any, required: true)
 
+  # Each kind is picked or unpicked with a click, and every kind is listed
+  # while none is.
   defp rail(assigns) do
     {counting, quiet} = Enum.split_with(assigns.kinds, &counts_toward_health?(&1, assigns.counting))
     totals = Map.new(assigns.kinds, &{&1, rail_total(assigns.rail[&1])})
@@ -739,31 +745,27 @@ defmodule NervesHubWeb.Components.Detections do
       assigns
       |> assign(:groups, Enum.reject([{"Count toward health", counting}, {"Don’t count", quiet}], &(elem(&1, 1) == [])))
       |> assign(:totals, totals)
-      |> assign(:all, totals |> Map.drop(assigns.apart) |> Map.values() |> Enum.sum())
       |> assign(:widest, totals |> Map.values() |> Enum.max(fn -> 0 end) |> max(1))
 
     ~H"""
     <nav id="detection-kinds" aria-label="Kinds" class="w-53 shrink-0 @max-5xl:w-full">
       <%!-- A column beside the list, or a row of kinds that scrolls sideways where there's no room for it. --%>
       <div class="flex flex-col gap-0.5 @max-5xl:scrollbar-none @max-5xl:flex-row @max-5xl:gap-2 @max-5xl:overflow-x-auto @max-5xl:pb-1">
-        <.link
-          id="detection-kind-all"
-          patch={@path.(%{"kind" => nil, "detail" => nil, "group" => nil})}
-          aria-current={if is_nil(@kind), do: "true"}
-          class="flex h-8 shrink-0 items-center justify-between gap-2 rounded px-2.5 text-ui text-content-body hover:bg-surface-muted aria-current:bg-content-strong aria-current:font-medium aria-current:text-surface @max-5xl:h-auto @max-5xl:flex-col @max-5xl:items-start @max-5xl:gap-1 @max-5xl:border @max-5xl:border-line-default @max-5xl:py-1.5"
-        >
-          <span class="whitespace-nowrap">Every kind</span>
-          <span class="font-mono text-xs opacity-70">{delimited(@all)}</span>
-        </.link>
-
         <%= for {title, kinds} <- @groups do %>
-          <span class="px-2.5 pt-3 pb-1 text-label text-content-muted uppercase @max-5xl:hidden">{title}</span>
+          <span class="px-2.5 pt-3 pb-1 text-label text-content-muted uppercase first:pt-0 @max-5xl:hidden">{title}</span>
           <.link
             :for={kind <- kinds}
             id={"detection-kind-#{kind}"}
-            patch={@path.(%{"kind" => Atom.to_string(kind), "detail" => nil, "group" => nil})}
-            aria-current={if @kind == kind, do: "true"}
-            class="flex shrink-0 flex-col gap-1 rounded border-l-2 border-transparent px-2.5 py-1.5 text-ui text-content-body hover:bg-surface-muted aria-current:border-l-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong @max-5xl:border @max-5xl:border-line-default @max-5xl:aria-current:border-content-strong"
+            patch={
+              @path.(%{
+                "kind" => toggle_kind(@picked, kind, @apart, @kinds),
+                "detail" => nil,
+                "group" => if(@group == :device, do: "device")
+              })
+            }
+            role="button"
+            aria-pressed={to_string(kind in @picked)}
+            class="flex shrink-0 flex-col gap-1 rounded border-l-2 border-transparent px-2.5 py-1.5 text-ui text-content-body hover:bg-surface-muted aria-pressed:border-l-content-strong aria-pressed:bg-surface-muted aria-pressed:font-medium aria-pressed:text-content-strong @max-5xl:border @max-5xl:border-line-default @max-5xl:aria-pressed:border-content-strong"
           >
             <span class="flex items-center justify-between gap-2">
               <span class="flex items-center gap-2 whitespace-nowrap">
@@ -789,6 +791,23 @@ defmodule NervesHubWeb.Components.Detections do
       </div>
     </nav>
     """
+  end
+
+  # The kinds picked once `kind` is picked or unpicked, as the URL has them.
+  # A kind listed apart isn't detections, so it's picked alone: picking it,
+  # or another kind while it's picked, leaves only the one.
+  defp toggle_kind(picked, kind, apart, kinds) do
+    picked =
+      cond do
+        kind in picked -> picked -- [kind]
+        kind in apart -> [kind]
+        true -> [kind | picked -- apart]
+      end
+
+    case Enum.filter(kinds, &(&1 in picked)) do
+      [] -> nil
+      picked -> Enum.map_join(picked, ",", &Atom.to_string/1)
+    end
   end
 
   defp rail_total(%{total: total}), do: total
@@ -833,6 +852,7 @@ defmodule NervesHubWeb.Components.Detections do
   attr(:selection, :map, default: nil)
   attr(:expanded, :list, default: [])
   attr(:kind, :atom, default: nil)
+  attr(:picked, :list, default: [])
   attr(:filtered?, :boolean, default: false)
   attr(:rail, :map, required: true)
   attr(:counting, :map, required: true)
@@ -862,7 +882,7 @@ defmodule NervesHubWeb.Components.Detections do
       class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised max-sm:border-0 max-sm:bg-transparent"
     >
       <%= if @empty? do %>
-        <.empty filtered?={@filtered?} view={:open} kind={@kind} path={@path} />
+        <.empty filtered?={@filtered?} view={:open} picked={@picked} path={@path} />
       <% else %>
         <.column_headers anomalies?={@kind == :anomaly} selection={@selection} />
         <%= for section <- DetectionList.sections(), %{count: count, rows: rows} = @sections[section], count > 0 do %>
@@ -1103,7 +1123,7 @@ defmodule NervesHubWeb.Components.Detections do
           <span>24 h ago</span><span>Now</span>
         <% end %>
       </span>
-      <span class="w-14 shrink-0"><span class="sr-only">Dismiss</span></span>
+      <span class="w-7 shrink-0"><span class="sr-only">Dismiss</span></span>
     </div>
     """
   end
@@ -1221,7 +1241,7 @@ defmodule NervesHubWeb.Components.Detections do
           />
         <% end %>
       </div>
-      <div role="cell" class={["flex w-14 shrink-0 justify-end @max-3xl:w-auto", @check? && "max-sm:hidden"]}>
+      <div role="cell" class={["flex w-7 shrink-0 justify-end @max-3xl:w-auto", @check? && "max-sm:hidden"]}>
         <.dismiss detection={@detection} current_scope={@current_scope} />
       </div>
     </div>
@@ -1310,15 +1330,34 @@ defmodule NervesHubWeb.Components.Detections do
 
   defp dismiss(assigns) do
     ~H"""
-    <button
+    <.dismiss_button
       :if={is_nil(@detection.ended_at) && authorized?(HealthDetections.dismiss_permission(@detection), @current_scope)}
       id={"detection-#{@detection.id}-dismiss"}
+      detection={@detection}
+      label={"Dismiss #{HealthTimeline.name(@detection, %{})} on #{@detection.device.identifier}"}
+    />
+    """
+  end
+
+  attr(:id, :string, required: true)
+  attr(:detection, Detection, required: true)
+  attr(:label, :string, required: true, doc: "what it dismisses, for a screen reader")
+
+  @doc """
+  The X on an open detection's row that opens the dialog dismissing it, as
+  a notification's card has, named in a tooltip.
+  """
+  def dismiss_button(assigns) do
+    ~H"""
+    <button
+      id={@id}
       type="button"
       phx-click={JS.push("detection-dismiss-open", value: %{id: @detection.id})}
-      aria-label={"Dismiss #{HealthTimeline.name(@detection, %{})} on #{@detection.device.identifier}"}
-      class="text-xs font-medium text-primary hover:cursor-pointer hover:underline light:text-indigo-600"
+      aria-label={@label}
+      title="Dismiss"
+      class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-content-muted hover:bg-surface-muted hover:text-content-strong"
     >
-      Dismiss
+      <span class="lucide-x size-3.5" aria-hidden="true"></span>
     </button>
     """
   end
@@ -1407,6 +1446,7 @@ defmodule NervesHubWeb.Components.Detections do
   attr(:statuses, :map, required: true)
   attr(:expanded, :list, default: [])
   attr(:kind, :atom, default: nil)
+  attr(:picked, :list, default: [])
   attr(:filtered?, :boolean, default: false)
   attr(:counting, :map, required: true)
   attr(:labels, :map, default: %{})
@@ -1426,13 +1466,13 @@ defmodule NervesHubWeb.Components.Detections do
       class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised max-sm:border-0 max-sm:bg-transparent"
     >
       <%= if @empty? do %>
-        <.empty filtered?={@filtered?} view={:open} kind={@kind} path={@path} />
+        <.empty filtered?={@filtered?} view={:open} picked={@picked} path={@path} />
       <% else %>
         <div role="row" class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default px-5 text-label text-content-muted uppercase @max-3xl:hidden">
           <span role="columnheader" class="w-43 shrink-0">Device</span>
           <span role="columnheader" class="min-w-0 flex-1">{if @kind, do: kind_label(@kind), else: "Detections"}</span>
           <span role="columnheader" class="flex w-37.5 shrink-0 justify-between @max-5xl:hidden"><span>24 h ago</span><span>Now</span></span>
-          <span class="w-14 shrink-0"><span class="sr-only">Dismiss</span></span>
+          <span class="w-7 shrink-0"><span class="sr-only">Dismiss</span></span>
         </div>
         <%= for status <- DetectionList.statuses(), %{count: count, devices: devices} = @statuses[status], count > 0 do %>
           <div id={"detection-status-#{status}"} role="rowgroup" class="flex flex-col">
@@ -1504,7 +1544,7 @@ defmodule NervesHubWeb.Components.Detections do
           <div class="w-37.5 shrink-0 pt-0.5 @max-5xl:hidden">
             <HealthTimeline.strip detection={detection} counting={@counting} from={strip_from(detection, @now)} until={@now} now={@now} />
           </div>
-          <div class="flex w-14 shrink-0 justify-end @max-3xl:w-auto">
+          <div class="flex w-7 shrink-0 justify-end @max-3xl:w-auto">
             <.dismiss detection={detection} current_scope={@current_scope} />
           </div>
         </div>
@@ -1565,7 +1605,7 @@ defmodule NervesHubWeb.Components.Detections do
       class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised max-sm:border-0 max-sm:bg-transparent"
     >
       <%= if @days == [] do %>
-        <.empty filtered?={@filtered?} view={:ended} kind={nil} path={@path} />
+        <.empty filtered?={@filtered?} view={:ended} path={@path} />
       <% else %>
         <div class="flex items-baseline gap-2 border-b border-line-subtle px-5 py-3 max-sm:hidden">
           <span class="text-card-title text-content-strong">Ended in the last {DetectionList.ended_days()} days</span>
@@ -1719,7 +1759,7 @@ defmodule NervesHubWeb.Components.Detections do
       class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised max-sm:border-0 max-sm:bg-transparent"
     >
       <%= if @ended.devices == [] do %>
-        <.empty filtered?={@filtered?} view={:ended} kind={nil} path={@path} />
+        <.empty filtered?={@filtered?} view={:ended} path={@path} />
       <% else %>
         <div
           :for={%{device: device, rows: rows} <- @ended.devices}
@@ -1750,7 +1790,7 @@ defmodule NervesHubWeb.Components.Detections do
 
   attr(:filtered?, :boolean, required: true)
   attr(:view, :atom, required: true)
-  attr(:kind, :atom, default: nil)
+  attr(:picked, :list, default: [])
   attr(:path, :any, required: true)
 
   defp empty(%{filtered?: true} = assigns) do
@@ -1781,11 +1821,21 @@ defmodule NervesHubWeb.Components.Detections do
     <div id="detections-none-open" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
       <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
       <span class="text-sm font-medium text-content-strong">
-        {if @kind, do: "No #{String.downcase(kind_label(@kind))} open", else: "Nothing detected right now"}
+        {if @picked != [], do: "No #{picked_names(@picked)} open", else: "Nothing detected right now"}
       </span>
       <span class="max-w-lg text-ui text-content-muted">Every device is clear of the detections listed here.</span>
     </div>
     """
+  end
+
+  # "thresholds, alarms or anomalies"
+  defp picked_names(picked) do
+    names = Enum.map(picked, &String.downcase(kind_label(&1)))
+
+    case Enum.split(names, -1) do
+      {[], [name]} -> name
+      {rest, [last]} -> Enum.join(rest, ", ") <> " or " <> last
+    end
   end
 
   ## What a row says

@@ -149,7 +149,8 @@ signals page (`/org/:org_name/:product_name/health`,
 `/anomalies` address redirects to its Detections tab with Anomalies picked.
 The tab lists every detection the member may see in one list (see
 [health_detections.md](health_detections.md)); a rail beside it picks
-Anomalies, where they're visible, and Outliers, where they're shown. It
+Anomalies, where they're visible, and Outliers, where they're shown, alone
+or with other kinds. It
 reads through the person's scope like every other read, so a member limited
 to tagged devices sees only theirs, and the sidebar counts only those, and
 leaves out a deleted device's.

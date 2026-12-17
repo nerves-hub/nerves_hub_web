@@ -301,7 +301,7 @@ defmodule NervesHub.HealthDetectionsTest do
     end
 
     test "leaves alone one that ended, and one the scope can't see", context do
-      %{owner: owner, org: org, product: product, firmware: firmware, flapping: flapping, over: over} = context
+      %{org: org, product: product, firmware: firmware, flapping: flapping, over: over} = context
       tagged = Fixtures.device_fixture(org, product, firmware, %{tags: ["support"]})
       shown = Fixtures.flapping_detection_fixture(tagged)
 

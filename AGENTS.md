@@ -436,13 +436,17 @@ when adding or removing one.
   (`HealthDetections.DetectionList`, drawn by `Components.Detections`) lists
   every detection the member may see in one list, split by what each does to
   health or by device, or the ended ones by day, beside a rail of kinds
-  (`kind=`) that only has a kind where its signal is (anomalies visible,
-  outliers on for a member who sees every device, analytics on for flapping
+  that only has a kind where its signal is (anomalies visible, outliers on
+  for a member who sees every device, analytics on for flapping
   connections, failing updates and flapping connections not switched off).
-  Picking a kind brings its own tools: each open anomaly's last day read
+  A click picks or unpicks a kind (`kind=`, comma separated), and every
+  kind is listed while none is picked. One kind picked alone brings its own
+  tools: each open anomaly's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
   answer, a group's outlier strips, failing updates by firmware and alarms
-  by name. Open and by detection, rows have checkboxes, and the selected
+  by name. Each open row has an X that dismisses it
+  (`Detections.dismiss_button/1`). Open and by detection, rows have
+  checkboxes, and the selected
   ones are dismissed together, across kinds, through
   `HealthDetections.dismiss_all/4`, which writes each one's Activity entry
   and works each device's status out once; the alarm-name and firmware
@@ -450,7 +454,8 @@ when adding or removing one.
   rest) opens it on that kind. Where the peers detector keeps no outliers
   (`judged?/1`: the product's anomalies are off), or keeps them in preview
   for a member who isn't a server admin, outliers list the ones
-  `Insights.Outliers.find/3` finds instead, counted apart from All. The
+  `Insights.Outliers.find/3` finds instead. Those aren't detections, so
+  they're picked alone: picking them unpicks the other kinds. The
   sidebar link carries `open_count/2` plus `HealthDetections.open_count/2`.
   Each product watches up to
   seven metrics, each for a rise or a fall with a minimum change

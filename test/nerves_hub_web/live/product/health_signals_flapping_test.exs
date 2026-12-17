@@ -47,7 +47,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
       |> assert_has("#nav-health-signals", text: "2 open")
       |> visit(page_path(org, product, "?tab=detections"))
       |> click_link("#detection-kind-flapping", "Flapping connections")
-      |> assert_has("#detection-kind-flapping[aria-current]", text: "2")
+      |> assert_has("#detection-kind-flapping[aria-pressed=true]", text: "2")
       |> assert_has("#detection-#{confirmed.id}", text: device.identifier)
       |> assert_has("#detection-#{confirmed.id}", text: "usually 1 a day, Wi-Fi")
       |> assert_has("#detection-section-suspected #detection-#{not_yet.id}", text: "Cellular")
@@ -80,7 +80,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
 
       conn
       |> visit(tab_path(org, product))
-      |> click_button("#detection-#{detection.id}-dismiss", "Dismiss")
+      |> unwrap(&(&1 |> element("#detection-#{detection.id}-dismiss") |> render_click()))
       |> assert_has("#detection-dismiss", text: "until the device holds one connection for 2 hours")
       |> within("#detection-dismiss-form", fn session ->
         session

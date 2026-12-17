@@ -115,7 +115,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsDetectionsTest do
       |> assert_has("#detection-section-none #detection-#{raised.id}", text: "SoilProbe.SensorTimeout")
       |> assert_has("#detection-#{raised.id}", text: "probe 2 not answering")
       |> assert_has("#detection-section-suspected #detection-#{suspected.id}", text: "Suspected")
-      |> assert_has("#detection-kind-all", text: "4")
       |> assert_has("#detection-kind-threshold", text: "1")
       |> assert_has("#detection-kind-flapping", text: "2")
       |> assert_has("#detection-kind-alarm", text: "1")
@@ -130,6 +129,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsDetectionsTest do
       |> click_link("#signal-tab-detections", "Detections")
       |> assert_path(page_path(org, product), query_params: %{tab: "detections"})
       |> assert_has("#detections-none-open", text: "Nothing detected right now")
+      |> visit(page_path(org, product, "?tab=detections&kind=threshold,alarm"))
+      |> assert_has("#detections-none-open", text: "No thresholds or alarms open")
     end
 
     test "narrows to one kind from the rail, then by its own detail", context do
@@ -150,6 +151,43 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsDetectionsTest do
       |> assert_path(page_path(org, product),
         query_params: %{tab: "detections", kind: "flapping", detail: "cellular"}
       )
+    end
+
+    test "picks several kinds from the rail, and unpicks them", context do
+      %{conn: conn, org: org, product: product, over: over, confirmed: confirmed, raised: raised} = context
+
+      conn
+      |> visit(page_path(org, product, "?tab=detections"))
+      |> refute_has("#detection-kinds [aria-pressed=true]")
+      |> click_link("#detection-kind-flapping", "Flapping connections")
+      |> click_link("#detection-kind-threshold", "Thresholds")
+      |> assert_path(page_path(org, product), query_params: %{tab: "detections", kind: "threshold,flapping"})
+      |> assert_has("#detection-kind-threshold[aria-pressed=true]")
+      |> assert_has("#detection-kind-flapping[aria-pressed=true]")
+      |> refute_has("#detection-kind-alarm[aria-pressed=true]")
+      |> assert_has("h2", text: "Detections")
+      |> assert_has("#detections-summary", text: "3 open on 3 devices")
+      |> assert_has("#detection-#{over.id}")
+      |> assert_has("#detection-#{confirmed.id}")
+      |> refute_has("#detection-#{raised.id}")
+      |> refute_has("#flapping-footnote")
+      |> click_link("#detection-kind-threshold", "Thresholds")
+      |> assert_path(page_path(org, product), query_params: %{tab: "detections", kind: "flapping"})
+      |> assert_has("#flapping-footnote")
+      |> click_link("#detection-kind-flapping", "Flapping connections")
+      |> assert_path(page_path(org, product), query_params: %{tab: "detections"})
+      |> refute_has("#detection-kinds [aria-pressed=true]")
+      |> assert_has("#detection-#{raised.id}")
+    end
+
+    test "keeps By device while kinds are picked", context do
+      %{conn: conn, org: org, product: product} = context
+
+      conn
+      |> visit(page_path(org, product, "?tab=detections&group=device"))
+      |> click_link("#detection-kind-alarm", "Alarms")
+      |> assert_path(page_path(org, product), query_params: %{tab: "detections", kind: "alarm", group: "device"})
+      |> assert_has("#detections-group-device[aria-current]")
     end
 
     test "narrows by health, firmware and device, and says when nothing matches", context do
@@ -261,7 +299,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsDetectionsTest do
 
       conn
       |> visit(page_path(org, product, "?tab=detections"))
-      |> click_button("#detection-#{over.id}-dismiss", "Dismiss")
+      |> unwrap(&(&1 |> element("#detection-#{over.id}-dismiss") |> render_click()))
       |> assert_has("#detection-dismiss", text: "Dismiss CPU over 90%?")
       |> assert_has("#detection-dismiss", text: hot.identifier)
       |> assert_has("#detection-dismiss", text: "Nothing else on this device counts")
@@ -286,7 +324,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsDetectionsTest do
     } do
       conn
       |> visit(page_path(org, product, "?tab=detections&kind=alarm"))
-      |> click_button("#detection-#{raised.id}-dismiss", "Dismiss")
+      |> unwrap(&(&1 |> element("#detection-#{raised.id}-dismiss") |> render_click()))
       |> click_button("#detection-dismiss button[form=detection-dismiss-form]", "Dismiss")
       |> assert_has("div", text: "SoilProbe.SensorTimeout dismissed. It isn't cleared on the device.")
     end
@@ -581,12 +619,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsDetectionsTest do
       conn
       |> visit(page_path(org, product, "?tab=flapping"))
       |> assert_has("#signal-tab-detections[aria-current=page]")
-      |> assert_has("#detection-kind-flapping[aria-current]")
+      |> assert_has("#detection-kind-flapping[aria-pressed=true]")
       |> visit(page_path(org, product, "?tab=failing&group=firmware"))
-      |> assert_has("#detection-kind-update_failure[aria-current]")
+      |> assert_has("#detection-kind-update_failure[aria-pressed=true]")
       |> assert_has("#detections-group-firmware[aria-current]")
       |> visit(page_path(org, product, "?tab=alarms_ended"))
-      |> assert_has("#detection-kind-alarm[aria-current]")
+      |> assert_has("#detection-kind-alarm[aria-pressed=true]")
       |> assert_has("#detections-ended[aria-current]")
     end
   end

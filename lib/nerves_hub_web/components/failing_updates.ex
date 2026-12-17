@@ -23,9 +23,9 @@ defmodule NervesHubWeb.Components.FailingUpdates do
   alias NervesHub.HealthDetections.Names
   alias NervesHub.HealthDetections.UpdateFailureSettings
   alias NervesHubWeb.Components.DetectionDismissal
+  alias NervesHubWeb.Components.Detections
   alias NervesHubWeb.Components.DevicePage.ConnectionLane
   alias NervesHubWeb.Components.FlappingConnections
-  alias Phoenix.LiveView.JS
 
   # The confirmed ones a card lists before "Show N more".
   @confirmed_shown 10
@@ -177,7 +177,7 @@ defmodule NervesHubWeb.Components.FailingUpdates do
         <span>{@strip_days} days ago</span><span>Now</span>
       </span>
       <span role="columnheader" class="w-32 shrink-0">Health</span>
-      <span class="w-16 shrink-0"><span class="sr-only">Actions</span></span>
+      <span class="w-7 shrink-0"><span class="sr-only">Actions</span></span>
     </div>
     """
   end
@@ -455,17 +455,13 @@ defmodule NervesHubWeb.Components.FailingUpdates do
         <.health detection={@detection} level={@level} />
       </div>
 
-      <div role="cell" class="flex w-16 shrink-0 justify-end @max-4xl:w-auto">
-        <button
+      <div role="cell" class="flex w-7 shrink-0 justify-end @max-4xl:w-auto">
+        <Detections.dismiss_button
           :if={is_nil(@detection.ended_at) && authorized?(:"health_detection:dismiss", @current_scope)}
           id={"failing-#{@detection.id}-dismiss"}
-          type="button"
-          phx-click={JS.push("detection-dismiss-open", value: %{id: @detection.id})}
-          aria-label={"Dismiss the failing updates on #{@device.identifier}"}
-          class="text-xs font-medium text-primary hover:cursor-pointer hover:underline light:text-indigo-600"
-        >
-          Dismiss
-        </button>
+          detection={@detection}
+          label={"Dismiss the failing updates on #{@device.identifier}"}
+        />
       </div>
     </div>
     """

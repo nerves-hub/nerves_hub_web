@@ -326,7 +326,7 @@
           path={&detections_path(assigns, &1)}
           settings_path={&settings_path(assigns, &1)}
           live_summary={if @detection_group == :live, do: live_outliers_summary(@found)}
-          apart={if @outliers_live? && @detection_view == :open, do: [:outlier], else: []}
+          apart={if @outliers_live?, do: [:outlier], else: []}
           selection={
             if @detection_view == :open && @detection_group == :detection,
               do: %{selected: @selected, selectable: @selectable, selecting?: @selecting?}

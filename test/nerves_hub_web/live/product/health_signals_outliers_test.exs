@@ -43,8 +43,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
     } do
       conn
       |> visit(outliers_path(org, product))
-      |> assert_has("#detection-kind-outlier[aria-current]", text: "1", timeout: 2_000)
-      |> assert_has("#detection-kind-all", text: "0")
+      |> assert_has("#detection-kind-outlier[aria-pressed=true]", text: "1", timeout: 2_000)
       |> assert_has("#detections-summary", text: "1 device unlike its peers over the last day")
       |> refute_has("#detections-ended")
       |> refute_has("#detection-filters")
@@ -143,12 +142,33 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#outliers-no-matches")
       |> fill_in("Search outliers", with: String.slice(busy.identifier, -6, 6))
       |> assert_has("#outlier-#{busy.id}")
-      |> unwrap(&(&1 |> element("#detection-kind-all") |> render_click()))
+      |> unwrap(&(&1 |> element("#detection-kind-outlier") |> render_click()))
       |> refute_has("#outlier-list")
       |> unwrap(fn view ->
         refute render(view) =~ "metric="
         render(view)
       end)
+    end
+
+    test "are picked alone, since they aren't detections", %{conn: conn, org: org, product: product, busy: busy} do
+      conn
+      |> visit(page_path(org, product) <> "?tab=detections")
+      |> unwrap(&(&1 |> element("#detection-kind-threshold") |> render_click()))
+      |> unwrap(&(&1 |> element("#detection-kind-alarm") |> render_click()))
+      |> assert_has("#detection-kind-threshold[aria-pressed=true]")
+      |> assert_has("#detection-kind-alarm[aria-pressed=true]")
+      |> unwrap(&(&1 |> element("#detection-kind-outlier") |> render_click()))
+      |> assert_has("#detection-kind-outlier[aria-pressed=true]")
+      |> refute_has("#detection-kind-threshold[aria-pressed=true]")
+      |> refute_has("#detection-kind-alarm[aria-pressed=true]")
+      |> assert_has("#outlier-#{busy.id}", timeout: 2_000)
+      |> unwrap(&(&1 |> element("#detection-kind-threshold") |> render_click()))
+      |> assert_has("#detection-kind-threshold[aria-pressed=true]")
+      |> refute_has("#detection-kind-outlier[aria-pressed=true]")
+      |> refute_has("#outlier-list")
+      |> visit(page_path(org, product) <> "?tab=detections&kind=threshold,outlier")
+      |> assert_has("#detection-kind-outlier[aria-pressed=true]")
+      |> refute_has("#detection-kind-threshold[aria-pressed=true]")
     end
 
     test "the strips stay hidden once hidden", %{conn: conn, user: user, org: org, product: product} do
@@ -193,7 +213,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> signed_in_conn()
       |> visit(outliers_path(org, product))
       |> assert_has("#signal-tab-detections[aria-current=page]")
-      |> assert_has("#detection-kind-all[aria-current]")
+      |> refute_has("#detection-kinds [aria-pressed=true]")
       |> refute_has("#detection-kind-outlier")
       |> refute_has("#signal-tab-history")
       |> refute_has("#peers-banner")
@@ -211,8 +231,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
 
       conn
       |> visit(outliers_path(org, product))
-      |> assert_has("#detection-kind-outlier[aria-current]", text: "1")
-      |> assert_has("#detection-kind-all", text: "1")
+      |> assert_has("#detection-kind-outlier[aria-pressed=true]", text: "1")
       |> assert_has("#detection-#{kept.id}", text: busy.identifier)
       |> assert_has("#detection-#{kept.id}", text: "80% vs 11% typical")
       |> assert_has("#peer-strip-cpu_usage_percent", text: "CPU · 11%", timeout: 2_000)
@@ -236,7 +255,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#outlier-#{busy.id}", text: "CPU 80% vs 11% typical", timeout: 2_000)
       |> refute_has("#detection-#{kept.id}")
       |> visit(page_path(org, product) <> "?tab=detections")
-      |> assert_has("#detection-kind-all", text: "0")
+      |> assert_has("#detections-summary", text: "open on 0 devices")
       |> refute_has("#detection-#{kept.id}")
 
       user |> Ecto.Changeset.change(server_role: :admin) |> Repo.update!()
@@ -355,7 +374,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#signal-tab-overview[aria-current=page]")
       |> refute_has("#signal-tab-history")
       |> visit(outliers_path(org, product))
-      |> assert_has("#detection-kind-all[aria-current]")
+      |> refute_has("#detection-kinds [aria-pressed=true]")
       |> refute_has("#detection-kind-outlier")
       |> refute_has("#detection-kind-flapping")
       |> visit(insights_path(org, product))
@@ -382,7 +401,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       conn
       |> visit(outliers_path(org, product) <> "&peers_firmware=#{firmware.uuid}&peers_ram=2048")
       |> unwrap(&render_async/1)
-      |> assert_has("#detection-kind-all[aria-current]")
+      |> refute_has("#detection-kinds [aria-pressed=true]")
       |> refute_has("#detection-kind-outlier")
       |> refute_has("#peers-banner")
       |> refute_has("#outlier-list")
@@ -398,7 +417,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
     test "the page has no Outliers kind", %{conn: conn, org: org, product: product} do
       conn
       |> visit(outliers_path(org, product))
-      |> assert_has("#detection-kind-all[aria-current]")
+      |> refute_has("#detection-kinds [aria-pressed=true]")
       |> refute_has("#detection-kind-outlier")
     end
   end
