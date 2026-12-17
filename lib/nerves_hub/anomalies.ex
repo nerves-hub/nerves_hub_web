@@ -1728,49 +1728,8 @@ defmodule NervesHub.Anomalies do
   @spec suspect(pos_integer(), map()) ::
           {:ok, map()} | {:error, :not_found | :off | :not_watched | :already_open | Ecto.Changeset.t()}
   def suspect(product_id, attrs) do
-    device_id = attrs[:device_id] || attrs["device_id"]
-
-    Repo.transact(fn ->
-      with {:ok, product} <- lock_judged_product(product_id),
-           {:ok, device} <- fetch_device(product, device_id) do
-        insert_suspected(product, device, attrs)
-      end
-    end)
-    |> case do
-      {:ok, anomaly} ->
-        broadcast(anomaly)
-        {:ok, to_map(anomaly)}
-
-      error ->
-        error
-    end
-  end
-
-  defp insert_suspected(product, device, attrs) do
-    changeset = Anomaly.create_changeset(product, attrs)
-
-    if changeset.valid? and not watched?(product, changeset) do
-      {:error, :not_watched}
-    else
-      changeset
-      |> Repo.insert(
-        on_conflict: :nothing,
-        conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
-      )
-      |> case do
-        {:ok, %Anomaly{id: nil}} ->
-          {:error, :already_open}
-
-        {:ok, anomaly} ->
-          if product.anomalies == :on and not peers?(anomaly),
-            do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
-
-          {:ok, anomaly}
-
-        {:error, changeset} ->
-          {:error, changeset}
-      end
-    end
+    [result] = suspect_all(product_id, [attrs])
+    result
   end
 
   # A check reads the metrics a product watches before its ClickHouse query,
@@ -1797,9 +1756,11 @@ defmodule NervesHub.Anomalies do
 
   Returns what `suspect/2` would have returned for each, in the order given.
   It locks the product once, reads every device in one query and inserts the
-  anomalies in one INSERT per 1,000, where `suspect/2` takes a transaction of
-  five queries for each. Two for the same device, metric and detector raise
-  one anomaly, and the later is `{:error, :already_open}`.
+  anomalies in one INSERT per 1,000, so raising many takes no more queries
+  than raising one (`suspect/2` is this for a list of one). Two for the same
+  device, metric and detector raise one anomaly, and the later is
+  `{:error, :already_open}`. A `device_id` that isn't an id is
+  `{:error, :not_found}`.
 
   ## Called over `:erpc` by other applications in the cluster
 
@@ -2294,15 +2255,6 @@ defmodule NervesHub.Anomalies do
     else
       {:error, :off}
     end
-  end
-
-  defp fetch_device(_product, nil), do: {:error, :not_found}
-
-  defp fetch_device(product, device_id) do
-    Device
-    |> where(id: ^device_id, product_id: ^product.id)
-    |> where([d], is_nil(d.deleted_at))
-    |> Repo.fetch()
   end
 
   # Activity entries only when the product is on: in preview they'd show its

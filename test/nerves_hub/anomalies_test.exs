@@ -131,6 +131,11 @@ defmodule NervesHub.AnomaliesTest do
       assert Repo.aggregate(Anomaly, :count) == 0
     end
 
+    test "refuses a device id that isn't an id", %{product: product, device: device} do
+      assert {:error, :not_found} = Anomalies.suspect(product.id, attrs(device, %{device_id: "abc"}))
+      assert Anomalies.suspect_all(product.id, [attrs(device, %{device_id: "abc"})]) == [{:error, :not_found}]
+    end
+
     test "refuses a metric the product doesn't watch, or doesn't watch that way", context do
       %{product: product, device: device, owner: owner} = context
 
