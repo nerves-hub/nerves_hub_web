@@ -335,6 +335,26 @@ defmodule NervesHub.ManagedDeployments.MonitorTest do
       assert step(context.release, 2).status == :in_progress
     end
 
+    test "won't watch again while as many are still worse as stopped it", context do
+      WorkflowCoordinator.schedule_updates(context.deployment_group)
+      WorkflowCoordinator.schedule_updates(context.deployment_group)
+
+      [first, second, _third] = context.devices
+      health(first, :unhealthy)
+      health(second, :unhealthy)
+      WorkflowCoordinator.schedule_updates(context.deployment_group)
+      failed = step(context.release, 2)
+
+      # Watching again judges the same devices on their status now, so it
+      # would only stop again on the next pass.
+      assert {:error, {:still_stopped, 2}} = Workflows.retry_step(context.deployment_group, failed, context.user)
+
+      assert {:error, {:still_stopped, 2}} =
+               Workflows.act_on_held_step(:retry, context.deployment_group, context.user)
+
+      assert step(context.release, 2).status == :error
+    end
+
     test "can be ended early, which lets the release carry on", context do
       WorkflowCoordinator.schedule_updates(context.deployment_group)
       WorkflowCoordinator.schedule_updates(context.deployment_group)

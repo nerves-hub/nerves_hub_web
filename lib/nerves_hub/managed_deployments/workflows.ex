@@ -52,6 +52,7 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.DeploymentRelease
   alias NervesHub.ManagedDeployments.DeploymentWorkflowStep
+  alias NervesHub.ManagedDeployments.Monitor
   alias NervesHub.ManagedDeployments.WorkflowEvents
   alias NervesHub.ProductNotifications
   alias NervesHub.Repo
@@ -569,12 +570,18 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   cleared, because leaving them there would mean the retry failed again
   immediately on the same evidence. The step goes back to running and is
   scheduled again on the orchestrator's next pass.
+
+  A `monitor` step starts a new watch of the same devices, judged on their
+  status now, so it's refused with `{:still_stopped, worse}` while as many
+  of them are still worse as stop it (`Monitor.still_stopped/2`): it would
+  only stop again on that next pass.
   """
   @spec retry_step(DeploymentGroup.t(), DeploymentWorkflowStep.t(), User.t(), keyword()) ::
-          {:ok, DeploymentWorkflowStep.t()} | {:error, :not_retryable}
+          {:ok, DeploymentWorkflowStep.t()} | {:error, :not_retryable | {:still_stopped, pos_integer()}}
   def retry_step(deployment_group, step, user, opts \\ []) do
     change_step(fn ->
-      with {:ok, step} <- lock_step(step, &retryable?/1, :not_retryable) do
+      with {:ok, step} <- lock_step(step, &retryable?/1, :not_retryable),
+           :ok <- watchable_again(deployment_group, step) do
         {released, _} =
           deployment_group
           |> step_devices_query(step)
@@ -605,6 +612,15 @@ defmodule NervesHub.ManagedDeployments.Workflows do
     end)
   end
 
+  defp watchable_again(deployment_group, %DeploymentWorkflowStep{type: :monitor} = step) do
+    case Monitor.still_stopped(deployment_group, step) do
+      nil -> :ok
+      worse -> {:error, {:still_stopped, worse}}
+    end
+  end
+
+  defp watchable_again(_deployment_group, _step), do: :ok
+
   @doc """
   Approves, skips or retries the step a deployment group's current release is
   held on, as `user`, and tells the group's orchestrator to look again. Approve
@@ -614,10 +630,11 @@ defmodule NervesHub.ManagedDeployments.Workflows do
 
   The step is looked up afresh rather than taken from a page, so one somebody
   else has already dealt with is refused with `:moved_on` instead of acted on
-  twice.
+  twice. Watching a monitor step again can also be refused with
+  `{:still_stopped, worse}`; see `retry_step/4`.
   """
   @spec act_on_held_step(:approve | :skip | :retry | :end_watch, DeploymentGroup.t(), User.t()) ::
-          {:ok, DeploymentWorkflowStep.t()} | {:error, :moved_on}
+          {:ok, DeploymentWorkflowStep.t()} | {:error, :moved_on | {:still_stopped, pos_integer()}}
   def act_on_held_step(action, %DeploymentGroup{} = deployment_group, %User{} = user)
       when action in [:approve, :skip, :retry, :end_watch] do
     release_id = deployment_group.current_deployment_release_id
@@ -634,6 +651,7 @@ defmodule NervesHub.ManagedDeployments.Workflows do
       :ok = ManagedDeployments.broadcast(deployment_group, "deployments/update")
       {:ok, step}
     else
+      {:error, {:still_stopped, _worse}} = still_stopped -> still_stopped
       _ -> {:error, :moved_on}
     end
   end

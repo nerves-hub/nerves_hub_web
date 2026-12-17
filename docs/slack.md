@@ -61,7 +61,7 @@ A device asked to reboot from Slack is not asked again from Slack for a minute, 
 
 ## Acting on deployment workflows from Slack
 
-A workflow waiting for approval has an **Approve** button, and a workflow step that failed has **Retry** and **Skip** (**Watch again** and **Skip** for a monitor step, where Watch again starts a new watch of the same devices). Each asks for confirmation, then does what the same button on the deployment group's page does, as the linked NervesHub user. Both kinds of message also have **Open in NervesHub**, which opens the deployment group.
+A workflow waiting for approval has an **Approve** button, and a workflow step that failed has **Retry** and **Skip** (**Watch again** and **Skip** for a monitor step, where Watch again starts a new watch of the same devices, and is refused while as many of them are still worse as stopped it). Each asks for confirmation, then does what the same button on the deployment group's page does, as the linked NervesHub user. Both kinds of message also have **Open in NervesHub**, which opens the deployment group.
 
 The checks are the device buttons' (above): the deployment group's organization is connected to the workspace, and the linked user's role there can change deployment groups, which takes `manage`. A message can be clicked long after it was posted, so NervesHub also checks that the step still belongs to the deployment group's current release and is still waiting for approval, or still failed. If it was approved or skipped since, the person who clicked is told by whom.
 

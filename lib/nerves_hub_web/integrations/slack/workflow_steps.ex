@@ -208,6 +208,7 @@ defmodule NervesHubWeb.Integrations.Slack.WorkflowSteps do
     case Workflows.retry_step(deployment_group, step, user, opts) do
       {:ok, step} -> {:ok, step}
       {:error, :not_retryable} -> {:error, :not_retryable, "#{step_label(step)} can no longer be retried."}
+      {:error, {:still_stopped, worse}} -> {:error, :still_stopped, still_stopped_message(step, worse)}
     end
   end
 
@@ -216,6 +217,16 @@ defmodule NervesHubWeb.Integrations.Slack.WorkflowSteps do
       {:ok, step} -> {:ok, step}
       {:error, :not_skippable} -> {:error, :not_skippable, "#{step_label(step)} can no longer be skipped."}
     end
+  end
+
+  # A monitor step watched again judges the same devices on their status now,
+  # so `Workflows.retry_step/4` refuses while it would stop again at once.
+  defp still_stopped_message(step, worse) do
+    devices = if worse == 1, do: "1 device it watches is", else: "#{worse} devices it watches are"
+    their = if worse == 1, do: "its", else: "their"
+
+    "Watching #{step_label(step)} again would stop it at once: #{devices} still worse. " <>
+      "Dismiss what's behind #{their} status in #{Actions.platform()}, or skip the step."
   end
 
   defp status(%DeploymentWorkflowStep{status: :skipped, skipped_by_id: id}), do: "was skipped#{by(id)}"

@@ -51,6 +51,7 @@ defmodule NervesHub.ManagedDeployments.Monitor do
   alias NervesHub.Devices.DisconnectReason
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Status
+  alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.DeploymentWorkflowStep
   alias NervesHub.ManagedDeployments.Workflows
@@ -169,6 +170,34 @@ defmodule NervesHub.ManagedDeployments.Monitor do
       {_started_at, ends_at} -> DateTime.compare(now, ends_at) != :lt
       nil -> false
     end
+  end
+
+  @doc """
+  Whether `summary` has as many devices worse as the step's
+  `failure_tolerance` allows, which stops it.
+  """
+  @spec stops?(DeploymentWorkflowStep.t(), summary()) :: boolean()
+  def stops?(%DeploymentWorkflowStep{type: :monitor} = step, summary) do
+    limit = Workflows.failure_limit(step, summary.watched)
+    limit != :never and summary.watched > 0 and summary.worse >= limit
+  end
+
+  @doc """
+  How many of the devices a stopped step watches are worse now, when that's
+  still enough to stop it, or nil.
+
+  Watching again (`Workflows.retry_step/4`) judges the same devices on their
+  status now, so while this is a number the step would stop again on the
+  orchestrator's next pass. A device comes off the count when it recovers,
+  comes back online, runs the release's firmware again, or has what's behind
+  its status dismissed.
+  """
+  @spec still_stopped(DeploymentGroup.t(), DeploymentWorkflowStep.t()) :: pos_integer() | nil
+  def still_stopped(%DeploymentGroup{} = deployment_group, %DeploymentWorkflowStep{type: :monitor} = step) do
+    deployment_group = ManagedDeployments.load_current_release(deployment_group)
+    summary = summary(deployment_group, step, Workflows.release_steps(step.deployment_release_id))
+
+    if stops?(step, summary), do: summary.worse
   end
 
   @doc """

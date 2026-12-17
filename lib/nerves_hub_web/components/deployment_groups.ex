@@ -192,7 +192,9 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
   `NervesHub.ManagedDeployments.Workflows.act_on_held_step/3`, which refuses a
   step somebody else already dealt with.
 
-  Returns the flash to show.
+  Returns the flash to show. Watching a monitor step again is refused while
+  as many devices as stop it are still worse, since it would stop again on
+  the next check.
   """
   @spec act(:approve | :skip | :retry | :end_watch, DeploymentGroup.t(), User.t()) ::
           {:info | :error, String.t()}
@@ -203,8 +205,21 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
 
       {:error, :moved_on} ->
         {:error, "#{deployment_group.name} has moved on since the page loaded. Nothing was changed."}
+
+      {:error, {:still_stopped, worse}} ->
+        {:error, still_stopped_message(worse)}
     end
   end
+
+  # Watch again judges the same devices on their status now, so it's refused
+  # while enough are still worse to stop the step on the next check.
+  defp still_stopped_message(1),
+    do:
+      "Watching again would stop the step at once: 1 device it watches is still worse. Dismiss what's behind its status, or skip the step."
+
+  defp still_stopped_message(worse),
+    do:
+      "Watching again would stop the step at once: #{worse} devices it watches are still worse. Dismiss what's behind their status, or skip the step."
 
   defp done_message(:approve, step), do: "#{step_name(step)} approved. The release carries on with the next step."
 

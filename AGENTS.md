@@ -239,8 +239,10 @@ when adding or removing one.
   only if it's worse than the one the device had before updating, which
   each attempt keeps (`device_update_attempts.health_status_before`, read
   as the update is scheduled). Watch again is `retry_step`, which starts a
-  new watch, and ending a watch early is `act_on_held_step(:end_watch, ...)`,
-  which skips it. A monitor step with nothing to watch completes at once.
+  new watch of the same devices, judged on their status now, so it's refused
+  while as many are still worse as stop the step (`Monitor.still_stopped/2`).
+  Ending a watch early is `act_on_held_step(:end_watch, ...)`, which skips
+  it. A monitor step with nothing to watch completes at once.
   `Rollout` is how far a release has got, for the web UI: each group's and
   step's device counts from Postgres alone, the group's status (paused,
   stopped, awaiting approval, ...), and the devices it won't reach without

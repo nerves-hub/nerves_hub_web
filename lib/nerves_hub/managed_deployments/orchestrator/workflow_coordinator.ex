@@ -77,10 +77,9 @@ defmodule NervesHub.ManagedDeployments.Orchestrator.WorkflowCoordinator do
   # completes at once, as an update step with no devices does.
   defp run_step(deployment_group, %DeploymentWorkflowStep{type: :monitor} = step, steps) do
     summary = Monitor.summary(deployment_group, step, steps)
-    limit = Workflows.failure_limit(step, summary.watched)
 
     cond do
-      limit != :never and summary.watched > 0 and summary.worse >= limit ->
+      Monitor.stops?(step, summary) ->
         # Not failed when somebody moved the step during this pass, such as by
         # ending its watch early.
         _ =
@@ -90,7 +89,7 @@ defmodule NervesHub.ManagedDeployments.Orchestrator.WorkflowCoordinator do
               step_number: step.number,
               watched: summary.watched,
               got_worse: summary.worse,
-              tolerance: limit
+              tolerance: Workflows.failure_limit(step, summary.watched)
             )
           end
 

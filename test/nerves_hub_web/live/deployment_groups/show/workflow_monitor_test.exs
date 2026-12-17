@@ -190,13 +190,30 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.WorkflowMonitorTest do
       |> assert_has("#watch", text: "Got worse 2 · limit 2")
     end
 
-    test "Watch again starts a new watch", %{conn: conn, release: release} = context do
+    test "Watch again is refused while the devices that stopped it are still worse",
+         %{conn: conn, release: release} = context do
+      conn
+      |> visit_group(context)
+      |> click_button("Watch again")
+      |> assert_has("div",
+        text:
+          "Watching again would stop the step at once: 2 devices it watches are still worse. Dismiss what's behind their status, or skip the step."
+      )
+
+      assert step(release, 2).status == :error
+    end
+
+    test "Watch again starts a new watch once fewer are worse than stop it",
+         %{conn: conn, release: release, canaries: [recovered | _]} = context do
+      {:ok, _} = Fixtures.device_health_fixture(%{device_id: recovered.id, status: :healthy})
+
       conn
       |> visit_group(context)
       |> click_button("Watch again")
       |> assert_has("div", text: "Watch canaries is watching again, for another 24 hours.")
 
-      # The devices are still worse, so the next pass stops it again.
+      assert step(release, 2).status == :in_progress
+      refute WorkflowCoordinator.schedule_updates(context.deployment_group)
       assert step(release, 2).status == :in_progress
     end
 
