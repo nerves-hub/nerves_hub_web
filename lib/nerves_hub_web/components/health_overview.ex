@@ -4,8 +4,9 @@ defmodule NervesHubWeb.Components.HealthOverview do
 
   Overview is the product's health now, from `NervesHub.HealthDetections.Overview`:
   how many devices are at each status, with the change since yesterday for
-  a member who sees every device; what drives them, each kind and metric
-  with an open detection; and the devices unhealthy longest.
+  a member who sees every device; the devices Unhealthy or Warning longest;
+  and what drives them, each kind and metric with an open detection, whose
+  row opens the Detections tab on the detections it counts.
 
   History is how it went over a period, from `NervesHub.HealthDetections.History`:
   how many devices weren't healthy at some point and how long they took to
@@ -162,10 +163,20 @@ defmodule NervesHubWeb.Components.HealthOverview do
   attr(:labels, :map, default: %{}, doc: "the product's custom metric labels")
   attr(:settings_path, :string, required: true)
 
-  @doc "Each kind and metric with an open detection, and what it does to the devices it's on."
+  attr(:detections_path, :any,
+    required: true,
+    doc: "the Detections tab on a driver's detections, given the driver, or nil where the tab doesn't list them"
+  )
+
+  @doc """
+  Each kind and metric with an open detection, and what it does to the
+  devices it's on. A row whose detections the Detections tab lists opens it
+  there, its name a link stretched over the row.
+  """
   def drivers_card(assigns) do
     assigns =
       assign(assigns,
+        rows: Enum.map(assigns.drivers, &{&1, assigns.detections_path.(&1)}),
         widest: assigns.drivers |> Enum.map(&(&1.unhealthy + &1.warning)) |> Enum.max(fn -> 0 end),
         widest_quiet: assigns.drivers |> Enum.map(& &1.not_counted) |> Enum.max(fn -> 0 end)
       )
@@ -186,7 +197,7 @@ defmodule NervesHubWeb.Components.HealthOverview do
         <div role="row" class="flex h-8 items-center gap-4 border-y border-line-subtle bg-surface-muted px-5 text-label text-content-muted uppercase max-lg:hidden">
           <span role="columnheader" class="w-75 shrink-0">Detection</span>
           <span role="columnheader" class="w-42.5 shrink-0">Counts as</span>
-          <span role="columnheader" class="min-w-0 flex-1">Devices it makes unhealthy or warning</span>
+          <span role="columnheader" class="min-w-0 flex-1">Unhealthy · Warning devices</span>
           <span role="columnheader" class="w-37.5 shrink-0 text-right">Open, not counted</span>
         </div>
 
@@ -195,18 +206,31 @@ defmodule NervesHubWeb.Components.HealthOverview do
         </p>
 
         <div
-          :for={driver <- @drivers}
+          :for={{driver, path} <- @rows}
           id={"health-driver-#{driver.kind}-#{driver.key || "others"}"}
           role="row"
-          class="flex min-h-12 items-center gap-4 border-b border-line-subtle px-5 py-2 last:border-b-0 max-lg:flex-wrap max-lg:gap-x-3 max-lg:gap-y-2 max-lg:py-3"
+          class={[
+            "flex min-h-12 items-center gap-4 border-b border-line-subtle px-5 py-2 last:border-b-0 max-lg:flex-wrap max-lg:gap-x-3 max-lg:gap-y-2 max-lg:py-3",
+            path && "relative hover:bg-surface-muted"
+          ]}
         >
           <div role="cell" class="flex w-75 shrink-0 items-center gap-2.5 max-lg:w-full">
             <.swatch kind={driver.kind} />
             <div class="flex min-w-0 flex-col gap-px">
-              <span class={["truncate text-ui/4 text-content-strong", driver.kind == :alarm && driver.key && "font-mono font-medium"]}>
+              <%!-- The link covers the row, the detail under it too, so its title is the detail's,
+                    which is cut short where it's long (the names of the alarms that don't count). --%>
+              <.link
+                :if={path}
+                patch={path}
+                title={driver_detail(driver)}
+                class={["truncate text-ui/4 text-content-strong after:absolute after:inset-0 hover:underline", driver.kind == :alarm && driver.key && "font-mono font-medium"]}
+              >
+                {driver_name(driver, @labels)}
+              </.link>
+              <span :if={!path} class={["truncate text-ui/4 text-content-strong", driver.kind == :alarm && driver.key && "font-mono font-medium"]}>
                 {driver_name(driver, @labels)}
               </span>
-              <span class={["truncate text-2xs text-content-muted", driver.kind == :alarm && !driver.key && "font-mono"]} title={driver_detail(driver)}>
+              <span class={["truncate text-2xs text-content-muted", driver.kind == :alarm && !driver.key && "font-mono"]} title={!path && driver_detail(driver)}>
                 {driver_detail(driver)}
               </span>
             </div>
@@ -216,16 +240,25 @@ defmodule NervesHubWeb.Components.HealthOverview do
             <.counts_as kind={driver.kind} key={driver.key} settings={@settings} />
           </div>
 
-          <div role="cell" class="flex min-w-0 flex-1 items-center gap-2.5 max-lg:basis-full">
+          <%!-- Under lg there's no column header, so the counts that aren't zero are named, the bar
+                gives way to them, and None is left out. --%>
+          <div
+            role="cell"
+            class={[
+              "flex min-w-0 flex-1 items-center gap-2.5 max-lg:basis-full",
+              driver.unhealthy + driver.warning == 0 && "max-lg:hidden"
+            ]}
+          >
             <%= if driver.unhealthy + driver.warning > 0 do %>
               <%!-- The widest row's bar is 240px, and the counts follow each bar's end. --%>
-              <span class="flex h-2 max-w-[60%] shrink-0 gap-px" aria-hidden="true">
+              <span class="flex h-2 max-w-[60%] shrink-0 gap-px max-lg:min-w-0 max-lg:shrink" aria-hidden="true">
                 <span :if={driver.unhealthy > 0} class="h-2 min-w-0.5 rounded-[1px] bg-alert" style={"width: #{share(driver.unhealthy, @widest) * 2.4}px"}></span>
                 <span :if={driver.warning > 0} class="h-2 min-w-0.5 rounded-[1px] bg-warning" style={"width: #{share(driver.warning, @widest) * 2.4}px"}></span>
               </span>
               <span class="font-mono text-xs whitespace-nowrap text-content-body">
                 <span class="sr-only">{delimited(driver.unhealthy)} Unhealthy, {delimited(driver.warning)} Warning</span>
-                <span aria-hidden="true">{delimited(driver.unhealthy)} · {delimited(driver.warning)}</span>
+                <span class="max-lg:hidden" aria-hidden="true">{delimited(driver.unhealthy)} · {delimited(driver.warning)}</span>
+                <span class="lg:hidden" aria-hidden="true">{named_counts(driver)}</span>
               </span>
             <% else %>
               <span class="text-xs text-content-faint">None</span>
@@ -254,6 +287,13 @@ defmodule NervesHubWeb.Components.HealthOverview do
       </div>
     </section>
     """
+  end
+
+  # "6 Unhealthy · 18 Warning", leaving out a level with none.
+  defp named_counts(driver) do
+    [{driver.unhealthy, "Unhealthy"}, {driver.warning, "Warning"}]
+    |> Enum.reject(fn {count, _level} -> count == 0 end)
+    |> Enum.map_join(" · ", fn {count, level} -> "#{delimited(count)} #{level}" end)
   end
 
   defp share(_count, 0), do: 0
@@ -364,15 +404,15 @@ defmodule NervesHubWeb.Components.HealthOverview do
   attr(:health_path, :any, required: true, doc: "a device's Health tab, given the device")
   attr(:devices_path, :string, required: true)
 
-  @doc "The devices that have been Unhealthy longest, then Warning."
+  @doc "The devices that have been Unhealthy longest, then Warning, which the Overview opens with."
   def longest_card(assigns) do
     ~H"""
     <section id="health-longest" aria-labelledby="health-longest-title" class="overflow-hidden rounded-card border border-line-default bg-surface-raised">
       <header class="flex items-end justify-between gap-4 px-5 pt-4 pb-3.5 max-sm:px-4">
         <div class="flex min-w-0 flex-col gap-1">
-          <h2 id="health-longest-title" class="text-card-title text-content-strong">Unhealthy longest</h2>
+          <h2 id="health-longest-title" class="text-card-title text-content-strong">Longest-running problems</h2>
           <p class="text-xs text-content-body">
-            Then Warning, longest first. Since is when the device's current status began, and each names what drives it.
+            Devices that have been Unhealthy or Warning the longest, Unhealthy first.
           </p>
         </div>
         <.link :if={@not_healthy > 0} navigate={@devices_path} class="shrink-0 text-xs font-medium text-primary hover:underline light:text-indigo-600">

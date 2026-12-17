@@ -10,6 +10,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Status
+  alias NervesHub.Products.Product
   alias NervesHub.Repo
 
   defp page_path(org, product, query \\ ""), do: "/org/#{org.name}/#{product.name}/health#{query}"
@@ -33,13 +34,20 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     %{other: other}
   end
 
-  test "is where the page opens: the devices by status, what drives them and the longest unhealthy", context do
+  # A driver row's link to the Detections tab.
+  defp driver_link(kind, key), do: "#health-driver-#{kind}-#{key} a[href*='tab=detections'][href*='kind=#{kind}']"
+
+  test "is where the page opens: the devices by status, the longest not healthy and what drives them", context do
     %{conn: conn, org: org, product: product, device: device, other: other} = context
     devices = "/org/#{org.name}/#{product.name}/devices"
 
     conn
     |> visit(page_path(org, product))
     |> assert_has("#signal-tab-overview[aria-current=page]")
+    |> assert_has("#health-overview > #health-figures + #health-longest + #health-drivers")
+    |> assert_has("#health-longest-title", text: "Longest-running problems")
+    |> assert_has("#health-drivers [role=columnheader]", text: "Unhealthy · Warning devices")
+    |> assert_has("#health-driver-threshold-cpu_usage_percent span[aria-hidden]", text: "1 Unhealthy", exact: true)
     |> assert_has("#health-signals-summary", text: "2 of 2 devices aren't healthy")
     |> assert_has("#health-figure-unhealthy a[href='#{devices}?health_status=unhealthy']", text: "1")
     |> assert_has("#health-figure-unhealthy", text: "All from thresholds")
@@ -78,6 +86,64 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     |> assert_has("#health-driver-alarm-others", text: "disk_full, mem_high")
     |> assert_has("#health-driver-alarm-others", text: "Doesn't count")
     |> assert_has("#health-longest-#{device.id} span", text: "mem_high alarm")
+  end
+
+  test "each driver opens the Detections tab on the detections it counts", context do
+    %{conn: conn, user: user, org: org, product: product, other: other} = context
+
+    {:ok, _} =
+      HealthDetections.save_alarms(
+        product,
+        %{confirm_minutes: 0, rules: [%{pattern: "SoilProbe.*", counts_as: :warning}]},
+        user
+      )
+
+    Fixtures.device_alarms_fixture(other, %{"SoilProbe.BatteryLow" => "3.4 V", "disk_full" => "/data"})
+
+    conn
+    |> visit(page_path(org, product))
+    |> assert_has(driver_link("threshold", "cpu_usage_percent") <> "[href*='detail=cpu_usage_percent']")
+    |> assert_has(driver_link("alarm", "SoilProbe\\.BatteryLow") <> "[href*='detail=SoilProbe.BatteryLow']")
+    # One row each, or several names in one row: the whole kind.
+    |> assert_has(driver_link("flapping", "connection"))
+    |> refute_has("#health-driver-flapping-connection a[href*='detail=']")
+    |> assert_has(driver_link("alarm", "others"))
+    |> refute_has("#health-driver-alarm-others a[href*='detail=']")
+    # The link covers the row's detail, so it carries the detail's full text.
+    |> assert_has("#health-driver-alarm-others a[title='disk_full']")
+    |> click_link("#health-driver-threshold-cpu_usage_percent a", "CPU over its threshold")
+    |> assert_path(page_path(org, product),
+      query_params: %{tab: "detections", kind: "threshold", detail: "cpu_usage_percent"}
+    )
+    |> assert_has("#signal-tab-detections[aria-current=page]")
+    |> assert_has("#detection-kind-threshold[aria-pressed=true]")
+    |> refute_has("#detection-kind-flapping[aria-pressed=true]")
+  end
+
+  test "a driver links only where the Detections tab lists its detections", context do
+    %{conn: conn, user: user, org: org, product: product, device: device} = context
+    product = product |> Product.anomalies_changeset(:preview) |> Repo.update!()
+
+    Fixtures.flapping_detection_fixture(device, %{kind: :anomaly, key: "mem_used_mb", detector: "basic"})
+    Fixtures.flapping_detection_fixture(device, %{kind: :outlier, key: "cpu_usage_percent", detector: "peers"})
+
+    # In preview, a member who isn't a server admin gets no anomalies, and
+    # the Detections tab lists the outliers it finds rather than the ones
+    # kept, so the outliers' row opens nothing.
+    conn
+    |> visit(page_path(org, product))
+    |> refute_has("#health-driver-anomaly-mem_used_mb")
+    |> assert_has("#health-driver-outlier-cpu_usage_percent")
+    |> refute_has("#health-driver-outlier-cpu_usage_percent a")
+    |> refute_has("#health-driver-outlier-cpu_usage_percent.relative")
+    |> assert_has(driver_link("threshold", "cpu_usage_percent"))
+
+    user |> Ecto.Changeset.change(server_role: :admin) |> Repo.update!()
+
+    conn
+    |> visit(page_path(org, product))
+    |> assert_has(driver_link("anomaly", "mem_used_mb") <> "[href*='detail=mem_used_mb']")
+    |> assert_has(driver_link("outlier", "cpu_usage_percent") <> "[href*='detail=cpu_usage_percent']")
   end
 
   test "says when nothing is open", %{conn: conn, org: org, product: product} do
@@ -131,6 +197,25 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     |> refute_has("#health-longest", text: "kiosk-flapping")
     |> refute_has("#health-driver-flapping-connection")
     |> refute_has("#health-figure-unhealthy", text: "since yesterday")
+    |> assert_has(driver_link("threshold", "cpu_usage_percent"))
+  end
+
+  test "a member who sees only some devices gets no outliers, there or on the Detections tab", context do
+    %{org: org, product: product, device: device} = context
+    product = product |> Product.anomalies_changeset(:on) |> Repo.update!()
+    role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
+    limited = Fixtures.user_fixture()
+    {:ok, _} = Accounts.add_org_user(org, limited, %{org_role_id: role.id})
+    device |> Device.changeset(%{tags: ["support"]}) |> Repo.update!()
+
+    Fixtures.flapping_detection_fixture(device, %{kind: :anomaly, key: "mem_used_mb", detector: "basic"})
+    Fixtures.flapping_detection_fixture(device, %{kind: :outlier, key: "cpu_usage_percent", detector: "peers"})
+
+    limited
+    |> signed_in_conn()
+    |> visit(page_path(org, product))
+    |> assert_has(driver_link("anomaly", "mem_used_mb") <> "[href*='detail=mem_used_mb']")
+    |> refute_has("#health-driver-outlier-cpu_usage_percent")
   end
 
   describe "the History tab" do

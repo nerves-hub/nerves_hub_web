@@ -60,7 +60,7 @@ defmodule NervesHub.HealthDetections.Overview do
   # them when their counts tie.
   @kinds [:threshold, :flapping, :update_failure, :anomaly, :outlier, :alarm]
 
-  # How many devices the Unhealthy longest list shows.
+  # How many devices the Longest-running problems list shows.
   @longest 5
 
   @doc """
