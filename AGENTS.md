@@ -649,8 +649,10 @@ when adding or removing one.
   `days` param) is only for a member who sees every device, with analytics
   on: each day's worst statuses and the median time back to healthy from
   ClickHouse's `device_health_history`, and what each detector opened,
-  ended and made worse from Postgres, read together in one task. See
-  [docs/health_detections.md](docs/health_detections.md).
+  ended and made worse from Postgres, read together in one task. Both read
+  anomalies and outliers only where the Detections tab lists them for the
+  member, so not the ones kept in preview for a member who isn't a server
+  admin. See [docs/health_detections.md](docs/health_detections.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).
 - `audit_logs.ex` / `audit_logs/` - the audit log, written from the templates
