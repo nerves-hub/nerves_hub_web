@@ -30,11 +30,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
   end
 
   defp page_path(org, product), do: "/org/#{org.name}/#{product.name}/health"
-  defp outliers_path(org, product), do: page_path(org, product) <> "?tab=outliers"
+  defp outliers_path(org, product), do: page_path(org, product) <> "?tab=detections&kind=outlier"
   defp insights_path(org, product), do: "/org/#{org.name}/#{product.name}/insights"
 
-  describe "the Outliers tab" do
-    test "opens on the group with the most outliers, with its strips and its outliers", %{
+  describe "the Detections tab's outliers, where the peers detector keeps none" do
+    test "list the ones found in the group with the most, under its strips", %{
       conn: conn,
       org: org,
       product: product,
@@ -43,27 +43,30 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
     } do
       conn
       |> visit(outliers_path(org, product))
-      |> assert_has("#signal-tab-outliers[aria-current=page]", text: "1", timeout: 2_000)
+      |> assert_has("#detection-kind-outlier[aria-current]", text: "1", timeout: 2_000)
+      |> assert_has("#detection-kind-all", text: "0")
+      |> assert_has("#detections-summary", text: "1 device unlike its peers over the last day")
+      |> refute_has("#detections-ended")
+      |> refute_has("#detection-filters")
       |> assert_has("#peer-group-picker", text: "#{firmware.version} · 2 GB")
       |> assert_has("#peer-group-picker", text: "12 devices")
       |> assert_has("#peer-group-menu a", text: "#{firmware.version} · 4 GB")
       |> refute_has("#peer-group-menu a", text: "8 GB")
       |> assert_has("#peers-summary", text: "The only outlier.")
       |> assert_has("#peer-strip-cpu_usage_percent", text: "CPU · 11%", timeout: 2_000)
-      |> assert_has("#peer-strip-cpu_usage_percent", text: "1")
       |> assert_has("#peer-strip-mem_used_percent", text: "None")
       |> assert_has("#outlier-#{busy.id}", text: busy.identifier)
       |> assert_has("#outlier-#{busy.id}", text: "CPU 80% vs 11% typical")
       |> assert_has("#outlier-#{busy.id}", text: "8 of 8 h")
       |> assert_has("#outlier-#{busy.id} a[href='/org/#{org.name}/#{product.name}/devices/#{busy.identifier}/health']")
       |> assert_has("#outlier-#{busy.id} svg path", timeout: 2_000)
-      |> assert_has("#outliers-compared-at", text: "Compared at")
+      |> assert_has("#outliers-footnote", text: "it doesn’t change its health status")
       |> assert_has("#outliers-footnote",
         text: "Not compared: #{firmware.version} · 8 GB has 3 devices, under the 10 a group needs."
       )
     end
 
-    test "another group is picked from the picker, and filters the list", %{
+    test "another group is picked from the picker, and narrows the list", %{
       conn: conn,
       org: org,
       product: product,
@@ -73,12 +76,13 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> visit(outliers_path(org, product))
       |> assert_has("#peer-strips", timeout: 2_000)
       |> click_link("#peer-group-menu a", "#{firmware.version} · 4 GB")
-      |> assert_path(page_path(org, product), query_params: %{tab: "outliers", firmware: firmware.uuid, ram: "4096"})
+      |> assert_path(page_path(org, product),
+        query_params: %{tab: "detections", kind: "outlier", peers_firmware: firmware.uuid, peers_ram: "4096"}
+      )
       |> assert_has("#peer-group-picker", text: "#{firmware.version} · 4 GB")
       |> assert_has("#peers-summary", text: "None of the 1 outlier.")
       |> assert_has("#outliers-none-in-group")
       |> assert_has("#peer-strip-cpu_usage_percent", text: "CPU · 5.5%", timeout: 2_000)
-      |> assert_has("#peer-strip-cpu_usage_percent", text: "None")
     end
 
     test "a group picked while another's strips load is the one shown", %{
@@ -99,14 +103,14 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#peer-strip-cpu_usage_percent", text: "1")
     end
 
-    test "opens on the group a device's Health tab links to", %{
+    test "open on the group a device's Health tab links to", %{
       conn: conn,
       org: org,
       product: product,
       firmware: firmware
     } do
       conn
-      |> visit(outliers_path(org, product) <> "&firmware=#{firmware.uuid}&ram=4096")
+      |> visit(outliers_path(org, product) <> "&peers_firmware=#{firmware.uuid}&peers_ram=4096")
       |> assert_has("#peer-group-picker", text: "#{firmware.version} · 4 GB", timeout: 2_000)
     end
 
@@ -126,7 +130,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#peer-strip-cpu_usage_percent", text: "CPU · 11%", timeout: 2_000)
     end
 
-    test "narrows to a metric or a search, and clears them", %{conn: conn, org: org, product: product, busy: busy} do
+    test "narrow to a metric or a search, and clear them", %{conn: conn, org: org, product: product, busy: busy} do
       conn
       |> visit(outliers_path(org, product))
       |> assert_has("#outlier-metric-all", text: "All 1", timeout: 2_000)
@@ -139,108 +143,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#outliers-no-matches")
       |> fill_in("Search outliers", with: String.slice(busy.identifier, -6, 6))
       |> assert_has("#outlier-#{busy.id}")
-    end
-
-    test "over 7 days, keeping the group", %{conn: conn, org: org, product: product, firmware: firmware, busy: busy} do
-      conn
-      |> visit(outliers_path(org, product))
-      |> assert_has("#outlier-#{busy.id}", timeout: 2_000)
-      |> select("Period", option: "Last 7 days")
-      |> assert_path(page_path(org, product),
-        query_params: %{tab: "outliers", period: "7d", firmware: firmware.uuid, ram: "2048"}
-      )
-      |> assert_has("#outlier-list [role=columnheader]", text: "Last 7 days", timeout: 2_000)
-      |> assert_has("#outlier-#{busy.id}")
-    end
-
-    @tag :capture_log
-    test "a period that can't be searched goes back to the one shown, and says so", %{
-      conn: conn,
-      org: org,
-      product: product,
-      firmware: firmware,
-      busy: busy
-    } do
-      stub(Outliers, :find, fn
-        _product, "7d" -> raise "ClickHouse didn't answer"
-        product, period -> call_original(Outliers, :find, [product, period])
-      end)
-
-      conn
-      |> visit(outliers_path(org, product))
-      |> assert_has("#outlier-#{busy.id}", timeout: 2_000)
-      |> select("Period", option: "Last 7 days")
-      |> assert_has("#flash-error",
-        text: "The devices couldn't be compared over the last 7 days just now.",
-        timeout: 2_000
-      )
+      |> unwrap(&(&1 |> element("#detection-kind-all") |> render_click()))
+      |> refute_has("#outlier-list")
       |> unwrap(fn view ->
-        # Back to the default 24 hours, which the URL leaves out.
-        path = assert_patch(view)
-        refute path =~ "period="
-        assert path =~ "firmware=#{firmware.uuid}"
+        refute render(view) =~ "metric="
         render(view)
       end)
-      |> assert_has("select[name=period] option[selected]", text: "Last 24 hours")
-      |> assert_has("#outlier-list [role=columnheader]", text: "Last 24 h")
-      |> assert_has("#outlier-#{busy.id}")
-    end
-
-    @tag :capture_log
-    test "a period picked while the first search runs is searched once that one fails", %{
-      conn: conn,
-      org: org,
-      product: product,
-      busy: busy
-    } do
-      test = self()
-
-      stub(Outliers, :find, fn
-        _product, "24h" ->
-          send(test, {:searching, self()})
-
-          receive do
-            :fail -> raise "ClickHouse didn't answer"
-          after
-            5_000 -> raise "never told to fail"
-          end
-
-        product, period ->
-          call_original(Outliers, :find, [product, period])
-      end)
-
-      session = visit(conn, outliers_path(org, product))
-      assert_receive {:searching, search}, 2_000
-
-      session
-      |> select("Period", option: "Last 7 days")
-      |> tap(fn _session -> send(search, :fail) end)
-      |> assert_has("#outlier-list [role=columnheader]", text: "Last 7 days", timeout: 2_000)
-      |> assert_has("#outlier-#{busy.id}")
-      |> refute_has("#outliers-failed")
-      |> refute_has("#flash-error")
-    end
-
-    @tag :capture_log
-    test "strips that can't be read over a new period say so, rather than show the last period's", %{
-      conn: conn,
-      org: org,
-      product: product,
-      busy: busy
-    } do
-      stub(Outliers, :spread, fn
-        _product, _group, "7d", _keys -> raise "ClickHouse didn't answer"
-        product, group, period, keys -> call_original(Outliers, :spread, [product, group, period, keys])
-      end)
-
-      conn
-      |> visit(outliers_path(org, product))
-      |> assert_has("#peer-strips", timeout: 2_000)
-      |> select("Period", option: "Last 7 days")
-      |> assert_has("#peers-reads-failed", text: "Open the page again to try once more.", timeout: 2_000)
-      |> refute_has("#peer-strips")
-      |> assert_has("#outlier-list [role=columnheader]", text: "Last 7 days")
-      |> assert_has("#outlier-#{busy.id}")
     end
 
     test "the strips stay hidden once hidden", %{conn: conn, user: user, org: org, product: product} do
@@ -261,45 +169,22 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#peer-strips", timeout: 2_000)
     end
 
-    test "reads a group's strips and lines only once the Outliers tab opens", %{
-      conn: conn,
-      org: org,
-      product: product
-    } do
-      product = product |> Product.anomalies_changeset(:on) |> Repo.update!()
-
+    test "read a group's strips and lines only once outliers are picked", %{conn: conn, org: org, product: product} do
       conn
-      |> visit(page_path(org, product) <> "?tab=open")
-      |> assert_has("#anomaly-tab-open[aria-current]")
-      |> assert_has("#signal-tab-outliers", text: "1", timeout: 2_000)
+      |> visit(page_path(org, product) <> "?tab=detections")
+      |> assert_has("#detection-kind-outlier", text: "1", timeout: 2_000)
       |> unwrap(fn view ->
         assigns = :sys.get_state(view.pid).socket.assigns
         assert assigns.group_reading == nil
         refute assigns.group_reads.ok?
         render(view)
       end)
-      |> click_link("#signal-tab-outliers", "Outliers")
+      |> click_link("#detection-kind-outlier", "Outliers")
       |> assert_has("#peer-strip-cpu_usage_percent", text: "CPU · 11%", timeout: 2_000)
+      |> assert_has("#outlier-list svg path", timeout: 2_000)
     end
 
-    test "a device with an anomaly open too says so on both tabs", %{
-      conn: conn,
-      org: org,
-      product: product,
-      busy: busy
-    } do
-      product = product |> Product.anomalies_changeset(:on) |> Repo.update!()
-      anomaly = anomaly(product, busy)
-
-      conn
-      |> visit(page_path(org, product) <> "?tab=open")
-      |> assert_has("#anomaly-#{anomaly.id}", text: "Also an outlier", timeout: 2_000)
-      |> click_link("#signal-tab-outliers", "Outliers")
-      |> assert_has("#outlier-#{busy.id}", text: "Also an anomaly", timeout: 2_000)
-    end
-
-    test "isn't shown to a member who sees only some devices", %{org: org, product: product} do
-      product = product |> Product.anomalies_changeset(:on) |> Repo.update!()
+    test "aren't shown to a member who sees only some devices", %{org: org, product: product} do
       role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
       limited = Fixtures.user_fixture()
       {:ok, _} = Accounts.add_org_user(org, limited, %{org_role_id: role.id})
@@ -307,11 +192,33 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       limited
       |> signed_in_conn()
       |> visit(outliers_path(org, product))
-      |> assert_has("#signal-tab-overview[aria-current=page]")
-      |> assert_has("#signal-tab-anomalies")
-      |> refute_has("#signal-tab-outliers")
+      |> assert_has("#signal-tab-detections[aria-current=page]")
+      |> assert_has("#detection-kind-all[aria-current]")
+      |> refute_has("#detection-kind-outlier")
       |> refute_has("#signal-tab-history")
       |> refute_has("#peers-banner")
+      |> refute_has("#outlier-list")
+    end
+  end
+
+  describe "the Detections tab's outliers, where the peers detector keeps them" do
+    setup %{product: product} do
+      %{product: product |> Product.anomalies_changeset(:on) |> Repo.update!()}
+    end
+
+    test "list the ones it kept under the strips", %{conn: conn, org: org, product: product, busy: busy} do
+      kept = anomaly(product, busy, %{detector: "peers", key: "cpu_usage_percent", latest: 80.0, typical: 11.0})
+
+      conn
+      |> visit(outliers_path(org, product))
+      |> assert_has("#detection-kind-outlier[aria-current]", text: "1")
+      |> assert_has("#detection-kind-all", text: "1")
+      |> assert_has("#detection-#{kept.id}", text: busy.identifier)
+      |> assert_has("#detection-#{kept.id}", text: "80% vs 11% typical")
+      |> assert_has("#peer-strip-cpu_usage_percent", text: "CPU · 11%", timeout: 2_000)
+      |> refute_has("#outlier-list")
+      |> assert_has("#detections-ended")
+      |> assert_has("#outliers-footnote", text: "it’s listed here once that has lasted a while")
     end
   end
 
@@ -334,7 +241,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#health-signals",
         text: "Devices with both signals, then the anomaly open longest, then the outliers."
       )
-      |> assert_has("#health-signals-all[href='#{page_path(org, product)}?tab=open']",
+      |> assert_has("#health-signals-all[href='#{page_path(org, product)}?tab=detections&kind=anomaly']",
         text: "All 2 devices",
         timeout: 2_000
       )
@@ -362,7 +269,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#health-signal-#{busy.id}", text: "CPU 80% where others on #{firmware.version} · 2 GB read 11%")
       |> assert_has("#health-signal-#{busy.id}", text: "8 of 8 h")
       |> refute_has("#health-signal-#{busy.id}", text: "Anomaly")
-      |> assert_has("#health-signals-all[href='#{page_path(org, product)}?tab=outliers']")
+      |> assert_has("#health-signals-all[href='#{page_path(org, product)}?tab=detections&kind=outlier']")
     end
 
     @tag :capture_log
@@ -412,13 +319,19 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       on_exit(fn -> Application.put_env(:nerves_hub, :analytics_enabled, true) end)
     end
 
-    test "there's no Outliers or History tab and no card", %{conn: conn, org: org, product: product} do
+    test "there are no outliers, flapping connections or History tab, and no card", %{
+      conn: conn,
+      org: org,
+      product: product
+    } do
       conn
       |> visit(page_path(org, product))
       |> assert_has("#signal-tab-overview[aria-current=page]")
-      |> refute_has("#signal-tab-outliers")
       |> refute_has("#signal-tab-history")
-      |> refute_has("#signal-tab-flapping")
+      |> visit(outliers_path(org, product))
+      |> assert_has("#detection-kind-all[aria-current]")
+      |> refute_has("#detection-kind-outlier")
+      |> refute_has("#detection-kind-flapping")
       |> visit(insights_path(org, product))
       |> assert_has("#insights-lists")
       |> refute_has("#health-signals")
@@ -434,28 +347,18 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       %{product: product |> Product.anomalies_changeset(:on) |> Repo.update!()}
     end
 
-    test "there's no Outliers tab, even for a group a Health tab links to", %{
+    test "there's no Outliers kind, even for a group a Health tab links to", %{
       conn: conn,
       org: org,
       product: product,
       firmware: firmware
     } do
       conn
-      |> visit(outliers_path(org, product) <> "&firmware=#{firmware.uuid}&ram=2048")
+      |> visit(outliers_path(org, product) <> "&peers_firmware=#{firmware.uuid}&peers_ram=2048")
       |> unwrap(&render_async/1)
-      |> assert_has("#signal-tab-overview[aria-current=page]")
-      |> refute_has("#signal-tab-outliers")
+      |> assert_has("#detection-kind-all[aria-current]")
+      |> refute_has("#detection-kind-outlier")
       |> refute_has("#peers-banner")
-    end
-
-    test "a period or search sent anyway finds nothing", %{conn: conn, org: org, product: product} do
-      conn
-      |> visit(page_path(org, product))
-      |> unwrap(fn view ->
-        render_click(view, "outlier-filter", %{"period" => "7d", "search" => "x"})
-        render_async(view)
-      end)
-      |> refute_has("#signal-tab-outliers")
       |> refute_has("#outlier-list")
     end
   end
@@ -466,11 +369,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       on_exit(fn -> Application.put_env(:nerves_hub, :outliers_enabled, true) end)
     end
 
-    test "the page has no Outliers tab", %{conn: conn, org: org, product: product} do
+    test "the page has no Outliers kind", %{conn: conn, org: org, product: product} do
       conn
-      |> visit(page_path(org, product))
-      |> assert_has("#signal-tab-overview[aria-current=page]")
-      |> refute_has("#signal-tab-outliers")
+      |> visit(outliers_path(org, product))
+      |> assert_has("#detection-kind-all[aria-current]")
+      |> refute_has("#detection-kind-outlier")
     end
   end
 

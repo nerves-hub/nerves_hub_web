@@ -5,6 +5,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.HealthDetections.UpdateFailureSettings
   alias NervesHub.Products.Product
   alias NervesHub.Repo
@@ -49,57 +50,45 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
     failing(device, firmware, group, Map.merge(%{ended_at: DateTime.add(DateTime.utc_now(:second), -3_600)}, attrs))
   end
 
-  describe "the Failing updates tab" do
-    test "lists the open ones, confirmed first", context do
+  describe "failing updates on the Detections tab" do
+    defp tab_path(org, product, query \\ ""), do: page_path(org, product, "?tab=detections&kind=update_failure#{query}")
+
+    test "list under their kind, saying how the last one went", context do
       %{conn: conn, org: org, product: product, firmware: firmware, device: device, deployment_group: group} = context
       second = Fixtures.device_fixture(org, product, firmware)
       confirmed = failing(device, firmware, group, %{last: %{"how" => "expired", "progress" => 62}})
       not_yet = suspected(second, firmware, group)
+      Status.update([device.id, second.id])
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices")
       |> assert_has("#nav-health-signals", text: "2 open")
-      |> visit(page_path(org, product, "?tab=failing"))
-      |> assert_has("#signal-tab-failing[aria-current=page]", text: "2")
-      |> assert_has("#failing-summary",
-        text: "1 confirmed, making 1 device Warning · 1 suspected · all updating to #{firmware.version}"
-      )
-      |> assert_has("#failing-#{confirmed.id}", text: device.identifier)
-      |> assert_has("#failing-#{confirmed.id}", text: "Confirmed")
-      |> assert_has("#failing-#{confirmed.id}", text: "4 in a row")
-      |> assert_has("#failing-#{confirmed.id}", text: "last: timed out at 62%")
-      |> assert_has("#failing-#{confirmed.id}", text: firmware.version)
-      |> assert_has("#failing-#{confirmed.id}", text: group.name)
-      |> assert_has("#failing-#{confirmed.id}", text: "Warning")
-      |> assert_has("#failing-not-confirmed", text: "confirmed at the third failure in a row. A success ends it.")
-      |> assert_has("#failing-#{not_yet.id}", text: "Suspected")
-      |> assert_has("#failing-#{not_yet.id}", text: "two more confirm it")
-      |> assert_has("#failing-#{not_yet.id}", text: "Failed once")
-      |> assert_has("#failing-#{not_yet.id}", text: "Not yet")
+      |> visit(page_path(org, product, "?tab=detections"))
+      |> click_link("#detection-kind-update_failure", "Failing updates")
+      |> assert_has("#detection-kind-update_failure[aria-current]", text: "2")
+      |> assert_has("#detection-section-warning #detection-#{confirmed.id}", text: device.identifier)
+      |> assert_has("#detection-#{confirmed.id}", text: "last: timed out at 62%")
+      |> assert_has("#detection-section-suspected #detection-#{not_yet.id}", text: second.identifier)
+      |> assert_has("#failing-footnote", text: "Its deployment group’s penalty box is separate")
     end
 
-    test "is there with analytics off and nothing open", %{conn: conn, org: org, product: product} do
-      conn
-      |> visit(page_path(org, product))
-      |> click_link("#signal-tab-failing", "Failing updates")
-      |> assert_has("#failing-none-open", text: "No device is failing updates")
-    end
-
-    test "narrows to one firmware", context do
+    test "narrow to the firmware they can't take", context do
       %{conn: conn, org: org, product: product, firmware: firmware, device: device, deployment_group: group} = context
       other = %{uuid: Ecto.UUID.generate(), version: "9.9.9"}
       shown = failing(device, firmware, group)
       hidden = failing(Fixtures.device_fixture(org, product, firmware), other, nil)
 
       conn
-      |> visit(page_path(org, product, "?tab=failing"))
-      |> select("Firmware", option: "9.9.9 (1)", exact: false)
-      |> assert_path(page_path(org, product), query_params: %{tab: "failing", firmware: other.uuid})
-      |> assert_has("#failing-#{hidden.id}", text: "Sent by hand")
-      |> refute_has("#failing-#{shown.id}")
+      |> visit(tab_path(org, product))
+      |> within("#detection-filters", &select(&1, "Firmware sent", option: "Update to 9.9.9 (1)"))
+      |> assert_path(page_path(org, product),
+        query_params: %{tab: "detections", kind: "update_failure", detail: other.uuid}
+      )
+      |> assert_has("#detection-#{hidden.id}")
+      |> refute_has("#detection-#{shown.id}")
     end
 
-    test "groups the open ones by firmware, with how it went in its group", context do
+    test "group by firmware, with how it went in its group", context do
       %{conn: conn, org: org, product: product, firmware: firmware, device: device, deployment_group: group} = context
       second = Fixtures.device_fixture(org, product, firmware)
       third = Fixtures.device_fixture(org, product, firmware)
@@ -114,12 +103,13 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
       Fixtures.update_attempt(third, :succeeded, firmware: firmware, deployment_group: group)
 
       conn
-      |> visit(page_path(org, product, "?tab=failing"))
-      |> assert_has("#failing-group[aria-pressed=false]")
-      |> unwrap(&(&1 |> element("#failing-group") |> render_click()))
-      |> assert_path(page_path(org, product), query_params: %{tab: "failing", group: "firmware"})
-      |> assert_has("#failing-group[aria-pressed=true]")
-      |> assert_has("#failing-summary", text: "3 devices failing to reach 2 firmware versions · 3 confirmed")
+      |> visit(tab_path(org, product))
+      |> click_link("#detections-group-firmware", "By firmware")
+      |> assert_path(page_path(org, product),
+        query_params: %{tab: "detections", kind: "update_failure", group: "firmware"}
+      )
+      |> assert_has("#detections-group-firmware[aria-current]")
+      |> refute_has("#detection-list")
       |> within("#failing-firmware-0", fn session ->
         session
         |> assert_has("section", text: "Updating to #{firmware.version}")
@@ -134,7 +124,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
       |> assert_has("#failing-firmware-1 #failing-#{other.id}")
       |> unwrap(&(&1 |> element("#failing-firmware-0 button", "Reverted after booting") |> render_click()))
       |> assert_path(page_path(org, product),
-        query_params: %{tab: "failing", group: "firmware", last: "#{firmware.uuid}:reverted"}
+        query_params: %{
+          tab: "detections",
+          kind: "update_failure",
+          group: "firmware",
+          last: "#{firmware.uuid}:reverted"
+        }
       )
       |> assert_has("#failing-firmware-0 #failing-#{reverted.id}")
       |> refute_has("#failing-firmware-0 #failing-#{fwup.id}")
@@ -143,11 +138,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
       |> assert_has("#failing-firmware-0 #failing-#{fwup.id}")
     end
 
-    test "shows the ones that ended in the last day, and every one in 30 days in Ended", context do
+    test "say in Ended how each ended", context do
       %{conn: conn, org: org, product: product, firmware: firmware, device: device, deployment_group: group} = context
       recovered = ended(device, firmware, group, %{end_reason: :recovered})
 
-      last_week =
+      dismissed =
         ended(Fixtures.device_fixture(org, product, firmware), firmware, group, %{
           end_reason: :dismissed,
           feedback: :expected,
@@ -156,66 +151,14 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
         })
 
       conn
-      |> visit(page_path(org, product, "?tab=failing"))
-      |> assert_has("#failing-recent", text: "1 of 2 in 30 days")
-      |> assert_has("#failing-#{recovered.id}", text: "Recovered")
-      |> assert_has("#failing-#{recovered.id}", text: "took it on the fifth try")
-      |> assert_has("#failing-#{recovered.id}", text: "Warning")
-      |> refute_has("#failing-#{last_week.id}")
-      |> click_link("#failing-all-ended", "All ended")
-      |> assert_path(page_path(org, product), query_params: %{tab: "failing_ended"})
-      |> assert_has("#failing-view-ended[aria-current]")
-      |> assert_has("#failing-#{last_week.id}", text: "Dismissed")
-      |> assert_has("#failing-#{last_week.id}", text: "Expected change")
-      |> assert_has("#failing-#{last_week.id}", text: "“Bench unit, flashed by hand”")
-    end
-
-    test "dismisses one with a note", context do
-      %{conn: conn, user: user, org: org, product: product, firmware: firmware, device: device} = context
-      group = context.deployment_group
-
-      detection = failing(device, firmware, group)
-
-      conn
-      |> visit(page_path(org, product, "?tab=failing"))
-      |> click_button("#failing-#{detection.id}-dismiss", "Dismiss")
-      |> assert_has("#failing-dismiss", text: "Failing updates on #{device.identifier}")
-      |> assert_has("#failing-dismiss", text: "Not looked at again while it’s sent #{firmware.version}.")
-      |> assert_has("#failing-dismiss", text: "a sign it may take too few failures in a row to confirm one")
-      |> within("#failing-dismiss-form", fn session ->
-        session
-        |> choose("Expected change", exact: false)
-        |> fill_in("Note", with: "Bench unit")
-      end)
-      |> click_button("#failing-dismiss button[type=submit]", "Dismiss")
-      |> assert_has("div", text: "Failing updates dismissed.")
-      |> refute_has("#failing-open #failing-#{detection.id}")
-      |> assert_has("#failing-recent #failing-#{detection.id}", text: "Expected change")
-
-      assert %Detection{end_reason: :dismissed, feedback: :expected, note: "Bench unit", feedback_by_id: user_id} =
-               Repo.reload!(detection)
-
-      assert user_id == user.id
-    end
-
-    test "a viewer reads them but can't dismiss one", context do
-      %{org: org, product: product, firmware: firmware, device: device, deployment_group: group} = context
-      detection = failing(device, firmware, group)
-      viewer = member(org, %{role: :view})
-
-      session =
-        viewer
-        |> signed_in_conn()
-        |> visit(page_path(org, product, "?tab=failing"))
-        |> assert_has("#failing-#{detection.id}")
-        |> refute_has("#failing-#{detection.id}-dismiss")
-
-      Process.flag(:trap_exit, true)
-
-      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
-               catch_exit(unwrap(session, &render_click(&1, "failing-dismiss-open", %{"id" => "#{detection.id}"})))
-
-      assert %Detection{ended_at: nil} = Repo.reload!(detection)
+      |> visit(tab_path(org, product))
+      |> refute_has("#detection-#{recovered.id}")
+      |> click_link("#detections-ended", "Ended")
+      |> assert_has("#detection-#{recovered.id}", text: "Recovered")
+      |> assert_has("#detection-#{recovered.id}", text: "took it on the fifth try")
+      |> assert_has("#detection-#{dismissed.id}", text: "Dismissed")
+      |> assert_has("#detection-#{dismissed.id}", text: "Expected change")
+      |> assert_has("#detection-#{dismissed.id}", text: "“Bench unit, flashed by hand”")
     end
 
     test "a member limited to tagged devices sees only theirs, and no release stats", context do
@@ -228,23 +171,21 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
 
       limited
       |> signed_in_conn()
-      |> visit(page_path(org, product, "?tab=failing&group=firmware"))
+      |> visit(tab_path(org, product, "&group=firmware"))
       |> assert_has("#failing-#{shown.id}")
       |> refute_has("#failing-#{hidden.id}")
-      |> assert_has("#failing-summary", text: "1 confirmed")
       |> assert_has("#failing-firmware-0", text: "1 device failing")
       |> refute_has("#failing-firmware-0", text: "attempts to send it failed")
       |> refute_has("#failing-firmware-0-stats")
     end
 
-    test "says when failing updates are off", %{conn: conn, user: user, org: org, product: product} do
+    test "are left out once they're off", %{conn: conn, user: user, org: org, product: product} do
       {:ok, product} = HealthDetections.save_update_failures(product, %{enabled: false}, user)
 
       conn
-      |> visit(page_path(org, product, "?tab=failing"))
-      |> assert_has("#failing-off", text: "Failing updates are off for this product")
-      |> click_link("#failing-off a", "Go to Settings")
-      |> assert_path(page_path(org, product), query_params: %{tab: "settings", section: "update_failures"})
+      |> visit(tab_path(org, product))
+      |> refute_has("#detection-kind-update_failure")
+      |> assert_has("#detection-kind-all[aria-current]")
     end
   end
 
@@ -257,10 +198,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
 
     defp save(session), do: unwrap(session, &(&1 |> form("#update-failures-settings-form") |> render_submit()))
 
-    test "are where the Settings link opens", %{conn: conn, org: org, product: product} do
+    test "are where the kind's settings link opens", %{conn: conn, org: org, product: product} do
       conn
-      |> visit(page_path(org, product, "?tab=failing"))
-      |> click_link("#failing-settings-link", "Settings")
+      |> visit(page_path(org, product, "?tab=detections&kind=update_failure"))
+      |> click_link("#detections-summary a", "Failing updates settings")
       |> assert_has("#settings-section-update_failures[aria-current=page]", text: "On")
       |> assert_has("#update-failures-settings", text: "Look for failing updates")
     end

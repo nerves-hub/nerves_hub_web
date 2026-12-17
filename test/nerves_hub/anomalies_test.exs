@@ -256,6 +256,18 @@ defmodule NervesHub.AnomaliesTest do
     end
   end
 
+  describe "judged?/1" do
+    test "is whether the product is in judged_product_ids/0", %{product: product} do
+      for mode <- [:off, :preview, :on] do
+        product = set_mode(product, mode)
+        assert Anomalies.judged?(product) == product.id in Anomalies.judged_product_ids()
+      end
+
+      refute Anomalies.judged?(set_mode(product, :off))
+      assert Anomalies.judged?(set_mode(product, :preview))
+    end
+  end
+
   describe "a person's reads" do
     test "return nothing unless the product's mode lets the scope see them", context do
       %{owner: owner, product: product, device: device} = context

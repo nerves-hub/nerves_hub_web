@@ -3,13 +3,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
 
   alias NervesHub.Accounts
   alias NervesHub.Fixtures
-  alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.Products.Product
   alias NervesHub.Repo
 
-  defp page_path(org, product, query \\ ""), do: "/org/#{org.name}/#{product.name}/health#{query}"
+  defp page_path(org, product, query), do: "/org/#{org.name}/#{product.name}/health#{query}"
 
   defp member(org, attrs) do
     user = Fixtures.user_fixture()
@@ -34,14 +33,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
     )
   end
 
-  describe "the Flapping connections tab" do
-    test "lists the open ones, confirmed first", %{
-      conn: conn,
-      org: org,
-      product: product,
-      firmware: firmware,
-      device: device
-    } do
+  describe "flapping connections on the Detections tab" do
+    defp tab_path(org, product, query \\ ""), do: page_path(org, product, "?tab=detections&kind=flapping#{query}")
+
+    test "list under their kind, saying how often each usually drops", context do
+      %{conn: conn, org: org, product: product, firmware: firmware, device: device} = context
       second = Fixtures.device_fixture(org, product, firmware)
       confirmed = Fixtures.flapping_detection_fixture(device)
       not_yet = suspected(second, %{metadata: %{"drops" => [], "interface" => "cellular"}})
@@ -49,60 +45,20 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices")
       |> assert_has("#nav-health-signals", text: "2 open")
-      |> visit(page_path(org, product, "?tab=flapping"))
-      |> assert_has("#signal-tab-flapping[aria-current=page]", text: "2")
-      |> assert_has("#flapping-summary", text: "1 confirmed · 1 suspected")
-      |> assert_has("#flapping-#{confirmed.id}", text: device.identifier)
-      |> assert_has("#flapping-#{confirmed.id}", text: "Confirmed")
-      |> assert_has("#flapping-#{confirmed.id}", text: "5 drops in 2 h")
-      |> assert_has("#flapping-#{confirmed.id}", text: "usually 1 a day")
-      |> assert_has("#flapping-#{confirmed.id}", text: "Wi-Fi")
-      |> assert_has("#flapping-not-confirmed", text: "confirmed if still dropping 90 minutes after the third drop")
-      |> assert_has("#flapping-#{not_yet.id}", text: "Suspected")
-      |> assert_has("#flapping-#{not_yet.id}", text: "confirms at")
-      |> assert_has("#flapping-#{not_yet.id}", text: "Cellular")
-      |> assert_has("#signal-tab-flapping", text: "2")
+      |> visit(page_path(org, product, "?tab=detections"))
+      |> click_link("#detection-kind-flapping", "Flapping connections")
+      |> assert_has("#detection-kind-flapping[aria-current]", text: "2")
+      |> assert_has("#detection-#{confirmed.id}", text: device.identifier)
+      |> assert_has("#detection-#{confirmed.id}", text: "usually 1 a day, Wi-Fi")
+      |> assert_has("#detection-section-suspected #detection-#{not_yet.id}", text: "Cellular")
+      |> assert_has("#flapping-footnote", text: "Going to sleep or rebooting doesn’t count")
     end
 
-    test "sits after the Overview and History with anomalies and outliers off", %{
-      conn: conn,
-      org: org,
-      product: product
-    } do
-      product = product |> Ecto.Changeset.change(outliers_enabled: false) |> Repo.update!()
-
-      conn
-      |> visit(page_path(org, product))
-      |> assert_has("#signal-tab-overview[aria-current=page]")
-      |> assert_has("#signal-tab-history")
-      |> refute_has("#signal-tab-anomalies")
-      |> refute_has("#signal-tab-outliers")
-      |> click_link("#signal-tab-flapping", "Flapping connections")
-      |> assert_has("#flapping-none-open", text: "No device is flapping")
-    end
-
-    test "narrows to one connection type", %{conn: conn, org: org, product: product, firmware: firmware, device: device} do
-      on_wifi = Fixtures.flapping_detection_fixture(device)
-
-      on_cellular =
-        Fixtures.flapping_detection_fixture(Fixtures.device_fixture(org, product, firmware), %{
-          metadata: %{"drops" => [], "interface" => "cellular"}
-        })
-
-      conn
-      |> visit(page_path(org, product, "?tab=flapping"))
-      |> select("Connection type", option: "Cellular (1)", exact: false)
-      |> assert_path(page_path(org, product), query_params: %{tab: "flapping", interface: "cellular"})
-      |> assert_has("#flapping-#{on_cellular.id}")
-      |> refute_has("#flapping-#{on_wifi.id}")
-    end
-
-    test "shows the ones that ended in the last day, and every one in 30 days in Ended", context do
+    test "say in Ended how each ended", context do
       %{conn: conn, org: org, product: product, firmware: firmware, device: device} = context
       recovered = ended(device, %{end_reason: :recovered})
-      never = ended(Fixtures.device_fixture(org, product, firmware), %{end_reason: :recovered, stage: :suspected})
 
-      last_week =
+      dismissed =
         ended(Fixtures.device_fixture(org, product, firmware), %{
           end_reason: :dismissed,
           feedback: :expected,
@@ -111,39 +67,29 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
         })
 
       conn
-      |> visit(page_path(org, product, "?tab=flapping"))
-      |> assert_has("#flapping-recent", text: "2 of 3 in 30 days")
-      |> assert_has("#flapping-#{recovered.id}", text: "Recovered")
-      |> assert_has("#flapping-#{recovered.id}", text: "held on 2 h")
-      |> assert_has("#flapping-#{never.id}", text: "Ended, suspected")
-      |> assert_has("#flapping-#{never.id}", text: "never confirmed")
-      |> refute_has("#flapping-#{last_week.id}")
-      |> click_link("#flapping-all-ended", "All ended")
-      |> assert_path(page_path(org, product), query_params: %{tab: "flapping_ended"})
-      |> assert_has("#flapping-view-ended[aria-current]")
-      |> assert_has("#flapping-#{last_week.id}", text: "Dismissed")
-      |> assert_has("#flapping-#{last_week.id}", text: "Expected change")
-      |> assert_has("#flapping-#{last_week.id}", text: "“Swapping the antenna”")
-      |> assert_has("#flapping-#{recovered.id}")
+      |> visit(tab_path(org, product, "&view=ended"))
+      |> assert_has("#detection-#{recovered.id}", text: "Recovered")
+      |> assert_has("#detection-#{dismissed.id}", text: "Dismissed")
+      |> assert_has("#detection-#{dismissed.id}", text: "Expected change")
+      |> assert_has("#detection-#{dismissed.id}", text: "“Swapping the antenna”")
     end
 
-    test "dismisses one with a note", %{conn: conn, user: user, org: org, product: product, device: device} do
+    test "dismissing one says when it's looked at again", context do
+      %{conn: conn, user: user, org: org, product: product, device: device} = context
       detection = Fixtures.flapping_detection_fixture(device)
 
       conn
-      |> visit(page_path(org, product, "?tab=flapping"))
-      |> click_button("#flapping-#{detection.id}-dismiss", "Dismiss")
-      |> assert_has("#flapping-dismiss", text: "Flapping connection on #{device.identifier}")
-      |> assert_has("#flapping-dismiss", text: "Not looked at again until it holds a connection for 2 hours.")
-      |> within("#flapping-dismiss-form", fn session ->
+      |> visit(tab_path(org, product))
+      |> click_button("#detection-#{detection.id}-dismiss", "Dismiss")
+      |> assert_has("#detection-dismiss", text: "until the device holds one connection for 2 hours")
+      |> within("#detection-dismiss-form", fn session ->
         session
         |> choose("Not a problem", exact: false)
         |> fill_in("Note", with: "Router rebooting")
       end)
-      |> click_button("#flapping-dismiss button[type=submit]", "Dismiss")
-      |> assert_has("div", text: "Flapping connection dismissed.")
-      |> refute_has("#flapping-open #flapping-#{detection.id}")
-      |> assert_has("#flapping-recent #flapping-#{detection.id}", text: "Not a problem")
+      |> click_button("#detection-dismiss button[form=detection-dismiss-form]", "Dismiss")
+      |> assert_has("div", text: "Flapping connections dismissed.")
+      |> refute_has("#detection-list #detection-#{detection.id}")
 
       assert %Detection{
                end_reason: :dismissed,
@@ -154,51 +100,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
                Repo.reload!(detection)
 
       assert user_id == user.id
-    end
-
-    test "a viewer reads them but can't dismiss one", %{org: org, product: product, device: device} do
-      detection = Fixtures.flapping_detection_fixture(device)
-      viewer = member(org, %{role: :view})
-
-      session =
-        viewer
-        |> signed_in_conn()
-        |> visit(page_path(org, product, "?tab=flapping"))
-        |> assert_has("#flapping-#{detection.id}")
-        |> refute_has("#flapping-#{detection.id}-dismiss")
-
-      Process.flag(:trap_exit, true)
-
-      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
-               catch_exit(unwrap(session, &render_click(&1, "flapping-dismiss-open", %{"id" => "#{detection.id}"})))
-
-      assert %Detection{ended_at: nil} = Repo.reload!(detection)
-    end
-
-    test "a member limited to tagged devices sees only theirs", context do
-      %{org: org, product: product, firmware: firmware, device: untagged} = context
-      tagged = Fixtures.device_fixture(org, product, firmware, %{tags: ["support"]})
-      hidden = Fixtures.flapping_detection_fixture(untagged)
-      shown = Fixtures.flapping_detection_fixture(tagged)
-      role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
-      limited = member(org, %{org_role_id: role.id})
-
-      limited
-      |> signed_in_conn()
-      |> visit(page_path(org, product, "?tab=flapping"))
-      |> assert_has("#flapping-#{shown.id}")
-      |> refute_has("#flapping-#{hidden.id}")
-      |> assert_has("#flapping-summary", text: "1 confirmed")
-    end
-
-    test "says when flapping connections are off", %{conn: conn, user: user, org: org, product: product} do
-      {:ok, product} = HealthDetections.save_flapping(product, %{enabled: false}, user)
-
-      conn
-      |> visit(page_path(org, product, "?tab=flapping"))
-      |> assert_has("#flapping-off", text: "Flapping connections are off for this product")
-      |> click_link("#flapping-off a", "Go to Settings")
-      |> assert_path(page_path(org, product), query_params: %{tab: "settings", section: "flapping"})
     end
   end
 
@@ -211,10 +112,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
 
     defp save(session), do: unwrap(session, &(&1 |> form("#flapping-settings-form") |> render_submit()))
 
-    test "are where the Settings tab opens", %{conn: conn, org: org, product: product} do
+    test "are where the kind's settings link opens", %{conn: conn, org: org, product: product} do
       conn
-      |> visit(page_path(org, product, "?tab=flapping"))
-      |> click_link("#flapping-settings-link", "Settings")
+      |> visit(page_path(org, product, "?tab=detections&kind=flapping"))
+      |> click_link("#detections-summary a", "Flapping connections settings")
       |> assert_has("#settings-section-flapping[aria-current=page]", text: "On")
       |> assert_has("#flapping-settings", text: "Look for flapping connections")
       |> assert_has("#flapping-settings", text: "Defaults: 3 in 1 hour · 90 minutes · 2 hours")

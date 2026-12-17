@@ -187,6 +187,17 @@ defmodule NervesHub.Anomalies do
   def enabled?(), do: Application.get_env(:nerves_hub, :anomalies_enabled, true)
 
   @doc """
+  Whether the detectors judge `product`'s devices, as `judged_product_ids/0`
+  has it: the instance has anomalies on and the product isn't `:off`.
+
+  The peers detector keeps a product's outliers only while it's judged, so
+  where it isn't, a page that lists outliers shows the ones
+  `NervesHub.Insights.Outliers.find/3` finds instead.
+  """
+  @spec judged?(Product.t()) :: boolean()
+  def judged?(%Product{anomalies: mode, deleted_at: deleted_at}), do: enabled?() and mode != :off and is_nil(deleted_at)
+
+  @doc """
   Whether `scope` sees anomalies in `product` at all: always when it's `:on`,
   only for a server admin when it's in `:preview`, and never where the
   instance has them off (`enabled?/0`).

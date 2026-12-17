@@ -145,6 +145,32 @@ Unhealthy and Warning, by what it counts as in the product now. The chart
 marks the day a firmware version was first sent out by a deployment
 release.
 
+The Detections tab lists every detection the member may see, of every
+kind the product has on, in one list (`HealthDetections.DetectionList`,
+drawn by `Components.Detections`). Open, it's split by what each does to
+its device's health: making devices Unhealthy, making them Warning, not
+counting, and not confirmed yet, each showing five until asked for the
+rest, from the device's `causes`; or by device (`group=device`), under each
+device's status. Ended (`view=ended`), it's every one that ended in the
+last 30 days, by the day it ended, saying how it ended and what it did to
+health while it was open. Each row has the device, what it is, a strip of
+its recent history and its stage, with Dismiss for a member with the
+kind's permission, through one dialog for every kind. Filters narrow it by
+health, by a metric, alarm name, network or firmware sent (`detail`,
+depending on the kind), by the device's firmware and by identifier.
+
+A rail beside the list counts the open ones of each kind, split by what
+they do to health, and picks one (`kind`), which brings the kind's own
+tools: failing updates group by the firmware they can't take
+(`group=firmware`), alarms group by name (`group=alarm`), anomalies show
+each one's last day and how far their usual ranges have got, and outliers
+put the strips of a group's devices over the list. Where the peers
+detector keeps no outliers (anomalies are off for the product,
+`Anomalies.judged?/1`), outliers list the ones `Outliers.find/3` finds
+instead, apart from All in the rail since they aren't detections. A link
+to one of the tabs each kind had before opens this tab on that kind. Every
+read takes the member's scope.
+
 The Health signals page's Settings tab opens on Health status, where a
 member with `product:update` chooses what each kind counts as, beside how
 many of each are open now on the devices they see
@@ -237,10 +263,9 @@ table shares with anomalies mean:
 
 ### Where it shows
 
-The product's Health signals page has a Flapping connections tab: the open
-ones, confirmed then suspected, with their drops over the last day on a
-strip, and the ones that ended in the last day; or every one that ended in
-the last 30 days. The Settings tab has a Flapping connections section, where
+The product's Health signals page lists them on its Detections tab, under
+Flapping connections, each with its drops over the last day on a strip,
+and narrows them to a network (`detail`). The Settings tab has a Flapping connections section, where
 a member with `product:update` changes the numbers or turns flapping off.
 Beside the numbers is how many devices they would have suspected and
 confirmed over the last week (`HealthDetections.replay_flapping/3`), shown
@@ -326,15 +351,13 @@ them.
 
 ### Where it shows
 
-The Health signals page has a Failing updates tab (`Components.FailingUpdates`):
-the open ones, confirmed first, with the ones ended in the last day under
-them, and every one ended in the last 30 days on its Ended view. Each row
-has the device, its stage, how many in a row and how the last one ended,
-the firmware it was sent, a strip of its failures over 14 days, and what it
-counts as, with Dismiss for a member with `health_detection:dismiss`. A
-select narrows it to the devices failing to reach one firmware (`firmware`
-in the URL), and a button beside it groups them by firmware instead
-(`group=firmware`): a card for each, with how many attempts to send it
+The Health signals page lists them on its Detections tab, under Failing
+updates. Each row has the device, its stage, how the last one ended, and a
+strip of its failures over 14 days, with Dismiss for a member with
+`health_detection:dismiss`. A select narrows it to the devices failing to
+reach one firmware (`detail` in the URL), and By firmware groups them
+instead (`group=firmware`, drawn by `Components.FailingUpdates`): a card
+for each, with how many attempts to send it
 failed since its release and how many devices took it
 (`UpdateFailures.release_stats/2`, only for a member who sees every device,
 since a deployment group's pages are closed to the others), and chips that
@@ -488,19 +511,16 @@ was at least 10 minutes before.
 
 ### Where it shows
 
-The product's Health signals page has an Alarms tab
-(`HealthDetections.AlarmList`, drawn by `Components.AlarmDetections`): the
-open ones, confirmed then suspected, the confirmed that count for most at
-the top, and the ones that ended in the last day; or every one that ended
-in the last 30 days. One that ended because its name is now ignored reads
-Ignored. Each row names the alarm whole, with what the device
-said about it, when and how often it was raised, its raises and clears over
-the last day on a strip, and what it does to the device's health by its
-rule. The header counts the devices the confirmed ones make Unhealthy and
-Warning, and how many of the product's rules ignore alarms, built-ins
-included, linked to its settings, and the list narrows to one alarm name.
-The open ones can be grouped by
-name instead (`group=alarm`): a card for each name, those that count as
+The product's Health signals page lists them on its Detections tab, under
+Alarms. One that ended because its name is now ignored reads Ignored. Each
+row names the alarm whole, with what the device said about it, how often
+it was raised and whether it has cleared, and its raises and clears over
+the last day on a strip. The note under the list says how many of the
+product's rules ignore alarms, built-ins included, linked to its settings,
+and the list narrows to one alarm name (`detail`). The open ones can be
+grouped by name instead (`group=alarm`, read by
+`HealthDetections.AlarmList`, drawn by `Components.AlarmDetections`): a
+card for each name, those that count as
 Unhealthy once confirmed first, then Warning, then those that don't count,
 and within each the name the most devices raise. A card says which rule
 decides the name, how many devices raise it, and what it makes them now,

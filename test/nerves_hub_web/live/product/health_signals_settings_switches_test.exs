@@ -226,14 +226,14 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       assert "disk_used_percentage" in Outliers.metrics(Repo.reload!(product))
     end
 
-    test "a refused save takes the Outliers tab away if someone else turned them off", context do
+    test "a refused save takes outliers off the page if someone else turned them off", context do
       %{conn: conn, org: org, product: product, user: user} = context
 
       session =
         conn
         |> visit(outliers_path(org, product))
         |> settled()
-        |> assert_has("#signal-tab-outliers")
+        |> assert_has("#settings-section-outliers-count", text: "5 metrics")
         |> click_button(row("family:disk") <> " button[aria-label='Remove Disk']", "")
 
       {:ok, _saved} = Anomalies.save_outliers(product, %{enabled: false, metrics: Outliers.default_metrics()}, user)
@@ -241,7 +241,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       session
       |> unwrap(&(&1 |> form("#outlier-settings-form") |> render_submit()))
       |> assert_has("[role=alert]", text: "Someone else saved changes to these settings.")
-      |> refute_has("#signal-tab-outliers")
+      |> assert_has("#settings-section-outliers-count", text: "Off")
+      |> click_link("#signal-tab-detections", "Detections")
+      |> refute_has("#detection-kind-outlier")
     end
 
     test "turning it off asks first, and Cancel keeps it on", %{conn: conn, org: org, product: product} do
@@ -268,7 +270,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       |> assert_has("[role=alert]", text: "Saved. Outliers are off for this product.")
       |> assert_has("#settings-section-outliers-count", text: "Off")
       |> assert_has("#outliers-switch-line", text: "Turning it on compares devices again at the next hourly check.")
-      |> refute_has("#signal-tab-outliers")
+      |> click_link("#signal-tab-detections", "Detections")
+      |> refute_has("#detection-kind-outlier")
 
       refute Repo.reload!(product).outliers_enabled
     end
@@ -286,7 +289,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       |> click_button("#outliers-off-confirm-save", "Turn off outliers")
       |> settled()
       |> assert_has("[role=alert]", text: "Saved. Outliers are off for this product.")
-      |> refute_has("#signal-tab-outliers")
+      |> click_link("#signal-tab-detections", "Detections")
+      |> refute_has("#detection-kind-outlier")
+      |> refute_has("#peers-banner")
     end
 
     test "turning it back on doesn't ask", %{conn: conn, org: org, product: product} do
@@ -302,7 +307,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       |> settled()
       |> refute_has("#outliers-off-confirm")
       |> assert_has("[role=alert]", text: "Saved. Devices are compared on these metrics from now on.")
-      |> assert_has("#signal-tab-outliers")
+      |> click_link("#signal-tab-detections", "Detections")
+      |> assert_has("#detection-kind-outlier")
 
       assert Repo.reload!(product).outliers_enabled
     end
@@ -391,7 +397,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       |> unwrap(&(&1 |> form("#anomaly-metrics") |> render_submit()))
       |> click_button("#anomaly-metrics-save-confirm", "Turn off")
       |> assert_has("[role=alert]", text: "Stopped watching for anomalies.")
-      |> refute_has("#signal-tab-anomalies")
+      |> click_link("#signal-tab-detections", "Detections")
+      |> refute_has("#detection-kind-anomaly")
 
       assert Repo.reload!(product).anomalies == :off
     end

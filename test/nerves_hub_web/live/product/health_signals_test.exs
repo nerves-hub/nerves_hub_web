@@ -9,6 +9,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Anomalies.Metric
   alias NervesHub.AuditLogs.AuditLog
+  alias NervesHub.Devices.DeviceFirmware
+  alias NervesHub.Firmwares.FirmwareMetadata
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
   alias NervesHub.Products.Product
@@ -53,7 +55,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
   end
 
   defp page_path(org, product), do: "/org/#{org.name}/#{product.name}/health"
-  defp anomalies_path(org, product), do: page_path(org, product) <> "?tab=open"
+  defp anomalies_path(org, product), do: page_path(org, product) <> "?tab=detections&kind=anomaly"
+  defp ended_path(org, product), do: anomalies_path(org, product) <> "&view=ended"
 
   defp member(org, attrs) do
     user = Fixtures.user_fixture()
@@ -81,10 +84,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       |> visit(page_path(org, product))
       |> assert_has("#signal-tab-overview[aria-current=page]")
       |> assert_has("#health-figures")
-      |> refute_has("#signal-tab-anomalies")
-      |> refute_has("#signal-tab-outliers")
-      |> refute_has("#signal-tab-flapping")
       |> refute_has("#signal-tab-history")
+      |> click_link("#signal-tab-detections", "Detections")
+      |> assert_has("#detection-kind-threshold")
+      |> refute_has("#detection-kind-anomaly")
+      |> refute_has("#detection-kind-outlier")
+      |> refute_has("#detection-kind-flapping")
     end
 
     test "the page holds the outliers beside health status", %{conn: conn, org: org, product: product} do
@@ -95,9 +100,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       |> visit(page_path(org, product))
       |> assert_has("h1", text: "Health signals")
       |> assert_has("#signal-tab-overview[aria-current=page]")
-      |> assert_has("#signal-tab-outliers")
-      |> refute_has("#signal-tab-anomalies")
       |> refute_has("#health-signals-early-release")
+      |> click_link("#signal-tab-detections", "Detections")
+      |> assert_has("#detection-kind-outlier")
+      |> refute_has("#detection-kind-anomaly")
     end
 
     test "its Settings tab offers to turn them on, and leaves them out of health status", context do
@@ -120,8 +126,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
 
     conn
     |> visit("/org/#{org.name}/#{product.name}/anomalies?tab=ended")
-    |> assert_path(page_path(org, product), query_params: %{tab: "ended"})
-    |> assert_has("#anomaly-tab-ended[aria-current]")
+    |> assert_path(page_path(org, product), query_params: %{tab: "detections", kind: "anomaly", view: "ended"})
+    |> assert_has("#detection-kind-anomaly[aria-current]")
+    |> assert_has("#detections-ended[aria-current]")
   end
 
   describe "in preview" do
@@ -136,8 +143,9 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
 
       conn
       |> visit(anomalies_path(org, product))
-      |> assert_has("#signal-tab-overview[aria-current=page]")
-      |> refute_has("#signal-tab-anomalies")
+      |> assert_has("#signal-tab-detections[aria-current=page]")
+      |> refute_has("#detection-kind-anomaly")
+      |> assert_has("#detections-none-open")
       |> refute_has("#anomalies-preview")
       |> refute_has("#nav-health-signals", text: "open")
     end
@@ -149,7 +157,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       |> visit(anomalies_path(org, product))
       |> assert_has("#anomalies-preview", text: "only server admins see anomalies for this product")
       |> assert_has("#nav-health-signals", text: "1 open")
-      |> assert_has("#anomaly-list [role=row]", text: "Memory")
+      |> assert_has("#detection-list [role=row]", text: "Memory anomaly")
     end
   end
 
@@ -169,24 +177,26 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       )
     end
 
-    test "lists only the open ones, and counts the ones that ended in the last 7 days", context do
+    test "lists the open ones under their kind, with what each reads now", context do
       %{conn: conn, org: org, product: product, device: device} = context
       open = anomaly(product, device)
       recovered = ended(product, device, :recovered, %{key: "cpu_usage_percent", peak: 70.0})
 
       conn
-      |> visit(anomalies_path(org, product))
-      |> assert_has("#signal-tab-anomalies[aria-current=page]", text: "1")
-      |> assert_has("#anomaly-tab-ended", text: "1 in 7 days")
+      |> visit(page_path(org, product) <> "?tab=detections")
       |> assert_has("#nav-health-signals", text: "1 open")
-      |> assert_has("#anomaly-#{open.id}", text: device.identifier)
-      |> assert_has("#anomaly-#{open.id}", text: "1,288 MB now, usually 1,150–1,210 MB")
-      |> assert_has("#anomaly-#{open.id}", text: "Suspected")
-      |> refute_has("#anomaly-#{recovered.id}")
-      |> click_link("#anomaly-tab-ended", "Ended")
-      |> assert_has("#anomaly-#{recovered.id}", text: "Back in its usual range")
-      |> assert_has("#anomaly-#{recovered.id}", text: "70% at its peak")
-      |> refute_has("#anomaly-#{open.id}")
+      |> click_link("#detection-kind-anomaly", "Anomalies")
+      |> assert_has("#detection-kind-anomaly[aria-current]", text: "1")
+      |> assert_has("#detection-#{open.id}", text: device.identifier)
+      |> assert_has("#detection-#{open.id}", text: "Memory anomaly")
+      |> assert_has("#detection-#{open.id}", text: "1,288 MB now, usually 1,150–1,210 MB")
+      |> assert_has("#detection-#{open.id}", text: "Suspected")
+      |> refute_has("#detection-#{recovered.id}")
+      |> assert_has("#detections-ended", text: "1")
+      |> click_link("#detections-ended", "Ended")
+      |> assert_has("#detection-#{recovered.id}", text: "Recovered")
+      |> assert_has("#detection-#{recovered.id}", text: "70% at its peak")
+      |> refute_has("#detection-#{open.id}")
     end
 
     test "says when nothing is open, even with some that ended", context do
@@ -195,11 +205,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
 
       conn
       |> visit(anomalies_path(org, product))
-      |> assert_has("#anomalies-none-open", text: "Nothing out of its usual range")
-      |> refute_has("#anomaly-#{recovered.id}")
+      |> assert_has("#detections-none-open")
+      |> refute_has("#detection-#{recovered.id}")
     end
 
-    test "filters by metric and device, and says when nothing matches", context do
+    test "narrows to a metric and a device, and says when nothing matches", context do
       %{conn: conn, org: org, product: product, firmware: firmware, device: device} = context
       other = Fixtures.device_fixture(org, product, firmware, %{identifier: "kiosk-load"})
       memory = anomaly(product, device)
@@ -207,31 +217,42 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
 
       conn
       |> visit(anomalies_path(org, product))
-      |> click_link("#anomaly-metric-load", "Load")
-      |> assert_has("#anomaly-#{load.id}")
-      |> refute_has("#anomaly-#{memory.id}")
-      |> assert_path(page_path(org, product), query_params: %{tab: "open", metric: "load"})
-      |> click_link("#anomaly-metric-all", "All metrics")
-      |> fill_in("Search devices", with: "kiosk")
-      |> assert_has("#anomaly-#{load.id}")
-      |> refute_has("#anomaly-#{memory.id}")
-      |> fill_in("Search devices", with: "nothing-like-it")
-      |> assert_has("#anomalies-no-matches")
+      |> within("#detection-filters", &select(&1, "Metric", option: "Load (5 min) (1)"))
+      |> assert_has("#detection-#{load.id}")
+      |> refute_has("#detection-#{memory.id}")
+      |> assert_path(page_path(org, product), query_params: %{tab: "detections", kind: "anomaly", detail: "load_5min"})
+      |> within("#detection-filters", &select(&1, "Metric", option: "Any metric"))
+      |> within("#detection-filters", &fill_in(&1, "Search devices", with: "kiosk"))
+      |> assert_has("#detection-#{load.id}")
+      |> refute_has("#detection-#{memory.id}")
+      |> within("#detection-filters", &fill_in(&1, "Search devices", with: "nothing-like-it"))
+      |> assert_has("#detections-no-matches")
     end
 
-    test "lists the ended ones on their own tab, by how they ended", context do
+    test "lists the ended ones by day, saying how each ended", context do
       %{conn: conn, org: org, product: product, device: device} = context
       recovered = ended(product, device, :recovered)
       offline = ended(product, device, :offline, %{key: "disk_used_percentage", peak: 51.0})
+      reset = ended(product, device, :reset, %{key: "load_5min", latest: 4.2})
+      Repo.delete_all(Ecto.Query.where(DeviceFirmware, device_id: ^device.id))
+
+      Repo.insert!(%DeviceFirmware{
+        device_id: device.id,
+        firmware_metadata: %FirmwareMetadata{
+          uuid: Ecto.UUID.generate(),
+          version: "3.0.0",
+          product: "valid product",
+          architecture: "x86_64",
+          platform: "platform"
+        },
+        inserted_at: %{DateTime.add(reset.started_at, 60) | microsecond: {0, 6}}
+      })
 
       conn
-      |> visit(anomalies_path(org, product))
-      |> click_link("#anomaly-tab-ended", "Ended")
-      |> assert_has("#anomaly-#{offline.id}", text: "Device went offline")
-      |> assert_has("#anomaly-#{recovered.id}", text: "Back in its usual range")
-      |> select("How it ended", option: "Went offline")
-      |> assert_has("#anomaly-#{offline.id}")
-      |> refute_has("#anomaly-#{recovered.id}")
+      |> visit(ended_path(org, product))
+      |> assert_has("#detection-#{offline.id}", text: "Went offline")
+      |> assert_has("#detection-#{recovered.id}", text: "Recovered")
+      |> assert_has("#detection-#{reset.id}", text: "Updated to 3.0.0")
     end
 
     test "dismisses one with a note", %{conn: conn, org: org, product: product, device: device} do
@@ -239,20 +260,20 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
 
       conn
       |> visit(anomalies_path(org, product))
-      |> unwrap(&render_click(&1, "dismiss-open", %{"id" => id, "feedback" => "not_a_problem"}))
-      |> assert_has("#anomaly-dismiss", text: "Memory on #{device.identifier}")
-      |> within("#anomaly-dismiss-form", fn session ->
+      |> click_button("#detection-#{id}-dismiss", "Dismiss")
+      |> assert_has("#detection-dismiss", text: "Dismiss Memory anomaly?")
+      |> assert_has("#detection-dismiss", text: device.identifier)
+      |> within("#detection-dismiss-form", fn session ->
         session
         |> choose("Expected change", exact: false)
         |> fill_in("Note", with: "New cache size")
       end)
-      |> click_button("Dismiss")
-      |> assert_has("div", text: "Anomaly dismissed.")
-      |> refute_has("#anomaly-#{id}")
-      |> click_link("#anomaly-tab-ended", "Ended")
-      |> assert_has("#anomaly-#{id}", text: "Marked as an expected change")
-      |> assert_has("#anomaly-#{id}", text: "“New cache size”")
-      |> assert_has("#anomaly-#{id}", text: "Expected · Jeff")
+      |> click_button("#detection-dismiss button[form=detection-dismiss-form]", "Dismiss")
+      |> assert_has("div", text: "Memory anomaly dismissed.")
+      |> refute_has("#detection-#{id}")
+      |> click_link("#detections-ended", "Ended")
+      |> assert_has("#detection-#{id}", text: "Dismissed")
+      |> assert_has("#detection-#{id}", text: "Expected change")
 
       assert %Anomaly{end_reason: :dismissed, feedback: :expected, note: "New cache size"} = Repo.get!(Anomaly, id)
     end
@@ -261,11 +282,10 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       %{id: id} = ended(product, device, :recovered)
 
       conn
-      |> visit(anomalies_path(org, product))
-      |> click_link("#anomaly-tab-ended", "Ended")
-      |> within("#anomaly-#{id}", &click_button(&1, "Useful"))
-      |> assert_has("#anomaly-#{id}", text: "Useful · Jeff")
-      |> refute_has("#anomaly-#{id} button", text: "Not useful")
+      |> visit(ended_path(org, product))
+      |> click_button("#detection-#{id}-rate button", "Useful")
+      |> assert_has("#detection-#{id}", text: "Useful")
+      |> refute_has("#detection-#{id}-useful")
 
       assert %Anomaly{rating: :useful} = Repo.get!(Anomaly, id)
 
@@ -284,11 +304,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
         viewer
         |> signed_in_conn()
         |> visit(anomalies_path(org, product))
-        |> assert_has("#anomaly-#{open.id}")
-        |> refute_has("#anomaly-#{open.id} [role=menuitem]", text: "Expected change")
-        |> click_link("#anomaly-tab-ended", "Ended")
-        |> assert_has("#anomaly-#{recovered.id}")
-        |> refute_has("#anomaly-#{recovered.id} button", text: "Useful")
+        |> assert_has("#detection-#{open.id}")
+        |> refute_has("#detection-#{open.id}-dismiss")
+        |> click_link("#detections-ended", "Ended")
+        |> assert_has("#detection-#{recovered.id}")
+        |> refute_has("#detection-#{recovered.id}-useful")
 
       Process.flag(:trap_exit, true)
 
@@ -312,8 +332,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       |> signed_in_conn()
       |> visit(anomalies_path(org, product))
       |> assert_has("#nav-health-signals", text: "1 open")
-      |> assert_has("#anomaly-#{shown.id}")
-      |> refute_has("#anomaly-#{hidden.id}")
+      |> assert_has("#detection-#{shown.id}")
+      |> refute_has("#detection-#{hidden.id}")
     end
   end
 
@@ -598,8 +618,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
         })
 
       conn
-      |> visit(page_path(org, product) <> "?tab=ended")
-      |> assert_has("#anomaly-#{fall.id}", text: "-78 at its lowest")
+      |> visit(ended_path(org, product))
+      |> assert_has("#detection-#{fall.id}", text: "-78 at its lowest")
     end
   end
 end

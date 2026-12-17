@@ -44,47 +44,12 @@
           History
         </.link>
         <.link
-          :if={@anomalies?}
-          id="signal-tab-anomalies"
-          patch={tab_path(assigns, :open)}
-          aria-current={if @tab in [:open, :ended], do: "page"}
+          id="signal-tab-detections"
+          patch={tab_path(assigns, :detections)}
+          aria-current={if @tab == :detections, do: "page"}
           class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
         >
-          Anomalies <span class="font-mono text-xs font-normal text-content-muted">{delimited(@counts.open)}</span>
-        </.link>
-        <.link
-          :if={@outliers?}
-          id="signal-tab-outliers"
-          patch={tab_path(assigns, :outliers)}
-          aria-current={if @tab == :outliers, do: "page"}
-          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
-        >
-          Outliers <span :if={outlier_count(@found)} class="font-mono text-xs font-normal text-content-muted">{delimited(outlier_count(@found))}</span>
-        </.link>
-        <.link
-          :if={@flapping?}
-          id="signal-tab-flapping"
-          patch={tab_path(assigns, :flapping)}
-          aria-current={if @tab in [:flapping, :flapping_ended], do: "page"}
-          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
-        >
-          Flapping connections <span class="font-mono text-xs font-normal text-content-muted">{delimited(@flapping_count)}</span>
-        </.link>
-        <.link
-          id="signal-tab-failing"
-          patch={tab_path(assigns, :failing)}
-          aria-current={if @tab in [:failing, :failing_ended], do: "page"}
-          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
-        >
-          Failing updates <span class="font-mono text-xs font-normal text-content-muted">{delimited(@update_failure_count)}</span>
-        </.link>
-        <.link
-          id="signal-tab-alarms"
-          patch={tab_path(assigns, :alarms)}
-          aria-current={if @tab in [:alarms, :alarms_ended], do: "page"}
-          class="flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm/5 whitespace-nowrap text-content-body hover:text-content-strong aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-content-strong light:aria-[current=page]:border-indigo-600"
-        >
-          Alarms <span class="font-mono text-xs font-normal text-content-muted">{delimited(@alarm_count)}</span>
+          Detections <span class="font-mono text-xs font-normal text-content-muted">{delimited(@detection_count)}</span>
         </.link>
         <.link
           id="signal-tab-settings"
@@ -96,13 +61,17 @@
         </.link>
       </div>
       <.ranges_line
-        :if={@tab in [:open, :ended] || (@tab == :settings && @settings_section == :anomalies)}
+        :if={(@tab == :detections && @detection_filters.kind == :anomaly) || (@tab == :settings && @settings_section == :anomalies)}
         id="anomalies-ranges"
         ranges={@ranges}
         time_zone={@time_zone}
         class="pb-4 max-lg:hidden"
       />
-      <span :if={@tab in [:overview, :flapping, :failing, :alarms]} id="health-updated-at" class="shrink-0 pb-4 text-xs text-content-muted max-lg:hidden">
+      <span
+        :if={@tab == :overview || (@tab == :detections && @detection_view == :open && @detection_filters.kind != :anomaly)}
+        id="health-updated-at"
+        class="shrink-0 pb-4 text-xs text-content-muted max-lg:hidden"
+      >
         Now · updated {to_local_string(@now, @time_zone, :time, false)}
       </span>
       <div :if={@tab == :history} class="shrink-0 pb-2.5 max-sm:hidden">
@@ -112,9 +81,6 @@
           </:segment>
         </.segmented_control>
       </div>
-      <span :if={@tab == :outliers && @found_at} id="outliers-compared-at" class="pb-4 text-xs text-content-muted max-lg:hidden">
-        Compared at {to_local_string(@found_at, @time_zone, :time, false)}
-      </span>
     </nav>
 
     <%= cond do %>
@@ -343,478 +309,236 @@
             <% end %>
           </div>
         </div>
-      <% @tab in [:flapping, :flapping_ended] -> %>
-        <FlappingView.header
-          counts={@flapping.counts}
-          interfaces={@flapping.interfaces}
-          interface={@interface}
-          view={if @tab == :flapping, do: :open, else: :ended}
-          open_path={tab_path(assigns, :flapping)}
-          ended_path={tab_path(assigns, :flapping_ended)}
-          settings_path={settings_path(assigns, :flapping)}
-        />
+      <% @tab == :detections -> %>
+        <Detections.page
+          id="detections"
+          view={@detection_view}
+          group={@detection_group}
+          filters={@detection_filters}
+          data={@detections}
+          expanded={@detection_expanded}
+          counting={@counting}
+          labels={@product_labels}
+          last_day={@last_day}
+          now={@now}
+          time_zone={@time_zone}
+          current_scope={@current_scope}
+          path={&detections_path(assigns, &1)}
+          settings_path={&settings_path(assigns, &1)}
+          live_summary={if @detection_group == :live, do: live_outliers_summary(@found)}
+          apart={if @outliers_live? && @detection_view == :open, do: [:outlier], else: []}
+        >
+          <:above :if={@detection_filters.kind == :outlier && @found && (@found.result || !@found.failed)}>
+            <HealthSignalsView.peers_banner
+              found={@found}
+              group={@outlier_group}
+              reads={@group_reads}
+              shown={@peer_strips == :shown}
+              group_path={&group_path(assigns, &1)}
+            />
+          </:above>
+          <:above :if={@detection_filters.kind == :anomaly}>
+            <.ranges_line id="anomalies-ranges-narrow" ranges={@ranges} time_zone={@time_zone} class="lg:hidden" />
+          </:above>
 
-        <%= cond do %>
-          <% !@product.flapping.enabled && @tab == :flapping && @flapping.open == [] -> %>
-            <FlappingView.off settings_path={settings_path(assigns, :flapping)} />
-          <% @tab == :flapping -> %>
-            <FlappingView.open_card
-              confirmed={Enum.filter(@flapping.open, &(&1.stage == :confirmed))}
-              suspected={Enum.filter(@flapping.open, &(&1.stage == :suspected))}
-              show_all?={@flapping_show_all?}
-              settings={@product.flapping}
-              now={@now}
-              time_zone={@time_zone}
-              current_scope={@current_scope}
-            />
-            <FlappingView.recent_card
-              ended={@flapping.recent}
-              counts={@flapping.counts}
-              all_path={tab_path(assigns, :flapping_ended)}
-              settings={@product.flapping}
-              now={@now}
-              time_zone={@time_zone}
-              current_scope={@current_scope}
-            />
-          <% true -> %>
-            <FlappingView.ended_card
-              ended={@flapping.recent}
-              settings={@product.flapping}
-              filtered?={!is_nil(@interface)}
-              now={@now}
-              time_zone={@time_zone}
-              current_scope={@current_scope}
-            />
-            <div :if={@total > @page_size} class="pt-4">
-              <ProductList.list_footer id="flapping" pager={pager(assigns)} label="Flapping connections" />
+          <:grouped :if={@detection_group == :live}>
+            <div class="flex flex-col gap-3">
+              <form id="outlier-filters" phx-change="detections-filter" phx-submit="detections-filter" class="flex flex-wrap items-center gap-2">
+                <nav
+                  aria-label="Metric"
+                  class="scrollbar-none flex max-w-full overflow-x-auto rounded border border-line-control bg-surface-raised max-sm:basis-full"
+                >
+                  <.link
+                    :for={{family, label, count} <- @outlier_metric_options}
+                    id={"outlier-metric-#{family}"}
+                    patch={detections_path(assigns, %{"metric" => if(family != "all", do: family)})}
+                    aria-current={if (@outlier_metric || "all") == family, do: "true"}
+                    class={[
+                      "flex h-7 shrink-0 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap last:border-r-0 hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong",
+                      if(count == 0 && family != "all", do: "text-content-faint", else: "text-content-body")
+                    ]}
+                  >
+                    {label} <span class="font-normal text-content-muted">{delimited(count)}</span>
+                  </.link>
+                </nav>
+
+                <label class="flex h-7.5 min-w-40 flex-1 items-center gap-2 rounded border border-line-control bg-surface-raised px-2.5 focus-within:border-primary max-sm:basis-full">
+                  <span class="lucide-search size-3.5 text-content-muted" aria-hidden="true"></span>
+                  <span class="sr-only">Search outliers</span>
+                  <input
+                    type="search"
+                    name="search"
+                    value={@detection_filters.search}
+                    placeholder="Search outliers"
+                    autocomplete="off"
+                    phx-debounce="300"
+                    class="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-ui text-content-strong placeholder:text-content-muted focus:ring-0 max-sm:text-base"
+                  />
+                </label>
+              </form>
+
+              <%!-- No group compared: the banner and the footnote say so. --%>
+              <div
+                :if={!@found.result || Enum.any?(@found.result.groups, & &1.compared?)}
+                id="outlier-list"
+                role="table"
+                aria-label="Outliers"
+                class={[
+                  "flex flex-col overflow-hidden rounded-card border border-line-default bg-surface-raised transition-opacity",
+                  @found.loading && @found.result && "opacity-60"
+                ]}
+              >
+                <%= cond do %>
+                  <% !@found.result && @found.failed -> %>
+                    <div id="outliers-failed" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+                      <span class="text-sm font-medium text-content-strong">The devices couldn’t be compared just now</span>
+                      <span class="max-w-lg text-ui text-content-muted">Open the page again to try once more.</span>
+                    </div>
+                  <% !@found.result -> %>
+                    <div aria-busy="true" aria-label="Loading">
+                      <div :for={_ <- 1..4} class="flex h-14 items-center gap-4 border-b border-line-subtle px-6 last:border-b-0">
+                        <span class="h-2 w-40 animate-pulse rounded-full bg-surface-muted motion-reduce:animate-none"></span>
+                        <span class="h-2 flex-1 animate-pulse rounded-full bg-surface-muted motion-reduce:animate-none"></span>
+                      </div>
+                    </div>
+                  <% @outlier_rows != [] -> %>
+                    <div
+                      role="row"
+                      class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
+                    >
+                      <span role="columnheader" class="w-49 shrink-0">Device</span>
+                      <span role="columnheader" class="min-w-0 flex-1">Unlike its peers on</span>
+                      <span role="columnheader" class="w-25 shrink-0">Far off</span>
+                      <span role="columnheader" class="w-30 shrink-0 @max-5xl:hidden">{HealthSignalsView.period_column(@found.result.period)}</span>
+                      <span class="w-4 shrink-0"><span class="sr-only">Open</span></span>
+                    </div>
+
+                    <HealthSignalsView.outlier_row
+                      :for={outlier <- @outlier_rows}
+                      outlier={outlier}
+                      device={@outlier_devices[outlier.id]}
+                      line={outlier_line(@group_reads, @found.result.period, outlier)}
+                      period={@found.result.period}
+                      now={@now}
+                      health_path={outlier_health_path(@current_scope, outlier.identifier)}
+                    />
+                  <% @outlier_metric || @detection_filters.search -> %>
+                    <div id="outliers-no-matches" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+                      <span class="text-sm font-medium text-content-strong">No outlier matches these filters</span>
+                      <.link
+                        patch={detections_path(assigns, %{"metric" => nil, "search" => nil})}
+                        class="text-ui font-medium text-notice-content hover:underline"
+                      >
+                        Clear filters
+                      </.link>
+                    </div>
+                  <% @found.result.devices == [] -> %>
+                    <div id="outliers-none" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+                      <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
+                      <span class="text-sm font-medium text-content-strong">No device stands out from its peers</span>
+                      <span class="max-w-lg text-ui text-content-muted">Every device compared reads like the others on its firmware and memory size.</span>
+                    </div>
+                  <% true -> %>
+                    <div id="outliers-none-in-group" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+                      <span class="text-sm font-medium text-content-strong">No device in this group stands out from its peers</span>
+                      <span class="max-w-lg text-ui text-content-muted">Pick another group above to see its outliers.</span>
+                    </div>
+                <% end %>
+              </div>
             </div>
-        <% end %>
-
-        <p id="flapping-footnote" class="max-w-220 px-6 pt-4.5 pb-8 text-xs/4.5 text-content-muted max-sm:px-4">
-          A drop is a connection that ended without being planned. Going to sleep or rebooting doesn’t count, and neither does the server closing it during a deploy or when someone asks the device to reconnect.
-        </p>
-      <% @tab in [:failing, :failing_ended] -> %>
-        <FailingView.header
-          counts={@failing.counts}
-          targets={@failing.targets}
-          target={@failing_target}
-          grouped?={@failing_grouped?}
-          level={@product.health_status.update_failure}
-          view={if @tab == :failing, do: :open, else: :ended}
-          open_path={tab_path(assigns, :failing)}
-          ended_path={tab_path(assigns, :failing_ended)}
-          settings_path={settings_path(assigns, :update_failures)}
-        />
-
-        <%= cond do %>
-          <% !@product.update_failures.enabled && @tab == :failing && @failing.open == [] -> %>
-            <FailingView.off settings_path={settings_path(assigns, :update_failures)} />
-          <% @tab == :failing -> %>
+          </:grouped>
+          <:grouped :if={@detection_group == :firmware}>
             <FailingView.firmware_cards
-              :if={@failing_grouped?}
-              firmware_groups={@failing.firmware_groups}
-              stats={@failing.stats}
+              firmware_groups={@failing_firmware.firmware_groups}
+              stats={@failing_firmware.stats}
               last={@failing_last}
               show_all?={@failing_show_all?}
-              settings={@product.update_failures}
+              settings={HealthDetections.update_failures(@product)}
               level={@product.health_status.update_failure}
-              groups={@failing.groups}
+              groups={@failing_firmware.groups}
               now={@now}
               time_zone={@time_zone}
               current_scope={@current_scope}
             />
-            <FailingView.open_card
-              :if={!@failing_grouped?}
-              confirmed={Enum.filter(@failing.open, &(&1.stage == :confirmed))}
-              suspected={Enum.filter(@failing.open, &(&1.stage == :suspected))}
-              show_all?={@failing_show_all?}
-              settings={@product.update_failures}
-              level={@product.health_status.update_failure}
-              groups={@failing.groups}
-              now={@now}
-              time_zone={@time_zone}
-              current_scope={@current_scope}
-            />
-            <FailingView.recent_card
-              ended={@failing.recent}
-              counts={@failing.counts}
-              all_path={tab_path(assigns, :failing_ended)}
-              settings={@product.update_failures}
-              level={@product.health_status.update_failure}
-              groups={@failing.groups}
-              now={@now}
-              time_zone={@time_zone}
-              current_scope={@current_scope}
-            />
-          <% true -> %>
-            <FailingView.ended_card
-              ended={@failing.recent}
-              settings={@product.update_failures}
-              level={@product.health_status.update_failure}
-              groups={@failing.groups}
-              filtered?={!is_nil(@failing_target)}
-              now={@now}
-              time_zone={@time_zone}
-              current_scope={@current_scope}
-            />
-            <div :if={@total > @page_size} class="pt-4">
-              <ProductList.list_footer id="failing" pager={pager(assigns)} label="Failing updates" />
-            </div>
-        <% end %>
-
-        <p id="failing-footnote" class="max-w-220 px-6 pt-4.5 pb-8 text-xs/4.5 text-content-muted max-sm:px-4">
-          A failure is an update the device reported failed, one that timed out, or one it came back from still on other firmware. One it declined or put off doesn’t count. Its deployment group’s penalty box is separate: it still holds a device back after failed updates, dismissed or not.
-        </p>
-      <% @tab in [:alarms, :alarms_ended] -> %>
-        <AlarmView.header
-          counts={@alarms.counts}
-          names={@alarms.names}
-          name={@alarm_name}
-          view={if @tab == :alarms, do: :open, else: :ended}
-          open_path={tab_path(assigns, :alarms)}
-          ended_path={tab_path(assigns, :alarms_ended)}
-          settings_path={settings_path(assigns, :alarms)}
-          ignored={@alarms.ignored}
-          grouped?={@alarm_grouped?}
-        />
-
-        <%= if @tab == :alarms do %>
-          <AlarmView.name_cards
-            :if={@alarm_grouped? and @alarms.open != []}
-            open={@alarms.open}
-            counts={@alarms.counts}
-            show_all={@alarms_show_all}
-            settings={@alarms.settings}
-            settings_path={settings_path(assigns, :alarms)}
-            now={@now}
-            time_zone={@time_zone}
-            current_scope={@current_scope}
-          />
-          <AlarmView.open_card
-            :if={!@alarm_grouped? or @alarms.open == []}
-            open={@alarms.open}
-            counts={@alarms.counts}
-            show_all={@alarms_show_all}
-            settings={@alarms.settings}
-            filtered?={!is_nil(@alarm_name)}
-            now={@now}
-            time_zone={@time_zone}
-            current_scope={@current_scope}
-          />
-          <AlarmView.recent_card
-            ended={@alarms.recent}
-            counts={@alarms.counts}
-            all_path={tab_path(assigns, :alarms_ended)}
-            settings={@alarms.settings}
-            now={@now}
-            time_zone={@time_zone}
-            current_scope={@current_scope}
-          />
-        <% else %>
-          <AlarmView.ended_card
-            ended={@alarms.ended}
-            settings={@alarms.settings}
-            filtered?={!is_nil(@alarm_name)}
-            now={@now}
-            time_zone={@time_zone}
-            current_scope={@current_scope}
-          />
-          <div :if={@total > @page_size} class="pt-4">
-            <ProductList.list_footer id="alarms" pager={pager(assigns)} label="Alarms" />
-          </div>
-        <% end %>
-
-        <p id="alarms-footnote" class="max-w-220 px-6 pt-4.5 pb-8 text-xs/4.5 text-content-muted max-sm:px-4">
-          A device raises an alarm itself, through the alarms extension or its health reports. What each alarm counts as toward health is set by name in Settings. Dismissing one stops it counting, and doesn’t clear it on the device.
-        </p>
-      <% @tab == :outliers -> %>
-        <HealthSignalsView.peers_banner
-          :if={@found.result || !@found.failed}
-          found={@found}
-          group={@outlier_group}
-          reads={@group_reads}
-          shown={@peer_strips == :shown}
-          group_path={&group_path(assigns, &1)}
-        />
-
-        <form id="outlier-filters" phx-change="outlier-filter" phx-submit="outlier-filter" class="flex flex-wrap items-center gap-2 px-6 py-3.5 max-sm:px-4">
-          <nav
-            aria-label="Metric"
-            class="scrollbar-none flex max-w-full overflow-x-auto rounded border border-line-control bg-surface-raised max-sm:basis-full"
-          >
-            <.link
-              :for={{family, label, count} <- @outlier_metric_options}
-              id={"outlier-metric-#{family}"}
-              patch={list_path(assigns, Map.put(current_params(assigns), "metric", if(family != "all", do: family)))}
-              aria-current={if (@outlier_filters.metric || "all") == family, do: "true"}
-              class={[
-                "flex h-7 shrink-0 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap last:border-r-0 hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong",
-                if(count == 0 && family != "all", do: "text-content-faint", else: "text-content-body")
-              ]}
-            >
-              {label} <span class="font-normal text-content-muted">{delimited(count)}</span>
-            </.link>
-          </nav>
-
-          <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
-            <span class="sr-only">Period</span>
-            <select
-              name="period"
-              class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
-            >
-              {Phoenix.HTML.Form.options_for_select(
-                Enum.map(Outliers.periods(), &{HealthSignalsView.period_label(&1), &1}),
-                @outliers_period
-              )}
-            </select>
-            <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
-          </label>
-
-          <label class="flex h-7.5 min-w-40 flex-1 items-center gap-2 rounded border border-line-control bg-surface-raised px-2.5 focus-within:border-primary max-sm:basis-full">
-            <span class="lucide-search size-3.5 text-content-muted" aria-hidden="true"></span>
-            <span class="sr-only">Search outliers</span>
-            <input
-              type="search"
-              name="search"
-              value={@outlier_filters.search}
-              placeholder="Search outliers"
-              autocomplete="off"
-              phx-debounce="300"
-              class="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-ui text-content-strong placeholder:text-content-muted focus:ring-0 max-sm:text-base"
-            />
-          </label>
-        </form>
-
-        <div
-          id="outlier-list"
-          role="table"
-          aria-label="Outliers"
-          class={["flex flex-col transition-opacity", @found.loading && @found.result && "opacity-60"]}
-        >
-          <%= cond do %>
-            <% !@found.result && @found.failed -> %>
-              <div id="outliers-failed" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
-                <span class="text-sm font-medium text-content-strong">The devices couldn’t be compared just now</span>
-                <span class="max-w-lg text-ui text-content-muted">Open the page again to try once more.</span>
-              </div>
-            <% !@found.result -> %>
-              <div aria-busy="true" aria-label="Loading">
-                <div :for={_ <- 1..4} class="flex h-14 items-center gap-4 border-b border-line-subtle px-6">
-                  <span class="h-2 w-40 animate-pulse rounded-full bg-surface-muted motion-reduce:animate-none"></span>
-                  <span class="h-2 flex-1 animate-pulse rounded-full bg-surface-muted motion-reduce:animate-none"></span>
-                </div>
-              </div>
-            <% @outlier_rows != [] -> %>
-              <div
-                role="row"
-                class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
-              >
-                <span role="columnheader" class="w-49 shrink-0">Device</span>
-                <span role="columnheader" class="min-w-0 flex-1">Unlike its peers on</span>
-                <span role="columnheader" class="w-25 shrink-0">Far off</span>
-                <span role="columnheader" class="w-30 shrink-0 @max-5xl:hidden">{HealthSignalsView.period_column(@found.result.period)}</span>
-                <span class="w-4 shrink-0"><span class="sr-only">Open</span></span>
-              </div>
-
-              <HealthSignalsView.outlier_row
-                :for={outlier <- @outlier_rows}
-                outlier={outlier}
-                device={@outlier_devices[outlier.id]}
-                anomaly={Map.has_key?(@anomaly_since, outlier.id)}
-                line={outlier_line(@group_reads, @found.result.period, outlier)}
-                period={@found.result.period}
-                now={@now}
-                health_path={outlier_health_path(@current_scope, outlier.identifier)}
-              />
-            <% @outlier_filters.metric || @outlier_filters.search != "" -> %>
-              <div id="outliers-no-matches" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
-                <span class="text-sm font-medium text-content-strong">No outlier matches these filters</span>
-                <.link
-                  patch={list_path(assigns, Map.merge(current_params(assigns), %{"metric" => nil, "search" => nil}))}
-                  class="text-ui font-medium text-notice-content hover:underline"
-                >
-                  Clear filters
-                </.link>
-              </div>
-            <% !Enum.any?(@found.result.groups, & &1.compared?) -> %>
-              <%!-- The banner says no group was compared. --%>
-            <% @found.result.devices == [] -> %>
-              <div id="outliers-none" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
+          </:grouped>
+          <:grouped :if={@detection_group == :alarm}>
+            <%= if @alarm_names.open == [] do %>
+              <div id="alarms-none-open" class="flex flex-col items-center gap-2 rounded-card border border-line-default bg-surface-raised px-4 py-12 text-center">
                 <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
-                <span class="text-sm font-medium text-content-strong">No device stands out from its peers</span>
-                <span class="max-w-lg text-ui text-content-muted">Every device compared reads like the others on its firmware and memory size.</span>
+                <span class="text-sm font-medium text-content-strong">No alarms open</span>
               </div>
-            <% @outlier_group -> %>
-              <div id="outliers-none-in-group" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
-                <span class="text-sm font-medium text-content-strong">No device in this group stands out from its peers</span>
-                <span class="max-w-lg text-ui text-content-muted">Pick another group above to see its outliers.</span>
-              </div>
-            <% true -> %>
-          <% end %>
-        </div>
+            <% else %>
+              <AlarmView.name_cards
+                open={@alarm_names.open}
+                counts={@alarm_names.counts}
+                show_all={@alarms_show_all}
+                settings={@alarm_names.settings}
+                settings_path={settings_path(assigns, :alarms)}
+                now={@now}
+                time_zone={@time_zone}
+                current_scope={@current_scope}
+              />
+            <% end %>
+          </:grouped>
 
-        <div id="outliers-footnote" class="flex max-w-220 flex-col gap-1.5 px-6 pt-4.5 pb-8 text-xs text-content-muted max-sm:px-4">
-          <p>
-            Each device is compared with others on the same firmware and memory size, hour by hour. A metric counts when the device is far from them in at least half of its hours. Being unlike its peers doesn’t make a device unhealthy, so it doesn’t change its health status.
-          </p>
-          <OutliersView.not_compared :if={@found.result} groups={Enum.reject(@found.result.groups, & &1.compared?)} />
-        </div>
-      <% true -> %>
-        <form id="anomaly-filters" phx-change="filter" phx-submit="filter" class="flex flex-wrap items-center gap-2 px-6 py-3.5 max-sm:px-4">
-          <nav aria-label="Open or ended" class="flex shrink-0 rounded border border-line-control bg-surface-raised max-sm:basis-full">
-            <.link
-              id="anomaly-tab-open"
-              patch={tab_path(assigns, :open)}
-              aria-current={if @tab == :open, do: "true"}
-              class="flex h-7 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap text-content-body hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong max-sm:flex-1 max-sm:justify-center"
-            >
-              Open <span class="font-normal text-content-muted">{delimited(@counts.open)}</span>
-            </.link>
-            <.link
-              id="anomaly-tab-ended"
-              patch={tab_path(assigns, :ended)}
-              aria-current={if @tab == :ended, do: "true"}
-              class="flex h-7 items-center gap-1.5 px-2.5 text-xs whitespace-nowrap text-content-body hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong max-sm:flex-1 max-sm:justify-center"
-            >
-              Ended <span class="font-normal text-content-muted">{delimited(@counts.ended)} in {@recent_days} days</span>
-            </.link>
-          </nav>
-
-          <nav
-            aria-label="Metric"
-            class="scrollbar-none flex max-w-full overflow-x-auto rounded border border-line-control bg-surface-raised max-sm:basis-full"
-          >
-            <.link
-              :for={{family, label, count} <- metric_options(@facets)}
-              id={"anomaly-metric-#{family}"}
-              patch={path_with(assigns, %{"metric" => if(family != "all", do: family)})}
-              aria-current={if (@filters.metric || "all") == family, do: "true"}
-              class="flex h-7 shrink-0 items-center gap-1.5 border-r border-line-control px-2.5 text-xs whitespace-nowrap text-content-body last:border-r-0 hover:text-content-strong aria-current:bg-surface-muted aria-current:font-medium aria-current:text-content-strong"
-            >
-              {label} <span class="font-normal text-content-muted">{delimited(count)}</span>
-            </.link>
-          </nav>
-
-          <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
-            <span class="sr-only">{if @tab == :open, do: "Stage", else: "How it ended"}</span>
-            <select
-              :if={@tab == :open}
-              name="stage"
-              class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
-            >
-              {Phoenix.HTML.Form.options_for_select(stage_options(), to_param(@filters.stage) || "")}
-            </select>
-            <select
-              :if={@tab == :ended}
-              name="ending"
-              class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
-            >
-              {Phoenix.HTML.Form.options_for_select(ending_options(), to_param(@filters.ending) || "")}
-            </select>
-            <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
-          </label>
-
-          <label class="grid h-7.5 grid-cols-1 rounded border border-line-control bg-surface-raised max-sm:flex-1">
-            <span class="sr-only">Firmware</span>
-            <select
-              name="firmware"
-              class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-2.5 text-xs text-content-body focus:ring-0"
-            >
-              {Phoenix.HTML.Form.options_for_select(firmware_options(@facets.versions, @filters.firmware), @filters.firmware)}
-            </select>
-            <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
-          </label>
-
-          <label class="flex h-7.5 min-w-40 flex-1 items-center gap-2 rounded border border-line-control bg-surface-raised px-2.5 focus-within:border-primary max-sm:basis-full">
-            <span class="lucide-search size-3.5 text-content-muted" aria-hidden="true"></span>
-            <span class="sr-only">Search devices</span>
-            <input
-              type="search"
-              name="search"
-              value={@filters.search}
-              placeholder="Search devices"
-              autocomplete="off"
-              phx-debounce="300"
-              class="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-ui text-content-strong placeholder:text-content-muted focus:ring-0 max-sm:text-base"
-            />
-          </label>
-        </form>
-
-        <div id="anomaly-list" role="table" aria-label={if @tab == :open, do: "Open anomalies", else: "Ended anomalies"} class="flex flex-col">
-          <%= if @tab == :open do %>
-            <div
-              :if={@anomalies != []}
-              role="row"
-              class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-6 text-label text-content-muted uppercase @max-4xl:hidden"
-            >
-              <span role="columnheader" class="w-49 shrink-0">Device</span>
-              <span role="columnheader" class="min-w-0 flex-1">Change</span>
-              <span role="columnheader" class="w-23 shrink-0">Stage</span>
-              <span role="columnheader" class="w-32 shrink-0">Started</span>
-              <span role="columnheader" class="w-18 shrink-0">Firmware</span>
-              <span role="columnheader" class="w-33 shrink-0 @max-5xl:hidden">Last 24 h</span>
-              <span class="w-7 shrink-0"><span class="sr-only">Actions</span></span>
+          <:footnote :if={@detection_filters.kind == :flapping}>
+            <p id="flapping-footnote" class="max-w-220 text-xs/4.5 text-content-muted">
+              A drop is a connection that ended without being planned. Going to sleep or rebooting doesn’t count, and neither does the server closing it during a deploy or when someone asks the device to reconnect.
+            </p>
+          </:footnote>
+          <:footnote :if={@detection_filters.kind == :update_failure}>
+            <p id="failing-footnote" class="max-w-220 text-xs/4.5 text-content-muted">
+              A failure is an update the device reported failed, one that timed out, or one it came back from still on other firmware. One it declined or put off doesn’t count. Its deployment group’s penalty box is separate: it still holds a device back after failed updates, dismissed or not.
+            </p>
+          </:footnote>
+          <:footnote :if={@detection_filters.kind == :alarm}>
+            <p id="alarms-footnote" class="max-w-220 text-xs/4.5 text-content-muted">
+              A device raises an alarm itself, through the alarms extension or its health reports. What each alarm counts as toward health is set by name in Settings. Dismissing one stops it counting, and doesn’t clear it on the device.
+              <%= if (ignored = ignored_alarm_rules(@product)) > 0 do %>
+                <.link
+                  id="alarms-ignored-link"
+                  patch={settings_path(assigns, :alarms)}
+                  class="font-medium text-primary hover:underline light:text-indigo-600"
+                >{count_noun(ignored, "rule ignores", "rules ignore")} alarms</.link>, so they’re never listed here.
+              <% end %>
+            </p>
+          </:footnote>
+          <:footnote :if={@detection_filters.kind == :outlier}>
+            <div id="outliers-footnote" class="flex max-w-220 flex-col gap-1.5 text-xs text-content-muted">
+              <p :if={@detection_group == :live}>
+                Each device is compared with others on the same firmware and memory size, hour by hour. A metric counts when the device is far from them in at least half of its hours. Being unlike its peers doesn’t make a device unhealthy, so it doesn’t change its health status.
+              </p>
+              <p :if={@detection_group != :live}>
+                Each device is compared with others on the same firmware and memory size, hour by hour. A metric counts when the device is far from them in at least half of its hours, and it’s listed here once that has lasted a while. Being unlike its peers doesn’t make a device unhealthy unless Settings says it counts.
+              </p>
+              <OutliersView.not_compared :if={@found && @found.result} groups={Enum.reject(@found.result.groups, & &1.compared?)} />
             </div>
-
-            <.open_row
-              :for={anomaly <- @anomalies}
-              anomaly={anomaly}
-              outlier={MapSet.member?(@outlier_ids, anomaly.device_id)}
-              versions={@versions}
-              last_day={@last_day}
-              now={@now}
-              time_zone={@time_zone}
-              current_scope={@current_scope}
-            />
-          <% else %>
-            <.ended_header :if={@anomalies != []} />
-
-            <.ended_row
-              :for={anomaly <- @anomalies}
-              anomaly={anomaly}
-              reset_versions={@reset_versions}
-              now={@now}
-              time_zone={@time_zone}
-              current_scope={@current_scope}
-            />
-          <% end %>
-
-          <%!-- Filters emptied the tab. --%>
-          <div :if={@anomalies == [] && filtering?(@filters)} id="anomalies-no-matches" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
-            <span class="text-sm font-medium text-content-strong">
-              {if @tab == :open, do: "No open anomaly matches these filters", else: "No ended anomaly matches these filters"}
-            </span>
-            <.link patch={tab_path(assigns, @tab)} class="text-ui font-medium text-notice-content hover:underline">Clear filters</.link>
-          </div>
-
-          <div :if={@anomalies == [] && !filtering?(@filters) && @tab == :open} id="anomalies-none-open" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
-            <span class="lucide-circle-check size-7 text-success" aria-hidden="true"></span>
-            <span class="text-sm font-medium text-content-strong">Nothing out of its usual range</span>
-            <span class="max-w-lg text-ui text-content-muted">Every device here reads within its usual range.</span>
-          </div>
-
-          <div :if={@anomalies == [] && !filtering?(@filters) && @tab == :ended} id="anomalies-none-ended" class="flex flex-col items-center gap-2 px-4 py-12 text-center">
-            <span class="text-sm font-medium text-content-strong">No anomaly has ended yet</span>
-            <span class="max-w-lg text-ui text-content-muted">One shows here once it’s back in range, reset by an update, dismissed or its device goes offline.</span>
-          </div>
-        </div>
-
-        <div :if={@total > 0 && (@tab == :ended || @total > @page_size)} class="pt-4">
-          <ProductList.list_footer id="anomalies" pager={pager(assigns)} label="Anomalies" />
-        </div>
-
-        <p :if={@tab == :open && @recently_updated != []} id="anomalies-not-judged" class="max-w-220 px-6 pt-4.5 pb-8 text-xs text-content-muted max-sm:px-4">
-          Not judged yet: {not_judged_text(@recently_updated)}
-        </p>
+          </:footnote>
+          <:footnote :if={@detection_filters.kind == :anomaly && @recently_updated != []}>
+            <p id="anomalies-not-judged" class="max-w-220 text-xs text-content-muted">
+              Not judged yet: {not_judged_text(@recently_updated)}
+            </p>
+          </:footnote>
+        </Detections.page>
     <% end %>
   </div>
 
-  <.dialog :if={@dismissing} dismissing={@dismissing} />
-  <FlappingView.dialog :if={@flapping_dismissing} dismissing={@flapping_dismissing} settings={@product.flapping} />
-  <FailingView.dialog :if={@failing_dismissing} dismissing={@failing_dismissing} />
-  <AlarmView.dialog
-    :if={@alarm_dismissing}
-    dismissing={@alarm_dismissing}
-    settings={HealthDetections.alarm_settings(@product)}
-  />
+  <DetectionDismissal.dialog
+    :if={@detection_dismiss}
+    id="detection-dismiss"
+    title={"Dismiss #{HealthTimeline.name(@detection_dismiss.detection, @product_labels)}?"}
+    dismissing={@detection_dismiss}
+    options={DetectionDismissal.options(@detection_dismiss.detection)}
+    effect={DetectionDismissal.effect(@detection_dismiss.detection, @detection_dismiss.detection.device.latest_health, @product_labels)}
+  >
+    <:subtitle>
+      On <span class="font-mono">{@detection_dismiss.detection.device.identifier}</span>
+    </:subtitle>
+    {DetectionDismissal.description(
+      @detection_dismiss.detection,
+      @product,
+      @detection_dismiss.detection.device.latest_health,
+      @product_labels
+    )}
+  </DetectionDismissal.dialog>
 </NervesHubWeb.Layouts.sidebar>
