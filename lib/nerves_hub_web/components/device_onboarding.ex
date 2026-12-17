@@ -4,7 +4,8 @@ defmodule NervesHubWeb.Components.DeviceOnboarding do
 
   The steps to connect the first one, with the product's shared secret filled
   in for members allowed to see it; otherwise `secret_reason` says whether the
-  product has none or the member can't see it.
+  product has none or the member can't see it. A member who can add devices
+  is also pointed at the import, for devices already listed in a CSV.
   """
   use NervesHubWeb, :component
 
@@ -22,6 +23,11 @@ defmodule NervesHubWeb.Components.DeviceOnboarding do
     default: nil,
     values: [nil, :none, :hidden],
     doc: "why there is no `secret`: the product has none, or this member can't see it"
+  )
+
+  attr(:import_path, :string,
+    default: nil,
+    doc: "where the Import devices dialog opens, for members who can add devices"
   )
 
   def render(assigns) do
@@ -88,6 +94,10 @@ defmodule NervesHubWeb.Components.DeviceOnboarding do
           </div>
         </li>
       </ol>
+
+      <p :if={@import_path} id="onboarding-import" class="mt-3 text-ui/5 text-content-muted">
+        Already have a CSV of your devices? <.link patch={@import_path} class="text-content-body underline decoration-line-strong underline-offset-3 hover:text-content-strong">Import it</.link>.
+      </p>
 
       <div :if={@secret_reason != :none} id="onboarding-production" class="mt-5 flex gap-3 rounded-card border border-line-subtle bg-surface-muted px-4 py-3.5">
         <span class="mt-0.5 lucide-shield size-4 text-content-muted" aria-hidden="true"></span>

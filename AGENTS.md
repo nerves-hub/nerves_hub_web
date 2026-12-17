@@ -201,7 +201,8 @@ when adding or removing one.
   downloads, from the web UI and `GET .../devices/export`, both starting from
   `Devices.export_query/3` and sent by `NervesHubWeb.Helpers.DeviceCSVDownload`.
   It is also what `POST .../devices/import` and the list's Import devices
-  dialog (`components/import_devices.ex`) read back as the `csv` format
+  dialog (`components/import_devices.ex`, in the list's menu beside the
+  export, and linked from a product's onboarding) read back as the `csv` format
   (`devices/bulk_import.ex`), so writing and reading it live in one module
   and an export always imports as it was: identifier, description, tags and,
   when asked for, certificates. Identifiers are unique across the instance,

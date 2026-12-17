@@ -20,8 +20,18 @@ defmodule NervesHubWeb.Live.Devices.ImportDevicesTest do
   test "opens from the devices list, keeping its query", %{conn: conn, org: org, product: product} do
     conn
     |> visit("/org/#{org.name}/#{product.name}/devices?state=online")
-    |> click_link("#import-devices-button", "")
+    |> click_link("#devices-menu #import-devices-link", "Import devices")
     |> assert_path(import_path(org, product), query_params: %{"state" => "online"})
+    |> assert_has("#import-devices h2", text: "Import devices")
+  end
+
+  test "opens from a product's onboarding while it has no devices", %{conn: conn, org: org, user: user} do
+    empty = Fixtures.product_fixture(user, org, %{name: "Empty"})
+
+    conn
+    |> visit("/org/#{org.name}/#{empty.name}/devices")
+    |> click_link("#onboarding-import a", "Import it")
+    |> assert_path(import_path(org, empty))
     |> assert_has("#import-devices h2", text: "Import devices")
   end
 
@@ -33,7 +43,15 @@ defmodule NervesHubWeb.Live.Devices.ImportDevicesTest do
     |> signed_in_conn()
     |> visit(import_path(org, product))
     |> refute_has("#import-devices")
-    |> refute_has("#import-devices-button")
+    |> refute_has("#import-devices-link")
+
+    empty = Fixtures.product_fixture(Fixtures.user_fixture(), org, %{name: "Empty"})
+
+    member
+    |> signed_in_conn()
+    |> visit("/org/#{org.name}/#{empty.name}/devices")
+    |> assert_has("#device-onboarding")
+    |> refute_has("#onboarding-import")
   end
 
   test "creates the devices in a CSV, with their certificates", %{

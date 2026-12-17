@@ -2097,6 +2097,27 @@ defmodule NervesHubWeb.Live.Devices.Index do
       not is_nil(loading) or has_results?(device_async, currently_filtering?) or
         (device_async.ok? and is_integer(product_device_count) and product_device_count > 0)
 
+  # Whether the import and export menu offers the export: only while the list
+  # is showing, and never with a section or a family picked, which the
+  # export's filters can't name.
+  defp export_devices?(devices, currently_filtering?, product_device_count, section, family),
+    do: list_chrome?(devices, currently_filtering?, product_device_count) and section == "" and family == ""
+
+  defp toggle_devices_menu() do
+    [
+      to: "#devices-menu",
+      in: {"ease-out duration-150", "opacity-0", "opacity-100"},
+      out: {"ease-out duration-150", "opacity-100", "opacity-0"}
+    ]
+    |> JS.toggle()
+    |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#devices-menu-toggle")
+  end
+
+  defp hide_devices_menu() do
+    JS.hide(to: "#devices-menu", transition: {"ease-out duration-150", "opacity-100", "opacity-0"})
+    |> JS.set_attribute({"aria-expanded", "false"}, to: "#devices-menu-toggle")
+  end
+
   # The export reads the list's filters and sort, and nothing else from its
   # URL: the org and product are already in the export's path, and it exports
   # every page. `include_certificates: true` adds each device's certificates.
