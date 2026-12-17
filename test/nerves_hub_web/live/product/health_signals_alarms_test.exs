@@ -154,7 +154,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmsTest do
       |> settle()
       |> assert_has("#alarm-rule-1 .font-mono", text: "NervesHubLink.UpdateInProgress")
       |> assert_has("#alarm-rule-1-built-in", text: "Built in")
-      |> assert_has("#alarm-rule-1", text: "raised for the whole of every firmware update")
+      |> assert_has("#alarm-rule-1", text: "raised when a device is updating its firmware")
       |> assert_has("#alarm-rule-1", text: "1 device raised now")
       |> assert_has("#alarm-rule-1-level option[selected][value=ignore]")
       |> refute_has("#alarm-rule-1-remove")

@@ -589,7 +589,7 @@ Ignored) and in the devices list's alarm filter.
 Every product also has built-in rules, kept in code
 (`AlarmSettings.built_in_rules/0`) rather than in `products.alarms`. There's
 one, which ignores `NervesHubLink.UpdateInProgress`: NervesHubLink raises
-it for the whole of every firmware update, so it says nothing the update
+it when a device is updating its firmware, so it says nothing the update
 doesn't, and would otherwise take one of each updating device's names. A
 product's own rule for the same name takes its place, and one that does
 just what the built-in does is dropped as it's saved. Built-ins don't count

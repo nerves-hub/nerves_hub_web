@@ -16,6 +16,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceUpdateAttempt
+  alias NervesHub.Devices.Locations
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.NetworkIdentities
   alias NervesHub.Devices.Pinning
@@ -28,6 +29,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
   alias NervesHub.ManagedDeployments
   alias NervesHub.Products
   alias NervesHub.Repo
+  alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Endpoint
   alias Phoenix.Socket.Broadcast
 
@@ -846,16 +848,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> assert_has("#details-tab > div:last-child > div:first-child h2", text: "General info", exact: true)
     end
 
-    test "location information is empty", %{
-      conn: conn,
-      org: org,
-      product: product,
-      device: device
-    } do
-      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
-      :ok = Connections.device_connected(connection.id)
-      :ok = Connections.merge_update_metadata(connection.id, %{"location" => %{}})
-
+    test "no location reported", %{conn: conn, org: org, product: product, device: device} do
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> assert_has("h1", text: device.identifier)
@@ -863,48 +856,17 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> assert_has("div", text: "No location information found.")
     end
 
-    test "location information is blank (nil)", %{
-      conn: conn,
-      org: org,
-      product: product,
-      device: device
-    } do
-      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
-      :ok = Connections.device_connected(connection.id)
-      :ok = Connections.merge_update_metadata(connection.id, %{"location" => %{"latitude" => nil, "longitude" => nil}})
+    test "a report without usable coordinates", %{conn: conn, org: org, product: product, device: device} do
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => "", "longitude" => ""})
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> assert_has("h1", text: device.identifier)
-      |> assert_has("div", text: "Location")
-      |> assert_has("div", text: "The location coordinates are invalid and can't be displayed.")
-    end
-
-    test "location information is blank (empty strings)", %{
-      conn: conn,
-      org: org,
-      product: product,
-      device: device
-    } do
-      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
-      :ok = Connections.device_connected(connection.id)
-      :ok = Connections.merge_update_metadata(connection.id, %{"location" => %{"latitude" => "", "longitude" => ""}})
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
-      |> assert_has("h1", text: device.identifier)
-      |> assert_has("div", text: "Location")
-      |> assert_has("div", text: "The location coordinates are invalid and can't be displayed.")
+      |> assert_has("div", text: "An error occurred during location resolution: INVALID_LOCATION")
     end
 
     test "a location error occurred", %{conn: conn, org: org, product: product, device: device} do
-      metadata = %{
-        "location" => %{"error_code" => "BOOP", "error_description" => "BEEP"}
-      }
-
-      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
-      :ok = Connections.device_connected(connection.id)
-      :ok = Connections.merge_update_metadata(connection.id, metadata)
+      {:ok, _} = Locations.record(to_device_info(device), %{"error_code" => "BOOP", "error_description" => "BEEP"})
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
@@ -915,14 +877,13 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
     end
 
     test "a location with no source still shows its map", %{conn: conn, org: org, product: product, device: device} do
-      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
-      :ok = Connections.device_connected(connection.id)
-      :ok = Connections.merge_update_metadata(connection.id, %{"location" => %{"latitude" => 1.5, "longitude" => 2.5}})
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => 1.5, "longitude" => 2.5})
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> assert_has(~s(div#device-location-map[data-center-lat="1.5"]))
       |> assert_has("div", text: "1.5000° N, 2.5000° E")
+      |> refute_has("#location-card", text: "·")
     end
 
     test "a location whose fields aren't text or numbers doesn't break the page", %{
@@ -931,53 +892,192 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       product: product,
       device: device
     } do
-      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
-      :ok = Connections.device_connected(connection.id)
+      device_info = to_device_info(device)
+
+      # Before any location, which an error after it wouldn't replace on the page.
+      {:ok, _} = Locations.record(device_info, %{"error_code" => %{"a" => 1}, "error_description" => ["b"]})
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("div", text: "An error occurred during location resolution: INVALID_LOCATION")
 
       for location <- [
             %{"latitude" => %{"a" => 1}, "longitude" => [2], "source" => "gps"},
             %{"latitude" => Integer.pow(10, 400), "longitude" => 2, "source" => "gps"},
             %{"latitude" => 1.5, "longitude" => 2.5, "source" => %{"a" => 1}},
+            %{"latitude" => 1.5, "longitude" => 2.5, "source" => "gps\0"},
+            %{"latitude" => 1.5, "longitude" => 2.5, "source" => <<0xFF>>},
             %{"somewhere" => true}
           ] do
-        :ok = Connections.merge_update_metadata(connection.id, %{"location" => location})
+        {:ok, _} = Locations.record(device_info, location)
 
         conn
         |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
         |> assert_has("h1", text: device.identifier)
         |> assert_has("h2", text: "Location")
       end
-
-      :ok =
-        Connections.merge_update_metadata(connection.id, %{
-          "location" => %{"error_code" => %{"a" => 1}, "error_description" => ["b"]}
-        })
-
-      conn
-      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
-      |> assert_has("div", text: "An error occurred during location resolution")
     end
 
     test "the happy path", %{conn: conn, org: org, product: product, device: device} do
-      metadata = %{
-        "location" => %{
+      {:ok, _} =
+        Locations.record(to_device_info(device), %{
           "latitude" => "-41.3159",
           "longitude" => "174.8185",
           "accuracy" => "20",
           "source" => "geoip"
-        }
-      }
-
-      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
-      :ok = Connections.device_connected(connection.id)
-      :ok = Connections.merge_update_metadata(connection.id, metadata)
+        })
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> assert_has("h1", text: device.identifier)
       |> assert_has("div", text: "Location")
+      |> assert_has("div", text: "Approximate, from GeoIP")
       |> assert_has(~s(div#device-location-map[data-center-lat="-41.3159"]))
       |> assert_has(~s(div#device-location-map[data-center-lng="174.8185"]))
+    end
+
+    test "an error after a location keeps the map", %{conn: conn, org: org, product: product, device: device} do
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => 1.5, "longitude" => 2.5})
+      {:ok, _} = Locations.record(to_device_info(device), %{"error_code" => "HTTP_ERROR"})
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has(~s(div#device-location-map[data-center-lat="1.5"]))
+      |> refute_has("div", text: "An error occurred during location resolution")
+    end
+
+    test "the location stays when the device connects again", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => 1.5, "longitude" => 2.5})
+      {:ok, _connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has(~s(div#device-location-map[data-center-lat="1.5"]))
+    end
+
+    test "says when the location was reported, and on which connection", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      connection = connect(device)
+      reported_at = DateTime.add(DateTime.utc_now(), -3, :day)
+
+      {:ok, _} =
+        Locations.record(
+          %{to_device_info(device) | connection_ref: connection.id},
+          %{"latitude" => 1.5, "longitude" => 2.5},
+          reported_at
+        )
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#location-report-age", text: "Reported 3 days ago")
+      |> assert_has("#location-report [role=tooltip]",
+        text: DateTimes.to_local_string(reported_at, "UTC", :short_datetime, false)
+      )
+      |> assert_has("#location-report [role=tooltip]", text: "Sent on this connection")
+
+      :ok = Connections.device_disconnected(connection.id)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#location-report [role=tooltip]", text: "Sent on the device's last connection")
+
+      _connection = connect(device)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#location-report-age", text: "Reported 3 days ago")
+      |> assert_has("#location-report [role=tooltip]", text: "Sent before the device last connected")
+    end
+
+    test "a failed lookup after a location says so, and which location is shown", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      now = DateTime.utc_now()
+      reported_at = DateTime.add(now, -3, :day)
+      failed_at = DateTime.add(now, -2, :minute)
+
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => 1.5, "longitude" => 2.5}, reported_at)
+
+      {:ok, _} =
+        Locations.record(
+          to_device_info(device),
+          %{"error_code" => "HTTP_ERROR", "error_description" => "timeout"},
+          failed_at
+        )
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has(~s(div#device-location-map[data-center-lat="1.5"]))
+      |> assert_has("#location-report-age", text: "Lookup failed 2 minutes ago")
+      |> refute_has("#location-report-age", text: "Reported")
+      |> assert_has("#location-report [role=tooltip] .font-mono", text: "HTTP_ERROR")
+      |> assert_has("#location-report [role=tooltip]", text: "timeout")
+      |> assert_has("#location-report [role=tooltip]",
+        text:
+          "Failed #{DateTimes.to_local_string(failed_at, "UTC", :short_datetime, false)}. " <>
+            "Showing the location reported #{DateTimes.to_local_string(reported_at, "UTC", :short_datetime, false)}."
+      )
+
+      {:ok, _} =
+        Locations.record(
+          to_device_info(device),
+          %{"latitude" => 1.5, "longitude" => 2.5},
+          DateTime.add(now, -1, :minute)
+        )
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#location-report-age", text: "Reported 1 minute ago")
+      |> refute_has("#location-report-age", text: "Lookup failed")
+    end
+
+    test "a report with no usable coordinates after a location is an invalid location", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      now = DateTime.utc_now()
+      reported_at = DateTime.add(now, -3, :day)
+      sent_at = DateTime.add(now, -2, :minute)
+
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => 1.5, "longitude" => 2.5}, reported_at)
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => "", "longitude" => ""}, sent_at)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has("#location-report-age", text: "Invalid location 2 minutes ago")
+      |> assert_has("#location-report [role=tooltip] .font-mono", text: "INVALID_LOCATION")
+      |> assert_has("#location-report [role=tooltip]",
+        text: "Sent #{DateTimes.to_local_string(sent_at, "UTC", :short_datetime, false)}. Showing the location reported"
+      )
+    end
+
+    test "a location set by hand doesn't say when it was reported", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      {:ok, _} = Locations.record(to_device_info(device), %{"latitude" => 1.5, "longitude" => 2.5})
+      {:ok, device} = Devices.update_device(device, %{custom_location_coordinates: [3.0, 4.0]})
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
+      |> assert_has(~s(div#device-location-map[data-center-lat="3.0"]))
+      |> refute_has("#location-report-age")
     end
   end
 
@@ -985,13 +1085,14 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
     setup %{device: device} do
       Application.put_env(:nerves_hub, :mapbox_access_token, "abc")
 
-      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
-      :ok = Connections.device_connected(connection.id)
-
-      :ok =
-        Connections.merge_update_metadata(connection.id, %{
-          "location" => %{"latitude" => "-41.3159", "longitude" => "174.8185", "source" => "geoip"}
+      {:ok, _} =
+        Locations.record(to_device_info(device), %{
+          "latitude" => "-41.3159",
+          "longitude" => "174.8185",
+          "source" => "geoip"
         })
+
+      :ok
     end
 
     test "the map follows the theme until the user picks a style", %{
@@ -3225,5 +3326,11 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       org_id: device.org_id,
       product_id: device.product_id
     }
+  end
+
+  defp connect(device) do
+    {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+    :ok = Connections.device_connected(connection.id)
+    connection
   end
 end

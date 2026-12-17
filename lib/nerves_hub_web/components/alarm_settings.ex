@@ -712,7 +712,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
   defp rule_prefix(%{pattern: pattern}), do: AlarmRule.pattern_prefix(pattern)
 
   # Why a built-in rule is there.
-  defp built_in_note("NervesHubLink.UpdateInProgress"), do: "raised for the whole of every firmware update"
+  defp built_in_note("NervesHubLink.UpdateInProgress"), do: "raised when a device is updating its firmware"
   defp built_in_note(_pattern), do: "every product has this rule until it changes it"
 
   # ", 3 raised", or ", 2 raised now" for a rule that ignores them, which

@@ -2,6 +2,8 @@ defmodule NervesHubWeb.Components.DeviceLocation do
   use NervesHubWeb, :component
 
   alias NervesHub.Accounts.User.DisplayPreferences
+  alias NervesHub.Helpers.RelativeTime
+  alias NervesHubWeb.Components.DateTimes
   alias Phoenix.LiveView.JS
 
   # A latitude or longitude to center the map on: a number within -180..180,
@@ -14,6 +16,18 @@ defmodule NervesHubWeb.Components.DeviceLocation do
   attr(:enable_location_editor, :boolean)
   attr(:map_style, :atom, default: nil, doc: "the user's map style, or nil to follow the theme")
   attr(:editable, :boolean, default: false, doc: "whether to offer setting or clearing the location by hand")
+
+  attr(:report, :map,
+    default: nil,
+    doc: """
+    when the device reported the location shown, or nil for one set by hand:
+    `at`, which connection it came on (`connection`: `:current`, `:last`,
+    `:earlier` or nil), and a `failure` (`code`, `description`, `at`) when the
+    device's latest report since was an error
+    """
+  )
+
+  attr(:time_zone, :string, default: "UTC")
 
   # Only rendered when a Mapbox token is configured and the Geo extension is
   # enabled for the product and device. The details tab checks that.
@@ -93,7 +107,9 @@ defmodule NervesHubWeb.Components.DeviceLocation do
       mapbox_access_token: assigns.mapbox_access_token,
       map_style: assigns.map_style,
       target: assigns[:target],
-      editable: assigns[:editable]
+      editable: assigns[:editable],
+      report: assigns.report,
+      time_zone: assigns.time_zone
     }
 
     source_information =
@@ -180,8 +196,9 @@ defmodule NervesHubWeb.Components.DeviceLocation do
     >
     </div>
 
-    <div class="flex h-10 items-center rounded-b-card border-t border-line-default px-4 font-mono text-xs text-content-muted">
-      {format_coordinate(@lat, "N", "S")}, {format_coordinate(@lng, "E", "W")}
+    <div class="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-b-card border-t border-line-default px-4 py-2.5 text-xs">
+      <span class="font-mono text-content-muted">{format_coordinate(@lat, "N", "S")}, {format_coordinate(@lng, "E", "W")}</span>
+      <.report_age :if={@report} report={@report} time_zone={@time_zone} />
     </div>
     """
   end
@@ -221,6 +238,64 @@ defmodule NervesHubWeb.Components.DeviceLocation do
     </div>
     """
   end
+
+  attr(:report, :map, required: true)
+  attr(:time_zone, :string, required: true)
+
+  # How old the location under the map is, with the exact time and the
+  # connection it came on in a tooltip. When the device's latest report was an
+  # error, the location shown is an older one, so the age gives way to the
+  # failure, and its tooltip says which location is shown instead. The tooltip
+  # is fixed because the card clips its overflow; a tap opens it on a phone.
+  defp report_age(%{report: %{failure: %{} = failure}} = assigns) do
+    assigns =
+      assign(assigns,
+        failure: failure,
+        invalid?: failure.code == "INVALID_LOCATION"
+      )
+
+    ~H"""
+    <.tooltip id="location-report" placement="top" strategy="fixed" content_class="w-66">
+      <span id="location-report-age" class="flex items-center gap-1.5 text-warning-content">
+        <span class="lucide-triangle-exclamation-point size-3.5" aria-hidden="true"></span>
+        {if @invalid?, do: "Invalid location", else: "Lookup failed"} {ago(@failure.at)}
+      </span>
+      <:content>
+        <p class="text-content-body"><span class="font-mono text-content-strong">{@failure.code}</span> {@failure.description}</p>
+        <p class="text-content-muted">
+          {if @invalid?, do: "Sent", else: "Failed"} {local_time(@failure.at, @time_zone)}. Showing the location reported {local_time(@report.at, @time_zone)}.
+        </p>
+      </:content>
+    </.tooltip>
+    """
+  end
+
+  defp report_age(assigns) do
+    ~H"""
+    <.tooltip id="location-report" placement="top" strategy="fixed">
+      <span id="location-report-age" class="text-content-muted">Reported {ago(@report.at)}</span>
+      <:content>
+        <p class="text-content-body">{local_time(@report.at, @time_zone)}</p>
+        <p :if={connection_note(@report.connection)} class="text-content-muted">{connection_note(@report.connection)}</p>
+      </:content>
+    </.tooltip>
+    """
+  end
+
+  defp connection_note(:current), do: "Sent on this connection"
+  defp connection_note(:last), do: "Sent on the device's last connection"
+  defp connection_note(:earlier), do: "Sent before the device last connected"
+  defp connection_note(_unknown), do: nil
+
+  # A report stamped a moment ahead of this node's clock reads as just now,
+  # not "in 2 seconds".
+  defp ago(at) do
+    now = DateTime.utc_now()
+
+    if DateTime.diff(now, at) < 1, do: "just now", else: RelativeTime.from_now(at, now)
+  end
+
+  defp local_time(at, time_zone), do: DateTimes.to_local_string(at, time_zone, :short_datetime, false)
 
   defp text(value) when is_binary(value) or is_number(value), do: value
   defp text(_value), do: nil
