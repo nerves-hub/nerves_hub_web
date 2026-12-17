@@ -188,10 +188,10 @@ defmodule NervesHub.ManagedDeployments.DeploymentWorkflowStep do
     cast(%__MODULE__.FailureTolerance{}, params, [:devices, :percent])
   end
 
-  # The schema requires `duration_minutes` of a monitor step and checks each
-  # field's type and values, so casting here only turns the strings into the
-  # enums. Cast rather than put, as `matching_conditions/1` is, so anything the
-  # schema let through that the fields can't hold fails the changeset.
+  # `WorkflowValidator` requires `duration_minutes` of a monitor step and the
+  # schema checks each field's type and values, so casting here only turns the
+  # strings into the enums. Cast rather than put, as `matching_conditions/1` is,
+  # so anything the schema let through that the fields can't hold fails the changeset.
   defp monitor(definition) do
     cast(
       %__MODULE__.Monitor{},
