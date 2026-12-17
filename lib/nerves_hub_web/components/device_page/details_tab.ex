@@ -18,6 +18,7 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
   alias NervesHub.Devices.Updates
   alias NervesHub.Extensions
   alias NervesHub.Firmwares
+  alias NervesHub.HealthDetections
   alias NervesHub.Helpers.RelativeTime
   alias NervesHub.ManagedDeployments
   alias NervesHub.Products
@@ -840,7 +841,13 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
           Learn more about device health and alert reporting.
         </.link>
       </p>
-      <AlarmsRow.render :if={alarms_reported?(@product, @device)} id="alarms" alarms={@alarms} time_zone={@time_zone} />
+      <AlarmsRow.render
+        :if={alarms_reported?(@product, @device)}
+        id="alarms"
+        alarms={@alarms}
+        settings={HealthDetections.alarm_settings(@product)}
+        time_zone={@time_zone}
+      />
     </.card>
 
     <.card :if={Enum.empty?(@latest_metrics) && @product.extensions.health && @device.extensions.health} id="health-card">
@@ -851,7 +858,13 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
           Learn more about device health reporting.
         </.link>
       </p>
-      <AlarmsRow.render :if={alarms_reported?(@product, @device)} id="alarms" alarms={@alarms} time_zone={@time_zone} />
+      <AlarmsRow.render
+        :if={alarms_reported?(@product, @device)}
+        id="alarms"
+        alarms={@alarms}
+        settings={HealthDetections.alarm_settings(@product)}
+        time_zone={@time_zone}
+      />
     </.card>
 
     <.card :if={Enum.any?(@latest_metrics) && @product.extensions.health && @device.extensions.health} id="health-card">
@@ -894,7 +907,13 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
         />
       </div>
 
-      <AlarmsRow.render :if={alarms_reported?(@product, @device)} id="alarms" alarms={@alarms} time_zone={@time_zone} />
+      <AlarmsRow.render
+        :if={alarms_reported?(@product, @device)}
+        id="alarms"
+        alarms={@alarms}
+        settings={HealthDetections.alarm_settings(@product)}
+        time_zone={@time_zone}
+      />
     </.card>
     """
   end

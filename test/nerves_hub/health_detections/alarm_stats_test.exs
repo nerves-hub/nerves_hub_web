@@ -86,10 +86,56 @@ defmodule NervesHub.HealthDetections.AlarmStatsTest do
              ]
     end
 
+    test "leaves out the names each settings ignores", %{product: product, devices: [one, two, _three]} do
+      alarm(one, "disk_full")
+      alarm(two, "Probe.Timeout")
+
+      ignoring = %AlarmSettings{
+        default: :warning,
+        rules: [%AlarmRule{pattern: "disk_full", counts_as: :none, ignore: true}]
+      }
+
+      assert AlarmStats.last_week(product, [%AlarmSettings{default: :warning}, ignoring], DateTime.utc_now(:second)) ==
+               [
+                 %{confirmed: 2, warning: 2, unhealthy: 0},
+                 %{confirmed: 1, warning: 1, unhealthy: 0}
+               ]
+    end
+
     test "counts nothing without alarms", %{product: product} do
       assert AlarmStats.last_week(product, [%AlarmSettings{}], DateTime.utc_now(:second)) == [
                %{confirmed: 0, warning: 0, unhealthy: 0}
              ]
+    end
+  end
+
+  describe "what's raised now" do
+    test "counts the devices with each name raised, and in each group, from device_alarms", %{
+      product: product,
+      devices: [one, two, three]
+    } do
+      Fixtures.device_alarms_fixture(one, %{"NervesHubLink.UpdateInProgress" => nil, "disk_full" => "/data"})
+      Fixtures.device_alarms_fixture(two, %{"NervesHubLink.UpdateInProgress" => nil})
+      Fixtures.device_alarms_fixture(three, %{"Probe.Timeout" => nil})
+
+      # Ties go by the database's collation.
+      assert [{"NervesHubLink.UpdateInProgress", 2} | rest] = AlarmStats.raised_now(product)
+      assert Enum.sort(rest) == [{"Probe.Timeout", 1}, {"disk_full", 1}]
+
+      assert AlarmStats.raising(product, %{
+               updating: ["NervesHubLink.UpdateInProgress"],
+               other: ["disk_full", "NervesHubLink.UpdateInProgress"],
+               none: []
+             }) == %{updating: 2, other: 2, none: 0}
+    end
+
+    test "counts the open detections by name, not the ended or dismissed", %{product: product, devices: [one, two, _]} do
+      alarm(one, "disk_full")
+      alarm(two, "disk_full")
+      alarm(two, "mem_high", %{ended_at: days_ago(1), end_reason: :recovered})
+      alarm(one, "mem_high", %{ended_at: days_ago(1), end_reason: :dismissed})
+
+      assert AlarmStats.open_by_name(product) == %{"disk_full" => 2}
     end
   end
 end

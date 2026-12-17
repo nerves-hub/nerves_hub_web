@@ -20,7 +20,9 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
   alias NervesHub.HealthDetections.AlarmDetector
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.Products.Notification
+  alias NervesHub.Products.Product
   alias NervesHub.Repo.Migrations.AddAlarmDetections
+  alias NervesHub.Workers.OpenAlarmDetections
 
   @moduletag :tmp_dir
 
@@ -53,6 +55,17 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
   end
 
   defp scope(user, org), do: user |> Repo.reload!() |> Scope.for_user() |> Scope.put_org(org)
+
+  # Changes the rules without saving them, as a node on an earlier release
+  # sees them, or a save made while a raise was on its way.
+  defp change_rules(product, rules) do
+    product
+    |> Repo.reload!()
+    |> Product.alarms_changeset(%{
+      rules: Enum.map(rules, fn {pattern, level} -> %{pattern: pattern, counts_as: level} end)
+    })
+    |> Repo.update!()
+  end
 
   defp count_as(product, owner, rules, default \\ :none) do
     {:ok, product} =
@@ -494,6 +507,118 @@ defmodule NervesHub.HealthDetections.AlarmDetectorTest do
       assert opened.product_id == new_product.id and opened.ended_at == nil and Detection.raised?(opened)
       assert id == left.id and kept.product_id == product.id and kept.end_reason == :recovered
       assert length(alarms(device)) == AlarmDetector.max_episodes_per_day() + 1
+    end
+  end
+
+  describe "ignoring" do
+    test "an alarm the product ignores opens nothing, and leaves room for other names", context do
+      %{device: device, info: info, now: now} = context
+      max = AlarmDetector.max_names_per_device()
+
+      :ok = Alarms.raise_alarm(info, "Elixir.NervesHubLink.UpdateInProgress", nil, ago(now, 30))
+      assert alarms(device) == []
+
+      assert [%DeviceAlarm{alarm: "NervesHubLink.UpdateInProgress"}] =
+               Repo.all(where(DeviceAlarm, device_id: ^device.id))
+
+      names = 1..max |> Map.new(&{"Probe.#{&1}", nil}) |> Map.put("NervesHubLink.UpdateInProgress", nil)
+      refute capture_log(fn -> :ok = Alarms.sync(info, names) end) =~ "not opening"
+      assert length(alarms(device)) == max
+      assert limit_notifications(device.product_id) == []
+    end
+
+    test "a clear of a name ignored since its detection opened ends it, and its status with it", context do
+      %{owner: owner, product: product, device: device, info: info, now: now} = context
+      count_as(product, owner, [{"BatteryLow", :warning}])
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 30))
+      assert %DeviceHealth{status: :warning} = Repo.get_by(DeviceHealth, device_id: device.id)
+
+      change_rules(product, [{"BatteryLow", :ignore}])
+      :ok = Alarms.clear_alarm(info, "BatteryLow", ago(now, 1))
+
+      assert [%Detection{end_reason: :switched_off, ended_at: %DateTime{}}] = alarms(device)
+      assert %DeviceHealth{status: :unknown, causes: []} = Repo.get_by(DeviceHealth, device_id: device.id)
+    end
+
+    test "the check ends the open ones of an ignored name and clears the dismissed ones", context do
+      %{owner: owner, org: org, product: product, device: device, info: info, now: now} = context
+      count_as(product, owner, [{"NervesHubLink.UpdateInProgress", :warning}, {"disk_full", :none}])
+
+      :ok = Alarms.raise_alarm(info, "NervesHubLink.UpdateInProgress", nil, ago(now, 30))
+      :ok = Alarms.raise_alarm(info, "disk_full", nil, ago(now, 30))
+      [_updating, disk_full] = alarms(device)
+      {:ok, _dismissed} = HealthDetections.dismiss(scope(owner, org), disk_full.id, :expected, nil)
+      assert %DeviceHealth{status: :warning} = Repo.get_by(DeviceHealth, device_id: device.id)
+
+      # A node on an earlier release opened them, or the save came after.
+      change_rules(product, [{"disk_full", :ignore}])
+
+      assert {:ok, %{ignored: 2, cleared: 0, gone: 0}} = AlarmDetector.check(now)
+
+      assert [
+               %Detection{end_reason: :switched_off, ended_at: ^now},
+               %Detection{end_reason: :dismissed, cleared_at: ^now}
+             ] =
+               alarms(device)
+
+      assert %DeviceHealth{status: :unknown} = Repo.get_by(DeviceHealth, device_id: device.id)
+      assert {:ok, %{ignored: 0}} = AlarmDetector.check(later(now, 1))
+    end
+
+    test "saving rules that ignore a name ends its open detections and clears the dismissed ones", context do
+      %{owner: owner, org: org, product: product, device: device, info: info, now: now} = context
+      product = count_as(product, owner, [{"BatteryLow", :warning}])
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", nil, ago(now, 30))
+      :ok = Alarms.raise_alarm(info, "disk_full", nil, ago(now, 30))
+      [_battery, disk_full] = alarms(device)
+      {:ok, _dismissed} = HealthDetections.dismiss(scope(owner, org), disk_full.id, :expected, nil)
+
+      count_as(product, owner, [{"BatteryLow", :ignore}, {"disk_*", :ignore}])
+
+      assert [%Detection{end_reason: :switched_off}, %Detection{end_reason: :dismissed, cleared_at: %DateTime{}}] =
+               alarms(device)
+
+      assert %DeviceHealth{status: :unknown} = Repo.get_by(DeviceHealth, device_id: device.id)
+      assert_enqueued(worker: OpenAlarmDetections, args: %{product_id: product.id})
+
+      # Raised again, nothing opens.
+      :ok = Alarms.raise_alarm(info, "disk_full", nil, now)
+      assert length(alarms(device)) == 2
+    end
+
+    test "no longer ignoring a name opens one for each device with it raised, from when it was raised", context do
+      %{owner: owner, product: product, device: device, info: info, now: now} = context
+      product = count_as(product, owner, [{"BatteryLow", :ignore}], :warning)
+
+      :ok = Alarms.raise_alarm(info, "BatteryLow", "3.1 V", ago(now, 30))
+      :ok = Alarms.raise_alarm(info, "NervesHubLink.UpdateInProgress", nil, ago(now, 30))
+      assert alarms(device) == []
+
+      count_as(product, owner, [], :warning)
+      assert_enqueued(worker: OpenAlarmDetections, args: %{product_id: product.id})
+      assert :ok = perform_job(OpenAlarmDetections, %{product_id: product.id})
+
+      assert [%Detection{key: "BatteryLow", stage: :confirmed, ended_at: nil} = opened] = alarms(device)
+      assert opened.started_at == ago(now, 30)
+      assert opened.confirmed_at == ago(now, 20)
+      assert Detection.description(opened) == "3.1 V"
+      assert %DeviceHealth{status: :warning} = Repo.get_by(DeviceHealth, device_id: device.id)
+
+      # Run again, it finds nothing left to open.
+      assert {:ok, 0} = AlarmDetector.open_raised(product.id)
+    end
+
+    test "a move opens nothing in the new product for an alarm it ignores", context do
+      %{owner: owner, org: org, device: device, info: info} = context
+      new_product = Fixtures.product_fixture(owner, org, %{name: "Elsewhere"})
+      :ok = Alarms.sync(info, %{"BatteryLow" => nil, "NervesHubLink.UpdateInProgress" => nil})
+
+      {:ok, _moved} = Devices.move(device, new_product, owner)
+
+      assert [%Detection{product_id: product_id, key: "BatteryLow"}] = Enum.filter(alarms(device), &is_nil(&1.ended_at))
+      assert product_id == new_product.id
     end
   end
 end

@@ -3,6 +3,8 @@ defmodule NervesHubWeb.Components.DeviceHealth.AlarmsRowTest do
 
   import Phoenix.LiveViewTest
 
+  alias NervesHub.HealthDetections.AlarmRule
+  alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHubWeb.Components.DeviceHealth.AlarmsRow
 
   defp row(alarms, time_zone \\ "UTC") do
@@ -30,5 +32,37 @@ defmodule NervesHubWeb.Components.DeviceHealth.AlarmsRowTest do
 
   test "says none are active when there are none" do
     assert row(nil) =~ "None active"
+  end
+
+  test "lists the alarms the product ignores last, marked Ignored, still counting them" do
+    now = DateTime.utc_now()
+
+    html =
+      render_component(&AlarmsRow.render/1, %{
+        id: "alarms",
+        alarms: [{"NervesHubLink.UpdateInProgress", nil, now}, {"SoilProbe.BatteryLow", "3.41 V", now}],
+        settings: %AlarmSettings{}
+      })
+
+    assert html =~ "2 active"
+    refute html =~ "active, ignored"
+    [battery, updating] = html |> String.split("<li") |> Enum.drop(1)
+    assert battery =~ "SoilProbe.BatteryLow" and battery =~ "border-l-alarm"
+    assert updating =~ "NervesHubLink.UpdateInProgress" and updating =~ "Ignored"
+    refute updating =~ "border-l-alarm"
+  end
+
+  test "drops the blue when every alarm raised is ignored" do
+    settings = %AlarmSettings{rules: [%AlarmRule{pattern: "disk_full", counts_as: :none, ignore: true}]}
+
+    html =
+      render_component(&AlarmsRow.render/1, %{
+        id: "alarms",
+        alarms: [{"disk_full", "/data", DateTime.utc_now()}],
+        settings: settings
+      })
+
+    assert html =~ "1 active, ignored"
+    refute html =~ "text-alarm-mark"
   end
 end

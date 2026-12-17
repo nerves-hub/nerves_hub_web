@@ -1,19 +1,24 @@
 defmodule NervesHubWeb.Components.AlarmSettings do
   @moduledoc """
   The Health signals page's settings for alarms: what each alarm a device
-  raises counts as toward its health, by rules for a name or the start of
-  names, and how soon its detection confirms and ends
+  raises counts as toward its health, or that it's ignored, by rules for a
+  name or the start of names, and how soon its detection confirms and ends
   (`NervesHub.HealthDetections.AlarmSettings`).
 
   Edited as a draft and saved whole (`HealthDetections.save_alarms/3`) by a
-  member with `product:update`; anyone else who sees the page reads it.
+  member with `product:update`; anyone else who sees the page reads it. The
+  built-in rules (`AlarmSettings.built_in_rules/0`) are listed after the
+  product's own, marked Built in, and can be changed but not removed.
 
   For a member who sees every device, beside each rule is how many devices
-  raised a name it covers in the last 30 days, and under the minutes how
-  many devices last week's alarms would have made Warning or Unhealthy
-  under the draft's rules (`NervesHub.HealthDetections.AlarmStats`). The
-  names raised are read once as the section opens, and the counts again in
-  a task as the rules change.
+  raised a name it covers in the last 30 days, or for a rule that ignores
+  them, how many have one raised now, since ignored alarms open no
+  detection. A rule the draft starts ignoring says how many open
+  detections saving ends. Under the minutes is how many devices last week's
+  alarms would have made Warning or Unhealthy under the draft's rules
+  (`NervesHub.HealthDetections.AlarmStats`). The names raised, those raised
+  now and the open detections by name are read once as the section opens,
+  and the counts again in a task as the rules change.
   """
 
   use NervesHubWeb, :live_component
@@ -22,13 +27,17 @@ defmodule NervesHubWeb.Components.AlarmSettings do
 
   alias NervesHub.Accounts.Scope
   alias NervesHub.HealthDetections
+  alias NervesHub.HealthDetections.AlarmDetector
   alias NervesHub.HealthDetections.AlarmRule
   alias NervesHub.HealthDetections.AlarmSettings, as: Settings
   alias NervesHub.HealthDetections.AlarmStats
   alias Phoenix.LiveView.JS
 
   @minutes [:confirm_minutes, :clear_minutes]
+
+  # What the default can count as, and what a rule can do.
   @levels ~w(unhealthy warning none)
+  @choices @levels ++ ["ignore"]
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
@@ -43,7 +52,10 @@ defmodule NervesHubWeb.Components.AlarmSettings do
         |> assign(:sees_every_device?, not Scope.devices_limited?(socket.assigns.current_scope))
         |> assign(:adding, nil)
         |> assign(:raised, nil)
+        |> assign(:raised_now, [])
+        |> assign(:open_by_name, %{})
         |> assign(:rule_devices, nil)
+        |> assign(:raising, nil)
         |> assign(:last_week, nil)
         |> reset_draft(settings)
         |> start_raised()
@@ -69,12 +81,24 @@ defmodule NervesHubWeb.Components.AlarmSettings do
     |> assign(:errors, %{})
   end
 
+  # The draft's rules are every one that applies, built-ins last, each with
+  # its choice as the select gives it.
   defp draft(%Settings{} = settings) do
     %{
       default: Atom.to_string(settings.default),
       confirm_minutes: to_string(settings.confirm_minutes),
       clear_minutes: to_string(settings.clear_minutes),
-      rules: Enum.map(settings.rules, &%{pattern: &1.pattern, counts_as: Atom.to_string(&1.counts_as)})
+      rules:
+        settings
+        |> Settings.rules()
+        |> Enum.map(
+          &%{
+            pattern: &1.pattern,
+            counts_as: Atom.to_string(AlarmRule.choice(&1)),
+            built_in?: Settings.built_in(&1.pattern) != nil
+          }
+        )
+        |> Enum.sort_by(& &1.built_in?)
     }
   end
 
@@ -108,9 +132,12 @@ defmodule NervesHubWeb.Components.AlarmSettings do
   @decorate requires_permission(:"product:update")
   def handle_event("remove-rule", %{"index" => index}, %{assigns: %{draft: draft}} = socket) do
     case Integer.parse(index) do
-      {index, ""} ->
+      {index, ""} when index >= 0 and index < length(draft.rules) ->
+        rule = Enum.at(draft.rules, index)
+        rules = if rule.built_in?, do: draft.rules, else: List.delete_at(draft.rules, index)
+
         socket
-        |> put_draft(%{draft | rules: List.delete_at(draft.rules, index)})
+        |> put_draft(%{draft | rules: rules})
         |> noreply()
 
       _not_an_index ->
@@ -137,7 +164,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
     socket
     |> assign(:adding, %{
       pattern: params["pattern"] || "",
-      counts_as: level(params["counts_as"], "warning"),
+      counts_as: choice(params["counts_as"], "warning"),
       error: nil
     })
     |> noreply()
@@ -146,13 +173,17 @@ defmodule NervesHubWeb.Components.AlarmSettings do
   @decorate requires_permission(:"product:update")
   def handle_event("add-rule", %{"rule" => params}, %{assigns: %{draft: draft}} = socket) do
     pattern = String.trim(params["pattern"] || "")
-    counts_as = level(params["counts_as"], "warning")
+    counts_as = choice(params["counts_as"], "warning")
 
     case adding_error(pattern, draft.rules) do
       nil ->
+        # Before the built-ins, which stay last.
+        {own, built_in} = Enum.split_with(draft.rules, &(!&1.built_in?))
+        rules = own ++ [%{pattern: pattern, counts_as: counts_as, built_in?: false}] ++ built_in
+
         socket
         |> assign(:adding, nil)
-        |> put_draft(%{draft | rules: draft.rules ++ [%{pattern: pattern, counts_as: counts_as}]})
+        |> put_draft(%{draft | rules: rules})
         |> noreply()
 
       error ->
@@ -216,7 +247,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
     |> Enum.with_index()
     |> Enum.map(fn {rule, index} ->
       case params[Integer.to_string(index)] do
-        %{"counts_as" => counts_as} -> %{rule | counts_as: level(counts_as, rule.counts_as)}
+        %{"counts_as" => counts_as} -> %{rule | counts_as: choice(counts_as, rule.counts_as)}
         _unchanged -> rule
       end
     end)
@@ -225,6 +256,9 @@ defmodule NervesHubWeb.Components.AlarmSettings do
   defp level(value, _fallback) when value in @levels, do: value
   defp level(_value, fallback), do: fallback
 
+  defp choice(value, _fallback) when value in @choices, do: value
+  defp choice(_value, fallback), do: fallback
+
   defp adding_error("", _rules), do: "Name an alarm, or the start of one ending in *."
   defp adding_error("*", _rules), do: "Put the start of a name before the *."
 
@@ -232,13 +266,17 @@ defmodule NervesHubWeb.Components.AlarmSettings do
     cond do
       length(String.codepoints(pattern)) > AlarmRule.max_length() -> "That's longer than an alarm's name can be."
       Enum.any?(rules, &(&1.pattern == pattern)) -> "There's a rule for that already."
-      length(rules) >= Settings.max_rules() -> "A product can have at most #{Settings.max_rules()} rules."
+      own_count(rules) >= Settings.max_rules() -> "A product can have at most #{Settings.max_rules()} rules."
       true -> nil
     end
   end
 
+  # The rules of the product's own, which `Settings.max_rules/0` limits.
+  defp own_count(rules), do: Enum.count(rules, &(!&1.built_in?))
+
   ## The draft
 
+  # A built-in left as it is goes as a rule too, which the changeset drops.
   defp attrs(draft) do
     %{
       default: draft.default,
@@ -287,18 +325,26 @@ defmodule NervesHubWeb.Components.AlarmSettings do
 
   ## The counts
 
-  # The names raised in the last 30 days, once, then the counts for the draft.
+  # The names raised in the last 30 days, those raised now and the open
+  # detections by name, once, then the counts for the draft.
   defp start_raised(%{assigns: %{sees_every_device?: false}} = socket), do: socket
 
   defp start_raised(%{assigns: %{product: product}} = socket) do
     since = DateTime.add(DateTime.utc_now(), -30, :day)
-    start_async(socket, :raised, fn -> AlarmStats.raised(product, since) end)
+
+    start_async(socket, :raised, fn ->
+      %{
+        raised: AlarmStats.raised(product, since),
+        raised_now: AlarmStats.raised_now(product),
+        open_by_name: AlarmStats.open_by_name(product)
+      }
+    end)
   end
 
   @impl Phoenix.LiveComponent
-  def handle_async(:raised, {:ok, raised}, socket) do
+  def handle_async(:raised, {:ok, read}, socket) do
     socket
-    |> assign(:raised, raised)
+    |> assign(read)
     |> start_counts()
     |> noreply()
   end
@@ -307,6 +353,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
     socket
     |> assign(:raised, :failed)
     |> assign(:rule_devices, :failed)
+    |> assign(:raising, :failed)
     |> assign(:last_week, :failed)
     |> noreply()
   end
@@ -316,6 +363,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
     if draft == socket.assigns.draft do
       socket
       |> assign(:rule_devices, counts.rule_devices)
+      |> assign(:raising, counts.raising)
       |> assign(:last_week, counts.last_week)
       |> noreply()
     else
@@ -326,29 +374,33 @@ defmodule NervesHubWeb.Components.AlarmSettings do
   def handle_async(:counts, _failed, socket) do
     socket
     |> assign(:rule_devices, :failed)
+    |> assign(:raising, :failed)
     |> assign(:last_week, :failed)
     |> noreply()
   end
 
-  # How many devices raised the names each rule covers, and last week run
-  # through the draft's rules and the saved ones, read again in a task as
-  # the rules change.
+  # How many devices raised the names each rule covers, and have them raised
+  # now, and last week run through the draft's rules and the saved ones,
+  # read again in a task as the rules change.
   defp start_counts(%{assigns: %{raised: raised}} = socket) when not is_list(raised), do: socket
 
   defp start_counts(%{assigns: assigns} = socket) do
     case settings(assigns.saved, assigns.draft) do
       {:ok, draft_settings} ->
-        %{product: product, saved: saved, draft: draft, raised: raised} = assigns
+        %{product: product, saved: saved, draft: draft, raised: raised, raised_now: raised_now} = assigns
         groups = rule_groups(draft_settings, Enum.map(raised, &elem(&1, 0)))
+        now_groups = rule_groups(draft_settings, Enum.map(raised_now, &elem(&1, 0)))
         now = DateTime.truncate(DateTime.utc_now(), :second)
 
         socket
         |> assign(:rule_devices, if(is_map(assigns.rule_devices), do: assigns.rule_devices, else: :loading))
+        |> assign(:raising, if(is_map(assigns.raising), do: assigns.raising, else: :loading))
         |> assign(:last_week, :loading)
         |> start_async(:counts, fn ->
           {draft,
            %{
              rule_devices: AlarmStats.devices(product, DateTime.add(now, -30, :day), groups),
+             raising: AlarmStats.raising(product, now_groups),
              last_week: %{
                until: now,
                figures: AlarmStats.last_week(product, [saved, draft_settings], now)
@@ -361,10 +413,10 @@ defmodule NervesHubWeb.Components.AlarmSettings do
     end
   end
 
-  # The names each rule covers, by its pattern, and `:default` for those
-  # no rule matches.
-  defp rule_groups(%Settings{rules: rules} = settings, names) do
-    empty = Map.new([:default | Enum.map(rules, & &1.pattern)], &{&1, []})
+  # The names each rule covers, by its pattern, built-ins included, and
+  # `:default` for those no rule matches.
+  defp rule_groups(%Settings{} = settings, names) do
+    empty = Map.new([:default | Enum.map(Settings.rules(settings), & &1.pattern)], &{&1, []})
 
     Enum.reduce(names, empty, fn name, groups ->
       group =
@@ -388,6 +440,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
       end
 
     names = if is_list(assigns.raised), do: Enum.map(assigns.raised, &elem(&1, 0)), else: []
+    now_names = Enum.map(assigns.raised_now, &elem(&1, 0))
 
     assigns =
       assigns
@@ -395,8 +448,13 @@ defmodule NervesHubWeb.Components.AlarmSettings do
       |> assign(:changes, changes(assigns))
       |> assign(:defaults, %Settings{})
       |> assign(:covered, if(draft_settings, do: rule_groups(draft_settings, names), else: %{}))
-      |> assign(:saved_levels, Map.new(assigns.saved.rules, &{&1.pattern, Atom.to_string(&1.counts_as)}))
-      |> assign(:suggestions, Enum.reject(names, fn name -> Enum.any?(assigns.draft.rules, &(&1.pattern == name)) end))
+      |> assign(:covered_now, if(draft_settings, do: rule_groups(draft_settings, now_names), else: %{}))
+      |> assign(:ending, ending(assigns.saved, draft_settings, assigns.open_by_name))
+      |> assign(:saved_levels, Map.new(draft(assigns.saved).rules, &{&1.pattern, &1.counts_as}))
+      |> assign(
+        :suggestions,
+        Enum.reject(Enum.uniq(names ++ now_names), fn name -> Enum.any?(assigns.draft.rules, &(&1.pattern == name)) end)
+      )
 
     ~H"""
     <div id={@id} class="flex flex-col gap-4 px-6 pt-5 pb-8 max-sm:px-4 max-sm:pt-3">
@@ -404,7 +462,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
         <div class="flex min-w-0 flex-col gap-1">
           <h2 class="text-section-title text-content-strong">Alarms</h2>
           <p class="text-xs/4.5 text-content-body">
-            Keeps each alarm a device raises as a detection, and says what it counts as.
+            Keeps each alarm a device raises as a detection, unless it’s ignored, and says what it counts as.
             <span :if={@editable? && @changes != []} id="alarms-unsaved" class="font-medium text-warning-content">
               {count_noun(length(@changes), "unsaved change", "unsaved changes")}
             </span>
@@ -441,25 +499,55 @@ defmodule NervesHubWeb.Components.AlarmSettings do
             ]}
           >
             <div class="flex min-w-0 flex-col gap-0.5">
-              <span class="truncate font-mono text-ui/4.5 font-semibold text-content-strong" title={rule.pattern}>{rule.pattern}</span>
-              <span class="truncate text-2xs/4 text-content-muted">
-                <%= case rule_prefix(rule) do %>
-                  <% nil -> %>
+              <span class="flex min-w-0 items-center gap-2">
+                <span class="truncate font-mono text-ui/4.5 font-semibold text-content-strong" title={rule.pattern}>{rule.pattern}</span>
+                <span
+                  :if={rule.built_in?}
+                  id={"alarm-rule-#{index}-built-in"}
+                  class="shrink-0 rounded-xs border border-line-default bg-surface-muted px-1.25 py-px text-2xs/3.5 font-medium text-content-muted"
+                >
+                  Built in
+                </span>
+              </span>
+              <span class={
+                [
+                  "text-2xs/4 text-content-muted",
+                  # What saving ends wraps rather than being cut off.
+                  if(@sees_every_device? && Map.get(@ending, rule.pattern, 0) > 0, do: "text-pretty", else: "truncate")
+                ]
+              }>
+                <%= case {rule.built_in?, rule_prefix(rule)} do %>
+                  <% {true, _prefix} -> %>
+                    {built_in_note(rule.pattern)}
+                  <% {false, nil} -> %>
                     this name
-                  <% prefix -> %>
-                    every other name starting <span class="font-mono">{prefix}</span>{if @sees_every_device?, do: ", #{delimited(length(Map.get(@covered, rule.pattern, [])))} raised"}
+                  <% {false, prefix} -> %>
+                    every other name starting <span class="font-mono">{prefix}</span>{if @sees_every_device?, do: covered_note(rule, @covered, @covered_now)}
                 <% end %>
+                <span :if={@sees_every_device? && Map.get(@ending, rule.pattern, 0) > 0} id={"alarm-rule-#{index}-ending"}> · <span class="font-medium text-warning-content">{ending_note(
+                  Map.get(@ending, rule.pattern)
+                )}</span></span>
               </span>
             </div>
             <div class="flex items-center gap-2 max-md:order-last max-md:col-span-2">
-              <.level_select id={"alarm-rule-#{index}-level"} name={"alarms[rules][#{index}][counts_as]"} value={rule.counts_as} editable?={@editable?} />
+              <.level_select
+                id={"alarm-rule-#{index}-level"}
+                name={"alarms[rules][#{index}][counts_as]"}
+                value={rule.counts_as}
+                editable?={@editable?}
+                ignore?={true}
+              />
               <span :if={was_level(@saved_levels, rule)} class="text-xs whitespace-nowrap text-warning-content">{was_level(@saved_levels, rule)}</span>
             </div>
             <span class="text-xs text-content-body max-md:hidden">
-              <.rule_devices :if={@sees_every_device?} devices={@rule_devices} group={rule.pattern} />
+              <%= if @sees_every_device? do %>
+                <.rule_devices :if={rule.counts_as != "ignore"} devices={@rule_devices} group={rule.pattern} />
+                <.rule_devices :if={rule.counts_as == "ignore"} devices={@raising} group={rule.pattern} raised_now?={true} />
+              <% end %>
             </span>
+            <span :if={rule.built_in? || !@editable?}></span>
             <button
-              :if={@editable?}
+              :if={@editable? && !rule.built_in?}
               type="button"
               id={"alarm-rule-#{index}-remove"}
               phx-click="remove-rule"
@@ -481,7 +569,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
           >
             <div class="flex min-w-0 flex-col gap-0.5">
               <span class="text-ui/4.5 font-semibold text-content-strong">Any other alarm</span>
-              <span class="truncate text-2xs/4 text-content-muted">{default_note(@covered, @draft.rules, @sees_every_device?)}</span>
+              <span class="truncate text-2xs/4 text-content-muted">{default_note(@covered, @sees_every_device?)}</span>
             </div>
             <div class="flex items-center gap-2 max-md:order-last max-md:col-span-2">
               <.level_select id="alarm-rule-default-level" name="alarms[default]" value={@draft.default} editable?={@editable?} />
@@ -502,12 +590,12 @@ defmodule NervesHubWeb.Components.AlarmSettings do
             size="sm"
             phx-click="start-adding"
             phx-target={@myself}
-            disabled={length(@draft.rules) >= Settings.max_rules()}
+            disabled={own_count(@draft.rules) >= Settings.max_rules()}
           >
             <span class="lucide-plus size-3.5" aria-hidden="true"></span> Add a rule
           </.button>
           <span class="text-xs text-content-muted">
-            <%= if length(@draft.rules) >= Settings.max_rules() do %>
+            <%= if own_count(@draft.rules) >= Settings.max_rules() do %>
               A product can have at most {Settings.max_rules()} rules.
             <% else %>
               Pick a name raised in the last 30 days, or type the start of one and end it with <span class="font-mono">*</span>
@@ -539,7 +627,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
             <datalist id="alarm-rule-names">
               <option :for={name <- @suggestions} value={name}></option>
             </datalist>
-            <.level_select id="alarm-rule-new-level" name="rule[counts_as]" value={@adding.counts_as} editable?={true} />
+            <.level_select id="alarm-rule-new-level" name="rule[counts_as]" value={@adding.counts_as} editable?={true} ignore?={true} />
             <.button id="alarm-rule-new-add" size="sm" style="primary" type="submit">Add</.button>
             <.button size="sm" type="button" phx-click="cancel-adding" phx-target={@myself}>Cancel</.button>
           </div>
@@ -558,7 +646,7 @@ defmodule NervesHubWeb.Components.AlarmSettings do
             <span class="mt-2.5 h-2 w-3.5 shrink-0 rounded-xs inset-ring inset-ring-alarm alarm-hatch" aria-hidden="true"></span>
             <p class="flex flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-ui/7 text-content-body">
               <span class="font-medium text-content-strong">Suspect</span>
-              an alarm as soon as a device raises it. <span class="text-xs text-content-muted">Every alarm is kept, whatever it counts as.</span>
+              an alarm as soon as a device raises it. <span class="text-xs text-content-muted">Every alarm that isn’t ignored is kept, whatever it counts as.</span>
             </p>
           </div>
           <.minutes_rule field={:confirm_minutes} swatch="bg-alarm" saved={@saved} draft={@draft} errors={@errors}>
@@ -590,9 +678,19 @@ defmodule NervesHubWeb.Components.AlarmSettings do
           <.figure label="Would be Unhealthy" last_week={@last_week} key={:unhealthy} />
         </div>
         <p class="text-xs/4.5 text-content-muted">
-          Devices with an alarm confirmed over the last 7 days, and what {if @changes == [], do: "these rules", else: "the edited rules"} would have made them, from their alarms alone.
+          Devices with an alarm confirmed over the last 7 days, leaving out the names {if @changes == [], do: "these rules", else: "the edited rules"} ignore, and what they would have made them, from their alarms alone.
         </p>
       </section>
+
+      <div id="alarms-ignoring" class="flex items-start gap-2.5 rounded-card border border-dashed border-line-default px-4 py-3">
+        <span class="mt-0.5 lucide-info size-4 text-content-muted" aria-hidden="true"></span>
+        <div class="flex flex-col gap-0.5 text-xs/4.5">
+          <p class="font-medium text-content-strong">An ignored alarm opens no detection</p>
+          <p class="text-content-muted">
+            It never counts toward a device’s health or its {AlarmDetector.max_names_per_device()} alarm names. The device still reports it, so it’s on the device’s Details tab and in the devices list’s alarm filter. Saving ends the open detections of a name you ignore. Stop ignoring it, and each device with it raised now gets one, from when it was raised.
+          </p>
+        </div>
+      </div>
 
       <div id="alarms-dismissing" class="flex items-start gap-2.5 rounded-card border border-dashed border-line-default px-4 py-3">
         <span class="mt-0.5 lucide-info size-4 text-content-muted" aria-hidden="true"></span>
@@ -613,20 +711,47 @@ defmodule NervesHubWeb.Components.AlarmSettings do
   # What a prefix rule's names start with, or nil for a rule for one name.
   defp rule_prefix(%{pattern: pattern}), do: AlarmRule.pattern_prefix(pattern)
 
-  defp default_note(covered, rules, true) do
-    others = length(Map.get(covered, :default, []))
+  # Why a built-in rule is there.
+  defp built_in_note("NervesHubLink.UpdateInProgress"), do: "raised for the whole of every firmware update"
+  defp built_in_note(_pattern), do: "every product has this rule until it changes it"
 
-    if rules == [],
-      do: "#{count_noun(others, "name", "names")} raised",
-      else: "#{count_noun(others, "name", "names")} raised that no rule matches"
+  # ", 3 raised", or ", 2 raised now" for a rule that ignores them, which
+  # opens no detections to count from.
+  defp covered_note(%{counts_as: "ignore", pattern: pattern}, _covered, covered_now),
+    do: ", #{delimited(length(Map.get(covered_now, pattern, [])))} raised now"
+
+  defp covered_note(%{pattern: pattern}, covered, _covered_now),
+    do: ", #{delimited(length(Map.get(covered, pattern, [])))} raised"
+
+  # How many open detections saving the draft ends, by the pattern of the
+  # rule that ignores their names: those the saved rules keep and the
+  # draft's ignore.
+  defp ending(_saved, nil, _open_by_name), do: %{}
+
+  defp ending(saved, %Settings{} = draft, open_by_name) do
+    for {name, count} <- open_by_name,
+        Settings.ignored?(draft, name),
+        not Settings.ignored?(saved, name),
+        %AlarmRule{pattern: pattern} <- [Settings.rule_for(draft, name)],
+        reduce: %{} do
+      ending -> Map.update(ending, pattern, count, &(&1 + count))
+    end
   end
 
-  defp default_note(_covered, [], false), do: "every alarm"
-  defp default_note(_covered, _rules, false), do: "every name no rule matches"
+  defp ending_note(1), do: "its open detection ends when you save"
+  defp ending_note(count), do: "its #{delimited(count)} open detections end when you save"
+
+  # Every product has a built-in rule, so the default never covers every
+  # name.
+  defp default_note(covered, true),
+    do: "#{count_noun(length(Map.get(covered, :default, [])), "name", "names")} raised that no rule matches"
+
+  defp default_note(_covered, false), do: "every name no rule matches"
 
   defp was_level(saved_levels, %{pattern: pattern, counts_as: counts_as}) do
     case Map.fetch(saved_levels, pattern) do
       {:ok, ^counts_as} -> nil
+      {:ok, "ignore"} -> "was ignored"
       {:ok, was} -> "was #{level_word(was)}"
       :error -> "new"
     end
@@ -634,12 +759,13 @@ defmodule NervesHubWeb.Components.AlarmSettings do
 
   attr(:devices, :any, required: true)
   attr(:group, :any, required: true)
+  attr(:raised_now?, :boolean, default: false)
 
   defp rule_devices(assigns) do
     ~H"""
     <%= case @devices do %>
       <% %{} = devices -> %>
-        {count_noun(Map.get(devices, @group, 0), "device", "devices")}
+        {count_noun(Map.get(devices, @group, 0), "device", "devices")}{if @raised_now?, do: " raised now"}
       <% :failed -> %>
         <span class="text-content-faint" title="Couldn’t load this right now">—</span>
       <% _loading -> %>
@@ -652,19 +778,32 @@ defmodule NervesHubWeb.Components.AlarmSettings do
   attr(:name, :string, required: true)
   attr(:value, :string, required: true)
   attr(:editable?, :boolean, required: true)
+  attr(:ignore?, :boolean, default: false, doc: "whether Ignore is a choice, which it isn't for any other alarm")
 
   defp level_select(assigns) do
     ~H"""
     <label class="grid h-7 grid-cols-1 rounded border border-line-control bg-surface-raised">
       <span class="sr-only">Counts as</span>
-      <span class={["pointer-events-none col-start-1 row-start-1 ml-2 size-1.5 self-center rounded-full", dot(@value)]} aria-hidden="true"></span>
+      <span
+        :if={@value == "ignore"}
+        class="pointer-events-none col-start-1 row-start-1 ml-2 lucide-eye-off--bold size-3 self-center text-content-muted"
+        aria-hidden="true"
+      ></span>
+      <span
+        :if={@value != "ignore"}
+        class={["pointer-events-none col-start-1 row-start-1 ml-2 size-1.5 self-center rounded-full", dot(@value)]}
+        aria-hidden="true"
+      ></span>
       <select
         id={@id}
         name={@name}
         disabled={!@editable?}
-        class="col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 pl-5.5 text-ui font-medium text-content-strong focus:ring-0 disabled:cursor-default disabled:opacity-60"
+        class={[
+          "col-start-1 row-start-1 h-full cursor-pointer appearance-none border-0 bg-transparent bg-none py-0 pr-7 text-ui font-medium text-content-strong focus:ring-0 disabled:cursor-default disabled:opacity-60",
+          if(@value == "ignore", do: "pl-6.5", else: "pl-5.5")
+        ]}
       >
-        {Phoenix.HTML.Form.options_for_select(level_options(), @value)}
+        {Phoenix.HTML.Form.options_for_select(level_options(@ignore?), @value)}
       </select>
       <span class="pointer-events-none col-start-1 row-start-1 mr-2 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
     </label>
@@ -749,10 +888,12 @@ defmodule NervesHubWeb.Components.AlarmSettings do
     """
   end
 
-  defp level_options(), do: Enum.map(@levels, &{level_word(&1), &1})
+  defp level_options(false), do: Enum.map(@levels, &{level_word(&1), &1})
+  defp level_options(true), do: Enum.map(@choices, &{level_word(&1), &1})
 
   defp level_word("unhealthy"), do: "Unhealthy"
   defp level_word("warning"), do: "Warning"
+  defp level_word("ignore"), do: "Ignore"
   defp level_word(_none), do: "Doesn't count"
 
   defp dot("unhealthy"), do: "bg-alert"

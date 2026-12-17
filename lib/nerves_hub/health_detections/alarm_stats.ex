@@ -3,10 +3,11 @@ defmodule NervesHub.HealthDetections.AlarmStats do
   What a product's devices' alarms have done lately, for the Health signals
   page's Alarms settings: the names raised, how many devices raised the
   names each rule covers, and what last week's alarms would have counted as
-  under other settings.
+  under other settings. And what's raised now, for the rules that ignore
+  names, which open no detections.
 
   Read from the product's alarm detections in PostgreSQL, so it goes back
-  only as far as they do. The settings' figures are drawn from every device
+  only as far as they do; what's raised now is read from `device_alarms`. The settings' figures are drawn from every device
   in the product, so the page shows them only to a member who sees every
   device. `worst_levels/2` counts only the devices its query reads, which
   the Alarms tab has already narrowed to those the member sees.
@@ -18,6 +19,7 @@ defmodule NervesHub.HealthDetections.AlarmStats do
   import Ecto.Query
 
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceAlarm
   alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.Products.Product
@@ -74,6 +76,81 @@ defmodule NervesHub.HealthDetections.AlarmStats do
     Map.new(indexed, fn {group, index} -> {group, Map.get(counts, index, 0)} end)
   end
 
+  @doc """
+  The alarm names raised now on `product`'s devices, each with how many
+  devices have it raised, the most devices first. At most #{@most_names}.
+  Read from `device_alarms`, so it holds the names the product ignores,
+  which open no detections.
+  """
+  @spec raised_now(Product.t()) :: [{String.t(), pos_integer()}]
+  def raised_now(%Product{} = product) do
+    product
+    |> raised_now_query()
+    |> group_by([a], a.alarm)
+    |> order_by([a], desc: count(a.device_id, :distinct), asc: a.alarm)
+    |> limit(@most_names)
+    |> select([a], {a.alarm, count(a.device_id, :distinct)})
+    |> Repo.all()
+  end
+
+  @doc """
+  How many of `product`'s devices have an alarm raised now with a name in
+  each of `groups`, by group, as `devices/3` counts them. Read from
+  `device_alarms`.
+  """
+  @spec raising(Product.t(), %{term() => [String.t()]}) :: %{term() => non_neg_integer()}
+  def raising(%Product{} = product, groups) when is_map(groups) do
+    indexed = groups |> Map.keys() |> Enum.with_index()
+    {names, indexes} = names_and_indexes(groups, indexed)
+
+    counts =
+      if names == [] do
+        %{}
+      else
+        product
+        |> raised_now_query()
+        |> join(
+          :inner,
+          [a],
+          m in fragment("SELECT * FROM unnest(?::text[], ?::integer[]) AS m(name, grp)", ^names, ^indexes),
+          as: :names,
+          on: m.name == a.alarm
+        )
+        |> group_by([names: m], m.grp)
+        |> select([a, names: m], {m.grp, count(a.device_id, :distinct)})
+        |> Repo.all()
+        |> Map.new()
+      end
+
+    Map.new(indexed, fn {group, index} -> {group, Map.get(counts, index, 0)} end)
+  end
+
+  @doc """
+  How many alarm detections are open in `product` for each name, not
+  counting dismissed ones, on devices not deleted. For saying what saving
+  settings that ignore a name would end.
+  """
+  @spec open_by_name(Product.t()) :: %{String.t() => pos_integer()}
+  def open_by_name(%Product{id: product_id}) do
+    from(f in Detection,
+      join: d in Device,
+      on: d.id == f.device_id and d.product_id == f.product_id and is_nil(d.deleted_at),
+      where: f.product_id == ^product_id and f.kind == :alarm and is_nil(f.ended_at),
+      group_by: f.key,
+      select: {f.key, count(f.id)}
+    )
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  defp raised_now_query(%Product{id: product_id}) do
+    from(a in DeviceAlarm,
+      join: d in Device,
+      on: d.id == a.device_id and d.product_id == a.product_id and is_nil(d.deleted_at),
+      where: a.product_id == ^product_id
+    )
+  end
+
   defp names_and_indexes(groups, indexed) do
     Enum.unzip(for {group, index} <- indexed, name <- Map.fetch!(groups, group), do: {name, index})
   end
@@ -82,10 +159,11 @@ defmodule NervesHub.HealthDetections.AlarmStats do
   What last week's alarms would have done under each of `settings`.
 
   `confirmed` is how many devices had an alarm confirmed in the 7 days to
-  `now`, the same for every one; of those, `unhealthy` is how many would have
-  had an alarm counting as Unhealthy and `warning` how many whose worst
-  counted as Warning. The minutes in `settings` don't enter it: the alarms
-  are the ones confirmed under the product's own.
+  `now`, leaving out the names a settings ignores; of those, `unhealthy` is
+  how many would have had an alarm counting as Unhealthy and `warning` how
+  many whose worst counted as Warning. The minutes in `settings` don't
+  enter it: the alarms are the ones confirmed under the product's own, so
+  a name ignored when they were confirmed isn't among them.
   """
   @spec last_week(Product.t(), [AlarmSettings.t()], DateTime.t()) :: [
           %{confirmed: non_neg_integer(), warning: non_neg_integer(), unhealthy: non_neg_integer()}
@@ -99,19 +177,21 @@ defmodule NervesHub.HealthDetections.AlarmStats do
       |> select([f], f.key)
       |> Repo.all()
 
-    devices = if names == [], do: 0, else: distinct_devices(confirmed)
-
     for %AlarmSettings{} = one <- settings do
-      levels = Map.new(names, &{&1, AlarmSettings.counts_as(one, &1)})
+      kept = Enum.reject(names, &AlarmSettings.ignored?(one, &1))
+      levels = Map.new(kept, &{&1, AlarmSettings.counts_as(one, &1)})
 
-      %{unhealthy: unhealthy, warning: warning} = worst_by_device(confirmed, names, levels)
+      %{unhealthy: unhealthy, warning: warning} = worst_by_device(confirmed, kept, levels)
 
-      %{confirmed: devices, warning: warning, unhealthy: unhealthy}
+      %{confirmed: distinct_devices(confirmed, kept), warning: warning, unhealthy: unhealthy}
     end
   end
 
-  defp distinct_devices(query) do
+  defp distinct_devices(_query, []), do: 0
+
+  defp distinct_devices(query, names) do
     query
+    |> where([f], f.key in ^names)
     |> select([f], count(f.device_id, :distinct))
     |> Repo.one()
   end
