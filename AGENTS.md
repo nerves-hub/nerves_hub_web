@@ -579,9 +579,18 @@ when adding or removing one.
   `save_alarms/3`, in the Settings tab's Alarms section,
   `Components.AlarmSettings`, with how many devices each rule covers from
   `AlarmStats`), and none counts until the product's members add one.
-  Dismissing one ends the detection, not the alarm. The Health signals
+  A rule can ignore its names instead (`ignore: true`, a flag so a node on
+  an earlier release still loads it), and every product has built-in rules
+  in code (`AlarmSettings.built_in_rules/0`) that ignore
+  `NervesHubLink.UpdateInProgress` until it has its own rule for it. An
+  ignored name opens no detection and takes none of the device's names;
+  saving rules that ignore one ends its open detections (`end_ignored/3`),
+  the minute check ends any left, and saving rules that stop ignoring one
+  queues `Workers.OpenAlarmDetections` to open one for each device with it
+  raised. Dismissing one ends the detection, not the alarm. The Health signals
   page lists them on its Alarms tab (`AlarmList`, drawn by
-  `Components.AlarmDetections`), narrowed by name in its `alarm` param.
+  `Components.AlarmDetections`), narrowed by name in its `alarm` param and
+  grouped by name with `group=alarm`.
   A device's health status is worked out from its detections
   (`HealthDetections.Status`): the worst level among those that count, by
   what each kind counts as in the product (`products.health_status`,

@@ -251,6 +251,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:interface, if(tab in @flapping_tabs, do: one_of(params["interface"], @interfaces)))
     |> assign_failing_params(params, tab)
     |> assign(:alarm_name, if(tab in @alarm_tabs, do: alarm_name_param(params["alarm"])))
+    |> assign(:alarm_grouped?, tab == :alarms and params["group"] == "alarm")
     |> assign(:settings_section, section_param(params, socket.assigns))
     |> assign_threshold_profile_id(params)
     |> assign(:history_days, if(tab == :history, do: days_param(params), else: socket.assigns.history_days))
@@ -769,10 +770,27 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> noreply()
   end
 
+  # Grouping the open ones by alarm name, kept in the URL.
   @decorate requires_membership()
-  def handle_event("alarm-show-all", %{"stage" => stage}, socket) when stage in ["confirmed", "suspected"] do
+  def handle_event("alarm-group", _params, socket) do
     socket
-    |> update(:alarms_show_all, &Enum.uniq([String.to_existing_atom(stage) | &1]))
+    |> patch_to(%{"group" => if(!socket.assigns.alarm_grouped?, do: "alarm")})
+    |> noreply()
+  end
+
+  # Show N more, in the list or in one name's card when grouped.
+  @decorate requires_membership()
+  def handle_event("alarm-show-all", %{"stage" => stage} = params, socket) when stage in ["confirmed", "suspected"] do
+    stage = String.to_existing_atom(stage)
+
+    shown =
+      case params do
+        %{"name" => name} -> with(name when is_binary(name) <- alarm_name_param(name), do: {name, stage})
+        _ -> stage
+      end
+
+    socket
+    |> update(:alarms_show_all, &if(shown, do: Enum.uniq([shown | &1]), else: &1))
     |> noreply()
   end
 
@@ -1347,7 +1365,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     alarms = %{
       settings: settings,
       counts: AlarmList.counts(scope, product, name, settings, now),
-      names: AlarmList.names(scope, product, month)
+      names: AlarmList.names(scope, product, month),
+      ignored: length(HealthDetections.AlarmSettings.ignore_patterns(settings))
     }
 
     alarms =
@@ -1920,6 +1939,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     list_path(assigns, %{
       "tab" => Atom.to_string(tab),
       "alarm" => assigns[:alarm_name],
+      "group" => if(tab == :alarms and assigns[:alarm_grouped?], do: "alarm"),
       "page_size" => to_string(assigns.page_size)
     })
   end
@@ -1976,6 +1996,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     %{
       "tab" => Atom.to_string(tab),
       "alarm" => assigns.alarm_name,
+      "group" => if(assigns.alarm_grouped?, do: "alarm"),
       "page" => to_string(assigns.page_number),
       "page_size" => to_string(assigns.page_size)
     }

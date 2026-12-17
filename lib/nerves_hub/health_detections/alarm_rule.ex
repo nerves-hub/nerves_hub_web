@@ -2,17 +2,28 @@ defmodule NervesHub.HealthDetections.AlarmRule do
   @moduledoc """
   One of a product's `NervesHub.HealthDetections.AlarmSettings` rules: what
   alarms with a name, or with names that start the same way, count as toward
-  a device's health status once confirmed.
+  a device's health status once confirmed, or that they're ignored.
 
   `pattern` is an alarm's name as it's stored (without the `Elixir.` prefix
   the alarm handler adds), or the start of names followed by `*`, such as
   `SoilProbe.*`. A `*` anywhere else is part of the name.
+
+  An ignored alarm (`ignore`) opens no detection at all: it's still stored
+  and shown as raised, but never counts toward anything. Its `counts_as` is
+  `:none`. It's a flag rather than a fourth level so that a node on an
+  earlier release, which doesn't know it, still loads the rule during a
+  deploy: an unknown `counts_as` would fail to load. A form gives the four
+  choices as one value (`choice/1`), which `changeset/2` takes as
+  `counts_as`.
   """
   use Ecto.Schema
 
   import Ecto.Changeset
 
-  @type t :: %__MODULE__{pattern: String.t(), counts_as: :none | :warning | :unhealthy}
+  @type t :: %__MODULE__{pattern: String.t(), counts_as: :none | :warning | :unhealthy, ignore: boolean()}
+
+  @typedoc "What a rule does to the alarms it matches: a level, or ignore them."
+  @type choice() :: :none | :warning | :unhealthy | :ignore
 
   # An alarm name is at most 255 characters, and a prefix is shorter.
   @max_length 255
@@ -21,13 +32,18 @@ defmodule NervesHub.HealthDetections.AlarmRule do
   embedded_schema do
     field(:pattern, :string)
     field(:counts_as, Ecto.Enum, values: [:none, :warning, :unhealthy])
+    field(:ignore, :boolean, default: false)
   end
 
-  @doc "Checks a rule: a name or a prefix with something before its `*`, and what it counts as."
+  @doc """
+  Checks a rule: a name or a prefix with something before its `*`, and what
+  it counts as. A `counts_as` of `"ignore"` (or `:ignore`) ignores the
+  alarms it matches; any other `counts_as` stops ignoring them.
+  """
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(%__MODULE__{} = rule, attrs) do
     rule
-    |> cast(attrs, [:pattern, :counts_as])
+    |> cast(with_choice(attrs), [:pattern, :counts_as, :ignore])
     |> update_change(:pattern, &String.trim/1)
     |> validate_required([:pattern, :counts_as])
     |> validate_length(:pattern, max: @max_length, count: :codepoints)
@@ -35,6 +51,24 @@ defmodule NervesHub.HealthDetections.AlarmRule do
       if pattern == "*", do: [pattern: "needs a name before the *"], else: []
     end)
   end
+
+  # The four choices arrive as one `counts_as`: ignoring is the flag, with
+  # nothing counted.
+  defp with_choice(attrs) do
+    case Enum.find(attrs, fn {key, _value} -> to_string(key) == "counts_as" end) do
+      {key, value} when value in ["ignore", :ignore] -> Map.merge(attrs, %{key => :none, flag_key(key) => true})
+      {key, _level} -> Map.put(attrs, flag_key(key), false)
+      nil -> attrs
+    end
+  end
+
+  defp flag_key(key) when is_atom(key), do: :ignore
+  defp flag_key(_key), do: "ignore"
+
+  @doc "What `rule` does to the alarms it matches: `:ignore`, or the level they count as."
+  @spec choice(t()) :: choice()
+  def choice(%__MODULE__{ignore: true}), do: :ignore
+  def choice(%__MODULE__{counts_as: level}), do: level
 
   @doc "Whether `rule` is a prefix (it ends in `*`)."
   @spec prefix?(t()) :: boolean()
