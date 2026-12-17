@@ -286,7 +286,7 @@
                   reason={@current_filters.reason}
                   family={@family}
                   peeked={device.id == @peek_device_id}
-                  path={~p"/org/#{@org}/#{@product}/devices/#{device}"}
+                  path={~p"/org/#{@org}/#{@product}/devices/#{device}" <> device_query(@params, section)}
                 />
               <% end %>
               <DeviceList.show_more
@@ -426,7 +426,7 @@
                         class={(@selecting? or @selected_devices != []) && "max-sm:hidden"}
                       />
                       <.link
-                        navigate={~p"/org/#{@org}/#{@product}/devices/#{device}"}
+                        navigate={~p"/org/#{@org}/#{@product}/devices/#{device}" <> device_query(@params, nil)}
                         phx-click={%JS{}}
                         class="font-mono text-ui/4 whitespace-nowrap text-content-strong hover:underline hover:decoration-line-strong max-sm:truncate max-sm:text-sm/4.5 max-sm:font-medium max-sm:underline max-sm:decoration-line-strong max-sm:underline-offset-3"
                       >
@@ -531,6 +531,7 @@
     comparison={@peek_comparison}
     current_scope={@current_scope}
     docked={@current_filters.state == "attention"}
+    list_query={device_query(@params, peek_section(@sections, device))}
   />
 
   <.live_component

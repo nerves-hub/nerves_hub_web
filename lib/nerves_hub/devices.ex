@@ -235,6 +235,54 @@ defmodule NervesHub.Devices do
   end
 
   @doc """
+  The identifiers of the devices either side of `device` in the list
+  `filter_query/3` gives for `opts`. The list goes round: the first device's
+  previous is the last, and the last one's next is the first. `edge` says when
+  `device` is at either end, so a page can tell that a step goes round.
+
+  All are nil for a device that's alone in the list, or that the list doesn't
+  have, such as one that no longer matches its filters. Reads every device that
+  matches, as a sort other than identifier's has to, so load it apart from
+  anything a page waits for.
+  """
+  @spec adjacent(Product.t(), User.t(), Device.t(), map()) :: %{
+          previous: String.t() | nil,
+          next: String.t() | nil,
+          edge: :first | :last | nil
+        }
+  def adjacent(product, user, device, opts) do
+    listed =
+      product
+      |> filter_query(user, opts)
+      |> select([device: d], %{id: d.id, identifier: d.identifier})
+
+    # The windows have no order of their own, so they follow the sorted
+    # subquery's. Postgres keeps a subquery's ORDER BY when nothing above it
+    # reorders the rows, and the list's order, which filters and sections add
+    # to, then stays in one place.
+    placed =
+      from(d in subquery(listed),
+        select: %{
+          id: d.id,
+          previous: over(lag(d.identifier)),
+          next: over(lead(d.identifier)),
+          first: over(first_value(d.identifier)),
+          last: over(last_value(d.identifier))
+        }
+      )
+
+    from(d in subquery(placed), where: d.id == ^device.id)
+    |> Repo.one()
+    |> go_round()
+  end
+
+  defp go_round(nil), do: %{previous: nil, next: nil, edge: nil}
+  defp go_round(%{previous: nil, next: nil}), do: %{previous: nil, next: nil, edge: nil}
+  defp go_round(%{previous: nil, next: next, last: last}), do: %{previous: last, next: next, edge: :first}
+  defp go_round(%{previous: previous, next: nil, first: first}), do: %{previous: previous, next: first, edge: :last}
+  defp go_round(%{previous: previous, next: next}), do: %{previous: previous, next: next, edge: nil}
+
+  @doc """
   How many of the product's devices `user` can see need attention, as the product sidebar shows it.
 
   Every device the Needs attention tab lists with no filters, problems and

@@ -30,6 +30,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
   alias NervesHubWeb.Components.DevicePage.LogsTab
   alias NervesHubWeb.Components.DevicePage.SettingsTab
   alias NervesHubWeb.Components.UpdateProgress
+  alias NervesHubWeb.Helpers.DeviceListParams
   alias NervesHubWeb.Presence
   alias Phoenix.LiveView.JS
   alias Phoenix.Socket.Broadcast
@@ -51,7 +52,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
   ]
 
   @decorate requires_membership()
-  def mount(%{"device_identifier" => device_identifier}, _session, socket) do
+  def mount(%{"device_identifier" => device_identifier} = params, _session, socket) do
     %{current_scope: %{org: org, product: product, user: user} = scope} = socket.assigns
 
     device = load_device(scope, device_identifier)
@@ -77,6 +78,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
     |> assign(:pinned?, Pinning.device_pinned?(user.id, device.id))
     |> load_error_issue_count(product, device)
     |> load_component_missing_count(product, device)
+    |> load_adjacent_devices(params["list"])
     |> assign(:sleep_clock, DateTime.utc_now())
     |> setup_presence_tracking()
     |> setup_tab_components(@tab_components)
@@ -383,6 +385,16 @@ defmodule NervesHubWeb.Live.Devices.Show do
     {:noreply, socket}
   end
 
+  def handle_async(:adjacent_devices, {:ok, adjacent}, socket) do
+    {:noreply, assign(socket, :adjacent_devices, adjacent)}
+  end
+
+  def handle_async(:adjacent_devices, {:exit, reason}, socket) do
+    Logger.warning("Couldn't find the devices before and after this one: #{inspect(reason)}")
+
+    {:noreply, socket}
+  end
+
   # Ignore handle_async results that have come from other tabs
   # This can happen when a support script is run from the details tab, only for the user
   # to navigate to a different tab before the result arrives.
@@ -452,39 +464,41 @@ defmodule NervesHubWeb.Live.Devices.Show do
   def device_tabs(assigns) do
     %{org: org, product: product, device: device, device_connection: connection} = assigns
     base = ~p"/org/#{org}/#{product}/devices/#{device}"
+    query = assigns.list_query
     offline? = disconnected?(connection)
 
     [
-      {:details, "Details", base, []},
-      {:health, "Health", base <> "/health", [dot: health_engaged?(device)]}
+      {:details, "Details", base <> query, []},
+      {:health, "Health", base <> "/health" <> query, [dot: health_engaged?(device)]}
     ] ++
-      components_tab(assigns, base) ++
+      components_tab(assigns, base, query) ++
       [
-        {:firmware_history, "Firmware History", base <> "/firmware_history", []},
-        {:console, "Console", base <> "/console", [dimmed: offline?]},
-        {:local_shell, "System Shell", base <> "/local_shell", [dimmed: offline?]},
-        {:logs, "Logs", base <> "/logs", []},
-        {:errors, "Errors", base <> "/errors", [count: nonzero(assigns[:error_issue_count])]},
-        {:activity, "Activity", base <> "/activity", []}
+        {:firmware_history, "Firmware History", base <> "/firmware_history" <> query, []},
+        {:console, "Console", base <> "/console" <> query, [dimmed: offline?]},
+        {:local_shell, "System Shell", base <> "/local_shell" <> query, [dimmed: offline?]},
+        {:logs, "Logs", base <> "/logs" <> query, []},
+        {:errors, "Errors", base <> "/errors" <> query, [count: nonzero(assigns[:error_issue_count])]},
+        {:activity, "Activity", base <> "/activity" <> query, []}
       ]
   end
 
   # Only for a product with components on. Its dot means a component the
   # device can't reach or stopped listing.
-  defp components_tab(%{product: %{extensions: %{components: true}}} = assigns, base) do
-    [{:components, "Components", base <> "/components", [dot: (assigns[:component_missing_count] || 0) > 0]}]
+  defp components_tab(%{product: %{extensions: %{components: true}}} = assigns, base, query) do
+    [{:components, "Components", base <> "/components" <> query, [dot: (assigns[:component_missing_count] || 0) > 0]}]
   end
 
-  defp components_tab(_assigns, _base), do: []
+  defp components_tab(_assigns, _base, _query), do: []
 
   @doc false
   def device_end_tabs(assigns) do
     %{org: org, product: product, device: device} = assigns
     base = ~p"/org/#{org}/#{product}/devices/#{device}"
+    query = assigns.list_query
 
     [
-      {:data_history, "Data History", base <> "/data_history", []},
-      {:settings, "Settings", base <> "/settings", []}
+      {:data_history, "Data History", base <> "/data_history" <> query, []},
+      {:settings, "Settings", base <> "/settings" <> query, []}
     ]
   end
 
@@ -510,6 +524,39 @@ defmodule NervesHubWeb.Live.Devices.Show do
   defp error_issue_count?(%{extensions: %{error_reports: true}}, %{extensions: %{error_reports: false}}), do: false
   defp error_issue_count?(%{extensions: %{error_reports: true}}, _device), do: analytics_enabled?() == true
   defp error_issue_count?(_product, _device), do: false
+
+  # The devices before and after this one in the list it was opened from, which
+  # the link from the list carries, or in the product's whole list. Each tab's
+  # path carries it on, so it holds from one tab or device to the next.
+  #
+  # They're found as the page opens and kept, so a device that stops matching
+  # the list while it's open (it recovers, say) can still be stepped on from.
+  # A large product takes a moment to read, so it's off the mount.
+  defp load_adjacent_devices(socket, list) do
+    list = if is_map(list), do: list, else: %{}
+    %{product: product, user: user, device: device} = socket.assigns
+
+    socket =
+      socket
+      |> assign(:list_query, DeviceListParams.to_query(list))
+      |> assign(:adjacent_devices, %{previous: nil, next: nil, edge: nil})
+
+    if connected?(socket) do
+      start_async(socket, :adjacent_devices, fn ->
+        Devices.adjacent(product, user, device, DeviceListParams.filter_opts(list))
+      end)
+    else
+      socket
+    end
+  end
+
+  # The same tab of another device.
+  defp adjacent_path(_assigns, nil), do: nil
+
+  defp adjacent_path(%{org: org, product: product, tab: tab, list_query: query}, identifier) do
+    base = ~p"/org/#{org}/#{product}/devices/#{identifier}"
+    if tab == :details, do: base <> query, else: "#{base}/#{tab}#{query}"
+  end
 
   # The Components tab's count, from Postgres: cheap enough to read on mount.
   # The tab keeps it current while open, and `components:updated` otherwise.

@@ -85,6 +85,24 @@ defmodule NervesHubWeb.Live.Devices.IndexUnusualTest do
     |> assert_has("#state-tab-attention", text: "2")
   end
 
+  test "a device opened from a section steps through that section", %{
+    conn: conn,
+    org: org,
+    product: product,
+    busy: busy,
+    own: own
+  } do
+    conn
+    |> visit(devices_path(org, product) <> "?state=attention")
+    |> assert_has("#device-row-#{own.id}", timeout: 2_000)
+    |> click_link("#device-row-#{own.id} a", own.identifier)
+    |> assert_has("h1", text: own.identifier)
+    # Confirmed first, as the section lists them.
+    |> assert_has("#device-stepper-edge", text: "Start of list", timeout: 2_000)
+    |> click_link("Next device")
+    |> assert_has("h1", text: busy.identifier)
+  end
+
   test "a section opens whole once it has more than its first few", %{
     conn: conn,
     org: org,

@@ -741,7 +741,14 @@ when adding or removing one.
   update changes stage or the device comes back online, which is when a
   success or an abandoned update ends (`:refresh_firmware_history`), while download and
   install progress only moves the newest entry's bar from the page's own
-  progress assigns. Below `sm` the device page scrolls as one, under tabs
+  progress assigns. The page's top bar steps to the previous and next device
+  (`Header.device_stepper/1`, `Devices.adjacent/4`) in the list it was opened
+  from, on the same tab, going round at either end, which it says beside the
+  buttons. The devices list puts its filters, sort and section
+  in its links to a device as one `list` param (`Helpers.DeviceListParams`),
+  so a new link to a device from the list, or to another of the page's tabs,
+  carries it too; without it the page steps through all of the product's
+  devices. Below `sm` the device page scrolls as one, under tabs
   that stick to the top, and each tab has its own `max-sm:` layout (a table
   becomes a card per row by restyling its rows, not by rendering them twice).
   Two states on a phone are marked on `<html>`, which a patch never touches,
