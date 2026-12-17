@@ -9,8 +9,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   from ClickHouse in a task for a member who sees every device. The History
   tab is how it went over 7, 30 or 90 days
   (`NervesHub.HealthDetections.History`, in a task), for a member who sees
-  every device where analytics is on. The Settings tab opens on what each
-  kind of detection counts as toward a device's health status
+  every device where analytics is on. Both read anomalies and outliers only
+  where the Detections tab lists them, so not the outliers the peers
+  detector keeps where that tab lists the ones found instead. The Settings
+  tab opens on what each kind of detection counts as toward a device's
+  health status
   (`NervesHubWeb.Components.HealthStatusSection`), then each signal's
   settings. Thresholds lists the product's health profiles under it, and
   edits the one picked (`?profile=`) in
@@ -1589,15 +1592,17 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   # The kinds of detection the member may see on the Overview tab:
   # thresholds, failing updates and alarms always, flapping connections
-  # where they're looked for, anomalies where they're visible and outliers
-  # where they're shown.
+  # where they're looked for, anomalies where they're visible, and outliers
+  # where the Detections tab lists the ones the peers detector keeps. Where
+  # it lists the ones found instead, the ones kept are in preview for a
+  # member who isn't a server admin, or ended when anomalies went off.
   defp overview_kinds(assigns) do
     Enum.concat([
       [:threshold],
       if(assigns.flapping?, do: [:flapping], else: []),
       [:update_failure],
       if(assigns.anomalies?, do: [:anomaly], else: []),
-      if(assigns.outliers?, do: [:outlier], else: []),
+      if(assigns.outliers? and not assigns.outliers_live?, do: [:outlier], else: []),
       [:alarm]
     ])
   end

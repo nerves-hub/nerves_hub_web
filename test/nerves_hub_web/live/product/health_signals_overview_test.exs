@@ -10,6 +10,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Status
+  alias NervesHub.Products.Product
   alias NervesHub.Repo
 
   defp page_path(org, product, query \\ ""), do: "/org/#{org.name}/#{product.name}/health#{query}"
@@ -131,6 +132,40 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     |> refute_has("#health-longest", text: "kiosk-flapping")
     |> refute_has("#health-driver-flapping-connection")
     |> refute_has("#health-figure-unhealthy", text: "since yesterday")
+  end
+
+  test "keeps the outliers kept in preview to server admins, as the Detections tab does", context do
+    %{conn: conn, user: user, org: org, product: product, device: device} = context
+    product = product |> Product.anomalies_changeset(:preview) |> Repo.update!()
+    Fixtures.flapping_detection_fixture(device, %{kind: :outlier, key: "cpu_usage_percent", detector: "peers"})
+    {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id, "198.51.100.2")
+    :ok = Connections.device_connected(connection.id)
+
+    # A member who isn't a server admin gets the outliers found on the
+    # Detections tab, not the ones the peers detector keeps, so the Overview
+    # and History leave those out.
+    conn
+    |> visit(page_path(org, product))
+    |> assert_has("#health-driver-threshold-cpu_usage_percent")
+    |> refute_has("#health-driver-outlier-cpu_usage_percent")
+    |> assert_has("#health-longest-#{device.id}")
+    |> refute_has("#health-longest-#{device.id} span", text: "CPU outlier")
+
+    conn
+    |> visit(page_path(org, product, "?tab=history"))
+    |> assert_has("#history-threshold", timeout: 2_000)
+    |> refute_has("#history-outlier")
+
+    user |> Ecto.Changeset.change(server_role: :admin) |> Repo.update!()
+
+    conn
+    |> visit(page_path(org, product))
+    |> assert_has("#health-driver-outlier-cpu_usage_percent", text: "CPU outlier")
+    |> assert_has("#health-longest-#{device.id} span", text: "CPU outlier")
+
+    conn
+    |> visit(page_path(org, product, "?tab=history"))
+    |> assert_has("#history-outlier", timeout: 2_000)
   end
 
   describe "the History tab" do

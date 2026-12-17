@@ -141,6 +141,15 @@ scope, so a member who sees only some devices sees only theirs. A member
 who sees every device also gets the change since yesterday under each
 count, read from `device_health_history` in ClickHouse.
 
+Anomalies and outliers are on the Overview only where the Detections tab
+lists them for the member: anomalies where they're visible, and the
+outliers the peers detector keeps unless that tab lists the ones it finds
+instead. So while the product's anomalies are in preview, a member who
+isn't a server admin gets neither, as a row, as a device's other open
+detection, or on the History tab. Neither counts toward a status in
+preview (`Status.counting/1`), so no count or status badge names them
+either.
+
 The History tab, for a member who sees every device where analytics is
 on, covers the last 7, 30 or 90 days in the member's time zone. From
 `device_health_history`: how many devices were Unhealthy and Warning at
@@ -152,7 +161,8 @@ status hasn't changed for longer has no row left: one that's Unhealthy or
 Warning now counts at that status over the whole period. From `device_health_detections`:
 what each detector opened (beside the same length of time before), how
 many are still open, ended and dismissed, and how many devices it made
-Unhealthy and Warning, by what it counts as in the product now. The chart
+Unhealthy and Warning, by what it counts as in the product now. It has a
+card for each kind the Overview lists but alarms. The chart
 marks the day a firmware version was first sent out by a deployment
 release.
 
