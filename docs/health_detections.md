@@ -498,7 +498,13 @@ said about it, when and how often it was raised, its raises and clears over
 the last day on a strip, and what it does to the device's health by its
 rule. The header counts the devices the confirmed ones make Unhealthy and
 Warning, and how many alarms the product ignores, linked to its settings,
-and the list narrows to one alarm name. A member with
+and the list narrows to one alarm name. The open ones can be grouped by
+name instead (`group=alarm`): a card for each name, those that count as
+Unhealthy once confirmed first, then Warning, then those that don't count,
+and within each the name the most devices raise. A card says which rule
+decides the name, how many devices raise it, and what it makes them now,
+with a link to the rules, then lists those devices with what each said
+about it, five of each stage until asked for the rest. A member with
 `health_detection:dismiss` dismisses one from its row. Every read goes
 through `Visibility.where_visible/2`, so a member who sees only some
 devices sees only theirs.

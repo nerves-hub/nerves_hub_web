@@ -563,7 +563,8 @@ when adding or removing one.
   queues `Workers.OpenAlarmDetections` to open one for each device with it
   raised. Dismissing one ends the detection, not the alarm. The Health signals
   page lists them on its Alarms tab (`AlarmList`, drawn by
-  `Components.AlarmDetections`), narrowed by name in its `alarm` param.
+  `Components.AlarmDetections`), narrowed by name in its `alarm` param and
+  grouped by name with `group=alarm`.
   A device's health status is worked out from its detections
   (`HealthDetections.Status`): the worst level among those that count, by
   what each kind counts as in the product (`products.health_status`,

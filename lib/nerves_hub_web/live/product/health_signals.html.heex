@@ -475,10 +475,23 @@
           ended_path={tab_path(assigns, :alarms_ended)}
           settings_path={settings_path(assigns, :alarms)}
           ignored={@alarms.ignored}
+          grouped?={@alarm_grouped?}
         />
 
         <%= if @tab == :alarms do %>
+          <AlarmView.name_cards
+            :if={@alarm_grouped? and @alarms.open != []}
+            open={@alarms.open}
+            counts={@alarms.counts}
+            show_all={@alarms_show_all}
+            settings={@alarms.settings}
+            settings_path={settings_path(assigns, :alarms)}
+            now={@now}
+            time_zone={@time_zone}
+            current_scope={@current_scope}
+          />
           <AlarmView.open_card
+            :if={!@alarm_grouped? or @alarms.open == []}
             open={@alarms.open}
             counts={@alarms.counts}
             show_all={@alarms_show_all}

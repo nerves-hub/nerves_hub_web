@@ -144,6 +144,99 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmTabTest do
       |> assert_has("#alarm-settings")
     end
 
+    test "groups the open ones by name, the worst first, and back", context do
+      %{conn: conn, user: user, org: org, product: product, firmware: firmware, device: device} = context
+      second = Fixtures.device_fixture(org, product, firmware)
+      third = Fixtures.device_fixture(org, product, firmware)
+
+      rules(product, user, [
+        %{pattern: "SoilProbe.*", counts_as: :warning},
+        %{pattern: "pump_stalled", counts_as: :unhealthy}
+      ])
+
+      battery =
+        alarm(device, "SoilProbe.BatteryLow", %{metadata: %{"raised" => true, "description" => "battery at 3.41 V"}})
+
+      alarm(second, "SoilProbe.BatteryLow", %{stage: :suspected, confirmed_at: nil})
+      alarm(third, "SoilProbe.BatteryLow")
+      pump = alarm(second, "pump_stalled", %{stage: :suspected, confirmed_at: nil, metadata: %{"raised" => true}})
+      alarm(third, "memory_high")
+
+      conn
+      |> visit(page_path(org, product, "?tab=alarms"))
+      |> assert_has("#alarms-group[aria-pressed=false]")
+      |> refute_has("#alarms-by-name")
+      |> unwrap(&(&1 |> element("#alarms-group") |> render_click()))
+      |> assert_path(page_path(org, product), query_params: %{tab: "alarms", group: "alarm"})
+      |> assert_has("#alarms-group[aria-pressed=true]")
+      |> refute_has("#alarms-open")
+      |> within("#alarms-name-0", fn session ->
+        session
+        |> assert_has("section", text: "pump_stalled")
+        |> assert_has("section", text: "its own rule")
+        |> assert_has("section", text: "1 device raising it")
+        |> assert_has("section", text: "1 suspected")
+        |> assert_has("section", text: "Unhealthy")
+        |> assert_has("section", text: "makes no device anything until one is confirmed")
+        |> assert_has("#alarm-#{pump.id}", text: "—")
+      end)
+      |> within("#alarms-name-1", fn session ->
+        session
+        |> assert_has("section", text: "SoilProbe.BatteryLow")
+        |> assert_has("section", text: "by SoilProbe.*")
+        |> assert_has("section", text: "3 devices raising it")
+        |> assert_has("section", text: "2 confirmed · 1 suspected")
+        |> assert_has("section", text: "makes 2 devices Warning now")
+        |> assert_has("#alarm-#{battery.id}", text: "battery at 3.41 V")
+        |> assert_has("[role=columnheader]", text: "Said")
+        |> assert_has("#alarms-name-1-rule", text: "Its rule")
+      end)
+      |> within("#alarms-name-2", fn session ->
+        session
+        |> assert_has("section", text: "memory_high")
+        |> assert_has("section", text: "by Any other alarm")
+        |> assert_has("section", text: "Doesn’t count")
+        |> assert_has("section", text: "kept, but changes no device’s health")
+      end)
+      |> unwrap(&(&1 |> element("#alarms-group") |> render_click()))
+      |> assert_has("#alarms-group[aria-pressed=false]")
+      |> assert_has("#alarms-open")
+      |> refute_has("#alarms-by-name")
+    end
+
+    test "lists five of each stage in a name's card until asked for the rest", context do
+      %{conn: conn, org: org, product: product, firmware: firmware} = context
+
+      for _index <- 1..7 do
+        alarm(Fixtures.device_fixture(org, product, firmware), "disk_full")
+      end
+
+      alarm(Fixtures.device_fixture(org, product, firmware), "other")
+
+      conn
+      |> visit(page_path(org, product, "?tab=alarms&group=alarm"))
+      |> assert_has("#alarms-name-0 [role=row][id^=alarm-]", count: 5)
+      |> assert_has("#alarms-name-0-show-more-confirmed", text: "2")
+      |> unwrap(&(&1 |> element("#alarms-name-0-show-more-confirmed") |> render_click()))
+      |> assert_has("#alarms-name-0 [role=row][id^=alarm-]", count: 7)
+      |> refute_has("#alarms-name-0-show-more-confirmed")
+      |> assert_has("#alarms-name-1 [role=row][id^=alarm-]", count: 1)
+    end
+
+    test "keeps the grouping out of the Ended view", %{conn: conn, org: org, product: product, device: device} do
+      alarm(device, "disk_full")
+
+      conn
+      |> visit(page_path(org, product, "?tab=alarms&group=alarm"))
+      |> assert_has("#alarms-by-name")
+      |> unwrap(&(&1 |> element("#alarms-view-ended") |> render_click()))
+      |> assert_path(page_path(org, product), query_params: %{tab: "alarms_ended"})
+      |> refute_has("#alarms-group")
+      |> refute_has("#alarms-by-name")
+      |> unwrap(&(&1 |> element("#alarms-view-open") |> render_click()))
+      |> assert_has("#alarms-open")
+    end
+
     test "narrows to one alarm", %{conn: conn, org: org, product: product, firmware: firmware, device: device} do
       disk = alarm(device, "disk_full")
       probe = alarm(Fixtures.device_fixture(org, product, firmware), "Probe.Timeout")
