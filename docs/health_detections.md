@@ -497,8 +497,9 @@ Ignored. Each row names the alarm whole, with what the device
 said about it, when and how often it was raised, its raises and clears over
 the last day on a strip, and what it does to the device's health by its
 rule. The header counts the devices the confirmed ones make Unhealthy and
-Warning, and how many alarms the product ignores, linked to its settings,
-and the list narrows to one alarm name. The open ones can be grouped by
+Warning, and how many of the product's rules ignore alarms, built-ins
+included, linked to its settings, and the list narrows to one alarm name.
+The open ones can be grouped by
 name instead (`group=alarm`): a card for each name, those that count as
 Unhealthy once confirmed first, then Warning, then those that don't count,
 and within each the name the most devices raise. A card says which rule

@@ -62,7 +62,7 @@ defmodule NervesHubWeb.Components.AlarmDetections do
               id="alarms-ignored-link"
               patch={@settings_path}
               class="text-content-muted underline decoration-line-strong underline-offset-2 hover:text-content-strong"
-            >{count_noun(@ignored, "alarm", "alarms")} ignored</.link>
+            >{count_noun(@ignored, "rule ignores", "rules ignore")} alarms</.link>
           </span>
         </p>
       </div>
