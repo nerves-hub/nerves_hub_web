@@ -126,11 +126,19 @@ defmodule NervesHubWeb.Components.Detections do
 
   attr(:apart, :list, default: [], doc: "the kinds the rail counts that aren't detections, left out of All")
 
+  attr(:selection, :map,
+    default: nil,
+    doc:
+      "while the open list is By detection, `%{selected: MapSet, selectable: %{ids: [{id, section}], more?: boolean} | nil, selecting?: boolean}`"
+  )
+
   slot(:above, doc: "the kind picked's own tools, over the list")
   slot(:grouped, doc: "the kind picked's own grouping, in place of the list")
   slot(:footnote, doc: "what the kind picked counts, under the list")
 
   def page(assigns) do
+    assigns = assign(assigns, :selection, selection(assigns.selection, assigns.filters, assigns.current_scope))
+
     ~H"""
     <div id={@id} class="flex flex-col gap-4 px-6 pt-5 pb-8 max-sm:gap-3 max-sm:px-4 max-sm:pt-4">
       <.header
@@ -152,6 +160,7 @@ defmodule NervesHubWeb.Components.Detections do
         summary={@data.summary}
         grouped?={@group in [:firmware, :alarm]}
         labels={@labels}
+        selection={@selection}
         path={@path}
         settings_path={@settings_path}
       />
@@ -179,6 +188,7 @@ defmodule NervesHubWeb.Components.Detections do
               <% {:sections, sections} -> %>
                 <.sections
                   sections={sections}
+                  selection={@selection}
                   expanded={@expanded}
                   kind={@filters.kind}
                   filtered?={filtered?(@filters)}
@@ -244,6 +254,24 @@ defmodule NervesHubWeb.Components.Detections do
   # Whether anything narrows the list but the kind: what an empty list says
   # depends on it.
   def filtered?(filters), do: Enum.any?([:health, :detail, :firmware, :search], &(filters[&1] not in [nil, ""]))
+
+  # The selection, with what it takes to draw it, while the member may
+  # dismiss any kind listed: `check?` is whether a phone shows the
+  # checkboxes, which it does only while selecting.
+  defp selection(nil, _filters, _scope), do: nil
+
+  defp selection(selection, filters, scope) do
+    may? = Enum.any?(filters.kinds, &may_dismiss?(&1, scope))
+    selected = MapSet.size(selection.selected)
+
+    if may? do
+      selection
+      |> Map.put(:count, selected)
+      |> Map.put(:check?, selection.selecting? or selected > 0)
+    end
+  end
+
+  defp may_dismiss?(kind, scope), do: authorized?(HealthDetections.dismiss_permission(%Detection{kind: kind}), scope)
 
   ## Header
 
@@ -425,6 +453,7 @@ defmodule NervesHubWeb.Components.Detections do
   attr(:summary, :map, required: true)
   attr(:grouped?, :boolean, default: false)
   attr(:labels, :map, default: %{})
+  attr(:selection, :map, default: nil)
   attr(:path, :any, required: true)
   attr(:settings_path, :any, required: true)
 
@@ -465,6 +494,17 @@ defmodule NervesHubWeb.Components.Detections do
           class="flex h-7.5 items-center gap-1.5 rounded border border-line-control bg-surface-raised px-2.5 text-xs font-medium text-content-body hover:cursor-pointer sm:hidden"
         >
           <span class="lucide-sliders-horizontal size-3.5 text-content-muted" aria-hidden="true"></span> Filters <span :if={@narrowing > 0} class="font-mono text-content-muted">{@narrowing}</span>
+        </button>
+        <%!-- On a phone there are no checkboxes to aim at until Select, after
+              which tapping a card selects it until Done. --%>
+        <button
+          :if={@selection}
+          type="button"
+          id="detections-select"
+          phx-click={if @selection.check?, do: "detection-deselect-all", else: "detection-start-selecting"}
+          class="flex h-7.5 items-center rounded border border-line-control bg-surface-raised px-2.5 text-xs font-medium text-content-body hover:cursor-pointer sm:hidden"
+        >
+          {if @selection.check?, do: "Done", else: "Select"}
         </button>
 
         <label
@@ -782,6 +822,7 @@ defmodule NervesHubWeb.Components.Detections do
   ## Open, by detection
 
   attr(:sections, :map, required: true)
+  attr(:selection, :map, default: nil)
   attr(:expanded, :list, default: [])
   attr(:kind, :atom, default: nil)
   attr(:filtered?, :boolean, default: false)
@@ -796,9 +837,16 @@ defmodule NervesHubWeb.Components.Detections do
   attr(:settings_path, :any, required: true)
 
   defp sections(assigns) do
-    assigns = assign(assigns, :empty?, Enum.all?(DetectionList.sections(), &(assigns.sections[&1].count == 0)))
+    %{sections: sections, selection: selection} = assigns
+
+    assigns =
+      assigns
+      |> assign(:empty?, Enum.all?(DetectionList.sections(), &(sections[&1].count == 0)))
+      |> assign(:listed, DetectionList.sections() |> Enum.map(&sections[&1].count) |> Enum.sum())
+      |> assign(:by_section, selectable_by_section(selection))
 
     ~H"""
+    <.selection_line :if={@selection && @selection.check?} selection={@selection} listed={@listed} />
     <div
       id="detection-list"
       role="table"
@@ -808,27 +856,40 @@ defmodule NervesHubWeb.Components.Detections do
       <%= if @empty? do %>
         <.empty filtered?={@filtered?} view={:open} kind={@kind} path={@path} />
       <% else %>
-        <.column_headers anomalies?={@kind == :anomaly} />
+        <.column_headers anomalies?={@kind == :anomaly} selection={@selection} />
         <%= for section <- DetectionList.sections(), %{count: count, rows: rows} = @sections[section], count > 0 do %>
           <div id={"detection-section-#{section}"} role="rowgroup" class="flex flex-col">
-            <button
-              type="button"
-              phx-click={toggle_section(section)}
-              disabled={section in [:unhealthy, :warning]}
-              class="flex min-h-8 items-center gap-2 border-t border-line-subtle bg-surface-muted px-5 py-1.5 text-left text-xs first:border-t-0 max-sm:mt-2 max-sm:rounded-card max-sm:border max-sm:border-line-default max-sm:bg-surface-raised max-sm:px-3 enabled:max-sm:cursor-pointer"
-            >
-              <span class={["size-1.5 shrink-0 rounded-full", section_dot(section)]} aria-hidden="true"></span>
-              <span class="font-semibold text-content-strong">{section_title(section)}</span>
-              <span class="font-mono text-content-muted">{delimited(count)}</span>
-              <span class="truncate text-content-muted max-sm:hidden">{section_note(section, @kind, @rail, @counting)}</span>
-              <span :if={section in [:none, :suspected]} class="ml-auto lucide-chevron-down size-3.5 text-content-muted sm:hidden" aria-hidden="true"></span>
-            </button>
+            <div class="flex min-h-8 items-center gap-2 border-t border-line-subtle bg-surface-muted px-5 text-xs first:border-t-0 max-sm:mt-2 max-sm:rounded-card max-sm:border max-sm:border-line-default max-sm:bg-surface-raised max-sm:px-3">
+              <span :if={@selection} class={["mr-2 flex w-3.5 shrink-0", !@selection.check? && "max-sm:hidden"]}>
+                <.checkbox
+                  :if={Enum.any?(rows, &may_dismiss?(&1.detection.kind, @current_scope))}
+                  id={"detection-section-#{section}-select"}
+                  checked={checked(@by_section[section], @selection.selected)}
+                  label={"Select all in “#{section_title(section)}”"}
+                  phx-click="detection-select-section"
+                  phx-value-section={section}
+                />
+              </span>
+              <button
+                type="button"
+                phx-click={toggle_section(section)}
+                disabled={section in [:unhealthy, :warning]}
+                class="flex min-h-8 min-w-0 flex-1 items-center gap-2 py-1.5 text-left enabled:max-sm:cursor-pointer"
+              >
+                <span class={["size-1.5 shrink-0 rounded-full", section_dot(section)]} aria-hidden="true"></span>
+                <span class="font-semibold text-content-strong">{section_title(section)}</span>
+                <span class="font-mono text-content-muted">{delimited(count)}</span>
+                <span class="truncate text-content-muted max-sm:hidden">{section_note(section, @kind, @rail, @counting)}</span>
+                <span :if={section in [:none, :suspected]} class="ml-auto lucide-chevron-down size-3.5 text-content-muted sm:hidden" aria-hidden="true"></span>
+              </button>
+            </div>
             <div id={"detection-section-#{section}-rows"} class={["flex flex-col", section in [:none, :suspected] && "max-sm:hidden"]}>
               <.row
                 :for={row <- rows}
                 detection={row.detection}
                 others={row.others}
                 kind={@kind}
+                selection={@selection}
                 counting={@counting}
                 labels={@labels}
                 last_day={@last_day}
@@ -841,6 +902,132 @@ defmodule NervesHubWeb.Components.Detections do
           </div>
         <% end %>
       <% end %>
+    </div>
+    <.bulk_bar :if={@selection && @selection.count > 0} selection={@selection} listed={@listed} />
+    """
+  end
+
+  # The selectable ones' IDs by section, while they're read.
+  defp selectable_by_section(%{selectable: %{ids: ids}}), do: Enum.group_by(ids, &elem(&1, 1), &elem(&1, 0))
+  defp selectable_by_section(_selection), do: %{}
+
+  # Whether a checkbox over `ids` is ticked: all of them, some, or none.
+  defp checked(nil, _selected), do: false
+  defp checked([], _selected), do: false
+
+  defp checked(ids, selected) do
+    case Enum.count(ids, &MapSet.member?(selected, &1)) do
+      0 -> false
+      count when count == length(ids) -> true
+      _some -> :some
+    end
+  end
+
+  attr(:id, :string, required: true)
+  attr(:checked, :any, required: true, doc: "`true`, `false` or `:some`")
+  attr(:label, :string, required: true)
+  attr(:rest, :global)
+
+  # A checkbox: the input is visually hidden, and the box beside it stands
+  # in for it, focus ring included. Some ticked shows a dash.
+  defp checkbox(assigns) do
+    ~H"""
+    <label class="flex cursor-pointer items-center">
+      <input id={@id} type="checkbox" class="peer sr-only" checked={@checked != false} aria-label={@label} {@rest} />
+      <span class={[
+        "flex size-3.5 items-center justify-center rounded-xs border border-line-control bg-surface-raised",
+        "peer-checked:border-primary peer-checked:bg-primary",
+        "peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-focus-ring"
+      ]}>
+        <span :if={@checked == true} class="lucide-check--bold size-2.5 text-primary-content" aria-hidden="true"></span>
+        <span :if={@checked == :some} class="lucide-minus--bold size-2.5 text-primary-content" aria-hidden="true"></span>
+      </span>
+    </label>
+    """
+  end
+
+  attr(:selection, :map, required: true)
+  attr(:listed, :integer, required: true)
+
+  # Select all, as many as may be: every one listed, those of them the
+  # member may dismiss, or the first #{DetectionList.most(:open)}.
+  defp select_all(assigns) do
+    assigns = assign(assigns, :selectable, select_all_count(assigns.selection))
+
+    ~H"""
+    <button
+      :if={@selectable > @selection.count}
+      type="button"
+      phx-click="detection-select-all"
+      class="cursor-pointer truncate text-ui/4 font-medium text-primary hover:underline light:text-indigo-600"
+    >
+      <%= cond do %>
+        <% @selection.selectable.more? -> %>
+          Select the first <span class="font-mono">{delimited(@selectable)}</span>
+        <% @selectable < @listed -> %>
+          Select all <span class="font-mono">{delimited(@selectable)}</span> you may dismiss
+        <% true -> %>
+          Select all <span class="font-mono">{delimited(@selectable)}</span>
+      <% end %>
+    </button>
+    """
+  end
+
+  defp select_all_count(%{selectable: %{ids: ids}}), do: length(ids)
+  defp select_all_count(_selection), do: 0
+
+  attr(:selection, :map, required: true)
+  attr(:listed, :integer, required: true)
+
+  # On a phone, how many are selected and Select all, over the cards.
+  defp selection_line(assigns) do
+    ~H"""
+    <div id="detections-selection" class="flex items-center gap-3 px-1 sm:hidden">
+      <span class="text-ui/4 font-semibold whitespace-nowrap text-content-strong">
+        <span class="font-mono">{delimited(@selection.count)}</span> selected
+      </span>
+      <.select_all selection={@selection} listed={@listed} />
+    </div>
+    """
+  end
+
+  attr(:selection, :map, required: true)
+  attr(:listed, :integer, required: true)
+
+  # The bar that floats at the foot of the page while any are selected:
+  # how many, Select all, Dismiss and clear. On a phone it's Dismiss alone,
+  # since the line over the cards says how many and Done clears them.
+  defp bulk_bar(assigns) do
+    ~H"""
+    <div
+      id="detections-bulk-bar"
+      class="@container pointer-events-none fixed right-0 bottom-6 left-(--sidebar-width) z-40 flex justify-center px-4 max-sm:bottom-3 max-sm:left-0 max-sm:px-3 collapsed:left-16"
+    >
+      <div
+        role="toolbar"
+        aria-label="Selected detections"
+        class="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-md border border-line-control bg-surface-raised py-2 pr-2 pl-4 shadow-overlay max-sm:w-full max-sm:rounded-xl max-sm:border-zinc-800 max-sm:bg-zinc-900 max-sm:p-1.5"
+      >
+        <div class="mr-1.5 flex items-center gap-3 border-r border-line-default pr-3 max-sm:hidden">
+          <span id="detections-selected" class="text-ui/4 font-semibold whitespace-nowrap text-content-strong">
+            <span class="font-mono">{delimited(@selection.count)}</span> selected
+          </span>
+          <.select_all selection={@selection} listed={@listed} />
+        </div>
+        <.button id="detections-bulk-dismiss-open" style="primary" size="sm" phx-click="detections-bulk-open" class="max-sm:h-10 max-sm:flex-1 max-sm:justify-center">
+          Dismiss <span class="font-mono sm:hidden">{delimited(@selection.count)}</span>
+        </.button>
+        <.button
+          square
+          size="sm"
+          id="detections-deselect"
+          class="ml-1 border-transparent shadow-none max-sm:hidden"
+          aria-label="Clear selection"
+          phx-click="detection-deselect-all"
+        >
+          <span class="lucide-x size-3.5" aria-hidden="true"></span>
+        </.button>
+      </div>
     </div>
     """
   end
@@ -878,10 +1065,20 @@ defmodule NervesHubWeb.Components.Detections do
   defp join_and(list), do: Enum.join(Enum.drop(list, -1), ", ") <> " and " <> List.last(list)
 
   attr(:anomalies?, :boolean, default: false)
+  attr(:selection, :map, default: nil)
 
   defp column_headers(assigns) do
     ~H"""
     <div role="row" class="flex h-9 shrink-0 items-center gap-4 border-b border-line-default px-5 text-label text-content-muted uppercase @max-3xl:hidden">
+      <span :if={@selection} role="columnheader" class="flex w-3.5 shrink-0">
+        <.checkbox
+          id="detections-select-all"
+          checked={if @selection.count == 0, do: false, else: checked(Enum.map((@selection.selectable || %{ids: []}).ids, &elem(&1, 0)), @selection.selected)}
+          label="Select every one listed"
+          phx-click="detection-select-all"
+          phx-value-toggle="true"
+        />
+      </span>
       <span role="columnheader" class="w-43 shrink-0">Device</span>
       <span role="columnheader" class="min-w-0 flex-1">Detection</span>
       <span role="columnheader" class="w-35 shrink-0">Stage</span>
@@ -931,6 +1128,7 @@ defmodule NervesHubWeb.Components.Detections do
   attr(:detection, Detection, required: true)
   attr(:others, :integer, default: 0)
   attr(:kind, :atom, default: nil)
+  attr(:selection, :map, default: nil)
   attr(:counting, :map, required: true)
   attr(:labels, :map, default: %{})
   attr(:last_day, :any, default: %{})
@@ -939,21 +1137,49 @@ defmodule NervesHubWeb.Components.Detections do
   attr(:current_scope, :any, required: true)
 
   # An open detection: its device, what it is, its stage, the last day (two
-  # weeks for failing updates) and Dismiss. Below `@3xl` it's a card.
+  # weeks for failing updates) and Dismiss, with a checkbox while it can be
+  # selected. Below `@3xl` it's a card, which on a phone selects itself
+  # when tapped while selecting.
   defp row(assigns) do
-    assigns = assign(assigns, :stage, stage(assigns.detection, assigns.time_zone))
+    %{detection: detection, selection: selection, current_scope: scope} = assigns
+    selectable? = selection != nil and may_dismiss?(detection.kind, scope)
+
+    assigns =
+      assigns
+      |> assign(:stage, stage(detection, assigns.time_zone))
+      |> assign(:selectable?, selectable?)
+      |> assign(:selected?, selectable? and MapSet.member?(selection.selected, detection.id))
+      |> assign(:tap?, selectable? and selection.selecting?)
+      |> assign(:check?, selection != nil and selection.check?)
 
     ~H"""
     <div
       id={"detection-#{@detection.id}"}
       role="row"
+      phx-click={@tap? && JS.push("detection-select", value: %{id: @detection.id})}
+      aria-selected={@selectable? && to_string(@selected?)}
       class={[
         "flex items-center gap-4 border-t border-line-subtle px-5 py-2.5",
         "@max-3xl:flex-wrap @max-3xl:gap-x-3 @max-3xl:gap-y-1.5",
-        "max-sm:mt-2 max-sm:rounded-card max-sm:border max-sm:border-line-default max-sm:bg-surface-raised max-sm:px-3"
+        "max-sm:mt-2 max-sm:rounded-card max-sm:border max-sm:px-3",
+        if(@selected?,
+          do: "bg-primary/6 max-sm:border-primary/40",
+          else: "max-sm:border-line-default max-sm:bg-surface-raised"
+        ),
+        @tap? && "max-sm:cursor-pointer"
       ]}
     >
-      <.device_cell device={@detection.device} others={@others} current_scope={@current_scope} />
+      <div :if={@selection} role="cell" class={["flex w-3.5 shrink-0", !@check? && "max-sm:hidden"]}>
+        <.checkbox
+          :if={@selectable?}
+          id={"detection-#{@detection.id}-select"}
+          checked={@selected?}
+          label={"Select #{HealthTimeline.name(@detection, %{})} on #{@detection.device.identifier}"}
+          phx-click="detection-select"
+          phx-value-id={@detection.id}
+        />
+      </div>
+      <.device_cell device={@detection.device} others={@others} fill_line?={!@selection} current_scope={@current_scope} />
       <.detection_cell detection={@detection} counting={@counting} labels={@labels} time_zone={@time_zone} now={@now} />
       <div role="cell" class="flex w-35 shrink-0 flex-col gap-0.5 @max-3xl:min-w-0 @max-3xl:flex-1">
         <span class="flex items-center gap-1.5">
@@ -976,7 +1202,7 @@ defmodule NervesHubWeb.Components.Detections do
           />
         <% end %>
       </div>
-      <div role="cell" class="flex w-14 shrink-0 justify-end @max-3xl:w-auto">
+      <div role="cell" class={["flex w-14 shrink-0 justify-end @max-3xl:w-auto", @check? && "max-sm:hidden"]}>
         <.dismiss detection={@detection} current_scope={@current_scope} />
       </div>
     </div>
@@ -989,11 +1215,23 @@ defmodule NervesHubWeb.Components.Detections do
   attr(:device, :any, required: true)
   attr(:others, :integer, default: 0)
   attr(:status_line, :any, default: nil, doc: "`{text, class}` under the firmware, By device")
+
+  attr(:fill_line?, :boolean,
+    default: true,
+    doc: "whether a card's top line is all its own, rather than beside a checkbox"
+  )
+
   attr(:current_scope, :any, required: true)
 
   defp device_cell(assigns) do
     ~H"""
-    <div role="cell" class="flex w-43 shrink-0 flex-col gap-0.5 @max-3xl:w-full @max-3xl:flex-row @max-3xl:items-baseline @max-3xl:justify-between">
+    <div
+      role="cell"
+      class={[
+        "flex w-43 shrink-0 flex-col gap-0.5 @max-3xl:flex-row @max-3xl:items-baseline @max-3xl:justify-between",
+        if(@fill_line?, do: "@max-3xl:w-full", else: "@max-3xl:w-auto @max-3xl:min-w-0 @max-3xl:flex-1")
+      ]}
+    >
       <span class="flex min-w-0 items-center gap-1.5">
         <.link navigate={health_path(@current_scope, @device)} class="min-w-0 truncate font-mono text-ui/4 text-content-strong hover:underline">
           {@device.identifier}

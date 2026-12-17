@@ -2,10 +2,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsDetectionsTest do
   use NervesHubWeb.ConnCase.Browser, async: true
 
   alias NervesHub.Accounts
+  alias NervesHub.Anomalies
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Status
+  alias NervesHub.Products.Product
   alias NervesHub.Repo
 
   defp page_path(org, product, query \\ ""), do: "/org/#{org.name}/#{product.name}/health#{query}"
@@ -316,6 +318,196 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsDetectionsTest do
       |> visit(page_path(org, product, "?tab=detections"))
       |> refute_has("#detection-kind-flapping")
       |> assert_has("#detection-kinds", text: "Kinds switched off aren’t listed.")
+    end
+  end
+
+  describe "dismissing several" do
+    setup :open_of_each
+
+    defp tick(session, selector), do: unwrap(session, &(&1 |> element(selector) |> render_click()))
+
+    defp dismiss_button(count),
+      do: {"#detections-bulk-dismiss button[form=detections-bulk-dismiss-form]", "Dismiss #{count}"}
+
+    test "selects them across kinds and dismisses them with one answer and note", context do
+      %{conn: conn, org: org, product: product, device: hot, alarmed: alarmed, over: over, raised: raised} = context
+      {button, text} = dismiss_button(2)
+
+      conn
+      |> visit(page_path(org, product, "?tab=detections"))
+      |> refute_has("#detections-bulk-bar")
+      |> tick("#detection-#{over.id}-select")
+      |> tick("#detection-#{raised.id}-select")
+      |> assert_has("#detections-selected", text: "2 selected")
+      |> assert_has("#detections-bulk-bar", text: "Select all 4")
+      |> assert_has("#detection-#{over.id}[aria-selected=true]")
+      |> click_button("#detections-bulk-dismiss-open", "Dismiss")
+      |> assert_has("#detections-bulk-dismiss", text: "Dismiss 2 detections?")
+      |> assert_has("#detections-bulk-dismiss-detection-#{over.id}", text: hot.identifier)
+      |> assert_has("#detections-bulk-dismiss-detection-#{over.id}", text: "Unhealthy")
+      |> assert_has("#detections-bulk-dismiss-detection-#{raised.id}", text: alarmed.identifier)
+      |> assert_has("#detections-bulk-dismiss-detection-#{raised.id}", text: "The alarm stays raised on the device")
+      |> within("#detections-bulk-dismiss-form", fn session ->
+        session
+        |> choose("Not a problem", exact: false)
+        |> fill_in("Note", with: "bench units")
+      end)
+      |> click_button(button, text)
+      |> assert_has("div", text: "Dismissed 2. The alarms aren’t cleared on the devices.")
+      |> refute_has("#detection-#{over.id}")
+      |> refute_has("#detection-#{raised.id}")
+      |> refute_has("#detections-bulk-bar")
+
+      for detection <- [over, raised] do
+        assert %Detection{end_reason: :dismissed, feedback: :not_a_problem, note: "bench units"} =
+                 Repo.reload!(detection)
+      end
+    end
+
+    test "a section's checkbox takes all of it, past Show more, and many are counted by kind", context do
+      %{conn: conn, org: org, product: product, firmware: firmware, suspected: suspected} = context
+
+      more =
+        for n <- 1..6 do
+          device = device(org, product, firmware, "burst#{n}")
+          detection(device, %{stage: :suspected, confirmed_at: nil, started_at: ago(n)})
+        end
+
+      {button, text} = dismiss_button(7)
+
+      conn
+      |> visit(page_path(org, product, "?tab=detections"))
+      |> tick("#detection-section-suspected-select")
+      |> assert_has("#detections-selected", text: "7 selected")
+      |> click_button("#detections-bulk-dismiss-open", "Dismiss")
+      |> assert_has("#detections-bulk-dismiss", text: "Dismiss 7 detections on 7 devices?")
+      |> assert_has("#detections-bulk-dismiss-kind-flapping", text: "7")
+      |> assert_has("#detections-bulk-dismiss-effect", text: "7 devices have nothing picked that counts toward health")
+      |> click_button(button, text)
+      |> assert_has("div", text: "Dismissed 7.")
+      |> refute_has("#detection-section-suspected")
+
+      for detection <- [suspected | more], do: assert(%Detection{end_reason: :dismissed} = Repo.reload!(detection))
+    end
+
+    test "leaves one that ended meanwhile as it ended", context do
+      %{conn: conn, org: org, product: product, over: over, confirmed: confirmed} = context
+      {button, text} = dismiss_button(2)
+
+      session =
+        conn
+        |> visit(page_path(org, product, "?tab=detections"))
+        |> tick("#detection-#{over.id}-select")
+        |> tick("#detection-#{confirmed.id}-select")
+        |> click_button("#detections-bulk-dismiss-open", "Dismiss")
+
+      finish(confirmed, :recovered, %{})
+
+      session
+      |> click_button(button, text)
+      |> assert_has("div", text: "Dismissed 1. 1 had already ended, so they’re left as they ended.")
+
+      assert %Detection{end_reason: :recovered} = Repo.reload!(confirmed)
+      assert %Detection{end_reason: :dismissed} = Repo.reload!(over)
+    end
+
+    test "clears what's selected when the list changes", context do
+      %{conn: conn, org: org, product: product, over: over} = context
+
+      conn
+      |> visit(page_path(org, product, "?tab=detections"))
+      |> tick("#detection-#{over.id}-select")
+      |> assert_has("#detections-bulk-bar")
+      |> click_link("#detection-kind-threshold", "Thresholds")
+      |> refute_has("#detections-bulk-bar")
+      |> refute_has("#detection-#{over.id}[aria-selected=true]")
+    end
+
+    test "on a phone, Select lets a tap on a card select it until Done", context do
+      %{conn: conn, org: org, product: product, over: over} = context
+
+      conn
+      |> visit(page_path(org, product, "?tab=detections"))
+      |> click_button("#detections-select", "Select")
+      |> assert_has("#detections-selection", text: "0 selected")
+      |> tick("#detection-#{over.id}")
+      |> assert_has("#detections-selection", text: "1 selected")
+      |> assert_has("#detections-bulk-dismiss-open", text: "Dismiss 1")
+      |> click_button("#detections-select", "Done")
+      |> refute_has("#detections-selection")
+      |> refute_has("#detections-bulk-bar")
+    end
+
+    test "only those the member may dismiss can be selected", context do
+      %{org: org, product: product, device: hot, over: over} = context
+      product = product |> Product.anomalies_changeset(:on) |> Repo.update!()
+
+      {:ok, anomaly} =
+        Anomalies.suspect(product.id, %{
+          device_id: hot.id,
+          key: "mem_used_mb",
+          detector: "basic",
+          detector_version: "1",
+          started_at: ago(120),
+          detected_at: ago(0),
+          usual_low: 1150.0,
+          typical: 1180.0,
+          usual_high: 1210.0,
+          latest: 1288.0,
+          latest_at: ago(0),
+          peak: 1302.0,
+          last_outside_at: ago(0)
+        })
+
+      role = Fixtures.org_role_fixture(org, %{permissions: ["health_detection:dismiss"]})
+      member = member(org, %{org_role_id: role.id})
+
+      member
+      |> signed_in_conn()
+      |> visit(page_path(org, product, "?tab=detections"))
+      |> assert_has("#detection-#{anomaly.id}")
+      |> refute_has("#detection-#{anomaly.id}-select")
+      |> tick("#detection-#{over.id}-select")
+      |> unwrap(&render_click(&1, "detection-select", %{"id" => "#{anomaly.id}"}))
+      |> assert_has("#detections-selected", text: "1 selected")
+      |> assert_has("#detections-bulk-bar", text: "Select all 4 you may dismiss")
+    end
+
+    test "a viewer gets no checkboxes, and can't dismiss a group by sending the event", context do
+      %{org: org, product: product, over: over} = context
+      viewer = member(org, %{role: :view})
+
+      session =
+        viewer
+        |> signed_in_conn()
+        |> visit(page_path(org, product, "?tab=detections"))
+        |> refute_has("#detection-#{over.id}-select")
+        |> refute_has("#detections-select-all")
+        |> refute_has("#detections-select")
+        |> visit(page_path(org, product, "?tab=detections&kind=alarm&group=alarm"))
+        |> refute_has("#alarms-name-0-dismiss-all")
+
+      Process.flag(:trap_exit, true)
+
+      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
+               catch_exit(
+                 unwrap(session, &render_click(&1, "alarm-dismiss-all", %{"name" => "SoilProbe.SensorTimeout"}))
+               )
+    end
+
+    test "Dismiss all on an alarm's card takes every device raising it", context do
+      %{conn: conn, org: org, product: product, firmware: firmware, raised: raised} = context
+      second = alarm(device(org, product, firmware, "second"), "SoilProbe.SensorTimeout")
+      {button, text} = dismiss_button(2)
+
+      conn
+      |> visit(page_path(org, product, "?tab=detections&kind=alarm&group=alarm"))
+      |> click_button("#alarms-name-0-dismiss-all", "Dismiss all 2")
+      |> assert_has("#detections-bulk-dismiss", text: "Dismiss 2 detections?")
+      |> click_button(button, text)
+      |> assert_has("div", text: "Dismissed 2. The alarms aren’t cleared on the devices.")
+
+      for detection <- [raised, second], do: assert(%Detection{end_reason: :dismissed} = Repo.reload!(detection))
     end
   end
 

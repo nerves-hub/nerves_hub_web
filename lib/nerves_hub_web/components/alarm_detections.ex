@@ -185,7 +185,7 @@ defmodule NervesHubWeb.Components.AlarmDetections do
           </span>
           <span class="text-xs text-content-muted">{stages_line(length(@group.confirmed), length(@group.suspected))}</span>
         </div>
-        <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div class="flex min-w-50 flex-1 flex-col gap-0.5">
           <span class="flex items-center gap-2">
             <span class={["inline-flex items-center gap-1.25 rounded-full py-px pr-2 pl-1.75 text-xs font-medium", group_pill(@group.level)]}>
               <span class={["size-1.5 shrink-0 rounded-full", group_dot(@group.level)]} aria-hidden="true"></span>
@@ -195,13 +195,20 @@ defmodule NervesHubWeb.Components.AlarmDetections do
           </span>
           <span class="text-xs text-content-muted">{makes_line(@group.level, length(@group.confirmed))}</span>
         </div>
-        <.link
-          id={"#{@id}-rule"}
-          patch={@settings_path}
-          class="ml-auto shrink-0 text-xs font-medium text-primary hover:underline light:text-indigo-600"
-        >
-          Its rule →
-        </.link>
+        <div class="ml-auto flex shrink-0 items-center gap-4">
+          <.link id={"#{@id}-rule"} patch={@settings_path} class="text-xs font-medium text-primary hover:underline light:text-indigo-600">
+            Its rule →
+          </.link>
+          <.button
+            :if={authorized?(:"health_detection:dismiss", @current_scope)}
+            id={"#{@id}-dismiss-all"}
+            size="sm"
+            phx-click="alarm-dismiss-all"
+            phx-value-name={@group.name}
+          >
+            Dismiss all <span class="font-mono">{delimited(@devices)}</span>
+          </.button>
+        </div>
       </div>
 
       <div role="table" aria-label={"Devices raising #{@group.name}"} class="flex flex-col">

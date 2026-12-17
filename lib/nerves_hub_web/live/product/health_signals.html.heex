@@ -327,6 +327,10 @@
           settings_path={&settings_path(assigns, &1)}
           live_summary={if @detection_group == :live, do: live_outliers_summary(@found)}
           apart={if @outliers_live? && @detection_view == :open, do: [:outlier], else: []}
+          selection={
+            if @detection_view == :open && @detection_group == :detection,
+              do: %{selected: @selected, selectable: @selectable, selecting?: @selecting?}
+          }
         >
           <:above :if={@detection_filters.kind == :outlier && @found && (@found.result || !@found.failed)}>
             <HealthSignalsView.peers_banner
@@ -541,4 +545,12 @@
       @product_labels
     )}
   </DetectionDismissal.dialog>
+
+  <DetectionDismissal.bulk_dialog
+    :if={@bulk_dismiss}
+    id="detections-bulk-dismiss"
+    dismissing={@bulk_dismiss}
+    product={@product}
+    labels={@product_labels}
+  />
 </NervesHubWeb.Layouts.sidebar>

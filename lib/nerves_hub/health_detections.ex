@@ -433,13 +433,86 @@ defmodule NervesHub.HealthDetections do
       with {:ok, {visible, device}} <- fetch_open_visible(scope, org_id, id),
            :ok <- Status.lock_all([device.id]),
            {:ok, locked} <- lock_open(visible.id),
-           {:ok, dismissed} <-
-             locked |> Detection.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
-        :ok = audit_dismissed(user, device, dismissed)
+           {:ok, dismissed} <- dismiss_locked_one(locked, user, device, feedback, note) do
         {:ok, {dismissed, Status.update([device.id])}}
       end
     end)
     |> Status.announced()
+  end
+
+  @doc """
+  Dismisses each of `ids` that `scope` sees and that is still open, of any
+  kind, with the same answer and note, as `dismiss_detection/4` dismisses
+  one: each keeps quiet as a single dismissal does, and writes its own
+  Activity entry. All in one transaction, which locks every device's health
+  row before any detection and works out each device's status once.
+
+  Its caller checked `dismiss_permission/1` of each in the scope's
+  organization. One that has ended since, or that the scope doesn't see, is
+  left alone: the result lists the ones dismissed. A note too long fails
+  them all with its changeset.
+  """
+  @spec dismiss_all(Scope.t(), [pos_integer()], :expected | :not_a_problem, String.t() | nil) ::
+          {:ok, [Detection.t() | Anomaly.t()]} | {:error, Ecto.Changeset.t()}
+  def dismiss_all(%Scope{user: %User{} = user, org: %Org{id: org_id}} = scope, ids, feedback, note)
+      when is_list(ids) and feedback in [:expected, :not_a_problem] do
+    Repo.transact(fn ->
+      platform =
+        Device
+        |> where([d], d.org_id == ^org_id and is_nil(d.deleted_at))
+        |> open_dismissible(scope)
+        |> where([_d, f], f.id in ^ids)
+        |> select([d, f], {f.id, d})
+        |> Repo.all()
+
+      anomalies = Anomalies.open_visible(scope, ids)
+      devices = Map.new(platform, fn {_id, device} -> {device.id, device} end)
+      device_ids = Enum.uniq(Map.keys(devices) ++ Enum.map(anomalies, &elem(&1, 1)))
+      :ok = Status.lock_all(device_ids)
+
+      with {:ok, dismissed} <- dismiss_all_locked(Enum.map(platform, &elem(&1, 0)), user, devices, feedback, note),
+           {:ok, anomalies} <- Anomalies.dismiss_locked(Enum.map(anomalies, &elem(&1, 0)), user, feedback, note) do
+        {:ok, {{dismissed, anomalies}, Status.update(device_ids)}}
+      end
+    end)
+    |> Status.announced()
+    |> case do
+      {:ok, {dismissed, anomalies}} ->
+        :ok = Anomalies.broadcast_dismissed(anomalies)
+        {:ok, dismissed ++ anomalies}
+
+      error ->
+        error
+    end
+  end
+
+  defp dismiss_all_locked([], _user, _devices, _feedback, _note), do: {:ok, []}
+
+  defp dismiss_all_locked(ids, user, devices, feedback, note) do
+    Detection
+    |> where([f], f.id in ^ids and f.kind in @dismissible and is_nil(f.ended_at))
+    |> order_by([f], f.id)
+    |> lock("FOR UPDATE")
+    |> Repo.all()
+    |> Enum.reduce_while({:ok, []}, fn locked, {:ok, dismissed} ->
+      case dismiss_locked_one(locked, user, Map.fetch!(devices, locked.device_id), feedback, note) do
+        {:ok, detection} -> {:cont, {:ok, [detection | dismissed]}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, dismissed} -> {:ok, Enum.reverse(dismissed)}
+      error -> error
+    end
+  end
+
+  # An open detection, locked, dismissed with its Activity entry.
+  defp dismiss_locked_one(locked, user, device, feedback, note) do
+    with {:ok, dismissed} <-
+           locked |> Detection.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
+      :ok = audit_dismissed(user, device, dismissed)
+      {:ok, dismissed}
+    end
   end
 
   @doc """

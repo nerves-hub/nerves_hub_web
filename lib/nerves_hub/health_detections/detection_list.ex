@@ -437,6 +437,57 @@ defmodule NervesHub.HealthDetections.DetectionList do
     end
   end
 
+  @doc """
+  The open detections under `filters` that a person may select to dismiss
+  together, each as `{id, section}`: those of `filters.kinds`, by section in
+  the order the page lists them, then oldest first, up to #{@most}. Says
+  too whether there are more than that, which no selection takes.
+  """
+  @spec selectable(Scope.t(), Product.t(), filters()) :: {[{pos_integer(), section()}], boolean()}
+  def selectable(%Scope{} = scope, %Product{} = product, filters) do
+    inner =
+      scope
+      |> open_query(product, filters)
+      |> select([detection: f, health: h], %{id: f.id, section: section(f, h), started_at: f.started_at})
+
+    sections = Enum.map(@sections, &Atom.to_string/1)
+
+    rows =
+      from(s in subquery(inner),
+        order_by: [
+          asc: fragment("array_position(?, ?)", type(^sections, {:array, :string}), s.section),
+          asc: s.started_at,
+          asc: s.id
+        ],
+        limit: ^(@most + 1),
+        select: {s.id, s.section}
+      )
+      |> Repo.all()
+
+    {rows |> Enum.take(@most) |> Enum.map(fn {id, section} -> {id, String.to_existing_atom(section)} end),
+     length(rows) > @most}
+  end
+
+  @doc """
+  The open detections among `ids`, of one of `kinds` in `product`, on
+  devices `scope` sees, each with its device and health row as
+  `fetch_open/4` gives one, oldest first: for a person about to dismiss them
+  together. Whether they may is for the caller to check of each
+  (`NervesHub.HealthDetections.dismiss_permission/1`).
+  """
+  @spec fetch_open_all(Scope.t(), Product.t(), [kind()], [pos_integer()]) :: [Detection.t()]
+  def fetch_open_all(_scope, _product, _kinds, []), do: []
+
+  def fetch_open_all(%Scope{} = scope, %Product{} = product, kinds, ids) when is_list(ids) do
+    scope
+    |> open_query(product, %{kinds: kinds})
+    |> where([detection: f], f.id in ^ids)
+    |> order_by([detection: f], asc: f.started_at, asc: f.id)
+    |> select([device: d, detection: f, health: h], {f, d, h})
+    |> Repo.all()
+    |> Enum.map(fn {detection, device, health} -> %{detection | device: %{device | latest_health: health}} end)
+  end
+
   ## Ended
 
   @doc """

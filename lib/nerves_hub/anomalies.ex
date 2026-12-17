@@ -1029,9 +1029,7 @@ defmodule NervesHub.Anomalies do
       with {:ok, visible} <- fetch_open_visible(scope, id),
            :ok <- Status.lock_all([visible.device_id]),
            {:ok, anomaly} <- lock_open(visible.id),
-           {:ok, anomaly} <-
-             anomaly |> Anomaly.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
-        :ok = audit(:dismissed, anomaly, user)
+           {:ok, anomaly} <- dismiss_locked_one(anomaly, user, feedback, note) do
         {:ok, {anomaly, Status.update([anomaly.device_id])}}
       end
     end)
@@ -1040,6 +1038,74 @@ defmodule NervesHub.Anomalies do
       {:ok, anomaly} -> broadcast(anomaly)
       _error -> :ok
     end)
+  end
+
+  @doc """
+  The open anomalies and outliers among `ids` that `scope` sees, as
+  `dismiss/4` finds one, each as `{id, device_id}`: for
+  `NervesHub.HealthDetections.dismiss_all/4` to lock their devices' health
+  rows before `dismiss_locked/4`.
+  """
+  @spec open_visible(Scope.t(), [pos_integer()]) :: [{pos_integer(), pos_integer()}]
+  def open_visible(_scope, []), do: []
+
+  def open_visible(%Scope{org: %Org{id: org_id}} = scope, ids) when is_list(ids) do
+    Device
+    |> where([d], d.org_id == ^org_id)
+    |> visible_anomalies(scope)
+    |> where([_d, a], a.id in ^ids and is_nil(a.ended_at))
+    |> maybe_without_peers(Scope.devices_limited?(scope))
+    |> exclude(:select)
+    |> select([_d, a], {a.id, a.device_id})
+    |> Repo.all()
+  end
+
+  @doc """
+  Dismisses each of `ids` that is still open, as `dismiss/4` dismisses one,
+  inside the caller's transaction, as `user`. The caller found them with
+  `open_visible/2` and locked their devices' health rows
+  (`NervesHub.HealthDetections.Status.lock_all/1`), and works out the
+  devices' status afterwards. Gives the ones dismissed, for
+  `broadcast_dismissed/1` once the transaction commits, or the first
+  changeset that failed (a note too long), which the caller rolls back.
+  """
+  @spec dismiss_locked([pos_integer()], User.t(), :expected | :not_a_problem, String.t() | nil) ::
+          {:ok, [Anomaly.t()]} | {:error, Ecto.Changeset.t()}
+  def dismiss_locked([], _user, _feedback, _note), do: {:ok, []}
+
+  def dismiss_locked(ids, %User{} = user, feedback, note) when feedback in [:expected, :not_a_problem] do
+    episodes()
+    |> where([a], a.id in ^ids and is_nil(a.ended_at))
+    |> order_by([a], a.id)
+    |> lock("FOR UPDATE")
+    |> Repo.all()
+    |> Repo.preload([:device, :product])
+    |> Enum.reduce_while({:ok, []}, fn anomaly, {:ok, dismissed} ->
+      case dismiss_locked_one(anomaly, user, feedback, note) do
+        {:ok, anomaly} -> {:cont, {:ok, [anomaly | dismissed]}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, dismissed} -> {:ok, Enum.reverse(dismissed)}
+      error -> error
+    end
+  end
+
+  @doc """
+  Tells the device pages open on `anomalies`, which `dismiss_locked/4`
+  dismissed, once the transaction that did it has committed.
+  """
+  @spec broadcast_dismissed([Anomaly.t()]) :: :ok
+  def broadcast_dismissed(anomalies) when is_list(anomalies), do: Enum.each(anomalies, &broadcast/1)
+
+  # An open anomaly, locked, dismissed with its Activity entry.
+  defp dismiss_locked_one(anomaly, user, feedback, note) do
+    with {:ok, dismissed} <-
+           anomaly |> Anomaly.dismiss_changeset(user, %{feedback: feedback, note: note}) |> Repo.update() do
+      :ok = audit(:dismissed, dismissed, user)
+      {:ok, dismissed}
+    end
   end
 
   @doc """

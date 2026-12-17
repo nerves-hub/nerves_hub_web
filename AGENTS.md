@@ -442,7 +442,11 @@ when adding or removing one.
   Picking a kind brings its own tools: each open anomaly's last day read
   from ClickHouse in a task (`last_day/3`) that shows a dash if it doesn't
   answer, a group's outlier strips, failing updates by firmware and alarms
-  by name. A link to a tab each kind had before (`tab=flapping` and the
+  by name. Open and by detection, rows have checkboxes, and the selected
+  ones are dismissed together, across kinds, through
+  `HealthDetections.dismiss_all/4`, which writes each one's Activity entry
+  and works each device's status out once; the alarm-name and firmware
+  cards have Dismiss all. A link to a tab each kind had before (`tab=flapping` and the
   rest) opens it on that kind. Where the peers detector keeps no outliers
   (`judged?/1`: the product's anomalies are off), outliers list the ones
   `Insights.Outliers.find/3` finds instead, counted apart from All. The

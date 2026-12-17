@@ -120,6 +120,17 @@ what the device's status becomes. A threshold, a flapping connection,
 failing updates or an alarm need `health_detection:dismiss`, an anomaly or
 an outlier `anomaly:dismiss`.
 
+Several can be dismissed at once, of one kind or of several, with one
+answer and one note kept on each (`HealthDetections.dismiss_all/4`). It
+reads each one again through the member's scope, leaves alone any that
+ended meanwhile, and dismisses the rest in one transaction: each writes
+its own Activity entry as a single dismissal does, and each device's
+status is worked out once. Anomalies and outliers among them go through
+`Anomalies.open_visible/2` and `Anomalies.dismiss_locked/4`, so they keep
+to the product's anomalies mode as one dismissed alone does. The page
+checks the member's permission for every kind among them first, and one
+kind they may not dismiss refuses them all.
+
 Every product's Health signals page opens on its Overview tab: how many
 devices are at each status, with what drives each count; each kind and
 metric open, with how many devices it makes Unhealthy and Warning and how
@@ -158,6 +169,21 @@ its recent history and its stage, with Dismiss for a member with the
 kind's permission, through one dialog for every kind. Filters narrow it by
 health, by a metric, alarm name, network or firmware sent (`detail`,
 depending on the kind), by the device's firmware and by identifier.
+
+Open and by detection, each row the member may dismiss has a checkbox, as
+does each section (every one in it, past Show more) and the header. While
+any are selected, a bar floats at the foot of the page with how many,
+Select all (up to 500, `DetectionList.selectable/3`, which reads only the
+kinds the member may dismiss) and Dismiss, which opens a dialog for all
+of them. It names up to five, each with when it can be raised again and
+what its device's status becomes; more, it counts them by kind and by how
+their devices' statuses change. On a phone, Select beside the filters
+shows the checkboxes, and tapping a card selects it until Done. The
+selection is cleared whenever the list changes (kind, filters, grouping,
+view), and a reload drops any that ended. The kinds' own groupings have
+Dismiss all on each card instead: an alarm name's card takes every device
+raising it, and a firmware's card the devices it lists, only those of the
+last failure picked when one is.
 
 A rail beside the list counts the open ones of each kind, split by what
 they do to health, and picks one (`kind`), which brings the kind's own

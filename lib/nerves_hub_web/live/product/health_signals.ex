@@ -194,6 +194,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign(:detection_filters, nil)
     |> assign(:detection_expanded, [])
     |> assign(:detection_dismiss, nil)
+    |> assign_no_selection()
+    |> assign(:bulk_dismiss, nil)
     |> assign(:detections, nil)
     |> assign(:counting, Status.counting(scope.product))
     |> assign(:failing_last, nil)
@@ -323,6 +325,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
       |> assign(:detection_expanded, [])
       |> assign(:failing_show_all?, false)
       |> assign(:alarms_show_all, [])
+      |> assign_no_selection()
     end
   end
 
@@ -658,6 +661,135 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
+  # Selecting open detections to dismiss together, By detection: a row's
+  # checkbox (or on a phone, a card tapped while selecting), a section's,
+  # the header's, and the bulk bar's Select all. Only those the member may
+  # dismiss can be selected (`selectable`).
+  @decorate requires_membership()
+  def handle_event("detection-select", %{"id" => id}, socket) do
+    socket = with_selectable(socket)
+
+    with {id, ""} <- Integer.parse(to_string(id)),
+         true <- Enum.any?(socket.assigns.selectable.ids, &(elem(&1, 0) == id)) do
+      socket
+      |> update(:selected, &if(MapSet.member?(&1, id), do: MapSet.delete(&1, id), else: MapSet.put(&1, id)))
+      |> settle_selection()
+      |> noreply()
+    else
+      _not_selectable -> socket |> settle_selection() |> noreply()
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("detection-select-section", %{"section" => section}, socket) do
+    socket = with_selectable(socket)
+
+    case atom_param(section, DetectionList.sections()) do
+      nil -> socket |> settle_selection() |> noreply()
+      section -> socket |> toggle_selected(for({id, ^section} <- socket.assigns.selectable.ids, do: id)) |> noreply()
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("detection-select-all", params, socket) do
+    socket = with_selectable(socket)
+    ids = Enum.map(socket.assigns.selectable.ids, &elem(&1, 0))
+
+    if params["toggle"] == "true",
+      do: socket |> toggle_selected(ids) |> noreply(),
+      else: socket |> assign(:selected, MapSet.new(ids)) |> settle_selection() |> noreply()
+  end
+
+  @decorate requires_membership()
+  def handle_event("detection-deselect-all", _params, socket) do
+    socket
+    |> assign_no_selection()
+    |> noreply()
+  end
+
+  # On a phone, Select beside the filters: tapping a card selects it until
+  # Done.
+  @decorate requires_membership()
+  def handle_event("detection-start-selecting", _params, socket) do
+    socket
+    |> assign(:selecting?, true)
+    |> with_selectable()
+    |> noreply()
+  end
+
+  # The bulk bar's Dismiss asks what they were, for every one selected.
+  # Who may depends on the kinds selected.
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("detections-bulk-open", _params, socket) do
+    open_bulk_dismiss(socket, MapSet.to_list(socket.assigns.selected))
+  end
+
+  # Dismiss all on an alarm's card, grouped by alarm: every open one it lists.
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("alarm-dismiss-all", %{"name" => name}, socket) do
+    ids =
+      case socket.assigns.alarm_names do
+        %{open: open} -> for %Detection{key: ^name, id: id} <- open, do: id
+        nil -> []
+      end
+
+    open_bulk_dismiss(socket, ids)
+  end
+
+  # Dismiss all on a firmware's card, grouped by firmware: every open one it
+  # lists, only those of the last failure picked when one is.
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("failing-dismiss-all", params, socket) do
+    open_bulk_dismiss(socket, failing_card_ids(socket.assigns, params["firmware"]))
+  end
+
+  # Keeps the answer and the note as they change, as the single dialog does.
+  @decorate requires_membership()
+  def handle_event("detections-bulk-dismiss-change", params, socket) do
+    case socket.assigns.bulk_dismiss do
+      nil -> noreply(socket)
+      dismissing -> socket |> assign(:bulk_dismiss, AnomalyDismissal.change(dismissing, params)) |> noreply()
+    end
+  end
+
+  @decorate requires_membership()
+  def handle_event("detections-bulk-dismiss-cancel", _params, socket) do
+    socket
+    |> assign(:bulk_dismiss, nil)
+    |> noreply()
+  end
+
+  # Dismisses what the dialog was opened on, each read again through the
+  # scope: one that ended meanwhile is left as it ended, and one of a kind
+  # the member may no longer dismiss refuses them all.
+  @decorate authorizes_in_body(:detection_kind)
+  def handle_event("detections-bulk-dismiss", %{"feedback" => feedback} = params, socket) do
+    %{current_scope: scope, product: product} = socket.assigns
+
+    with %{ids: ids} <- socket.assigns.bulk_dismiss,
+         {:ok, feedback} <- Anomalies.parse_feedback(feedback) do
+      detections = DetectionList.fetch_open_all(scope, product, detection_kinds(socket.assigns), ids)
+      :ok = authorize_kinds!(detections, scope)
+
+      case HealthDetections.dismiss_all(scope, Enum.map(detections, & &1.id), feedback, params["note"]) do
+        {:ok, dismissed} ->
+          socket
+          |> assign(:bulk_dismiss, nil)
+          |> assign_no_selection()
+          |> put_flash(:info, bulk_dismissed_text(dismissed, length(ids)))
+          |> load()
+          |> noreply()
+
+        {:error, %Ecto.Changeset{}} ->
+          socket
+          |> put_flash(:error, "A note can be up to #{Detection.note_max_length()} characters.")
+          |> noreply()
+      end
+    else
+      _closed_or_unknown -> noreply(socket)
+    end
+  end
+
   @decorate requires_permission(:"anomaly:feedback")
   def handle_event("rate", %{"id" => id, "rating" => rating}, socket) do
     with {id, ""} <- Integer.parse(to_string(id)),
@@ -750,6 +882,146 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     do: "#{HealthTimeline.name(detection, labels)} dismissed. It isn't cleared on the device."
 
   defp dismissed_text(detection, labels), do: "#{HealthTimeline.name(detection, labels)} dismissed."
+
+  defp bulk_dismissed_text([], _asked), do: "Those had already ended, so they’re left as they ended."
+
+  defp bulk_dismissed_text(dismissed, asked) do
+    ended = asked - length(dismissed)
+
+    [
+      "Dismissed #{delimited(length(dismissed))}.",
+      if(ended > 0, do: "#{delimited(ended)} had already ended, so they’re left as they ended."),
+      if(Enum.any?(dismissed, &match?(%Detection{kind: :alarm}, &1)), do: "The alarms aren’t cleared on the devices.")
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
+
+  # Nothing selected, and not choosing on a phone.
+  defp assign_no_selection(socket) do
+    socket
+    |> assign(:selected, MapSet.new())
+    |> assign(:selectable, nil)
+    |> assign(:selecting?, false)
+  end
+
+  # The open detections the member may select under the list's filters,
+  # read while any are selected or a phone is selecting. Only the open list
+  # By detection has a selection.
+  defp with_selectable(%{assigns: %{selectable: %{}}} = socket), do: socket
+
+  defp with_selectable(%{assigns: assigns} = socket) do
+    if selection?(assigns) do
+      %{current_scope: scope, product: product} = assigns
+      filters = %{current_filters(assigns) | kinds: dismissible_kinds(assigns)}
+      {ids, more?} = DetectionList.selectable(scope, product, filters)
+      assign(socket, :selectable, %{ids: ids, more?: more?})
+    else
+      assign(socket, :selectable, %{ids: [], more?: false})
+    end
+  end
+
+  defp selection?(%{tab: :detections, detection_view: :open, detection_group: :detection}), do: true
+  defp selection?(_assigns), do: false
+
+  # The kinds listed that the member may dismiss.
+  defp dismissible_kinds(%{current_scope: scope} = assigns) do
+    Enum.filter(
+      detection_kinds(assigns),
+      &authorized?(HealthDetections.dismiss_permission(%Detection{kind: &1}), scope)
+    )
+  end
+
+  # Selects every one of `ids`, unless they all are, when it unselects them.
+  defp toggle_selected(socket, ids) do
+    selected = socket.assigns.selected
+
+    selected =
+      if ids != [] and Enum.all?(ids, &MapSet.member?(selected, &1)),
+        do: MapSet.difference(selected, MapSet.new(ids)),
+        else: MapSet.union(selected, MapSet.new(ids))
+
+    socket
+    |> assign(:selected, selected)
+    |> settle_selection()
+  end
+
+  # Keeps the selectable ones only while there's a selection to check them
+  # against.
+  defp settle_selection(%{assigns: assigns} = socket) do
+    if assigns.selecting? or MapSet.size(assigns.selected) > 0,
+      do: socket,
+      else: assign(socket, :selectable, nil)
+  end
+
+  # After each reload: what's selected that can't be any more (it ended,
+  # or a filter hides it) is dropped.
+  defp refresh_selection(%{assigns: %{selectable: nil}} = socket), do: socket
+
+  defp refresh_selection(socket) do
+    socket = socket |> assign(:selectable, nil) |> with_selectable()
+    selectable = MapSet.new(socket.assigns.selectable.ids, &elem(&1, 0))
+
+    socket
+    |> update(:selected, &MapSet.intersection(&1, selectable))
+    |> settle_selection()
+  end
+
+  # Opens the dialog on the open ones among `ids` the member sees, once
+  # they may dismiss each kind among them.
+  defp open_bulk_dismiss(socket, ids) do
+    %{current_scope: scope, product: product} = socket.assigns
+
+    case DetectionList.fetch_open_all(scope, product, detection_kinds(socket.assigns), ids) do
+      [] ->
+        socket
+        |> put_flash(:error, "Those have already ended.")
+        |> load()
+        |> noreply()
+
+      detections ->
+        :ok = authorize_kinds!(detections, scope)
+
+        socket
+        |> assign(:bulk_dismiss, %{
+          ids: Enum.map(detections, & &1.id),
+          detections: detections,
+          feedback: "expected",
+          note: ""
+        })
+        |> noreply()
+    end
+  end
+
+  # The open failing updates a firmware's card lists: those failing to
+  # reach `uuid` (none for firmware the detections don't name), only those
+  # of the card's last failure picked when one is.
+  defp failing_card_ids(%{failing_firmware: %{firmware_groups: groups}} = assigns, uuid) do
+    last =
+      case assigns.failing_last do
+        {^uuid, key} -> key
+        _other -> nil
+      end
+
+    for %{target: target, detections: detections} <- groups,
+        target_uuid(target) == uuid,
+        detection <- detections,
+        is_nil(last) or FailingView.last_key(detection) == last,
+        do: detection.id
+  end
+
+  defp failing_card_ids(_assigns, _uuid), do: []
+
+  defp target_uuid(%{uuid: uuid}), do: uuid
+  defp target_uuid(_none), do: nil
+
+  # Raises unless the member may dismiss every kind among `detections`.
+  defp authorize_kinds!(detections, scope) do
+    detections
+    |> Enum.map(&HealthDetections.dismiss_permission/1)
+    |> Enum.uniq()
+    |> Enum.each(&authorized!(&1, scope))
+  end
 
   @impl Phoenix.LiveView
   def handle_info(:refresh, socket) do
@@ -1163,6 +1435,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign_signals()
     |> assign_kind_tools(filters, now)
     |> assign_outlier_list()
+    |> refresh_selection()
     |> start_last_day(now)
   end
 

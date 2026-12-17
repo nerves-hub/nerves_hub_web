@@ -286,7 +286,7 @@ defmodule NervesHubWeb.Components.FailingUpdates do
           </span>
           <span class="text-xs text-content-muted">{confirmed_line(@all_confirmed, length(@firmware_group.detections) - @all_confirmed)}</span>
         </div>
-        <div :if={@stats && @stats.attempts > 0} class="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div :if={@stats && @stats.attempts > 0} class="flex min-w-50 flex-1 flex-col gap-0.5">
           <span class="text-ui text-content-strong">
             <span class="font-medium">{delimited(@stats.failed)} of {delimited(@stats.attempts)}</span> attempts to send it failed
           </span>
@@ -296,14 +296,27 @@ defmodule NervesHubWeb.Components.FailingUpdates do
               else: "these #{delimited(length(@firmware_group.detections))} haven’t"}
           </span>
         </div>
-        <.link
-          :if={@stats && @group}
-          id={"#{@id}-stats"}
-          navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/deployment_groups/#{@group}/stats?release=#{@stats.number}"}
-          class="ml-auto shrink-0 text-xs font-medium text-primary hover:underline light:text-indigo-600"
-        >
-          Release stats →
-        </.link>
+        <div class="ml-auto flex shrink-0 items-center gap-4">
+          <.link
+            :if={@stats && @group}
+            id={"#{@id}-stats"}
+            navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/deployment_groups/#{@group}/stats?release=#{@stats.number}"}
+            class="text-xs font-medium text-primary hover:underline light:text-indigo-600"
+          >
+            Release stats →
+          </.link>
+          <%!-- Dismiss all takes the devices listed: only those of the last
+                failure picked, when one is. --%>
+          <.button
+            :if={authorized?(:"health_detection:dismiss", @current_scope)}
+            id={"#{@id}-dismiss-all"}
+            size="sm"
+            phx-click="failing-dismiss-all"
+            phx-value-firmware={@firmware_group.target && @firmware_group.target.uuid}
+          >
+            Dismiss all <span class="font-mono">{delimited(length(@confirmed) + length(@suspected))}</span>
+          </.button>
+        </div>
       </div>
 
       <div :if={length(@chips) > 1 || @last} class="flex flex-wrap items-center gap-2 border-b border-line-default px-5 py-2.5">

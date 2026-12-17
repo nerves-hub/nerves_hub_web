@@ -138,6 +138,50 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
       |> assert_has("#failing-firmware-0 #failing-#{fwup.id}")
     end
 
+    test "dismiss every one a firmware's card lists, only those of the last failure picked", context do
+      %{conn: conn, org: org, product: product, firmware: firmware, device: device, deployment_group: group} = context
+      second = Fixtures.device_fixture(org, product, firmware)
+      third = Fixtures.device_fixture(org, product, firmware)
+
+      fwup =
+        failing(device, firmware, group, %{last: %{"how" => "failed", "reason" => "fwup: Unexpected end of input"}})
+
+      reverted = failing(second, firmware, group, %{last: %{"how" => "reverted"}})
+      other = failing(third, %{uuid: Ecto.UUID.generate(), version: "9.9.9"}, nil)
+
+      conn
+      |> visit(tab_path(org, product, "&group=firmware"))
+      |> assert_has("#failing-firmware-0-dismiss-all", text: "Dismiss all 2")
+      |> unwrap(&(&1 |> element("#failing-firmware-0 button", "Reverted after booting") |> render_click()))
+      |> click_button("#failing-firmware-0-dismiss-all", "Dismiss all 1")
+      |> assert_has("#detections-bulk-dismiss", text: "Dismiss 1 detection?")
+      |> assert_has("#detections-bulk-dismiss-detection-#{reverted.id}", text: second.identifier)
+      |> click_button("#detections-bulk-dismiss button[form=detections-bulk-dismiss-form]", "Dismiss 1")
+      |> assert_has("div", text: "Dismissed 1.")
+
+      assert %Detection{end_reason: :dismissed} = Repo.reload!(reverted)
+      assert %Detection{ended_at: nil} = Repo.reload!(fwup)
+      assert %Detection{ended_at: nil} = Repo.reload!(other)
+    end
+
+    test "a member who may not dismiss them gets no Dismiss all", context do
+      %{org: org, product: product, firmware: firmware, device: device, deployment_group: group} = context
+      failing(device, firmware, group)
+      viewer = member(org, %{role: :view})
+
+      session =
+        viewer
+        |> signed_in_conn()
+        |> visit(tab_path(org, product, "&group=firmware"))
+        |> assert_has("#failing-firmware-0")
+        |> refute_has("#failing-firmware-0-dismiss-all")
+
+      Process.flag(:trap_exit, true)
+
+      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
+               catch_exit(unwrap(session, &render_click(&1, "failing-dismiss-all", %{"firmware" => firmware.uuid})))
+    end
+
     test "say in Ended how each ended", context do
       %{conn: conn, org: org, product: product, firmware: firmware, device: device, deployment_group: group} = context
       recovered = ended(device, firmware, group, %{end_reason: :recovered})
