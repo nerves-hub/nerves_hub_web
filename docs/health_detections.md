@@ -141,7 +141,7 @@ all the names that don't. Each of those rows opens the Detections tab on
 its kind, narrowed to its metric or alarm (`detail=`) when it has one;
 flapping connections, failing updates and the alarms that don't count
 open on the whole kind. A row whose detections that tab doesn't list for
-the member, such as outliers it lists as found, has no link. It reads
+the member has no link. It reads
 Postgres alone, through the member's scope, so a member who sees only
 some devices sees only theirs. A member who sees every device also gets
 the change since yesterday under each count, read from

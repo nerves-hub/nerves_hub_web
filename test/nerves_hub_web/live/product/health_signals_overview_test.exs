@@ -128,14 +128,11 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     Fixtures.flapping_detection_fixture(device, %{kind: :outlier, key: "cpu_usage_percent", detector: "peers"})
 
     # In preview, a member who isn't a server admin gets no anomalies, and
-    # the Detections tab lists the outliers it finds rather than the ones
-    # kept, so the outliers' row opens nothing.
+    # no outliers kept, since the Detections tab lists the ones it finds.
     conn
     |> visit(page_path(org, product))
     |> refute_has("#health-driver-anomaly-mem_used_mb")
-    |> assert_has("#health-driver-outlier-cpu_usage_percent")
-    |> refute_has("#health-driver-outlier-cpu_usage_percent a")
-    |> refute_has("#health-driver-outlier-cpu_usage_percent.relative")
+    |> refute_has("#health-driver-outlier-cpu_usage_percent")
     |> assert_has(driver_link("threshold", "cpu_usage_percent"))
 
     user |> Ecto.Changeset.change(server_role: :admin) |> Repo.update!()

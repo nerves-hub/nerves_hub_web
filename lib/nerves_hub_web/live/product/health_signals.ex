@@ -2020,19 +2020,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # its metric or alarm when it has one. Flapping connections and failing
   # updates are a row each, and the alarms that don't count are one row of
   # several names, so those open on the whole kind. Nil for a kind the tab
-  # doesn't list for the member, and for outliers it lists as found, which
-  # aren't the detections the row counts.
+  # doesn't list for the member. The Overview has no outliers where the tab
+  # lists them as found (`overview_kinds/1`).
   def driver_path(assigns, %{kind: kind, key: key}) do
-    cond do
-      kind not in detection_kinds(assigns) ->
-        nil
-
-      kind == :outlier and assigns.outliers_live? ->
-        nil
-
-      true ->
-        detail = if kind in [:threshold, :anomaly, :outlier, :alarm], do: key
-        list_path(assigns, %{"tab" => "detections", "kind" => Atom.to_string(kind), "detail" => detail})
+    if kind in detection_kinds(assigns) do
+      detail = if kind in [:threshold, :anomaly, :outlier, :alarm], do: key
+      list_path(assigns, %{"tab" => "detections", "kind" => Atom.to_string(kind), "detail" => detail})
     end
   end
 
