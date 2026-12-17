@@ -26,20 +26,82 @@
       <.button id="phone-selection-done" type="button" phx-click="deselect-all" class="mr-1 ml-auto">Done</.button>
     </div>
     <div class={["mr-6 flex items-center gap-2 max-sm:mr-2", (@selecting? or @selected_devices != []) && "max-sm:hidden"]}>
-      <%!-- An export takes the list's filters, which can't name a section
-            of Needs attention or a family of metrics, so it's hidden while
-            either is picked. --%>
-      <.button
-        :if={list_chrome?(@devices, @currently_filtering, @product_device_count) and @section == "" and @family == ""}
-        type="link"
-        square
-        aria-label="Export devices"
-        title="Export devices"
-        href={export_path(@org, @product, @params)}
-        download
+      <%!-- Import and export share one menu, each item there when it applies.
+            The export takes the list's filters, which can't name a section of
+            Needs attention or a family of metrics, so it's left out while
+            either is picked. The menu is z-50 to open over the table's sticky
+            header and a docked peek, and a sheet from the bottom on a phone. --%>
+      <div
+        :if={authorized?(:"device:create", @current_scope) or export_devices?(@devices, @currently_filtering, @product_device_count, @section, @family)}
+        class="relative"
       >
-        <span class="lucide-download size-4" aria-hidden="true"></span>
-      </.button>
+        <.button
+          id="devices-menu-toggle"
+          type="button"
+          square
+          aria-label="Import and export"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          title="Import and export"
+          phx-click={toggle_devices_menu()}
+        >
+          <span class="lucide-ellipsis size-4" aria-hidden="true"></span>
+        </.button>
+        <div id="devices-menu" class="hidden" phx-click-away={hide_devices_menu()} phx-window-keydown={hide_devices_menu()} phx-key="escape">
+          <div
+            role="menu"
+            class={[
+              "absolute top-full right-0 z-50 mt-1 flex w-72 flex-col rounded-md border border-line-default bg-surface-overlay p-1 shadow-overlay",
+              "max-sm:fixed max-sm:inset-x-0 max-sm:top-auto max-sm:bottom-0 max-sm:w-auto max-sm:rounded-b-none max-sm:pb-[max(--spacing(2),env(safe-area-inset-bottom))]"
+            ]}
+          >
+            <a
+              :if={export_devices?(@devices, @currently_filtering, @product_device_count, @section, @family)}
+              id="export-devices"
+              role="menuitem"
+              href={export_path(@org, @product, @params)}
+              download
+              phx-click={hide_devices_menu()}
+              class="flex flex-col gap-0.5 rounded px-2.5 py-2 hover:bg-surface-muted"
+            >
+              <span class="text-ui/4 font-medium text-content-strong">Export as CSV</span>
+              <span class="text-xs/snug text-content-muted">Identifier, description and tags</span>
+            </a>
+            <a
+              :if={export_devices?(@devices, @currently_filtering, @product_device_count, @section, @family)}
+              id="export-devices-with-certificates"
+              role="menuitem"
+              href={export_path(@org, @product, @params, include_certificates: true)}
+              download
+              phx-click={hide_devices_menu()}
+              class="flex flex-col gap-0.5 rounded px-2.5 py-2 hover:bg-surface-muted"
+            >
+              <span class="text-ui/4 font-medium text-content-strong">Export with certificates</span>
+              <span class="text-xs/snug text-content-muted">Adds each device's certificates, for importing the devices elsewhere</span>
+            </a>
+            <div
+              :if={
+                authorized?(:"device:create", @current_scope) and
+                  export_devices?(@devices, @currently_filtering, @product_device_count, @section, @family)
+              }
+              class="my-1 h-px bg-line-subtle"
+              aria-hidden="true"
+            >
+            </div>
+            <.link
+              :if={authorized?(:"device:create", @current_scope)}
+              id="import-devices-link"
+              role="menuitem"
+              patch={@import_devices_path}
+              phx-click={hide_devices_menu()}
+              class="flex flex-col gap-0.5 rounded px-2.5 py-2 hover:bg-surface-muted"
+            >
+              <span class="text-ui/4 font-medium text-content-strong">Import devices…</span>
+              <span class="text-xs/snug text-content-muted">Add devices from an exported CSV</span>
+            </.link>
+          </div>
+        </div>
+      </div>
       <.button :if={authorized?(:"device:create", @current_scope)} id="add-device-button" type="link" style="primary" patch={@new_device_path} aria-label="Add device">
         <span class="lucide-plus--bold" aria-hidden="true"></span> Add<span class="max-sm:hidden"> device</span>
       </.button>
@@ -181,7 +243,13 @@
           />
         <% Enum.empty?(devices) && @product_device_count == 0 -> %>
           <% {secret, secret_reason} = onboarding_secret(@product, @current_scope) %>
-          <DeviceOnboarding.render product={@product} host={onboarding_nhl_host()} secret={secret} secret_reason={secret_reason} />
+          <DeviceOnboarding.render
+            product={@product}
+            host={onboarding_nhl_host()}
+            secret={secret}
+            secret_reason={secret_reason}
+            import_path={if authorized?(:"device:create", @current_scope), do: @import_devices_path}
+          />
         <% Enum.empty?(devices) -> %>
           <DeviceList.past_last_page class={loading_dim(@list_loading?)} />
         <% @current_filters.state == "attention" -> %>
@@ -472,6 +540,15 @@
     current_scope={@current_scope}
     product={@product}
     available_tags={@available_tags}
+    return_to={@list_path}
+  />
+
+  <.live_component
+    :if={@live_action == :import and authorized?(:"device:create", @current_scope)}
+    module={ImportDevices}
+    id="import-devices"
+    current_scope={@current_scope}
+    product={@product}
     return_to={@list_path}
   />
 

@@ -36,6 +36,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   alias NervesHubWeb.Components.DeviceOnboarding
   alias NervesHubWeb.Components.DevicePeek
   alias NervesHubWeb.Components.DeviceSleep
+  alias NervesHubWeb.Components.ImportDevices
   alias NervesHubWeb.Components.ListSettingsSidebar
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.Sorting
@@ -206,16 +207,17 @@ defmodule NervesHubWeb.Live.Devices.Index do
     |> noreply()
   end
 
-  # Add device is a dialog over the list at `/devices/new`, which keeps the
-  # list's query so that closing it patches back to the same list. A device
-  # given its own secret there is watched until the dialog closes, to say when
-  # it connects.
+  # Add device is a dialog over the list at `/devices/new`, and Import devices
+  # one at `/devices/import`. Both keep the list's query so that closing them
+  # patches back to the same list. A device given its own secret in Add device
+  # is watched until the dialog closes, to say when it connects.
   defp assign_add_device(%{assigns: %{current_scope: scope}} = socket) do
     query = self_query(socket, %{})
 
     socket
     |> assign(:list_path, ~p"/org/#{scope.org}/#{scope.product}/devices?#{query}")
     |> assign(:new_device_path, ~p"/org/#{scope.org}/#{scope.product}/devices/new?#{query}")
+    |> assign(:import_devices_path, ~p"/org/#{scope.org}/#{scope.product}/devices/import?#{query}")
     |> forget_added_device()
   end
 
@@ -2095,11 +2097,36 @@ defmodule NervesHubWeb.Live.Devices.Index do
       not is_nil(loading) or has_results?(device_async, currently_filtering?) or
         (device_async.ok? and is_integer(product_device_count) and product_device_count > 0)
 
+  # Whether the import and export menu offers the export: only while the list
+  # is showing, and never with a section or a family picked, which the
+  # export's filters can't name.
+  defp export_devices?(devices, currently_filtering?, product_device_count, section, family),
+    do: list_chrome?(devices, currently_filtering?, product_device_count) and section == "" and family == ""
+
+  defp toggle_devices_menu() do
+    [
+      to: "#devices-menu",
+      in: {"ease-out duration-150", "opacity-0", "opacity-100"},
+      out: {"ease-out duration-150", "opacity-100", "opacity-0"}
+    ]
+    |> JS.toggle()
+    |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#devices-menu-toggle")
+  end
+
+  defp hide_devices_menu() do
+    JS.hide(to: "#devices-menu", transition: {"ease-out duration-150", "opacity-100", "opacity-0"})
+    |> JS.set_attribute({"aria-expanded", "false"}, to: "#devices-menu-toggle")
+  end
+
   # The export reads the list's filters and sort, and nothing else from its
   # URL: the org and product are already in the export's path, and it exports
-  # every page.
-  defp export_path(org, product, params) do
-    query = Map.merge(DeviceFiltering.filter_changes(params), DeviceFiltering.sort_changes(params))
+  # every page. `include_certificates: true` adds each device's certificates.
+  defp export_path(org, product, params, opts \\ []) do
+    query =
+      params
+      |> DeviceFiltering.filter_changes()
+      |> Map.merge(DeviceFiltering.sort_changes(params))
+      |> Map.merge(if(opts[:include_certificates], do: %{"include_certificates" => "true"}, else: %{}))
 
     ~p"/org/#{org}/#{product}/devices/export?#{query}"
   end

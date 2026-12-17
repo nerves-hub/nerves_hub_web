@@ -156,6 +156,10 @@ defmodule NervesHubWeb.API.ApiKeyAuthenticationTest do
 
       assert identifiers == [tagged.identifier]
 
+      # The export is the same devices.
+      csv = conn |> get(Routes.api_device_path(conn, :export, org.name, product.name)) |> response(200)
+      assert [_header, ["tagged" | _]] = NimbleCSV.RFC4180.parse_string(csv, skip_headers: false)
+
       assert_error_sent(404, fn ->
         get(conn, Routes.api_device_path(conn, :show, org.name, product.name, device.identifier))
       end)
