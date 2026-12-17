@@ -158,7 +158,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.WatchCard do
             <span class="lucide-arrow-right size-3 text-content-faint" aria-label="to"></span>
             <.now row={row} />
           </span>
-          <span role="cell" class="min-w-0 flex-1 text-ui text-content-body max-sm:basis-full">{why(row, @labels)}</span>
+          <span role="cell" class="min-w-0 flex-1 text-ui text-content-body max-sm:basis-full">{why(row, @labels) || "—"}</span>
           <span role="cell" class="w-33 shrink-0 text-ui text-content-muted max-sm:w-auto">{after_updating(row) || "—"}</span>
           <span role="cell" class="flex w-6 shrink-0 justify-center">
             <button
@@ -371,7 +371,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.WatchCard do
       {name, 0} -> name
       {name, more} -> "#{name} and #{more} more"
       # A status kept from before it named its detections.
-      nil -> "—"
+      nil -> nil
     end
   end
 
