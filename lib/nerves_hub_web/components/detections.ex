@@ -270,8 +270,14 @@ defmodule NervesHubWeb.Components.Detections do
       selection
       |> Map.put(:count, selected)
       |> Map.put(:check?, selection.selecting? or selected > 0)
+      |> Map.put(:takes, takes(selection.selectable))
     end
   end
+
+  # Where more are listed than a selection takes, the IDs of those it does,
+  # so the rest show no checkbox; nil where it takes every one.
+  defp takes(%{more?: true, ids: ids}), do: MapSet.new(ids, &elem(&1, 0))
+  defp takes(_selectable), do: nil
 
   defp may_dismiss?(kind, scope), do: authorized?(HealthDetections.dismiss_permission(%Detection{kind: kind}), scope)
 
@@ -928,13 +934,19 @@ defmodule NervesHubWeb.Components.Detections do
   attr(:id, :string, required: true)
   attr(:checked, :any, required: true, doc: "`true`, `false` or `:some`")
   attr(:label, :string, required: true)
+
+  attr(:passive?, :boolean,
+    default: false,
+    doc: "whether a click passes through to what's under it, which ticks it instead"
+  )
+
   attr(:rest, :global)
 
   # A checkbox: the input is visually hidden, and the box beside it stands
   # in for it, focus ring included. Some ticked shows a dash.
   defp checkbox(assigns) do
     ~H"""
-    <label class="flex cursor-pointer items-center">
+    <label class={["flex items-center", if(@passive?, do: "pointer-events-none", else: "cursor-pointer")]}>
       <input id={@id} type="checkbox" class="peer sr-only" checked={@checked != false} aria-label={@label} {@rest} />
       <span class={[
         "flex size-3.5 items-center justify-center rounded-xs border border-line-control bg-surface-raised",
@@ -1141,10 +1153,14 @@ defmodule NervesHubWeb.Components.Detections do
   # An open detection: its device, what it is, its stage, the last day (two
   # weeks for failing updates) and Dismiss, with a checkbox while it can be
   # selected. Below `@3xl` it's a card, which on a phone selects itself
-  # when tapped while selecting.
+  # when tapped while selecting. Its checkbox then only shows whether it's
+  # selected, so a tap on the box selects it once rather than twice.
   defp row(assigns) do
     %{detection: detection, selection: selection, current_scope: scope} = assigns
-    selectable? = selection != nil and may_dismiss?(detection.kind, scope)
+
+    selectable? =
+      selection != nil and may_dismiss?(detection.kind, scope) and
+        (selection.takes == nil or MapSet.member?(selection.takes, detection.id))
 
     assigns =
       assigns
@@ -1177,6 +1193,7 @@ defmodule NervesHubWeb.Components.Detections do
           id={"detection-#{@detection.id}-select"}
           checked={@selected?}
           label={"Select #{HealthTimeline.name(@detection, %{})} on #{@detection.device.identifier}"}
+          passive?={@tap?}
           phx-click="detection-select"
           phx-value-id={@detection.id}
         />

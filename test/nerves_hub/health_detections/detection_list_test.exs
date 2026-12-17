@@ -10,19 +10,20 @@ defmodule NervesHub.HealthDetections.DetectionListTest do
   alias NervesHub.Fixtures
   alias NervesHub.HealthDetections.DetectionList
   alias NervesHub.HealthDetections.Status
+  alias NervesHub.Products.Product
 
   @moduletag :tmp_dir
 
   @kinds DetectionList.kinds()
 
-  # Four devices: one Unhealthy from a CPU threshold with an anomaly on it
-  # too, one Warning from a flapping connection, one with a flapping
+  # Four devices, in a product with anomalies on: one Unhealthy from a CPU
+  # threshold with an anomaly on it too, one Warning from a flapping connection, one with a flapping
   # connection not confirmed yet, and one with an alarm that doesn't count
   # (no rule counts alarms until one is added).
   setup %{tmp_dir: tmp_dir} do
     owner = Fixtures.user_fixture()
     org = Fixtures.org_fixture(owner)
-    product = Fixtures.product_fixture(owner, org)
+    product = owner |> Fixtures.product_fixture(org) |> Product.anomalies_changeset(:on) |> Repo.update!()
     org_key = Fixtures.org_key_fixture(org, owner, tmp_dir)
     firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
 
@@ -85,6 +86,24 @@ defmodule NervesHub.HealthDetections.DetectionListTest do
   end
 
   describe "by_section/4" do
+    test "leaves out anomalies and kept outliers for a member who doesn't see anomalies", context do
+      %{owner: owner, product: product, hot: hot} = context
+      kept = detection(hot, %{kind: :outlier, key: "cpu_usage_percent", detector: "peers"})
+      product = product |> Product.anomalies_changeset(:preview) |> Repo.update!()
+      scope = %{context.scope | product: product}
+
+      sections = DetectionList.by_section(scope, product, filters())
+      listed = Enum.flat_map(Map.values(sections), &ids(&1.rows))
+      refute context.anomaly.id in listed
+      refute kept.id in listed
+
+      admin = owner |> Ecto.Changeset.change(server_role: :admin) |> Repo.update!()
+      sections = DetectionList.by_section(scope(admin, context.org, product), product, filters())
+      listed = Enum.flat_map(Map.values(sections), &ids(&1.rows))
+      assert context.anomaly.id in listed
+      assert kept.id in listed
+    end
+
     test "puts each open detection where its device's health says it counts", context do
       sections = DetectionList.by_section(context.scope, context.product, filters())
 

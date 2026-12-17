@@ -192,8 +192,9 @@ tools: failing updates group by the firmware they can't take
 each one's last day and how far their usual ranges have got, and outliers
 put the strips of a group's devices over the list. Where the peers
 detector keeps no outliers (anomalies are off for the product,
-`Anomalies.judged?/1`), outliers list the ones `Outliers.find/3` finds
-instead, apart from All in the rail since they aren't detections. A link
+`Anomalies.judged?/1`), or keeps them in preview for a member who isn't a
+server admin (`Anomalies.visible?/2`), outliers list the ones
+`Outliers.find/3` finds instead, apart from All in the rail since they aren't detections. A link
 to one of the tabs each kind had before opens this tab on that kind. Every
 read takes the member's scope.
 

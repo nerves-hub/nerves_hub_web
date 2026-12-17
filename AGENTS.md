@@ -448,7 +448,8 @@ when adding or removing one.
   and works each device's status out once; the alarm-name and firmware
   cards have Dismiss all. A link to a tab each kind had before (`tab=flapping` and the
   rest) opens it on that kind. Where the peers detector keeps no outliers
-  (`judged?/1`: the product's anomalies are off), outliers list the ones
+  (`judged?/1`: the product's anomalies are off), or keeps them in preview
+  for a member who isn't a server admin, outliers list the ones
   `Insights.Outliers.find/3` finds instead, counted apart from All. The
   sidebar link carries `open_count/2` plus `HealthDetections.open_count/2`.
   Each product watches up to

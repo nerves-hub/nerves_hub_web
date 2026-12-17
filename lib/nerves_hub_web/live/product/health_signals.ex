@@ -236,8 +236,12 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   # member who sees only some of them sees none of this.
   defp outliers_shown?(scope), do: Outliers.enabled?(scope.product) and not Scope.devices_limited?(scope)
 
-  # Where the peers detector keeps no outliers, they're listed as found.
-  defp outliers_live?(scope), do: outliers_shown?(scope) and not Anomalies.judged?(scope.product)
+  # Where the peers detector keeps no outliers, or keeps them for a product
+  # in preview that this member doesn't see, they're listed as found.
+  defp outliers_live?(scope) do
+    %{product: product} = scope
+    outliers_shown?(scope) and not (Anomalies.judged?(product) and Anomalies.visible?(scope, product))
+  end
 
   # The Anomalies settings, with the switch that turns them on, are there
   # whenever the server has anomalies, except while the product is in
@@ -704,6 +708,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   def handle_event("detection-deselect-all", _params, socket) do
     socket
     |> assign_no_selection()
+    |> read_selectable_when_capped()
     |> noreply()
   end
 
@@ -947,12 +952,25 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   end
 
   # Keeps the selectable ones only while there's a selection to check them
-  # against.
+  # against, or more are listed than a selection takes.
   defp settle_selection(%{assigns: assigns} = socket) do
-    if assigns.selecting? or MapSet.size(assigns.selected) > 0,
+    if assigns.selecting? or MapSet.size(assigns.selected) > 0 or match?(%{more?: true}, assigns.selectable),
       do: socket,
       else: assign(socket, :selectable, nil)
   end
+
+  # Where more are listed than a selection takes, which it takes is read
+  # with the list, so the rows past them show no checkbox rather than one
+  # that does nothing.
+  defp read_selectable_when_capped(%{assigns: %{selectable: nil, detections: %{list: {:sections, sections}}}} = socket) do
+    listed = sections |> Map.values() |> Enum.map(& &1.count) |> Enum.sum()
+
+    if listed > DetectionList.most(:open) and selection?(socket.assigns),
+      do: with_selectable(socket),
+      else: socket
+  end
+
+  defp read_selectable_when_capped(socket), do: socket
 
   # After each reload: what's selected that can't be any more (it ended,
   # or a filter hides it) is dropped.
@@ -1436,6 +1454,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     |> assign_kind_tools(filters, now)
     |> assign_outlier_list()
     |> refresh_selection()
+    |> read_selectable_when_capped()
     |> start_last_day(now)
   end
 

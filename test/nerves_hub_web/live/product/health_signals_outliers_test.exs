@@ -220,6 +220,32 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOutliersTest do
       |> assert_has("#detections-ended")
       |> assert_has("#outliers-footnote", text: "it’s listed here once that has lasted a while")
     end
+
+    test "in preview, list the ones it kept only for a server admin", %{
+      conn: conn,
+      org: org,
+      product: product,
+      busy: busy,
+      user: user
+    } do
+      product = product |> Product.anomalies_changeset(:preview) |> Repo.update!()
+      kept = anomaly(product, busy, %{detector: "peers", key: "cpu_usage_percent", latest: 80.0, typical: 11.0})
+
+      conn
+      |> visit(outliers_path(org, product))
+      |> assert_has("#outlier-#{busy.id}", text: "CPU 80% vs 11% typical", timeout: 2_000)
+      |> refute_has("#detection-#{kept.id}")
+      |> visit(page_path(org, product) <> "?tab=detections")
+      |> assert_has("#detection-kind-all", text: "0")
+      |> refute_has("#detection-#{kept.id}")
+
+      user |> Ecto.Changeset.change(server_role: :admin) |> Repo.update!()
+
+      conn
+      |> visit(outliers_path(org, product))
+      |> assert_has("#detection-#{kept.id}", text: busy.identifier)
+      |> refute_has("#outlier-list")
+    end
   end
 
   describe "the Insights page's Device health signals card" do

@@ -15,7 +15,11 @@ defmodule NervesHub.HealthDetections.DetectionList do
   Every read takes the person's scope and the kinds they may see
   (`filters.kinds`, which the page decides: anomalies only where they're
   visible, outliers only for a member who sees every device), and goes
-  through `NervesHub.Devices.Visibility.where_visible/2`.
+  through `NervesHub.Devices.Visibility.where_visible/2`. The anomalies
+  and the outliers the peers detector keeps follow the product's anomalies
+  mode, so neither is read for a person who doesn't see anomalies
+  (`NervesHub.Anomalies.visible?/2`), whatever `filters.kinds` says: in
+  preview, only a server admin gets them.
 
   The filters are a map:
 
@@ -714,7 +718,9 @@ defmodule NervesHub.HealthDetections.DetectionList do
   # with each device's health row where it has one. A device that has since
   # moved to another product keeps its detections here, ended as moved.
   # `where_visible/2` needs the device as the first binding.
-  defp detections(scope, %Product{id: product_id}, kinds) do
+  defp detections(scope, %Product{id: product_id} = product, kinds) do
+    kinds = if Anomalies.visible?(scope, product), do: kinds, else: kinds -- [:anomaly, :outlier]
+
     from(d in Device, as: :device, where: is_nil(d.deleted_at))
     |> Visibility.where_visible(scope)
     |> join(:inner, [device: d], f in Detection,

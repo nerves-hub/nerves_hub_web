@@ -442,14 +442,65 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsDetectionsTest do
 
       conn
       |> visit(page_path(org, product, "?tab=detections"))
+      |> refute_has("#detection-#{over.id} label.pointer-events-none")
       |> click_button("#detections-select", "Select")
       |> assert_has("#detections-selection", text: "0 selected")
+      # The card takes the tap, so its checkbox lets one through to it
+      # rather than ticking itself as well.
+      |> assert_has("#detection-#{over.id} label.pointer-events-none")
       |> tick("#detection-#{over.id}")
       |> assert_has("#detections-selection", text: "1 selected")
       |> assert_has("#detections-bulk-dismiss-open", text: "Dismiss 1")
       |> click_button("#detections-select", "Done")
       |> refute_has("#detections-selection")
       |> refute_has("#detections-bulk-bar")
+    end
+
+    test "leaves the ones past the most a selection takes without a checkbox", context do
+      %{conn: conn, org: org, product: product, alarmed: alarmed, over: over, suspected: suspected} = context
+      now = DateTime.utc_now(:second)
+      inserted = NaiveDateTime.utc_now(:second)
+
+      Repo.insert_all(
+        Detection,
+        for i <- 1..500 do
+          %{
+            org_id: org.id,
+            product_id: product.id,
+            device_id: alarmed.id,
+            kind: :alarm,
+            key: "Bulk.Alarm#{i}",
+            direction: :up,
+            detector: "alarm",
+            detector_version: "1",
+            stage: :confirmed,
+            started_at: DateTime.add(now, -i, :minute),
+            detected_at: DateTime.add(now, -i, :minute),
+            confirmed_at: now,
+            usual_low: 0.0,
+            typical: 0.0,
+            usual_high: 0.0,
+            latest: 1.0,
+            latest_at: now,
+            peak: 1.0,
+            last_outside_at: now,
+            metadata: %{"raised" => true},
+            inserted_at: inserted,
+            updated_at: inserted
+          }
+        end
+      )
+
+      conn
+      |> visit(page_path(org, product, "?tab=detections"))
+      |> assert_has("#detection-#{over.id}-select")
+      |> assert_has("#detection-section-suspected #detection-#{suspected.id}")
+      |> refute_has("#detection-#{suspected.id}-select")
+      |> tick("#detection-#{over.id}-select")
+      |> assert_has("#detections-bulk-bar", text: "Select the first 500")
+      |> refute_has("#detection-#{suspected.id}-select")
+      |> tick("#detections-deselect")
+      |> refute_has("#detection-#{suspected.id}-select")
     end
 
     test "only those the member may dismiss can be selected", context do
