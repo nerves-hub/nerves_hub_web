@@ -7,8 +7,9 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
 
   `load/1` turns deployment groups into entries carrying their counts from
   `NervesHub.ManagedDeployments.Rollout`, with two queries for any number of
-  groups. `act/3` approves, skips or retries the step a group is held on, for
-  both pages.
+  groups, and one more for each group with a monitor step watching or stopped
+  (`NervesHub.ManagedDeployments.Monitor`). `act/3` approves, skips or retries
+  the step a group is held on, or ends a watch early, for both pages.
 
   The forms on a group's pages (the release dialogs and the Settings cards)
   draw their fields from `field_class/2`, `textarea_class/2`, `select_control/1` and
@@ -23,6 +24,7 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.DeploymentRelease
   alias NervesHub.ManagedDeployments.DeploymentWorkflowStep
+  alias NervesHub.ManagedDeployments.Monitor
   alias NervesHub.ManagedDeployments.Rollout
   alias NervesHub.ManagedDeployments.Workflows
   alias NervesHubWeb.Components.Dialog
@@ -31,7 +33,8 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
   @typedoc """
   A deployment group with what the pages draw from: how many of its devices
   are in each state, its steps in order with each one's counts, the step it
-  is held on, if any, and the status those add up to.
+  is held on, if any, the monitor step watching, if any, how a monitor step
+  watching or stopped sees its devices, and the status those add up to.
   """
   @type entry() :: %{
           group: DeploymentGroup.t(),
@@ -40,7 +43,20 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
           step_counts: %{pos_integer() => Rollout.step_counts()},
           awaiting_step: DeploymentWorkflowStep.t() | nil,
           failed_step: DeploymentWorkflowStep.t() | nil,
+          watching_step: DeploymentWorkflowStep.t() | nil,
+          watch: watch() | nil,
           status: Rollout.status()
+        }
+
+  @typedoc """
+  A monitor step watching or stopped: the step, how its devices compare with
+  before they updated, and how many getting worse stops it (`:never` for a
+  step with no limit).
+  """
+  @type watch() :: %{
+          step: DeploymentWorkflowStep.t(),
+          summary: Monitor.summary(),
+          limit: pos_integer() | :never
         }
 
   @doc """
@@ -126,6 +142,8 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
       group_counts = Map.get(counts, deployment_group.id, Rollout.empty_counts())
       awaiting_step = Enum.find(steps, &Workflows.approvable?/1)
       failed_step = Enum.find(steps, &(&1.status == :error))
+      watching_step = Enum.find(steps, &(&1.type == :monitor and &1.status == :in_progress))
+      watched_step = watching_step || (failed_step && failed_step.type == :monitor && failed_step)
 
       %{
         group: deployment_group,
@@ -134,9 +152,16 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
         step_counts: Map.take(step_counts, Enum.map(steps, & &1.id)),
         awaiting_step: awaiting_step,
         failed_step: failed_step,
-        status: Rollout.status(deployment_group, group_counts, failed_step, awaiting_step)
+        watching_step: watching_step,
+        watch: watched_step && watch(deployment_group, watched_step, steps, now),
+        status: Rollout.status(deployment_group, group_counts, failed_step, awaiting_step, watching_step)
       }
     end)
+  end
+
+  defp watch(deployment_group, step, steps, now) do
+    summary = Monitor.summary(deployment_group, step, steps, now)
+    %{step: step, summary: summary, limit: Workflows.failure_limit(step, summary.watched)}
   end
 
   @doc """
@@ -162,13 +187,14 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
   end
 
   @doc """
-  Approves, skips or retries the step a group is held on, as `user`, through
+  Approves, skips or retries the step a group is held on, or ends the watch
+  of the monitor step watching, as `user`, through
   `NervesHub.ManagedDeployments.Workflows.act_on_held_step/3`, which refuses a
   step somebody else already dealt with.
 
   Returns the flash to show.
   """
-  @spec act(:approve | :skip | :retry, DeploymentGroup.t(), User.t()) ::
+  @spec act(:approve | :skip | :retry | :end_watch, DeploymentGroup.t(), User.t()) ::
           {:info | :error, String.t()}
   def act(action, deployment_group, user) do
     case Workflows.act_on_held_step(action, deployment_group, user) do
@@ -181,8 +207,18 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
   end
 
   defp done_message(:approve, step), do: "#{step_name(step)} approved. The release carries on with the next step."
+
+  defp done_message(:skip, %{type: :monitor} = step),
+    do: "#{step_name(step)} skipped. The release carries on with the next step."
+
   defp done_message(:skip, step), do: "#{step_name(step)} skipped. Its devices are picked up by a later step."
+
+  defp done_message(:retry, %{type: :monitor} = step),
+    do: "#{step_name(step)} is watching again, for another #{duration(step.monitor.duration_minutes)}."
+
   defp done_message(:retry, step), do: "#{step_name(step)} restarted. Its failed devices are offered the update again."
+
+  defp done_message(:end_watch, step), do: "#{step_name(step)} ended early. The release carries on with the next step."
 
   @doc "A group's status as a badge."
   attr(:status, :atom, required: true)
@@ -199,6 +235,7 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
   @spec status_label(Rollout.status()) :: String.t()
   def status_label(:awaiting_approval), do: "Awaiting approval"
   def status_label(:stopped), do: "Stopped"
+  def status_label(:monitoring), do: "Monitoring"
   def status_label(:paused), do: "Paused"
   def status_label(:up_to_date), do: "Up to date"
   def status_label(:rolling_out), do: "Rolling out"
@@ -208,6 +245,7 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
   defp status_tone(:stopped), do: "alert"
   defp status_tone(:up_to_date), do: "success"
   defp status_tone(:rolling_out), do: "notice"
+  defp status_tone(:monitoring), do: "notice"
   defp status_tone(_status), do: "neutral"
 
   @doc """
@@ -398,6 +436,8 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
           <span class="size-full bg-success"></span>
         <% :awaiting -> %>
           <span class="size-full bg-waiting"></span>
+        <% state when state in [:running, :failed] and @step.type == :monitor -> %>
+          <span class={["h-full", (state == :failed && "bg-alert") || "bg-notice"]} style={"width: #{watched_percent(@step)}%"}></span>
         <% state when state in [:running, :failed] and @counts.devices > 0 -> %>
           <span class="h-full bg-success" style={"width: #{@counts.updated * 100 / @counts.devices}%"}></span>
           <span class="h-full bg-alert" style={"width: #{@counts.failed * 100 / @counts.devices}%"}></span>
@@ -415,6 +455,8 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
     <%= cond do %>
       <% step_state(@step) == :awaiting -> %>
         <span class="line-clamp-2 text-2xs text-waiting-content">Needs your approval</span>
+      <% @step.type == :monitor -> %>
+        <span class={["line-clamp-2 text-2xs", monitor_progress_class(step_state(@step))]}>{monitor_progress(@step)}</span>
       <% @step.type == :approval_required -> %>
         <span class="line-clamp-2 text-2xs text-content-faint">{(step_state(@step) == :completed && "Approved") || "Waits for approval"}</span>
       <% true -> %>
@@ -429,16 +471,105 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
     """
   end
 
+  defp monitor_progress_class(:running), do: "text-notice-content"
+  defp monitor_progress_class(:failed), do: "text-alert-content"
+  defp monitor_progress_class(_state), do: "text-content-faint"
+
+  # A monitor step's line under its bar in the step bars.
+  defp monitor_progress(step) do
+    case step_state(step) do
+      :running -> "Watching · #{time_left(step)} left"
+      :failed -> "Stopped"
+      :completed -> "Watched"
+      :skipped -> "Skipped"
+      :waiting -> "Watches for #{short_duration(step.monitor.duration_minutes * 60)}"
+    end
+  end
+
+  @doc """
+  How much of a monitor step's watch has passed, as a percentage: up to now
+  while it watches, or up to when it stopped.
+  """
+  @spec watched_percent(DeploymentWorkflowStep.t(), DateTime.t()) :: float()
+  def watched_percent(step, now \\ DateTime.utc_now()) do
+    case Monitor.window(step) do
+      {started_at, ends_at} ->
+        until = watched_until(step, now)
+        total = max(DateTime.diff(ends_at, started_at), 1)
+        min(max(DateTime.diff(until, started_at), 0) * 100 / total, 100.0)
+
+      nil ->
+        0.0
+    end
+  end
+
+  @doc """
+  When a monitor step stopped watching: when it finished, or now while it
+  still watches.
+  """
+  @spec watched_until(DeploymentWorkflowStep.t(), DateTime.t()) :: DateTime.t()
+  def watched_until(%{finished_at: %NaiveDateTime{} = at}, _now), do: DateTime.from_naive!(at, "Etc/UTC")
+  def watched_until(_step, now), do: now
+
+  @doc """
+  How long a monitor step has left to watch, written short ("14 h"), or nil
+  once it has stopped or before it starts.
+  """
+  @spec time_left(DeploymentWorkflowStep.t(), DateTime.t()) :: String.t() | nil
+  def time_left(step, now \\ DateTime.utc_now()) do
+    case Monitor.window(step) do
+      {_started_at, ends_at} -> short_duration(max(DateTime.diff(ends_at, now), 0))
+      nil -> nil
+    end
+  end
+
+  @doc """
+  A length of time written short, as a watch's timeline writes it: minutes
+  under an hour ("40 min"), hours under three days ("14 h"), then days
+  ("4 d"). Rounded down, but never to nothing.
+  """
+  @spec short_duration(non_neg_integer()) :: String.t()
+  def short_duration(seconds) when seconds < 3600, do: "#{max(div(seconds, 60), 1)} min"
+  def short_duration(seconds) when seconds < 3 * 86_400, do: "#{div(seconds, 3600)} h"
+  def short_duration(seconds), do: "#{div(seconds, 86_400)} d"
+
+  @doc """
+  How long a monitor step watches, written out: "24 hours", "90 minutes".
+  """
+  @spec duration(pos_integer()) :: String.t()
+  def duration(minutes) when rem(minutes, 60) == 0, do: ngettext("1 hour", "%{count} hours", div(minutes, 60))
+  def duration(minutes), do: ngettext("1 minute", "%{count} minutes", minutes)
+
+  @doc """
+  The devices a monitor step watches, named: the one update step before it
+  ("Canary 5%"), or every device updated so far when there were more.
+  """
+  @spec watched_name(DeploymentWorkflowStep.t(), [DeploymentWorkflowStep.t()]) :: String.t()
+  def watched_name(step, steps) do
+    case Monitor.watched_steps(step, steps) do
+      [one] -> step_name(one)
+      _several -> "every device updated so far"
+    end
+  end
+
   @doc """
   What a step does, in a line: its own description if it has one, otherwise
-  what it waits for or which devices it takes.
+  what it waits for, which devices it takes, or for a monitor step, which it
+  watches and for how long (which needs the release's `steps`).
   """
-  @spec step_detail(DeploymentWorkflowStep.t()) :: String.t()
-  def step_detail(%{description: description}) when is_binary(description) and description != "", do: description
-  def step_detail(%{type: :approval_required}), do: "Waits for someone to approve it"
-  def step_detail(%{type: :catch_all}), do: "Every other device in the group"
+  @spec step_detail(DeploymentWorkflowStep.t(), [DeploymentWorkflowStep.t()]) :: String.t()
+  def step_detail(step, steps \\ [])
 
-  def step_detail(%{matching_conditions: conditions}) do
+  def step_detail(%{description: description}, _steps) when is_binary(description) and description != "",
+    do: description
+
+  def step_detail(%{type: :approval_required}, _steps), do: "Waits for someone to approve it"
+  def step_detail(%{type: :catch_all}, _steps), do: "Every other device in the group"
+
+  def step_detail(%{type: :monitor} = step, steps),
+    do: "Watches #{watched_name(step, steps)} for #{duration(step.monitor.duration_minutes)}"
+
+  def step_detail(%{matching_conditions: conditions}, _steps) do
     tags = (conditions && conditions.tags) || []
     limit = conditions && conditions.match_limit
 
@@ -503,6 +634,24 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
     """
   end
 
+  def held_sentence(%{entry: %{status: :stopped, failed_step: %{type: :monitor}, watch: %{} = watch}} = assigns) do
+    assigns = assign(assigns, summary: watch.summary, limit: watch.limit)
+
+    ~H"""
+    {delimited(@summary.worse)} of the {delimited(@summary.watched)} devices it watches {ngettext("got", "got", @summary.worse)} worse after updating to
+    <span class="font-mono font-medium text-content-strong">{@entry.group.current_release.firmware.version}</span>
+    <%= cond do %>
+      <% @limit == :never -> %>
+        .
+      <% @summary.worse >= @limit -> %>
+        , reaching the step’s limit of {@limit}.
+      <% true -> %>
+        . The step’s limit is {@limit}.
+    <% end %>
+    <span :if={@entry.counts.waiting > 0}>The other {delimited(@entry.counts.waiting)} are waiting.</span>
+    """
+  end
+
   def held_sentence(%{entry: %{status: :stopped}} = assigns) do
     step = assigns.entry.failed_step
 
@@ -546,8 +695,9 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
   def held_since(_entry), do: nil
 
   @doc """
-  The dialog that asks before a step is approved or skipped: both send
-  firmware to more devices. `@confirm` is `{:approve | :skip, entry}`.
+  The dialog that asks before a step is approved or skipped, or a watch is
+  ended early: each sends firmware to more devices. `@confirm` is
+  `{:approve | :skip | :end_watch, entry}`.
   """
   attr(:confirm, :any, required: true)
 
@@ -607,6 +757,81 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
         <.button style="primary" phx-click="confirm-approve" phx-value-id={@entry.group.id}>
           <span class="lucide-check" aria-hidden="true"></span> Approve and continue
         </.button>
+      </:actions>
+    </Dialog.confirm>
+    """
+  end
+
+  def confirm_dialog(%{confirm: {:skip, %{failed_step: %{type: :monitor}, watch: %{} = watch} = entry}} = assigns) do
+    step = entry.failed_step
+
+    assigns =
+      assign(assigns,
+        entry: entry,
+        step: step,
+        summary: watch.summary,
+        limit: watch.limit,
+        next: next_step(entry, step),
+        following: Enum.find(entry.steps, &(&1.number > step.number))
+      )
+
+    ~H"""
+    <Dialog.confirm id="skip-step" title={"Skip #{step_name(@step)} for #{@entry.group.name}?"} on_cancel={JS.push("cancel-confirm")} wide>
+      <p>
+        <span class="font-mono text-content-strong">{@entry.group.current_release.firmware.version}</span>
+        moves on{(@following && " to #{step_name(@following)}") || ""} even though {ngettext("1 device", "%{count} devices", @summary.worse)} got worse after updating. They stay on <span class="font-mono text-content-strong">{@entry.group.current_release.firmware.version}</span>.
+      </p>
+      <ul class="flex flex-col gap-1.5 rounded-card bg-surface-muted px-3 py-2.5 text-ui text-content-body">
+        <li :if={@limit != :never} class="flex gap-2">
+          <span class="mt-2 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span>
+          {delimited(@summary.worse)} got worse{(@summary.worse >= @limit && ", reaching the step’s limit of #{@limit}") || ", and the step’s limit is #{@limit}"}
+        </li>
+        <li :if={@next && elem(@next, 1) > 0} class="flex gap-2">
+          <span class="mt-2 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span> Next, it goes to {devices_in(elem(@next, 0), elem(@next, 1))}
+        </li>
+        <li class="flex gap-2">
+          <span class="mt-2 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span> Watch again starts a new {duration(@step.monitor.duration_minutes)} instead
+        </li>
+      </ul>
+      <:actions>
+        <.button style="primary" phx-click="confirm-skip" phx-value-id={@entry.group.id}>Skip step</.button>
+      </:actions>
+    </Dialog.confirm>
+    """
+  end
+
+  def confirm_dialog(%{confirm: {:end_watch, %{watching_step: %{} = step, watch: %{} = watch} = entry}} = assigns) do
+    assigns =
+      assign(assigns,
+        entry: entry,
+        step: step,
+        summary: watch.summary,
+        next: next_step(entry, step),
+        following: Enum.find(entry.steps, &(&1.number > step.number)),
+        watched: short_duration(DateTime.diff(DateTime.utc_now(), elem(Monitor.window(step), 0))),
+        left: time_left(step)
+      )
+
+    ~H"""
+    <Dialog.confirm id="end-watch" title={"End #{step_name(@step)} early?"} on_cancel={JS.push("cancel-confirm")} wide>
+      <p>
+        <span class="font-mono text-content-strong">{@entry.group.current_release.firmware.version}</span>
+        moves on{(@following && " to #{step_name(@following)}") || ""} now, {@left} before {step_name(@step)} would finish.
+      </p>
+      <ul class="flex flex-col gap-1.5 rounded-card bg-surface-muted px-3 py-2.5 text-ui text-content-body">
+        <li class="flex gap-2">
+          <span class="mt-2 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span>
+          {@watched} watched, {delimited(@summary.worse)} of the {delimited(@summary.watched)} devices got worse
+        </li>
+        <li :if={@next && elem(@next, 1) > 0} class="flex gap-2">
+          <span class="mt-2 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span> Next, it goes to {devices_in(elem(@next, 0), elem(@next, 1))}
+        </li>
+        <li class="flex gap-2">
+          <span class="mt-2 size-1 shrink-0 rounded-full bg-content-faint" aria-hidden="true"></span> They aren’t watched after this
+        </li>
+      </ul>
+      <:actions>
+        <.button style="primary" phx-click="confirm-end-watch" phx-value-id={@entry.group.id}>End watch and continue</.button>
       </:actions>
     </Dialog.confirm>
     """
