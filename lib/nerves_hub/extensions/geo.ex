@@ -1,35 +1,36 @@
 defmodule NervesHub.Extensions.Geo do
   @moduledoc """
-  The device's location, which the platform asks for as the extension
-  attaches (and every `interval_minutes` after, if configured).
+  Where a device is, as it reports it.
 
-  The device answers `location:update` with a JSON object, stored as the
-  `location` key of its connection's `metadata` and shown on its page:
+  The platform pushes `geo:location:request` as the extension attaches, and
+  again every `interval_minutes` when the geo extension config sets one. The
+  device answers with `geo:location:update`, one of:
 
-      {"latitude": 47.6, "longitude": -122.3, "source": "gps", "accuracy": 12}
+    * a location: `latitude` and `longitude` in decimal degrees, with an
+      optional `accuracy` in metres and a `source` naming how it was found
+      (`nerves_hub_link`'s default resolver sends `"geoip"`; others send
+      `"gps"` or a name of their own). Coordinates may be numbers or strings
+      holding a plain decimal.
 
-  `source` is how the location was found (`nerves_hub_link`'s default
-  resolver sends `"geoip"`), and `accuracy` is optional. A device that
-  couldn't find its location sends `error_code` and `error_description`
-  instead, which the page shows in place of a map.
+          {"latitude": 47.6, "longitude": -122.3, "source": "gps", "accuracy": 12}
 
-  The object replaces the last one whole. It is dropped, and the last one
-  kept, unless it is an object `jsonb` can store
-  (`NervesHub.Helpers.JSONB.storable?/1`: string keys, valid UTF-8 with no
-  NUL character, no MsgPack extension types) within the size `location?/1`
-  allows.
+    * an error: an `error_code` and an optional `error_description`, when the
+      device couldn't find out.
+
+  `NervesHub.Devices.Locations` records it, as the device's last location and
+  in its history. Only those fields are read, and any other key is ignored. A
+  report with no usable coordinates is recorded as an `INVALID_LOCATION`
+  error, and text PostgreSQL can't store (a NUL character or invalid UTF-8)
+  is treated as missing.
   """
 
   @behaviour NervesHub.Extensions
 
-  alias NervesHub.Devices.Connections
+  alias NervesHub.Devices.Locations
   alias NervesHub.Devices.PubSub
   alias NervesHub.Extensions.Jitter
-  alias NervesHub.Helpers.JSONB
 
   require Logger
-
-  @max_location_bytes 2048
 
   @impl NervesHub.Extensions
   def description() do
@@ -69,17 +70,18 @@ defmodule NervesHub.Extensions.Geo do
   def handle_in("location:update", location, state) do
     device_info = state.device_info
 
-    if location?(location) do
-      case Connections.merge_update_metadata(device_info.connection_ref, %{"location" => location}) do
-        :ok ->
-          _ = PubSub.broadcast(device_info.device_id, "location:updated", location)
+    case Locations.record(device_info, location) do
+      {:ok, _location} ->
+        # The device's page reads the location again, so the report itself
+        # isn't sent on.
+        _ = PubSub.broadcast(device_info.device_id, "location:updated", %{})
+        :ok
 
-        {:error, reason} ->
-          Logger.warning("[Geo] couldn't store the location #{device_info.device_identifier} sent: #{inspect(reason)}")
-      end
-    else
-      # Only why and the key names: the values may be where the device is.
-      Logger.warning("[Geo] dropped a location #{device_info.device_identifier} sent: #{drop_reason(location)}")
+      # The device has been deleted since it connected.
+      {:error, changeset} ->
+        Logger.warning(
+          "[Geo] couldn't record the location #{device_info.device_identifier} sent: #{inspect(changeset.errors)}"
+        )
     end
 
     {state, []}
@@ -88,22 +90,6 @@ defmodule NervesHub.Extensions.Geo do
   @impl NervesHub.Extensions
   def handle_info(:location_request, state) do
     {state, [{:push, "geo:location:request", %{}}]}
-  end
-
-  @doc """
-  Whether `location` is a location report the platform keeps: a map that
-  `jsonb` can store, at most #{@max_location_bytes} bytes as JSON.
-  """
-  @spec location?(term()) :: boolean()
-  def location?(location) when is_map(location), do: JSONB.fits?(location, @max_location_bytes)
-
-  def location?(_location), do: false
-
-  defp drop_reason(location) when not is_map(location) or is_struct(location), do: "not an object"
-
-  defp drop_reason(location) do
-    why = if JSONB.storable?(location), do: "over #{@max_location_bytes} bytes", else: "not storable in jsonb"
-    "#{why}, keys #{inspect(Map.keys(location), limit: 10, printable_limit: 32)}"
   end
 
   defp geo_interval_minutes() do

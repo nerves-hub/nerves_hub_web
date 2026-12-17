@@ -12,8 +12,9 @@ defmodule NervesHub.Devices.ReportedMetadata do
   rather than trusted:
 
     * Keys the platform writes to the same column (`connection_types`,
-      `device_api_version`, `location`) are dropped, so a device can't overwrite them,
-      and so is an empty key.
+      `device_api_version`) are dropped, so a device can't overwrite them, and
+      so are `location`, which a trigger would take for the device's location
+      (see `NervesHub.Devices.Locations`), and an empty key.
     * A key or value PostgreSQL can't store in `jsonb` (a NUL character,
       invalid UTF-8, a key that isn't a string, or a MsgPack extension value)
       is dropped.

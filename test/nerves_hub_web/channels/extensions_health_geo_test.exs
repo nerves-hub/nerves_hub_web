@@ -3,6 +3,7 @@ defmodule NervesHubWeb.Extensions.HealthGeoTest do
   use DefaultMocks
 
   alias NervesHub.Devices.DeviceHealth
+  alias NervesHub.Devices.DeviceLocation
   alias NervesHub.Devices.Metrics
   alias NervesHub.Devices.PubSub
   alias NervesHub.Extensions.Geo
@@ -258,7 +259,7 @@ defmodule NervesHubWeb.Extensions.HealthGeoTest do
   end
 
   describe "Extensions.Geo handle_in location:update" do
-    test "updates connection metadata and broadcasts location:updated", %{tmp_dir: tmp_dir} do
+    test "records the location and broadcasts location:updated", %{tmp_dir: tmp_dir} do
       Application.put_env(:nerves_hub, :extension_config, geo: [interval_minutes: 0])
       on_exit(fn -> Application.delete_env(:nerves_hub, :extension_config) end)
 
@@ -270,11 +271,14 @@ defmodule NervesHubWeb.Extensions.HealthGeoTest do
 
       PubSub.subscribe(device.id)
 
-      location = %{"lat" => 37.77, "lng" => -122.41}
+      location = %{"latitude" => 37.77, "longitude" => -122.41, "source" => "geoip"}
       push(ext_channel, "geo:location:update", location)
       :sys.get_state(ext_channel.channel_pid)
 
       assert_receive %Broadcast{event: "location:updated"}, 500
+
+      assert %DeviceLocation{latitude: 37.77, longitude: -122.41, source: "geoip"} =
+               NervesHub.Repo.get_by(DeviceLocation, device_id: device.id)
 
       close_cleanly(ext_channel)
     end

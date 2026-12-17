@@ -5,6 +5,7 @@ defmodule NervesHub.Extensions.GeoTest do
 
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Connections
+  alias NervesHub.Devices.DeviceLocation
   alias NervesHub.Devices.PubSub
   alias NervesHub.Extensions.Geo
   alias NervesHub.Extensions.State
@@ -38,80 +39,64 @@ defmodule NervesHub.Extensions.GeoTest do
   end
 
   describe "handle_in/3 location:update" do
-    test "stores the location and tells the device's page", %{state: state, device: device} do
+    test "records the location and tells the device's page", %{state: state, device: device} do
       assert {^state, []} = Geo.handle_in("location:update", @location, state)
 
-      assert location(device) == @location
-      assert_receive %Broadcast{event: "location:updated", payload: @location}
+      assert %DeviceLocation{latitude: -41.3159, longitude: 174.8185, source: "geoip", accuracy: 20.0} =
+               location(device)
+
+      assert_receive %Broadcast{event: "location:updated", payload: %{}}
     end
 
-    test "stores a resolver's error", %{state: state, device: device} do
-      error = %{"error_code" => "HTTP_ERROR", "error_description" => "timeout"}
-
-      Geo.handle_in("location:update", error, state)
-
-      assert location(device) == error
-    end
-
-    test "replaces the last location whole", %{state: state, device: device} do
+    test "records a resolver's error, keeping the last location", %{state: state, device: device} do
       Geo.handle_in("location:update", @location, state)
-      Geo.handle_in("location:update", %{"latitude" => 1.0, "longitude" => 2.0}, state)
+      Geo.handle_in("location:update", %{"error_code" => "HTTP_ERROR", "error_description" => "timeout"}, state)
 
-      assert location(device) == %{"latitude" => 1.0, "longitude" => 2.0}
+      assert %DeviceLocation{latitude: -41.3159, error_code: "HTTP_ERROR", error_description: "timeout"} =
+               location(device)
     end
 
-    test "drops what jsonb can't hold, keeping the last location, without raising", %{state: state, device: device} do
-      Geo.handle_in("location:update", @location, state)
-      assert_receive %Broadcast{event: "location:updated"}
+    test "keeps what it can use of a report PostgreSQL couldn't store whole", %{state: state, device: device} do
+      for bad <- [
+            Map.put(@location, "source", "gp\0s"),
+            Map.put(@location, "source\0", "gps"),
+            Map.put(@location, "source", <<0xFF, 0xFE>>),
+            Map.put(@location, 1, "a key that isn't a string"),
+            Map.put(@location, "at", ~U[2026-12-07 00:00:00Z]),
+            Map.put(@location, "ext", %Msgpax.Ext{type: 1, data: "x"})
+          ] do
+        assert {^state, []} = Geo.handle_in("location:update", bad, state)
 
-      bad_locations = [
-        Map.put(@location, "source", "gp\0s"),
-        Map.put(@location, "source\0", "gps"),
-        Map.put(@location, "source", <<0xFF, 0xFE>>),
-        Map.put(@location, 1, "a key that isn't a string"),
-        Map.put(@location, "at", ~U[2026-12-07 00:00:00Z]),
-        Map.put(@location, "ext", %Msgpax.Ext{type: 1, data: "x"}),
-        %Msgpax.Ext{type: 1, data: "x"},
-        ~U[2026-12-07 00:00:00Z]
-      ]
-
-      for bad <- bad_locations do
-        log = capture_log(fn -> assert {^state, []} = Geo.handle_in("location:update", bad, state) end)
-
-        assert log =~ "[Geo] dropped a location"
-        refute log =~ "-41.3"
-        assert location(device) == @location
-        refute_received %Broadcast{event: "location:updated"}
+        assert %DeviceLocation{latitude: -41.3159, longitude: 174.8185, error_code: nil} = location(device)
       end
     end
 
-    test "drops a location over 2048 bytes as JSON", %{state: state, device: device} do
+    test "records a report that isn't an object as an invalid location", %{state: state, device: device} do
       Geo.handle_in("location:update", @location, state)
 
-      # 2048 bytes exactly: {"source":"…"} is 13 bytes around the value.
-      fits = %{"source" => String.duplicate("a", 2048 - 13)}
-      too_big = %{"source" => String.duplicate("a", 2048 - 12)}
+      for bad <- [nil, "here", [1.0, 2.0], 42, %Msgpax.Ext{type: 1, data: "x"}, ~U[2026-12-07 00:00:00Z]] do
+        assert {^state, []} = Geo.handle_in("location:update", bad, state)
 
-      log = capture_log(fn -> Geo.handle_in("location:update", too_big, state) end)
-      assert log =~ ~s(over 2048 bytes, keys ["source"])
-      assert location(device) == @location
-
-      Geo.handle_in("location:update", fits, state)
-      assert location(device) == fits
-    end
-
-    test "drops a location that isn't an object", %{state: state, device: device} do
-      Geo.handle_in("location:update", @location, state)
-
-      for bad <- [nil, "here", [1.0, 2.0], 42] do
-        capture_log(fn -> assert {^state, []} = Geo.handle_in("location:update", bad, state) end)
-
-        assert location(device) == @location
+        assert %DeviceLocation{latitude: -41.3159, error_code: "INVALID_LOCATION"} = location(device)
       end
     end
+
+    test "cuts long text rather than storing it whole", %{state: state, device: device} do
+      Geo.handle_in("location:update", Map.put(@location, "source", String.duplicate("a", 5000)), state)
+
+      assert location(device).source == String.duplicate("a", 255)
+    end
+
+    test "logs no more than that it failed when the device is gone", %{state: state, device: device} do
+      {:ok, _} = Repo.delete(device)
+
+      log = capture_log(fn -> assert {^state, []} = Geo.handle_in("location:update", @location, state) end)
+
+      assert log =~ "[Geo] couldn't record the location"
+      refute log =~ "-41.3"
+      refute_received %Broadcast{event: "location:updated"}
+    end
   end
 
-  defp location(device) do
-    Connections.get_latest_for_device(device.id).metadata["location"]
-  end
+  defp location(device), do: Repo.get_by!(DeviceLocation, device_id: device.id)
 end

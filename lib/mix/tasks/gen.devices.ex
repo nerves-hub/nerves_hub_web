@@ -14,6 +14,7 @@ defmodule Mix.Tasks.NervesHub.Gen.Devices do
   alias NervesHub.Accounts
   alias NervesHub.Devices
   alias NervesHub.Devices.DeviceConnection
+  alias NervesHub.Devices.DeviceLocation
   alias NervesHub.Products
   alias NervesHub.Repo
 
@@ -40,19 +41,21 @@ defmodule Mix.Tasks.NervesHub.Gen.Devices do
 
       {:ok, device} = Devices.create_device(product, %{identifier: "generated-#{i}"})
 
-      %DeviceConnection{
+      connection =
+        Repo.insert!(%DeviceConnection{
+          device_id: device.id,
+          established_at: DateTime.utc_now(),
+          last_seen_at: DateTime.utc_now()
+        })
+
+      Repo.insert!(%DeviceLocation{
         device_id: device.id,
-        established_at: DateTime.utc_now(),
-        last_seen_at: DateTime.utc_now(),
-        metadata: %{
-          "location" => %{
-            "longitude" => lng,
-            "latitude" => lat,
-            "source" => "generated"
-          }
-        }
-      }
-      |> Repo.insert!()
+        latitude: lat / 1,
+        longitude: lng / 1,
+        source: "generated",
+        connection_ref: connection.id,
+        reported_at: DateTime.utc_now()
+      })
     end)
   end
 end

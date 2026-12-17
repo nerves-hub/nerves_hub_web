@@ -54,16 +54,19 @@ changes nothing.
 The column is the connection's, not the device's. A reconnect replaces the row,
 and the metadata with it, which is why a device sends it on every join. The
 same column holds a few keys the platform writes itself, such as
-`device_api_version`, `connection_types` and `location` from the `geo`
-extension. A device's metadata is merged beside them, and can't replace them.
+`device_api_version` and `connection_types`. A device's metadata is merged
+beside them, and can't replace them. `location` is reserved too: earlier
+releases wrote the `geo` extension's reports there, and a trigger still moves
+a `location` written to the column into the device's location, so a device
+could otherwise set its location through its metadata.
 
 ## Limits
 
 A device can send this whenever it likes, so what it sends is trimmed rather
 than trusted:
 
-- A key the platform writes itself (`connection_types`, `device_api_version`,
-  `location`) is dropped, and so is an empty key.
+- A key the platform writes itself (`connection_types`, `device_api_version`)
+  or reserves (`location`) is dropped, and so is an empty key.
 - A key or value PostgreSQL can't store as JSON is dropped: one holding a NUL
   character or invalid UTF-8, or, from a MessagePack device, a key that isn't a
   string or a value of an extension type (timestamps included).

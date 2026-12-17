@@ -187,6 +187,17 @@ when adding or removing one.
   reports from older firmware, and both must keep going through that one
   function, which drops keys the platform writes there itself and anything
   over its size limits; see [docs/device_metadata.md](docs/device_metadata.md).
+  Where a device reports being, from the `geo` extension, is its row in
+  `latest_device_locations` (`devices/locations.ex`), not connection
+  metadata: kept across connections, with the connection it came in on, and
+  an error keeps the location before it. Every report also goes to
+  ClickHouse's `device_location_history` for 90 days. Nodes on an earlier
+  release merge `location` into connection metadata instead, and a trigger on
+  `latest_device_connections` moves it into the table as it's written, which
+  is why `ReportedMetadata` still drops a `location` key a device sends.
+  The Details tab's location card says under the map when the location was
+  reported and on which connection, or, when the device's latest report was
+  an error, that the location shown is older and why.
   The web UI's devices list (`Devices.filter/3`), the API's
   (`get_devices_by_org_id_and_product_id_with_pager/3`) and
   `Devices.list_summaries/3`, which other applications in the cluster call for
