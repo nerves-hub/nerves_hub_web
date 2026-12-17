@@ -520,8 +520,8 @@ when adding or removing one.
   use to record a run's checks in one read and one write per 1,000),
   `confirm/2`, `finish/3` and `record_ranges/3`, with `suspect_all/2`,
   `confirm_all/1` and `finish_all/1` doing what `suspect/2`, `confirm/2` and
-  `finish/3` do for many in one transaction (the peers detector writes a
-  run's changes through them), and reads through
+  `finish/3` do for many in one transaction (both detectors write a run's
+  changes through them, Activity entries in one insert), and reads through
   `judged_product_ids/0`, `judged_products/0`, `open_for_product/2` and
   `dismissed_since/2`, all of which take and return plain data, since a
   detector in another application

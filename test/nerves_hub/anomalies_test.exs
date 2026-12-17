@@ -288,12 +288,15 @@ defmodule NervesHub.AnomaliesTest do
       set_mode(product, :on)
       PubSub.subscribe_reports(device.id)
 
-      assert [{:ok, _}, {:ok, _}] =
-               Anomalies.suspect_all(product.id, [attrs(device), attrs(device, %{key: "cpu_usage_percent"})])
+      {[{:ok, _}, {:ok, _}], queries} =
+        Queries.capture(fn ->
+          Anomalies.suspect_all(product.id, [attrs(device), attrs(device, %{key: "cpu_usage_percent"})])
+        end)
 
       assert_receive %Broadcast{event: "anomalies:updated"}
       assert_receive %Broadcast{event: "anomalies:updated"}
       assert kinds(device) == [:anomaly_suspected, :anomaly_suspected]
+      assert [_insert] = Enum.filter(queries, &(&1 =~ ~r/^INSERT INTO "audit_logs"/))
     end
 
     test "refuse every one in a product that's off or missing", %{product: product, device: device} do
@@ -390,15 +393,23 @@ defmodule NervesHub.AnomaliesTest do
       PubSub.subscribe_reports(device.id)
       at = DateTime.truncate(DateTime.utc_now(), :second)
 
-      assert %{^first_id => {:ok, _}, ^second_id => {:ok, _}} =
-               Anomalies.confirm_all([{first_id, %{confirmed_at: at}}, {second_id, %{confirmed_at: at}}])
+      {%{^first_id => {:ok, _}, ^second_id => {:ok, _}}, queries} =
+        Queries.capture(fn ->
+          Anomalies.confirm_all([{first_id, %{confirmed_at: at}}, {second_id, %{confirmed_at: at}}])
+        end)
+
+      assert [_insert] = Enum.filter(queries, &(&1 =~ ~r/^INSERT INTO "audit_logs"/))
 
       assert_receive %Broadcast{event: "anomalies:updated"}
       assert %DeviceHealth{status: :warning} = Repo.get_by!(DeviceHealth, device_id: device.id)
       assert %DeviceHealth{status: :warning} = Repo.get_by!(DeviceHealth, device_id: second.id)
 
-      assert %{^first_id => {:ok, _}, ^second_id => {:ok, _}} =
-               Anomalies.finish_all([{first_id, :recovered, %{ended_at: at}}, {second_id, :offline, %{ended_at: at}}])
+      {%{^first_id => {:ok, _}, ^second_id => {:ok, _}}, queries} =
+        Queries.capture(fn ->
+          Anomalies.finish_all([{first_id, :recovered, %{ended_at: at}}, {second_id, :offline, %{ended_at: at}}])
+        end)
+
+      assert [_insert] = Enum.filter(queries, &(&1 =~ ~r/^INSERT INTO "audit_logs"/))
 
       assert_receive %Broadcast{event: "anomalies:updated"}
       refute Repo.get_by!(DeviceHealth, device_id: device.id).status == :warning

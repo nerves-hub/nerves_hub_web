@@ -53,7 +53,8 @@ defmodule NervesHub.Anomalies do
   Each of the first four has a batched form (`suspect_all/2`,
   `record_checks/1`, `confirm_all/1`, `finish_all/1`) that gives what it
   would for each of many, in a few queries rather than a transaction each,
-  which the peers detector uses for a run's changes.
+  Activity entries included. Both detectors write a run's changes through
+  them.
   Each write that moves an anomaly to another stage announces it on the
   device's reports topic as `anomalies:updated`, so an open Health tab reloads.
 
@@ -1848,7 +1849,23 @@ defmodule NervesHub.Anomalies do
       |> insert_suspected_rows()
       |> Map.new(&{{&1.device_id, &1.key, &1.detector}, &1})
 
-    Enum.map(judged, &raised(product, devices, inserted, &1))
+    results = Enum.map(judged, &raised(inserted, &1))
+
+    if product.anomalies == :on do
+      results
+      |> Enum.flat_map(fn
+        {:ok, %Anomaly{} = anomaly} ->
+          if peers?(anomaly),
+            do: [],
+            else: [DeviceTemplates.anomaly_suspected_entry(Map.fetch!(devices, anomaly.device_id), anomaly)]
+
+        _refused ->
+          []
+      end)
+      |> AuditLogs.audit_all!()
+    end
+
+    results
   end
 
   # Whether to insert `changeset`, or why it's refused. `raising` holds the
@@ -1866,23 +1883,16 @@ defmodule NervesHub.Anomalies do
     end
   end
 
-  # What `suspect/2` would have returned for one judged to be inserted, with
-  # its Activity entry. One already open in the database isn't returned by
-  # the insert.
-  defp raised(product, devices, inserted, {:insert, series, _changeset}) do
+  # What `suspect/2` would have returned for one judged to be inserted. One
+  # already open in the database isn't returned by the insert.
+  defp raised(inserted, {:insert, series, _changeset}) do
     case Map.fetch(inserted, series) do
-      {:ok, anomaly} ->
-        if product.anomalies == :on and not peers?(anomaly),
-          do: :ok = DeviceTemplates.audit_anomaly_suspected(Map.fetch!(devices, anomaly.device_id), anomaly)
-
-        {:ok, anomaly}
-
-      :error ->
-        {:error, :already_open}
+      {:ok, anomaly} -> {:ok, anomaly}
+      :error -> {:error, :already_open}
     end
   end
 
-  defp raised(_product, _devices, _inserted, refused), do: refused
+  defp raised(_inserted, refused), do: refused
 
   # The devices of `device_ids` in the product, unless deleted, by ID. The
   # key share lock keeps each from being deleted before the insert, whose
@@ -2241,13 +2251,21 @@ defmodule NervesHub.Anomalies do
     end)
   end
 
-  # `audit/3` for many, reading their devices and products together. The
-  # peers detector's write none, so nothing is read for them.
+  # `audit/3` for many, reading their devices and products together and
+  # writing every entry in one insert. The peers detector's write none, so
+  # nothing is read for them.
   defp audit_all(event, anomalies) do
     anomalies
     |> Enum.reject(&peers?/1)
     |> Repo.preload([:device, :product])
-    |> Enum.each(&(:ok = audit(event, &1, nil)))
+    |> Enum.filter(&(&1.product.anomalies == :on))
+    |> Enum.map(fn anomaly ->
+      case event do
+        :confirmed -> DeviceTemplates.anomaly_confirmed_entry(anomaly.device, anomaly)
+        :ended -> DeviceTemplates.anomaly_ended_entry(anomaly.device, anomaly)
+      end
+    end)
+    |> AuditLogs.audit_all!()
   end
 
   defp devices_of(ids), do: Anomaly |> where([a], a.id in ^ids) |> select([a], a.device_id) |> Repo.all()

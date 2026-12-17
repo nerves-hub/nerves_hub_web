@@ -428,22 +428,22 @@ defmodule NervesHub.Anomalies.BasicDetector do
     open_series = MapSet.new(open, &{&1.device_id, &1.key})
     dismissals = dismissals(product_id, now)
 
-    Enum.count(series, fn {{device_id, key} = id, %{band: band, quarters: quarters}} ->
-      dismissed_at = Map.get(dismissals, id)
+    raising =
+      Enum.flat_map(series, fn {{device_id, key} = id, %{band: band, quarters: quarters}} ->
+        dismissed_at = Map.get(dismissals, id)
 
-      with %{} = metric <- Map.get(watched, key),
-           false <- MapSet.member?(open_series, id),
-           %{} <- band,
-           false <- dismissed_after?(dismissed_at, band.computed_at),
-           quarters = after_dismissal(quarters, dismissed_at),
-           %{} = attrs <- judge_new(metric, quarters, band),
-           {:ok, _anomaly} <-
-             Anomalies.suspect(product_id, Map.merge(attrs, %{device_id: device_id, key: key, detected_at: now})) do
-        true
-      else
-        _no -> false
-      end
-    end)
+        with %{} = metric <- Map.get(watched, key),
+             false <- MapSet.member?(open_series, id),
+             %{} <- band,
+             false <- dismissed_after?(dismissed_at, band.computed_at),
+             %{} = attrs <- judge_new(metric, after_dismissal(quarters, dismissed_at), band) do
+          [Map.merge(attrs, %{device_id: device_id, key: key, detected_at: now})]
+        else
+          _no -> []
+        end
+      end)
+
+    product_id |> Anomalies.suspect_all(raising) |> Enum.count(&match?({:ok, _anomaly}, &1))
   end
 
   # When a person last dismissed each device and metric's anomaly from this
@@ -456,22 +456,29 @@ defmodule NervesHub.Anomalies.BasicDetector do
     |> Map.new(fn {series, times} -> {series, Enum.max(times, DateTime)} end)
   end
 
-  # Each open anomaly's outcome. Checks, which most get every quarter-hour,
-  # are written together (`Anomalies.record_checks/1`), and the few that
-  # confirm or end one at a time.
+  # Each open anomaly's outcome. A run's checks, confirmations and endings
+  # are each written together (`Anomalies.record_checks/1`, `confirm_all/1`,
+  # `finish_all/1`), so a run that changes many anomalies takes no more
+  # queries than one that changes a few.
   defp apply_all(judged) do
-    {checks, others} = Enum.split_with(judged, &match?({_anomaly, {:check, _attrs}}, &1))
-    checked = Anomalies.record_checks(Enum.map(checks, fn {anomaly, {:check, attrs}} -> {anomaly.id, attrs} end))
+    checks = for {anomaly, {:check, attrs}} <- judged, do: {anomaly.id, attrs}
+    confirmations = for {anomaly, {:confirm, attrs}} <- judged, do: {anomaly.id, attrs}
+    endings = for {anomaly, {:finish, reason, attrs}} <- judged, do: {anomaly.id, reason, attrs}
 
-    Enum.map(checks, fn {anomaly, _check} -> log_error(Map.fetch!(checked, anomaly.id), :checked) end) ++
-      Enum.map(others, fn {anomaly, judgement} -> apply_open(anomaly, judgement) end)
+    results =
+      checks
+      |> Anomalies.record_checks()
+      |> Map.merge(Anomalies.confirm_all(confirmations))
+      |> Map.merge(Anomalies.finish_all(endings))
+
+    Enum.map(judged, fn {anomaly, judgement} ->
+      log_error(Map.fetch!(results, anomaly.id), outcome_of(judgement))
+    end)
   end
 
-  defp apply_open(anomaly, {:finish, reason, attrs}) do
-    log_error(Anomalies.finish(anomaly.id, reason, attrs), :ended)
-  end
-
-  defp apply_open(anomaly, {:confirm, attrs}), do: log_error(Anomalies.confirm(anomaly.id, attrs), :confirmed)
+  defp outcome_of({:check, _attrs}), do: :checked
+  defp outcome_of({:confirm, _attrs}), do: :confirmed
+  defp outcome_of({:finish, _reason, _attrs}), do: :ended
 
   # An anomaly a person dismissed while the check ran is no longer open, which
   # isn't a failure.
