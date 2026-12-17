@@ -19,8 +19,8 @@ defmodule NervesHub.HealthDetections.AlarmSettings do
   A rule can instead ignore the alarms it matches (`ignored?/2`): they open
   no detection at all. Every product also has the `built_in_rules/0`, kept
   in code rather than in its settings, which ignore
-  `NervesHubLink.UpdateInProgress`: NervesHubLink raises it for the whole
-  of every firmware update, so it says nothing an update's own progress
+  `NervesHubLink.UpdateInProgress`: NervesHubLink raises it when a device
+  is updating its firmware, so it says nothing an update's own progress
   doesn't. A product's own rule for a built-in's pattern takes its place
   (`rules/1`), and one that does the same as the built-in is dropped as it's
   saved. Built-ins don't count toward `max_rules/0`.
@@ -64,8 +64,8 @@ defmodule NervesHub.HealthDetections.AlarmSettings do
 
   @doc """
   The rules every product has, unless it has its own for the same pattern:
-  ignore `NervesHubLink.UpdateInProgress`, which NervesHubLink raises for
-  the whole of every firmware update.
+  ignore `NervesHubLink.UpdateInProgress`, which NervesHubLink raises when
+  a device is updating its firmware.
   """
   @spec built_in_rules() :: [AlarmRule.t()]
   def built_in_rules(), do: @built_in_rules
