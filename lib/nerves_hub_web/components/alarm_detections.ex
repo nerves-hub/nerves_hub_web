@@ -6,8 +6,10 @@ defmodule NervesHubWeb.Components.AlarmDetections do
   The open ones, confirmed then suspected, each with its raises and clears
   over the last day on a strip and what it does to its device's health, and
   the ones that ended in the last day under them; or, in the Ended view,
-  every one that ended in the last 30 days, a page at a time. Alarms are
-  blue (`alarm` in `app.css`) and named whole, in mono.
+  every one that ended in the last 30 days, a page at a time. The open ones
+  can be grouped by alarm name instead (`name_cards/1`), a card for each
+  name, the worst first. Alarms are blue (`alarm` in `app.css`) and named
+  whole, in mono.
   `NervesHubWeb.Live.Product.HealthSignals` reads them and handles the
   events; these only draw.
   """
@@ -23,8 +25,10 @@ defmodule NervesHubWeb.Components.AlarmDetections do
   alias NervesHubWeb.Components.DevicePage.ConnectionLane
   alias Phoenix.LiveView.JS
 
-  # The ones of each stage listed before "Show N more".
+  # The ones of each stage listed before "Show N more", in the list and in
+  # each name's card.
   @shown %{confirmed: 10, suspected: 5}
+  @shown_by_name %{confirmed: 5, suspected: 5}
 
   @day 86_400
 
@@ -37,6 +41,8 @@ defmodule NervesHubWeb.Components.AlarmDetections do
   attr(:open_path, :string, required: true)
   attr(:ended_path, :string, required: true)
   attr(:settings_path, :string, required: true)
+  attr(:ignored, :integer, default: 0, doc: "how many rules ignore alarms, built-ins included")
+  attr(:grouped?, :boolean, default: false)
 
   @doc "The tab's title and open counts, the Open and Ended switch, the alarm filter and a link to its settings."
   def header(assigns) do
@@ -50,6 +56,14 @@ defmodule NervesHubWeb.Components.AlarmDetections do
           <span class="font-semibold text-content-strong">{delimited(@counts.confirmed)}</span>
           confirmed{if making(@counts), do: ", #{making(@counts)}"} · <span class="font-semibold text-content-strong">{delimited(@counts.suspected)}</span>
           suspected{if @counts.devices > 0, do: " · raised by #{count_noun(@counts.devices, "device", "devices")}"}
+          <span :if={@ignored > 0}>
+            ·
+            <.link
+              id="alarms-ignored-link"
+              patch={@settings_path}
+              class="text-content-muted underline decoration-line-strong underline-offset-2 hover:text-content-strong"
+            >{count_noun(@ignored, "rule ignores", "rules ignore")} alarms</.link>
+          </span>
         </p>
       </div>
 
@@ -84,6 +98,25 @@ defmodule NervesHubWeb.Components.AlarmDetections do
           </select>
           <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3 self-center justify-self-end text-content-muted" aria-hidden="true"></span>
         </label>
+
+        <.tooltip :if={@view == :open} id="alarms-group-tooltip" placement="bottom" class="z-20 flex">
+          <button
+            id="alarms-group"
+            type="button"
+            phx-click="alarm-group"
+            aria-pressed={to_string(@grouped?)}
+            aria-label="Group by alarm"
+            class={[
+              "flex size-7.5 items-center justify-center rounded border border-line-control bg-surface-raised text-content-body hover:cursor-pointer hover:text-content-strong",
+              "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+              "aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary",
+              "light:aria-pressed:border-indigo-300 light:aria-pressed:bg-indigo-50 light:aria-pressed:text-indigo-700"
+            ]}
+          >
+            <span class="lucide-list-tree size-3.5" aria-hidden="true"></span>
+          </button>
+          <:content>Group by alarm</:content>
+        </.tooltip>
 
         <.link
           id="alarms-settings-link"
@@ -193,22 +226,33 @@ defmodule NervesHubWeb.Components.AlarmDetections do
       else: {Enum.take(detections, @shown[stage]), max(length(detections) - @shown[stage], 0)}
   end
 
+  # The same in a name's card, which lists fewer until asked for the rest.
+  defp shown(detections, stage, name, show_all) do
+    if {name, stage} in show_all,
+      do: {detections, 0},
+      else: {Enum.take(detections, @shown_by_name[stage]), max(length(detections) - @shown_by_name[stage], 0)}
+  end
+
+  attr(:id, :string, default: "alarms")
   attr(:stage, :atom, required: true)
+  attr(:name, :string, default: nil, doc: "the alarm name of the card it's in, when grouped")
   attr(:more, :integer, required: true)
 
   defp show_more(assigns) do
     ~H"""
     <button
       :if={@more > 0}
-      id={"alarms-show-more-#{@stage}"}
+      id={"#{@id}-show-more-#{@stage}"}
       type="button"
-      phx-click={JS.push("alarm-show-all", value: %{stage: @stage})}
+      phx-click={JS.push("alarm-show-all", value: if(@name, do: %{stage: @stage, name: @name}, else: %{stage: @stage}))}
       class="flex h-10 items-center border-b border-line-subtle px-5 text-xs font-medium text-primary hover:cursor-pointer hover:underline light:text-indigo-600"
     >
       Show {delimited(@more)} more {@stage}
     </button>
     """
   end
+
+  attr(:said?, :boolean, default: false, doc: "whether rows show what the device said, in a name's card")
 
   defp column_headers(assigns) do
     ~H"""
@@ -217,7 +261,7 @@ defmodule NervesHubWeb.Components.AlarmDetections do
       class="flex h-8 shrink-0 items-center gap-4 border-b border-line-default bg-surface-muted px-5 text-label text-content-muted uppercase @max-4xl:hidden"
     >
       <span role="columnheader" class="w-40 shrink-0">Device</span>
-      <span role="columnheader" class="min-w-40 flex-1">Alarm</span>
+      <span role="columnheader" class="min-w-40 flex-1">{if @said?, do: "Said", else: "Alarm"}</span>
       <span role="columnheader" class="w-40 shrink-0">Stage</span>
       <span role="columnheader" class="w-32 shrink-0">Raised</span>
       <span role="columnheader" class="flex w-40 shrink-0 justify-between @max-6xl:hidden">
@@ -293,6 +337,186 @@ defmodule NervesHubWeb.Components.AlarmDetections do
     """
   end
 
+  ## Grouped by name
+
+  attr(:open, :list, required: true, doc: "the open ones, as `AlarmList.list_open/4` orders them")
+  attr(:counts, :map, required: true)
+  attr(:show_all, :list, default: [], doc: "`{name, stage}` for each stage of a card listed in full")
+  attr(:settings, AlarmSettings, required: true)
+  attr(:settings_path, :string, required: true)
+  attr(:now, DateTime, required: true)
+  attr(:time_zone, :string, required: true)
+  attr(:current_scope, :any, required: true)
+
+  @doc """
+  A card for each alarm name open, the worst first: those that count as
+  Unhealthy once confirmed, then Warning, then those that don't count, and
+  within each the name raised by the most devices. Each says the rule that
+  decides it, how many devices raise it and what it does to them, then
+  lists them as the open list does, with what each device said.
+  """
+  def name_cards(assigns) do
+    total = assigns.counts.confirmed + assigns.counts.suspected
+    assigns = assign(assigns, names: by_name(assigns.open, assigns.settings), total: total)
+
+    ~H"""
+    <div id="alarms-by-name" class="flex flex-col gap-4">
+      <.name_card
+        :for={{group, index} <- Enum.with_index(@names)}
+        id={"alarms-name-#{index}"}
+        group={group}
+        show_all={@show_all}
+        settings={@settings}
+        settings_path={@settings_path}
+        now={@now}
+        time_zone={@time_zone}
+        current_scope={@current_scope}
+      />
+      <p :if={length(@open) < @total} id="alarms-open-more" class="px-6 text-xs text-content-muted max-sm:px-4">
+        These hold the first {delimited(length(@open))} of {delimited(@total)} open. Pick an alarm above to narrow them.
+      </p>
+    </div>
+    """
+  end
+
+  # The open ones by name, each `%{name, level, rule, confirmed, suspected}`,
+  # the worst first, then the most devices, then by name.
+  defp by_name(open, settings) do
+    open
+    |> Enum.group_by(& &1.key)
+    |> Enum.map(fn {name, detections} ->
+      {confirmed, suspected} = Enum.split_with(detections, &(&1.stage == :confirmed))
+
+      %{
+        name: name,
+        level: AlarmSettings.counts_as(settings, name),
+        rule: AlarmSettings.rule_for(settings, name),
+        confirmed: confirmed,
+        suspected: suspected
+      }
+    end)
+    |> Enum.sort_by(&{-level_rank(&1.level), -(length(&1.confirmed) + length(&1.suspected)), &1.name})
+  end
+
+  defp level_rank(:unhealthy), do: 2
+  defp level_rank(:warning), do: 1
+  defp level_rank(:none), do: 0
+
+  attr(:id, :string, required: true)
+  attr(:group, :map, required: true)
+  attr(:show_all, :list, required: true)
+  attr(:settings, AlarmSettings, required: true)
+  attr(:settings_path, :string, required: true)
+  attr(:now, DateTime, required: true)
+  attr(:time_zone, :string, required: true)
+  attr(:current_scope, :any, required: true)
+
+  defp name_card(assigns) do
+    %{group: group, show_all: show_all} = assigns
+    {confirmed, more_confirmed} = shown(group.confirmed, :confirmed, group.name, show_all)
+    {suspected, more_suspected} = shown(group.suspected, :suspected, group.name, show_all)
+
+    assigns =
+      assign(assigns,
+        devices: length(group.confirmed) + length(group.suspected),
+        confirmed: confirmed,
+        more_confirmed: more_confirmed,
+        suspected: suspected,
+        more_suspected: more_suspected
+      )
+
+    ~H"""
+    <section id={@id} aria-label={@group.name} class="mx-6 overflow-hidden rounded-card border border-line-default bg-surface-raised max-sm:mx-4">
+      <div class="flex flex-wrap items-center gap-x-8 gap-y-3 border-b border-line-default px-5 py-4">
+        <div class="flex min-w-0 flex-col gap-0.5 @4xl:w-85">
+          <span class="truncate font-mono text-base/5.5 font-semibold text-content-strong" title={@group.name}>{@group.name}</span>
+          <span class="truncate text-xs text-content-muted">
+            <%= case @group.rule do %>
+              <% %{pattern: pattern} when pattern == @group.name -> %>
+                its own rule
+              <% %{pattern: pattern} -> %>
+                by <span class="font-mono">{pattern}</span>
+              <% nil -> %>
+                by Any other alarm
+            <% end %>
+          </span>
+        </div>
+        <div class="flex flex-col gap-0.5 @4xl:w-47.5">
+          <span class="text-ui/4.5 text-content-strong">
+            <span class="font-semibold">{count_noun(@devices, "device", "devices")}</span> raising it
+          </span>
+          <span class="text-xs text-content-muted">{stages_line(length(@group.confirmed), length(@group.suspected))}</span>
+        </div>
+        <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span class="flex items-center gap-2">
+            <span class={["inline-flex items-center gap-1.25 rounded-full py-px pr-2 pl-1.75 text-xs font-medium", group_pill(@group.level)]}>
+              <span class={["size-1.5 shrink-0 rounded-full", group_dot(@group.level)]} aria-hidden="true"></span>
+              {if @group.level == :none, do: "Doesn’t count", else: level_name(@group.level)}
+            </span>
+            <span :if={@group.level != :none} class="text-ui/4.5 text-content-strong">once confirmed</span>
+          </span>
+          <span class="text-xs text-content-muted">{makes_line(@group.level, length(@group.confirmed))}</span>
+        </div>
+        <.link
+          id={"#{@id}-rule"}
+          patch={@settings_path}
+          class="ml-auto shrink-0 text-xs font-medium text-primary hover:underline light:text-indigo-600"
+        >
+          Its rule →
+        </.link>
+      </div>
+
+      <div role="table" aria-label={"Devices raising #{@group.name}"} class="flex flex-col">
+        <.column_headers said?={true} />
+
+        <.row
+          :for={detection <- @confirmed}
+          detection={detection}
+          settings={@settings}
+          now={@now}
+          time_zone={@time_zone}
+          current_scope={@current_scope}
+          said?={true}
+        />
+        <.show_more id={@id} stage={:confirmed} name={@group.name} more={@more_confirmed} />
+
+        <div :if={@group.suspected != []} class="flex h-8 items-center gap-2 border-b border-line-subtle bg-surface-muted px-5 text-xs text-content-muted">
+          <span class="font-medium text-content-body">Not confirmed yet</span>
+          <span class="truncate">
+            {delimited(length(@group.suspected))} · confirmed if still raised {count_noun(@settings.confirm_minutes, "minute", "minutes")} after it was raised, or once it’s raised a third time
+          </span>
+        </div>
+
+        <.row
+          :for={detection <- @suspected}
+          detection={detection}
+          settings={@settings}
+          now={@now}
+          time_zone={@time_zone}
+          current_scope={@current_scope}
+          said?={true}
+        />
+        <.show_more id={@id} stage={:suspected} name={@group.name} more={@more_suspected} />
+      </div>
+    </section>
+    """
+  end
+
+  defp stages_line(confirmed, 0), do: "#{delimited(confirmed)} confirmed"
+  defp stages_line(0, suspected), do: "#{delimited(suspected)} suspected"
+  defp stages_line(confirmed, suspected), do: "#{delimited(confirmed)} confirmed · #{delimited(suspected)} suspected"
+
+  defp makes_line(:none, _confirmed), do: "kept, but changes no device’s health"
+  defp makes_line(_level, 0), do: "makes no device anything until one is confirmed"
+
+  defp makes_line(level, confirmed), do: "makes #{count_noun(confirmed, "device", "devices")} #{level_name(level)} now"
+
+  defp group_pill(:none), do: "bg-surface-muted text-content-muted"
+  defp group_pill(level), do: pill(level)
+
+  defp group_dot(:none), do: "bg-content-faint"
+  defp group_dot(level), do: dot(level)
+
   ## A row
 
   attr(:detection, Detection, required: true)
@@ -300,6 +524,7 @@ defmodule NervesHubWeb.Components.AlarmDetections do
   attr(:now, DateTime, required: true)
   attr(:time_zone, :string, required: true)
   attr(:current_scope, :any, required: true)
+  attr(:said?, :boolean, default: false, doc: "whether it shows what the device said in place of the name")
 
   defp row(assigns) do
     %{detection: detection, settings: settings, now: now, time_zone: time_zone} = assigns
@@ -333,9 +558,14 @@ defmodule NervesHubWeb.Components.AlarmDetections do
         <span :if={firmware_line(@device)} class="truncate text-2xs text-content-muted">{firmware_line(@device)}</span>
       </div>
 
-      <div role="cell" class="flex min-w-40 flex-1 flex-col gap-0.5 @max-4xl:order-1 @max-4xl:min-w-0 @max-4xl:basis-full">
+      <div :if={!@said?} role="cell" class="flex min-w-40 flex-1 flex-col gap-0.5 @max-4xl:order-1 @max-4xl:min-w-0 @max-4xl:basis-full">
         <span class="truncate font-mono text-xs font-medium text-content-strong" title={@detection.key}>{@detection.key}</span>
         <span :if={@description} class="truncate font-mono text-2xs text-content-muted" title={@description}>{@description}</span>
+      </div>
+
+      <div :if={@said?} role="cell" class="flex min-w-40 flex-1 @max-4xl:order-1 @max-4xl:min-w-0 @max-4xl:basis-full">
+        <span :if={@description} class="truncate font-mono text-xs text-content-body" title={@description}>{@description}</span>
+        <span :if={!@description} class="text-xs text-content-faint">—</span>
       </div>
 
       <div role="cell" class="flex w-40 shrink-0 flex-col gap-0.5 @max-4xl:order-1 @max-4xl:w-auto">
@@ -413,6 +643,12 @@ defmodule NervesHubWeb.Components.AlarmDetections do
 
   defp stage(%Detection{end_reason: :moved}, _settings, _time_zone) do
     {"Moved", "bg-surface-muted inset-ring inset-ring-line-strong", "to another product"}
+  end
+
+  # Ended because its product ignores its name now, by a save or as the
+  # device raised or cleared it.
+  defp stage(%Detection{end_reason: :switched_off}, _settings, _time_zone) do
+    {"Ignored", "bg-surface-muted inset-ring inset-ring-line-strong", "its name is now ignored"}
   end
 
   defp stage(%Detection{}, _settings, _time_zone) do

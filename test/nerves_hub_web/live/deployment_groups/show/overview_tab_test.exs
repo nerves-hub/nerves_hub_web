@@ -385,6 +385,34 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.OverviewTabTest do
       assert Repo.reload(device).deployment_id == deployment_group.id
     end
 
+    test "imports devices from the devices list's export", %{
+      conn: conn,
+      org: org,
+      product: product,
+      path: path,
+      fixture: %{firmware: firmware},
+      deployment_group: deployment_group,
+      tmp_dir: tmp_dir
+    } do
+      device = Fixtures.device_fixture(org, product, firmware, %{tags: ["beta"], identifier: "csv-export-device-1"})
+
+      export =
+        NimbleCSV.RFC4180.dump_to_iodata([
+          ["identifier", "description", "tags", "product", "org", "certificates"],
+          ["csv-export-device-1", "Has, a comma", "beta,prod", product.name, org.name, "-----BEGIN\nmany\nlines\n"]
+        ])
+
+      csv_path = Path.join(tmp_dir, "export.csv")
+      :ok = File.write(csv_path, [<<0xEF, 0xBB, 0xBF>>, export])
+
+      conn
+      |> visit(path)
+      |> upload("Import devices", csv_path)
+      |> assert_has("div", text: "1 devices imported from CSV", timeout: 1000)
+
+      assert Repo.reload(device).deployment_id == deployment_group.id
+    end
+
     test "shows an error for a CSV with the wrong header", %{conn: conn, path: path, tmp_dir: tmp_dir} do
       csv_path = Path.join(tmp_dir, "bad_header.csv")
       :ok = File.write(csv_path, "device_id\nsome-device\n")
@@ -392,7 +420,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.OverviewTabTest do
       conn
       |> visit(path)
       |> upload("Import devices", csv_path)
-      |> assert_has("div", text: "CSV must have a single 'identifier' column header", timeout: 100)
+      |> assert_has("div", text: "CSV must have an 'identifier' column header", timeout: 100)
     end
 
     test "shows an error for an empty CSV (header only)", %{conn: conn, path: path, tmp_dir: tmp_dir} do

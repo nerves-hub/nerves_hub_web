@@ -187,6 +187,17 @@ when adding or removing one.
   reports from older firmware, and both must keep going through that one
   function, which drops keys the platform writes there itself and anything
   over its size limits; see [docs/device_metadata.md](docs/device_metadata.md).
+  Where a device reports being, from the `geo` extension, is its row in
+  `latest_device_locations` (`devices/locations.ex`), not connection
+  metadata: kept across connections, with the connection it came in on, and
+  an error keeps the location before it. Every report also goes to
+  ClickHouse's `device_location_history` for 90 days. Nodes on an earlier
+  release merge `location` into connection metadata instead, and a trigger on
+  `latest_device_connections` moves it into the table as it's written, which
+  is why `ReportedMetadata` still drops a `location` key a device sends.
+  The Details tab's location card says under the map when the location was
+  reported and on which connection, or, when the device's latest report was
+  an error, that the location shown is older and why.
   The web UI's devices list (`Devices.filter/3`), the API's
   (`get_devices_by_org_id_and_product_id_with_pager/3`) and
   `Devices.list_summaries/3`, which other applications in the cluster call for
@@ -197,6 +208,21 @@ when adding or removing one.
   whole product's lookups on every page. Every sort but identifier's (unique
   in an org) ends on the device id, so devices that tie, such as every one
   that never connected, keep their place from one page to the next.
+  The devices CSV (`devices/device_csv.ex`) is what the list's export
+  downloads, from the web UI and `GET .../devices/export`, both starting from
+  `Devices.export_query/3` and sent by `NervesHubWeb.Helpers.DeviceCSVDownload`.
+  It is also what `POST .../devices/import` and the list's Import devices
+  dialog (`components/import_devices.ex`, in the list's menu beside the
+  export, and linked from a product's onboarding) read back as the `csv` format
+  (`devices/bulk_import.ex`), so writing and reading it live in one module
+  and an export always imports as it was: identifier, description, tags and,
+  when asked for, certificates. Identifiers are unique across the instance,
+  soft-deleted devices included (`devices_identifier_index`), so an import
+  only creates devices the instance doesn't already have. Every entry is held
+  in memory until its device is created, so a manifest has at most
+  `BulkImport.max_entries/0`, and a CSV with more is refused before its rows
+  are read into entries. A CSV row has at most 100 certificates, all saved
+  in its device's transaction.
 - `managed_deployments.ex` / `managed_deployments/` — deployment groups and the
   `Distributed.Orchestrator` (one per deployment). A release with a workflow
   is walked a step at a time (`Workflows`, `WorkflowCoordinator`), unless it
@@ -553,9 +579,18 @@ when adding or removing one.
   `save_alarms/3`, in the Settings tab's Alarms section,
   `Components.AlarmSettings`, with how many devices each rule covers from
   `AlarmStats`), and none counts until the product's members add one.
-  Dismissing one ends the detection, not the alarm. The Health signals
+  A rule can ignore its names instead (`ignore: true`, a flag so a node on
+  an earlier release still loads it), and every product has built-in rules
+  in code (`AlarmSettings.built_in_rules/0`) that ignore
+  `NervesHubLink.UpdateInProgress` until it has its own rule for it. An
+  ignored name opens no detection and takes none of the device's names;
+  saving rules that ignore one ends its open detections (`end_ignored/3`),
+  the minute check ends any left, and saving rules that stop ignoring one
+  queues `Workers.OpenAlarmDetections` to open one for each device with it
+  raised. Dismissing one ends the detection, not the alarm. The Health signals
   page lists them on its Alarms tab (`AlarmList`, drawn by
-  `Components.AlarmDetections`), narrowed by name in its `alarm` param.
+  `Components.AlarmDetections`), narrowed by name in its `alarm` param and
+  grouped by name with `group=alarm`.
   A device's health status is worked out from its detections
   (`HealthDetections.Status`): the worst level among those that count, by
   what each kind counts as in the product (`products.health_status`,

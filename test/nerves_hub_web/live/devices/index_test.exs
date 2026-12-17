@@ -78,6 +78,54 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
       refute html =~ "device-pager-skeleton"
     end
 
+    test "the export menu downloads what the list shows, with or without certificates", %{
+      conn: conn,
+      fixture: %{org: org, product: product}
+    } do
+      {:ok, lv, _html} = live(conn, ~p"/org/#{org}/#{product}/devices?tags=beta")
+      doc = lv |> render_async() |> LazyHTML.from_fragment()
+
+      [plain] = doc |> LazyHTML.query("#devices-menu a#export-devices") |> LazyHTML.attribute("href")
+      [certificates] = doc |> LazyHTML.query("a#export-devices-with-certificates") |> LazyHTML.attribute("href")
+
+      assert URI.parse(plain).path == "/org/#{org.name}/#{product.name}/devices/export"
+      assert %{"tags" => "beta"} = query = URI.decode_query(URI.parse(plain).query)
+      refute Map.has_key?(query, "include_certificates")
+
+      assert URI.decode_query(URI.parse(certificates).query) == Map.put(query, "include_certificates", "true")
+    end
+
+    test "the import and export menu holds only what the member can do", %{
+      conn: conn,
+      fixture: %{org: org, product: product, user: user}
+    } do
+      {:ok, lv, _html} = live(conn, ~p"/org/#{org}/#{product}/devices")
+      doc = lv |> render_async() |> LazyHTML.from_fragment()
+
+      assert doc |> LazyHTML.query("#devices-menu [role=menuitem]") |> Enum.map(&LazyHTML.attribute(&1, "id")) ==
+               [["export-devices"], ["export-devices-with-certificates"], ["import-devices-link"]]
+
+      viewer = Fixtures.user_fixture()
+      {:ok, _} = Accounts.add_org_user(org, viewer, %{role: :view})
+      {:ok, lv, _html} = live(signed_in_conn(viewer), ~p"/org/#{org}/#{product}/devices")
+      doc = lv |> render_async() |> LazyHTML.from_fragment()
+
+      assert doc |> LazyHTML.query("#devices-menu [role=menuitem]") |> Enum.map(&LazyHTML.attribute(&1, "id")) ==
+               [["export-devices"], ["export-devices-with-certificates"]]
+
+      empty = Fixtures.product_fixture(user, org, %{name: "Empty"})
+      {:ok, lv, _html} = live(conn, ~p"/org/#{org}/#{empty}/devices")
+      doc = lv |> render_async() |> LazyHTML.from_fragment()
+
+      assert doc |> LazyHTML.query("#devices-menu [role=menuitem]") |> Enum.map(&LazyHTML.attribute(&1, "id")) ==
+               [["import-devices-link"]]
+
+      {:ok, lv, _html} = live(signed_in_conn(viewer), ~p"/org/#{org}/#{empty}/devices")
+      doc = lv |> render_async() |> LazyHTML.from_fragment()
+
+      assert doc |> LazyHTML.query("#devices-menu-toggle") |> Enum.empty?()
+    end
+
     test "the Needs attention tab loads as its list", %{conn: conn, fixture: %{org: org, product: product}} do
       {:ok, _lv, html} = live(conn, ~p"/org/#{org}/#{product}/devices?state=attention")
       doc = LazyHTML.from_document(html)
@@ -3145,22 +3193,17 @@ defmodule NervesHubWeb.Live.Devices.IndexTest do
           ~p"/org/#{org}/#{product}/devices?identifier=device-&sort=connection_established_at&sort_direction=desc&page_size=50"
         )
 
-      [href] =
-        lv
-        |> render_async()
-        |> LazyHTML.from_fragment()
-        |> LazyHTML.query("a[aria-label='Export devices']")
-        |> LazyHTML.attribute("href")
+      doc = lv |> render_async() |> LazyHTML.from_fragment()
+      [href] = doc |> LazyHTML.query("a#export-devices") |> LazyHTML.attribute("href")
+      [certificates] = doc |> LazyHTML.query("a#export-devices-with-certificates") |> LazyHTML.attribute("href")
 
       uri = URI.parse(href)
 
       assert uri.path == ~p"/org/#{org}/#{product}/devices/export"
 
-      assert URI.decode_query(uri.query) == %{
-               "identifier" => "device-",
-               "sort" => "connection_established_at",
-               "sort_direction" => "desc"
-             }
+      query = %{"identifier" => "device-", "sort" => "connection_established_at", "sort_direction" => "desc"}
+      assert URI.decode_query(uri.query) == query
+      assert URI.decode_query(URI.parse(certificates).query) == Map.put(query, "include_certificates", "true")
     end
   end
 

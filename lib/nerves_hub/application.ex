@@ -8,6 +8,7 @@ defmodule NervesHub.Application do
   alias NervesHub.Devices.DeviceComponentReading
   alias NervesHub.Devices.DeviceConnectionHistory
   alias NervesHub.Devices.DeviceHealthHistory
+  alias NervesHub.Devices.DeviceLocationHistory
   alias NervesHub.Devices.DeviceMessage
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.DeviceUpdateHistory
@@ -236,6 +237,7 @@ defmodule NervesHub.Application do
         Buffer.child_spec([schema: DeviceComponentHistory] ++ opts),
         Buffer.child_spec([schema: DeviceComponentReading] ++ opts),
         Buffer.child_spec([schema: DeviceHealthHistory] ++ opts),
+        Buffer.child_spec([schema: DeviceLocationHistory] ++ opts),
         Buffer.child_spec([schema: DeviceUpdateHistory] ++ opts),
         # Writes PostgreSQL, not ClickHouse, and is here anyway: it is the other
         # half of the same write path, and the extension that feeds it is gated

@@ -31,6 +31,14 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
   A device that's offline keeps the alarms it had raised, so their
   detections stay open and counting until it's back and sends its alarms.
+
+  An alarm its product ignores (`AlarmSettings.ignored?/2`) opens nothing.
+  A raise or clear of one that has a detection open ends it `:switched_off`,
+  and one dismissed is cleared. So does the minute check, for the ones a
+  save ignored meanwhile or a node on an earlier release opened during a
+  deploy. Saving the settings ends the open ones of a name it ignores
+  (`HealthDetections.save_alarms/3`), and once a name is no longer ignored,
+  `open_raised/2` opens one for each device with it raised.
   """
 
   import Ecto.Query
@@ -86,7 +94,8 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
           confirmed: non_neg_integer(),
           ended: non_neg_integer(),
           cleared: non_neg_integer(),
-          gone: non_neg_integer()
+          gone: non_neg_integer(),
+          ignored: non_neg_integer()
         }
 
   @doc "The detector's name, as its detections store it."
@@ -95,7 +104,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
   @doc """
   The most alarm names a device holds: open, dismissed and not cleared yet,
-  or made in the last day.
+  or made in the last day. A name its product ignores isn't held.
 
   Each new name opens a detection, so a device sending ever new names would
   otherwise add rows without end. A raise of a new name past this opens no
@@ -145,11 +154,20 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     now = DateTime.truncate(now, :second)
     settings = settings(device.product_id)
     {open, quiet} = [device.device_id] |> read() |> split()
+    ignored? = &AlarmSettings.ignored?(settings, &1)
+    {ignored_raised, raised} = Enum.split_with(raised, fn {name, _description, _at} -> ignored?.(name) end)
+    {ignored_cleared, cleared} = Enum.split_with(cleared, fn {name, _at} -> ignored?.(name) end)
+
+    ignored_names =
+      Enum.uniq(
+        for({name, _description, _at} <- ignored_raised, do: name) ++ for({name, _at} <- ignored_cleared, do: name)
+      )
 
     writes =
-      Enum.flat_map(raised, fn {name, description, at} ->
-        on_raise(device, name, description, clamp(at, now), open, quiet, settings, now)
-      end) ++
+      Enum.flat_map(ignored_names, &on_ignored(&1, open, quiet, now)) ++
+        Enum.flat_map(raised, fn {name, description, at} ->
+          on_raise(device, name, description, clamp(at, now), open, quiet, settings, now)
+        end) ++
         Enum.flat_map(cleared, fn {name, at} -> on_clear(name, clamp(at, now), open, quiet, settings) end)
 
     {writes, refused} = within_cap(writes, device, settings, now)
@@ -197,6 +215,16 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
   defp identifier(%{device_id: device_id}),
     do: Repo.one(from(d in Device, where: d.id == ^device_id, select: d.identifier))
+
+  # A raise or clear of an alarm its product ignores ends the detection it
+  # has open, or clears the dismissed one, and opens nothing.
+  defp on_ignored(name, open, quiet, now) do
+    case {Map.get(open, name), Map.get(quiet, name)} do
+      {%Detection{} = detection, _quiet} -> [{:ignore, detection, now}]
+      {nil, %Detection{} = detection} -> [{:clear, detection, now}]
+      {nil, nil} -> []
+    end
+  end
 
   defp on_raise(device, name, description, at, open, quiet, settings, now) do
     case {Map.get(open, name), Map.get(quiet, name)} do
@@ -252,7 +280,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
           max_episodes: max_episodes_per_day()
         }
 
-        cap(writes, rows, held(device.device_id, now), context)
+        cap(writes, rows, held(device.device_id, settings, now), context)
     end
   end
 
@@ -327,8 +355,9 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   # The names `device_id` holds, each with how many episodes it opened in
   # the last day: open, dismissed and not cleared yet, or made in the last
   # day. Made, by the server's clock: a device can say it raised an alarm
-  # days ago.
-  defp held(device_id, now) do
+  # days ago. A name its product ignores now isn't held, though it opened
+  # episodes before it was ignored.
+  defp held(device_id, settings, now) do
     since = now |> DateTime.add(-1, :day) |> DateTime.to_naive()
 
     Detection
@@ -341,6 +370,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     |> select([f], {f.key, filter(count(f.id), f.inserted_at > ^since)})
     |> Repo.all()
     |> Map.new()
+    |> Map.reject(fn {name, _count} -> AlarmSettings.ignored?(settings, name) end)
   end
 
   # Each name's latest episode.
@@ -450,6 +480,10 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   alarm has stayed clear for `clear_minutes`, and clears the dismissed ones
   whose alarm has stayed clear that long, as of `now`.
 
+  One whose name its product ignores is ended `:switched_off`, or cleared
+  if dismissed, as of `now` (`ignored`): a save ignored it after it opened,
+  or a node on an earlier release, which doesn't know ignoring, opened it.
+
   A detection whose alarm is raised but no longer in `device_alarms` is
   marked clear as of `now` (`gone`), so it ends like any other: a node on an
   earlier release, during a rolling deploy, clears alarms without telling
@@ -470,10 +504,11 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
       |> read()
       |> due(now)
       |> Enum.concat(gone())
+      |> Enum.concat(ignored())
       |> Enum.uniq()
       |> Enum.sort()
       |> Enum.chunk_every(@devices_per_transaction)
-      |> Enum.reduce(%{confirmed: 0, ended: 0, cleared: 0, gone: 0}, fn device_ids, counts ->
+      |> Enum.reduce(%{confirmed: 0, ended: 0, cleared: 0, gone: 0, ignored: 0}, fn device_ids, counts ->
         {:ok, settled} = device_ids |> settle(now) |> Status.announced()
         Map.merge(counts, settled, fn _key, a, b -> a + b end)
       end)
@@ -522,12 +557,52 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     |> Repo.all()
   end
 
+  # The devices with an alarm detection open or dismissed whose name its
+  # product ignores. Reads the names open in each product first, which are
+  # few, then the devices with the ignored ones.
+  defp ignored() do
+    names = changeable() |> distinct(true) |> select([f], {f.product_id, f.key}) |> Repo.all()
+    settings = names |> Enum.map(&elem(&1, 0)) |> products_settings()
+
+    names
+    |> Enum.filter(fn {product_id, name} -> AlarmSettings.ignored?(settings_for(settings, product_id), name) end)
+    |> devices_with()
+  end
+
+  # The devices with an alarm detection open or dismissed for one of `names`,
+  # each `{product_id, name}`.
+  defp devices_with([]), do: []
+
+  defp devices_with(names) do
+    {product_ids, names} = Enum.unzip(names)
+
+    changeable()
+    |> join(
+      :inner,
+      [f],
+      i in fragment("SELECT * FROM unnest(?::bigint[], ?::text[]) AS i(product_id, key)", ^product_ids, ^names),
+      on: i.product_id == f.product_id and i.key == f.key
+    )
+    |> distinct(true)
+    |> select([f], f.device_id)
+    |> Repo.all()
+  end
+
+  # Every alarm detection that can still change: open, or dismissed and not
+  # cleared yet.
+  defp changeable() do
+    from(f in Detection,
+      where: f.kind == :alarm and f.detector == @detector,
+      where: is_nil(f.ended_at) or (f.end_reason == :dismissed and is_nil(f.cleared_at))
+    )
+  end
+
   # The devices with something due, from their detections.
   defp due(detections, now) do
-    settings = products_settings(detections)
+    settings = detections |> Enum.map(& &1.product_id) |> products_settings()
 
     detections
-    |> Enum.filter(&(settle_one(&1, Map.get(settings, &1.product_id, %AlarmSettings{}), now) != nil))
+    |> Enum.filter(&(settle_one(&1, settings_for(settings, &1.product_id), now) != nil))
     |> Enum.map(& &1.device_id)
   end
 
@@ -535,31 +610,45 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     Repo.transact(fn ->
       :ok = Status.lock_all(device_ids)
       detections = read(device_ids)
-      settings = products_settings(detections)
+      settings = detections |> Enum.map(& &1.product_id) |> products_settings()
       stored = stored(device_ids)
+
+      {ignored, detections} =
+        Enum.split_with(detections, &AlarmSettings.ignored?(settings_for(settings, &1.product_id), &1.key))
 
       {gone, rest} =
         Enum.split_with(detections, &(Detection.raised?(&1) and not MapSet.member?(stored, {&1.device_id, &1.key})))
 
       settled =
         rest
-        |> Enum.map(&settle_one(&1, Map.get(settings, &1.product_id, %AlarmSettings{}), now))
+        |> Enum.map(&settle_one(&1, settings_for(settings, &1.product_id), now))
         |> Enum.reject(&is_nil/1)
 
-      writes = Enum.map(gone, &cleared_now(&1, Map.get(settings, &1.product_id, %AlarmSettings{}), now)) ++ settled
-      :ok = write(writes, now)
+      writes = Enum.map(gone, &cleared_now(&1, settings_for(settings, &1.product_id), now)) ++ settled
+      :ok = write(Enum.map(ignored, &ignored_now(&1, now)) ++ writes, now)
 
       counts = %{
         confirmed: Enum.count(writes, &match?({:update, _detection, %{stage: :confirmed}}, &1)),
         ended: Enum.count(writes, &match?({:end, _detection, _at}, &1)),
         cleared: Enum.count(writes, &match?({:clear, _detection, _at}, &1)),
-        gone: length(gone)
+        gone: length(gone),
+        ignored: length(ignored)
       }
 
-      changed = for {event, detection, _} <- writes, event in [:update, :end], uniq: true, do: detection.device_id
+      changed =
+        Enum.uniq(
+          for({event, detection, _} <- writes, event in [:update, :end], do: detection.device_id) ++
+            for(%Detection{ended_at: nil} = detection <- ignored, do: detection.device_id)
+        )
+
       {:ok, {counts, Status.update(changed)}}
     end)
   end
+
+  # A detection whose name its product ignores: ended now if open, cleared
+  # now if dismissed.
+  defp ignored_now(%Detection{ended_at: nil} = detection, now), do: {:ignore, detection, now}
+  defp ignored_now(%Detection{} = detection, now), do: {:clear, detection, now}
 
   # The alarms `device_ids` have raised, as {device_id, name}.
   defp stored(device_ids) do
@@ -597,11 +686,171 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
       do: {:clear, detection, ends_at(detection, settings)}
   end
 
+  ## Ignoring
+
+  @doc """
+  Ends `:switched_off` the open alarm detections in `product` whose name
+  `settings` ignore, and clears the dismissed ones, as of `now`.
+
+  In the transaction that saved `settings` (`HealthDetections.save_alarms/3`),
+  under its lock on the product. Locks the health rows of the devices it
+  ends one on before it does, and returns those devices, for the caller to
+  work their status out again (`Status.update/1`).
+  """
+  @spec end_ignored(Product.t(), AlarmSettings.t(), DateTime.t()) :: [pos_integer()]
+  def end_ignored(%Product{id: product_id}, %AlarmSettings{} = settings, %DateTime{} = now) do
+    now = DateTime.truncate(now, :second)
+    naive_now = DateTime.to_naive(now)
+    in_product = where(Detection, [f], f.product_id == ^product_id and f.kind == :alarm and f.detector == @detector)
+
+    names =
+      in_product
+      |> where([f], is_nil(f.ended_at) or (f.end_reason == :dismissed and is_nil(f.cleared_at)))
+      |> distinct(true)
+      |> select([f], f.key)
+      |> Repo.all()
+      |> Enum.filter(&AlarmSettings.ignored?(settings, &1))
+
+    if names == [] do
+      []
+    else
+      open = where(in_product, [f], f.key in ^names and is_nil(f.ended_at))
+      :ok = open |> select([f], f.device_id) |> Repo.all() |> Status.lock_all()
+
+      {_count, device_ids} =
+        open
+        |> select([f], f.device_id)
+        |> Repo.update_all(set: [ended_at: now, end_reason: :switched_off, updated_at: naive_now])
+
+      {_count, _cleared} =
+        in_product
+        |> where([f], f.key in ^names and f.end_reason == :dismissed and is_nil(f.cleared_at))
+        |> Repo.update_all(set: [cleared_at: now, updated_at: naive_now])
+
+      Enum.uniq(device_ids)
+    end
+  end
+
+  @doc """
+  Opens an alarm detection for each alarm a device in `product_id` has
+  raised that has none open or dismissed, unless the product ignores it, as
+  of when it was raised: one raised longer ago than `confirm_minutes` opens
+  confirmed. Within `max_names_per_device/0` and `max_episodes_per_day/0`,
+  as a raise is.
+
+  For once a save stops ignoring a name (`Workers.OpenAlarmDetections`), so
+  each device with it raised counts it again. Settles the devices
+  `@devices_per_transaction` at a time, each batch in a transaction that
+  locks their health rows first and reads again, announces what changed
+  once it commits, and tells the product about the names a device had no
+  room for (`notify_refused/2`). Returns how many it opened.
+  """
+  @spec open_raised(pos_integer(), DateTime.t()) :: {:ok, non_neg_integer()}
+  def open_raised(product_id, %DateTime{} = now \\ DateTime.utc_now()) do
+    now = DateTime.truncate(now, :second)
+
+    case Repo.get(Product, product_id) do
+      %Product{deleted_at: nil} = product ->
+        settings = HealthDetections.alarm_settings(product)
+
+        opened =
+          product_id
+          |> unkept(settings)
+          |> Enum.chunk_every(@devices_per_transaction)
+          |> Enum.reduce(0, fn device_ids, opened ->
+            {:ok, {count, refused}} = device_ids |> open_unkept(product, settings, now) |> Status.announced()
+            Enum.each(refused, fn {device, names} -> notify_refused(device, names) end)
+            opened + count
+          end)
+
+        {:ok, opened}
+
+      _deleted_or_gone ->
+        {:ok, 0}
+    end
+  end
+
+  # The devices in `product_id` with an alarm raised that has no detection
+  # open or dismissed and that `settings` don't ignore, in order.
+  defp unkept(product_id, settings) do
+    from(a in DeviceAlarm,
+      as: :alarm,
+      join: d in Device,
+      on: d.id == a.device_id and is_nil(d.deleted_at),
+      where: a.product_id == ^product_id,
+      where: not exists(kept_query()),
+      select: {a.device_id, a.alarm}
+    )
+    |> Repo.all()
+    |> Enum.reject(fn {_device_id, name} -> AlarmSettings.ignored?(settings, name) end)
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  # A detection open or dismissed for the alarm in `:alarm`.
+  defp kept_query() do
+    from(f in Detection,
+      where: f.device_id == parent_as(:alarm).device_id and f.key == parent_as(:alarm).alarm,
+      where: f.kind == :alarm and f.detector == @detector,
+      where: is_nil(f.ended_at) or (f.end_reason == :dismissed and is_nil(f.cleared_at)),
+      select: 1
+    )
+  end
+
+  # Opens what `device_ids` lack, reading their alarms and detections again
+  # under their health rows' locks. Gives how many it opened and the names
+  # each device had no room for, beside the status changes.
+  defp open_unkept(device_ids, %Product{id: product_id}, settings, now) do
+    Repo.transact(fn ->
+      :ok = Status.lock_all(device_ids)
+
+      devices =
+        from(d in Device,
+          where: d.id in ^device_ids and d.product_id == ^product_id and is_nil(d.deleted_at),
+          order_by: d.id,
+          select: %{device_id: d.id, product_id: d.product_id, org_id: d.org_id, identifier: d.identifier}
+        )
+        |> Repo.all()
+
+      kept = device_ids |> read() |> MapSet.new(&{&1.device_id, &1.key})
+
+      alarms =
+        DeviceAlarm
+        |> where([a], a.device_id in ^device_ids)
+        |> order_by([a], asc: a.raised_at, asc: a.alarm)
+        |> select([a], {a.device_id, a.alarm, a.description, a.raised_at})
+        |> Repo.all()
+        |> Enum.group_by(&elem(&1, 0))
+
+      {opened, refused, changed} =
+        Enum.reduce(devices, {0, [], []}, fn device, {opened, refused, changed} ->
+          inserts =
+            for {_device_id, name, description, raised_at} <- Map.get(alarms, device.device_id, []),
+                not MapSet.member?(kept, {device.device_id, name}),
+                not AlarmSettings.ignored?(settings, name),
+                do: {:insert, new_row(device, name, description, clamp(raised_at, now), settings, now)}
+
+          {writes, names} = within_cap(inserts, device, settings, now)
+          :ok = write(writes, now)
+
+          {
+            opened + length(writes),
+            if(names == [], do: refused, else: [{device, names} | refused]),
+            if(writes == [], do: changed, else: [device.device_id | changed])
+          }
+        end)
+
+      {:ok, {{opened, Enum.reverse(refused)}, Status.update(changed)}}
+    end)
+  end
+
   ## Moves
 
   @doc """
-  Opens an alarm detection in `product` for each alarm `device` has raised,
-  as if raised `now`, and clears the dismissed ones it had, once its move
+  Opens an alarm detection in `product` for each alarm `device` has raised
+  that `product` doesn't ignore, as if raised `now`, and clears the
+  dismissed ones it had, once its move
   there has ended its open ones (`HealthDetections.end_for_move/2`). In the
   move's transaction. Returns the names that opened none, as `record/4`
   does.
@@ -623,6 +872,7 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     |> order_by([a], asc: a.raised_at, asc: a.alarm)
     |> select([a], {a.alarm, a.description})
     |> Repo.all()
+    |> Enum.reject(fn {name, _description} -> AlarmSettings.ignored?(settings, name) end)
     |> Enum.map(fn {name, description} -> {:insert, new_row(device, name, description, now, settings, now)} end)
     |> within_cap(device, settings, now, false)
     |> then(fn {writes, refused} ->
@@ -659,14 +909,15 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
     end
   end
 
-  defp products_settings(detections) do
-    product_ids = detections |> Enum.map(& &1.product_id) |> Enum.uniq()
-
+  # Each product's settings, by id.
+  defp products_settings(product_ids) do
     Product
-    |> where([p], p.id in ^product_ids)
+    |> where([p], p.id in ^Enum.uniq(product_ids))
     |> Repo.all()
     |> Map.new(&{&1.id, HealthDetections.alarm_settings(&1)})
   end
+
+  defp settings_for(settings, product_id), do: Map.get(settings, product_id, %AlarmSettings{})
 
   # Ends before opens, so a new episode can open beside the one it follows.
   # An update or an end touches a detection still open, a reopen one that
@@ -674,7 +925,9 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
   defp write(writes, now) do
     naive_now = DateTime.to_naive(now)
     {inserts, changes} = Enum.split_with(writes, &match?({:insert, _row}, &1))
-    {ends, others} = Enum.split_with(changes, &match?({event, _detection, _} when event in [:end, :reopen], &1))
+
+    {ends, others} =
+      Enum.split_with(changes, &match?({event, _detection, _} when event in [:end, :ignore, :reopen], &1))
 
     Enum.each(ends, &write_one(&1, naive_now))
     :ok = insert(for {:insert, row} <- inserts, do: row)
@@ -695,6 +948,9 @@ defmodule NervesHub.HealthDetections.AlarmDetector do
 
   defp write_one({:end, detection, at}, naive_now),
     do: set(open_row(detection.id), [ended_at: at, end_reason: :recovered], naive_now)
+
+  defp write_one({:ignore, detection, at}, naive_now),
+    do: set(open_row(detection.id), [ended_at: at, end_reason: :switched_off], naive_now)
 
   defp write_one({:reopen, detection, changes}, naive_now), do: set(recovered_row(detection.id), changes, naive_now)
 

@@ -38,6 +38,69 @@ defmodule NervesHub.HealthDetections.AlarmSettingsTest do
     end
   end
 
+  describe "ignoring" do
+    test "every product ignores the alarm NervesHubLink raises through an update, until it has its own rule" do
+      assert AlarmSettings.ignored?(%AlarmSettings{}, "NervesHubLink.UpdateInProgress")
+      assert AlarmSettings.counts_as(%AlarmSettings{default: :warning}, "NervesHubLink.UpdateInProgress") == :none
+      refute AlarmSettings.ignored?(%AlarmSettings{}, "NervesHubLink.UpdateInProgressNow")
+
+      own = settings([{"NervesHubLink.UpdateInProgress", :warning}])
+      refute AlarmSettings.ignored?(own, "NervesHubLink.UpdateInProgress")
+      assert AlarmSettings.counts_as(own, "NervesHubLink.UpdateInProgress") == :warning
+      assert [%AlarmRule{pattern: "NervesHubLink.UpdateInProgress", counts_as: :warning}] = AlarmSettings.rules(own)
+    end
+
+    test "a rule ignores the names it matches, and a rule that wins over it keeps one" do
+      settings = %AlarmSettings{
+        default: :warning,
+        rules: [
+          %AlarmRule{pattern: "SoilProbe.*", counts_as: :none, ignore: true},
+          %AlarmRule{pattern: "SoilProbe.SensorTimeout", counts_as: :unhealthy}
+        ]
+      }
+
+      assert AlarmSettings.ignored?(settings, "SoilProbe.BatteryLow")
+      assert AlarmSettings.counts_as(settings, "SoilProbe.BatteryLow") == :none
+      refute AlarmSettings.ignored?(settings, "SoilProbe.SensorTimeout")
+      refute AlarmSettings.ignored?(settings, "disk_full")
+      assert AlarmSettings.ignore_patterns(settings) == ["SoilProbe.*", "NervesHubLink.UpdateInProgress"]
+    end
+
+    test "takes ignore as what a rule counts as, and any level stops ignoring" do
+      changeset =
+        AlarmSettings.changeset(%AlarmSettings{}, %{
+          "rules" => [
+            %{"pattern" => "disk_full", "counts_as" => "ignore"},
+            %{"pattern" => "mem", "counts_as" => :ignore}
+          ]
+        })
+
+      assert %AlarmSettings{rules: [%AlarmRule{counts_as: :none, ignore: true}, %AlarmRule{ignore: true}] = rules} =
+               Ecto.Changeset.apply_changes(changeset)
+
+      assert %AlarmSettings{rules: [%AlarmRule{counts_as: :warning, ignore: false}]} =
+               %AlarmSettings{rules: rules}
+               |> AlarmSettings.changeset(%{rules: [%{pattern: "disk_full", counts_as: :warning}]})
+               |> Ecto.Changeset.apply_changes()
+    end
+
+    test "drops a rule that does what the built-in for its name does, and doesn't count built-ins toward the most" do
+      rules = for index <- 1..AlarmSettings.max_rules(), do: %{pattern: "Probe.#{index}", counts_as: :warning}
+      built_in = %{pattern: "NervesHubLink.UpdateInProgress", counts_as: "ignore"}
+      changeset = AlarmSettings.changeset(%AlarmSettings{}, %{rules: rules ++ [built_in]})
+
+      assert changeset.valid?
+      saved = Ecto.Changeset.apply_changes(changeset)
+      assert length(saved.rules) == AlarmSettings.max_rules()
+      assert length(AlarmSettings.rules(saved)) == AlarmSettings.max_rules() + 1
+
+      assert %AlarmSettings{rules: [%AlarmRule{counts_as: :none, ignore: false}]} =
+               %AlarmSettings{}
+               |> AlarmSettings.changeset(%{rules: [%{built_in | counts_as: :none}]})
+               |> Ecto.Changeset.apply_changes()
+    end
+  end
+
   describe "changeset/2" do
     test "takes rules and minutes" do
       changeset =

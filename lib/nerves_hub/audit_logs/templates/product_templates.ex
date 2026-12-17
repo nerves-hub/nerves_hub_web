@@ -7,6 +7,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.ErrorReports.ErrorGroup
   alias NervesHub.Firmwares.Firmware
+  alias NervesHub.HealthDetections.AlarmRule
   alias NervesHub.HealthDetections.AlarmSettings
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.HealthDetections.HealthStatusSettings
@@ -268,22 +269,29 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   end
 
   # ["added \"SoilProbe.*\" as Warning", "removed \"disk_full\"",
-  # "\"Probe.Timeout\" from Warning to Unhealthy", "any other from nothing to
-  # Warning"], in the order of the rules after the change, then those removed.
-  # A pattern is a device's name for its alarm, so it's quoted.
+  # "\"Probe.Timeout\" from Warning to Unhealthy", "\"disk_full\" from Warning
+  # to ignored", "any other from nothing to Warning"], in the order of the
+  # rules after the change, then those removed. Built-in rules are among them,
+  # so a product's own rule taking a built-in's place, or giving it back,
+  # reads as a change to it. A pattern is a device's name for its alarm, so
+  # it's quoted.
   defp rule_changes(%AlarmSettings{} = was, %AlarmSettings{} = now) do
-    before = Map.new(was.rules, &{&1.pattern, &1.counts_as})
-    kept = MapSet.new(now.rules, & &1.pattern)
+    before = was |> AlarmSettings.rules() |> Map.new(&{&1.pattern, AlarmRule.choice(&1)})
+    after_rules = AlarmSettings.rules(now)
+    kept = MapSet.new(after_rules, & &1.pattern)
 
     added_or_changed =
-      for %{pattern: pattern, counts_as: level} <- now.rules, Map.get(before, pattern) != level do
-        case Map.fetch(before, pattern) do
-          {:ok, was_level} -> "\"#{pattern}\" from #{counted_as(was_level)} to #{counted_as(level)}"
-          :error -> "added \"#{pattern}\" as #{counted_as(level)}"
+      for rule <- after_rules, choice = AlarmRule.choice(rule), Map.get(before, rule.pattern) != choice do
+        case Map.fetch(before, rule.pattern) do
+          {:ok, was_choice} -> "\"#{rule.pattern}\" from #{counted_as(was_choice)} to #{counted_as(choice)}"
+          :error -> "added \"#{rule.pattern}\" as #{counted_as(choice)}"
         end
       end
 
-    removed = for %{pattern: pattern} <- was.rules, not MapSet.member?(kept, pattern), do: "removed \"#{pattern}\""
+    removed =
+      for %{pattern: pattern} <- AlarmSettings.rules(was),
+          not MapSet.member?(kept, pattern),
+          do: "removed \"#{pattern}\""
 
     default =
       if was.default == now.default,
@@ -328,6 +336,7 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
   defp counted_as(:none), do: "nothing"
   defp counted_as(:warning), do: "Warning"
   defp counted_as(:unhealthy), do: "Unhealthy"
+  defp counted_as(:ignore), do: "ignored"
 
   # "3 drops in 60 minutes, confirmed 90 minutes on, ended after 2 hours connected"
   defp flapping_numbers(%FlappingSettings{} = settings) do

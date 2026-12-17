@@ -6,6 +6,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmsTest do
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.AlarmRule
   alias NervesHub.HealthDetections.AlarmSettings
+  alias NervesHub.HealthDetections.Detection
   alias NervesHub.Repo
 
   defp page_path(org, product, query), do: "/org/#{org.name}/#{product.name}/health#{query}"
@@ -20,6 +21,16 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmsTest do
 
   defp change(session, form, attrs) do
     unwrap(session, &(&1 |> form(form, %{"alarms" => attrs}) |> render_change()))
+  end
+
+  # The section reads the names raised in one task, then counts what each
+  # rule covers in another started once the first is done, so a fresh page
+  # waits for both.
+  defp settle(session) do
+    unwrap(session, fn view ->
+      render_async(view)
+      render_async(view)
+    end)
   end
 
   defp add_rule(session, pattern, counts_as) do
@@ -54,7 +65,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmsTest do
 
       conn
       |> visit(settings_path(org, product))
-      |> unwrap(&render_async/1)
+      |> settle()
       |> assert_has("#alarm-rule-default", text: "2 names raised")
       |> assert_has("#alarm-rule-default", text: "1 device")
       |> add_rule("Probe.*", "unhealthy")
@@ -133,6 +144,67 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmsTest do
              } = Repo.reload!(product).alarms
     end
 
+    test "list the built-in rule after the product's own, which can be changed but not removed", context do
+      %{conn: conn, user: user, org: org, product: product, device: device} = context
+      {:ok, _} = HealthDetections.save_alarms(product, %{rules: [%{pattern: "disk_full", counts_as: :warning}]}, user)
+      Fixtures.device_alarms_fixture(device, %{"NervesHubLink.UpdateInProgress" => nil})
+
+      conn
+      |> visit(settings_path(org, product))
+      |> settle()
+      |> assert_has("#alarm-rule-1 .font-mono", text: "NervesHubLink.UpdateInProgress")
+      |> assert_has("#alarm-rule-1-built-in", text: "Built in")
+      |> assert_has("#alarm-rule-1", text: "raised when a device is updating its firmware")
+      |> assert_has("#alarm-rule-1", text: "1 device raised now")
+      |> assert_has("#alarm-rule-1-level option[selected][value=ignore]")
+      |> refute_has("#alarm-rule-1-remove")
+      |> assert_has("#alarm-rule-0-remove")
+      |> assert_has("#alarm-rule-default-level")
+      |> refute_has("#alarm-rule-default-level option[value=ignore]")
+      |> assert_has("#alarms-ignoring", text: "An ignored alarm opens no detection")
+      |> assert_has("#settings-section-alarms-count", text: "1 rule")
+      |> change("#alarm-rules-form", %{"rules" => %{"1" => %{"counts_as" => "warning"}}})
+      |> assert_has("#alarm-rule-1", text: "was ignored")
+      |> click_button("#alarms-save", "Save")
+      |> assert_has("div", text: "Saved.")
+
+      assert %AlarmSettings{
+               rules: [
+                 %AlarmRule{pattern: "disk_full", counts_as: :warning},
+                 %AlarmRule{pattern: "NervesHubLink.UpdateInProgress", counts_as: :warning, ignore: false}
+               ]
+             } = Repo.reload!(product).alarms
+    end
+
+    test "a member who may ignores a name, told what saving ends", context do
+      %{conn: conn, user: user, org: org, product: product, firmware: firmware, device: device} = context
+      rules = [%{pattern: "disk_full", counts_as: :warning}]
+      {:ok, _} = HealthDetections.save_alarms(product, %{confirm_minutes: 0, rules: rules}, user)
+      second = Fixtures.device_fixture(org, product, firmware)
+      Fixtures.device_alarms_fixture(device, %{"disk_full" => "/data"})
+      Fixtures.device_alarms_fixture(second, %{"disk_full" => "/data"})
+
+      conn
+      |> visit(settings_path(org, product))
+      |> settle()
+      |> assert_has("#alarm-rule-0", text: "2 devices")
+      |> refute_has("#alarm-rule-0-ending")
+      |> change("#alarm-rules-form", %{"rules" => %{"0" => %{"counts_as" => "ignore"}}})
+      |> unwrap(&render_async/1)
+      |> assert_has("#alarm-rule-0-ending", text: "its 2 open detections end when you save")
+      |> assert_has("#alarm-rule-0", text: "2 devices raised now")
+      |> assert_has("#alarm-rule-0", text: "was Warning")
+      |> assert_has("#alarms-last-week-confirmed", text: "was 2")
+      |> click_button("#alarms-save", "Save")
+      |> assert_has("div", text: "Saved.")
+      |> refute_has("#alarm-rule-0-ending")
+
+      assert [:switched_off, :switched_off] =
+               [device, second]
+               |> Enum.map(&Repo.get_by!(Detection, device_id: &1.id, kind: :alarm))
+               |> Enum.map(& &1.end_reason)
+    end
+
     test "refuses minutes out of their range", %{conn: conn, org: org, product: product} do
       conn
       |> visit(settings_path(org, product))
@@ -155,7 +227,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmsTest do
 
       conn
       |> visit(settings_path(org, product))
-      |> unwrap(&render_async/1)
+      |> settle()
       |> assert_has("#alarms-last-week-confirmed", text: "1")
       |> assert_has("#alarms-last-week-warning", text: "0")
       |> change("#alarm-rules-form", %{"default" => "warning"})
@@ -196,7 +268,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsAlarmsTest do
       limited
       |> signed_in_conn()
       |> visit(settings_path(org, product))
-      |> assert_has("#alarm-rule-default", text: "every alarm")
+      |> assert_has("#alarm-rule-default", text: "every name no rule matches")
       |> refute_has("#alarms-last-week")
     end
   end

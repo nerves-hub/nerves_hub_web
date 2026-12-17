@@ -56,6 +56,7 @@ defmodule NervesHub.HealthDetections do
   alias NervesHub.HealthDetections.UpdateFailureSettings
   alias NervesHub.Products.Product
   alias NervesHub.Repo
+  alias NervesHub.Workers.OpenAlarmDetections
   alias NervesHub.Workers.RefreshHealthStatus
 
   # Postgres integer IDs; anything else from a URL is no product at all.
@@ -219,6 +220,13 @@ defmodule NervesHub.HealthDetections do
   that works out again the status of every device it could change
   (`Workers.RefreshHealthStatus`), in the same transaction. New minutes
   apply from the next check (`AlarmDetector.check/1`).
+
+  A name the save ignores has its open detections ended `:switched_off` and
+  its dismissed ones cleared in the same transaction
+  (`AlarmDetector.end_ignored/3`), and their devices' status worked out
+  again and announced once it commits. A change to the rules also queues
+  `Workers.OpenAlarmDetections`, which opens a detection for each device
+  with a name raised that the save stopped ignoring.
   """
   @spec save_alarms(Product.t(), map(), AuditLogs.actor()) ::
           {:ok, Product.t()} | {:error, :not_found | Ecto.Changeset.t()}
@@ -228,11 +236,19 @@ defmodule NervesHub.HealthDetections do
            {:ok, saved} <- locked |> Product.alarms_changeset(attrs) |> Repo.update(),
            was = alarm_settings(locked),
            now = alarm_settings(saved),
-           :ok <- RefreshHealthStatus.enqueue_if(saved.id, {was.default, was.rules} != {now.default, now.rules}) do
+           rules_changed? = AlarmSettings.rules(was) != AlarmSettings.rules(now),
+           :ok <- RefreshHealthStatus.enqueue_if(saved.id, rules_changed? or was.default != now.default),
+           :ok <- OpenAlarmDetections.enqueue_if(saved.id, rules_changed?) do
+        changes =
+          if rules_changed?,
+            do: saved |> AlarmDetector.end_ignored(now, DateTime.utc_now()) |> Status.update(),
+            else: []
+
         :ok = ProductTemplates.audit_alarm_settings_saved(actor, saved, was, now)
-        {:ok, saved}
+        {:ok, {saved, changes}}
       end
     end)
+    |> Status.announced()
   end
 
   @doc "How a product's devices' alarms are kept as detections, and what each counts as."
