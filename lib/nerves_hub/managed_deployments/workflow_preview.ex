@@ -67,17 +67,64 @@ defmodule NervesHub.ManagedDeployments.WorkflowPreview do
   end
 
   @doc """
-  The devices a new group would start with: those in `product` that carry
-  every one of `tags` (or any one, with `match: :any`) and are in no group,
+  The devices a new group would start with: those in `product` that are in
+  no group, report their firmware, and match as a group's conditions match a
+  device when it connects (`ManagedDeployments.matching_deployment_groups/2`),
   rolled up for `counts/2`.
+
+  Options:
+
+    * `:match` - `:all` (the default) for devices carrying every one of
+      `tags`, `:any` for those carrying one
+    * `:platform` and `:architecture` - the firmware's, when it's been picked
+    * `:version` - a version requirement, which a device's firmware version
+      has to meet. One that doesn't parse is left out, as the form refuses it.
   """
   @spec unassigned_fleet(Product.t(), [String.t()], keyword()) :: fleet()
   def unassigned_fleet(%Product{id: product_id}, tags, opts \\ []) do
     Device
     |> from(as: :device)
     |> where([device: d], d.product_id == ^product_id and is_nil(d.deployment_id))
+    |> where([device: d], not is_nil(d.firmware_metadata))
     |> where_tagged(tags, Keyword.get(opts, :match, :all))
+    |> where_firmware("platform", opts[:platform])
+    |> where_firmware("architecture", opts[:architecture])
+    |> where_version(opts[:version])
     |> rolled_up()
+  end
+
+  defp where_firmware(query, _key, value) when value in [nil, ""], do: query
+
+  defp where_firmware(query, key, value),
+    do: where(query, [device: d], fragment("?->>?", d.firmware_metadata, ^key) == ^value)
+
+  # Semantic versions can't be compared in SQL, so this reads the versions
+  # the devices run and keeps those that meet the requirement.
+  defp where_version(query, requirement) when requirement in [nil, ""], do: query
+
+  defp where_version(query, requirement) do
+    case Version.parse_requirement(requirement) do
+      {:ok, requirement} ->
+        versions =
+          query
+          |> where([device: d], is_nil(d.deleted_at))
+          |> distinct(true)
+          |> select([device: d], fragment("?->>'version'", d.firmware_metadata))
+          |> Repo.all()
+          |> Enum.filter(&meets?(&1, requirement))
+
+        where(query, [device: d], fragment("?->>'version'", d.firmware_metadata) in ^versions)
+
+      :error ->
+        query
+    end
+  end
+
+  defp meets?(version, requirement) do
+    case is_binary(version) && Version.parse(version) do
+      {:ok, version} -> Version.match?(version, requirement)
+      _unparsed -> false
+    end
   end
 
   defp where_tagged(query, [], _match), do: query

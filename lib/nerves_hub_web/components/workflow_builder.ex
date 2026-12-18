@@ -1510,7 +1510,7 @@ defmodule NervesHubWeb.Components.WorkflowBuilder do
   defp template_length(_steps, nil), do: ""
 
   defp template_length(steps, minutes) do
-    signs_off = if Enum.any?(steps, &(WorkflowDraft.kind(&1) == :approval)), do: ", then sign-off", else: ""
+    signs_off = if Enum.any?(steps, &(WorkflowDraft.kind(&1) == :approval)), do: " plus sign-off", else: ""
     " · #{about(total(minutes))}#{signs_off}"
   end
 

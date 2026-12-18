@@ -1003,6 +1003,12 @@ when adding or removing one.
   interface, in a task as the page opens, and the typical update time from
   `device_update_attempts`). Templates (`WorkflowTemplates`) are whole
   workflows with fixed values. Only saving needs `deployment_group:update`.
+  The new-group form (`live/deployment_groups/new.ex`) offers the templates
+  too, beside All at once, sized for the devices in no group that would match
+  it (`WorkflowPreview.unassigned_fleet/3`, counted in a task as its
+  conditions change). The one picked is saved as the group's workflow and
+  applies from its second release: a new group is empty until devices join,
+  so its first release has no steps to share them out with.
   Anything done to a release (creating or editing one, approving, skipping or
   retrying its workflow step, retrying or deleting its deltas), on these pages,
   the firmware and archive pages, Slack or the API, needs

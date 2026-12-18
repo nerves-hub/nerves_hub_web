@@ -3,7 +3,8 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
   Workflows to start from, in the workflow builder and when a group is made.
 
   Each is a whole workflow with fixed values, which the person changes in the
-  builder rather than answering questions first. Most cover a share of the
+  builder rather than answering questions first. A template has a `summary`
+  for the builder's gallery and a shorter `brief` for the new-group form. Most cover a share of the
   group (`match_percent`), so they fit a group of any size. Site by site is
   the exception: it takes the two tags most of the group's devices carry
   (`WorkflowPreview.fleet/1`), leaving out a tag every device has, and isn't
@@ -13,7 +14,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
   alias NervesHub.ManagedDeployments.WorkflowPreview
 
   @type key :: :canary | :sign_off | :rings | :cellular_last | :site_by_site | :scratch
-  @type t :: %{key: key(), name: String.t(), summary: String.t(), steps: [map()]}
+  @type t :: %{key: key(), name: String.t(), summary: String.t(), brief: String.t(), steps: [map()]}
 
   @keys [:canary, :sign_off, :rings, :cellular_last, :site_by_site]
 
@@ -57,6 +58,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
       key: :canary,
       name: name(:canary),
       summary: "Update 5% of the group, watch them for a day, then update the rest.",
+      brief: "5%, watch them for a day, then the rest.",
       steps: [
         update("Canary 5%", %{"match_percent" => 5}, 5, 1),
         watch("Watch canaries", 24 * 60, 2),
@@ -70,6 +72,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
       key: :sign_off,
       name: name(:sign_off),
       summary: "Update 5% of the group, then wait for someone to approve before the rest.",
+      brief: "5%, someone approves, then the rest.",
       steps: [
         update("Canary 5%", %{"match_percent" => 5}, 5, 1),
         sign_off("Sign-off"),
@@ -83,6 +86,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
       key: :rings,
       name: name(:rings),
       summary: "1% of the group, then 10% of the rest, then everyone, watching between each and approving the last.",
+      brief: "1%, then 10%, then everyone after sign-off.",
       steps: [
         update("Ring 1", %{"match_percent" => 1}, 5, 1),
         watch("Watch ring 1", 4 * 60, 1),
@@ -99,6 +103,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
       key: :cellular_last,
       name: name(:cellular_last),
       summary: "Devices on Wi-Fi or Ethernet first. Cellular ones go last, two at a time, once the rest went well.",
+      brief: "Wi-Fi and Ethernet first, cellular slowly.",
       steps: [
         update("Wi-Fi and Ethernet", %{"network_interfaces" => ["wifi", "ethernet"], "match_limit" => nil}, 20, 5),
         watch("Watch Wi-Fi and Ethernet", 12 * 60, 3),
@@ -114,6 +119,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
           key: :site_by_site,
           name: name(:site_by_site),
           summary: "One tag at a time, such as a site or a customer, watching each before the next.",
+          brief: "Its two biggest tags, watching each.",
           steps: [
             update(step_name(first), %{"tags" => [first], "match_limit" => nil}, 20, 5),
             watch(step_name("Watch #{first}"), 24 * 60, 3),
@@ -133,6 +139,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
       key: :scratch,
       name: name(:scratch),
       summary: "One step that updates every device, to build on.",
+      brief: "One step that updates every device.",
       steps: [rest("Remaining devices", 10)]
     }
   end

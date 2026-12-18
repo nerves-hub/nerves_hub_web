@@ -156,6 +156,22 @@ defmodule NervesHub.ManagedDeployments.WorkflowPreviewTest do
       assert %{total: 2} = WorkflowPreview.unassigned_fleet(product, [])
     end
 
+    test "a new group's devices run its firmware's platform, architecture and version", context do
+      %{org: org, product: product, firmware: firmware} = context
+      Fixtures.device_fixture(org, product, firmware)
+      Fixtures.device_fixture(org, product, firmware, %{platform: "elsewhere"})
+
+      assert %{total: 2} = WorkflowPreview.unassigned_fleet(product, [])
+      assert %{total: 1} = WorkflowPreview.unassigned_fleet(product, [], platform: firmware.platform)
+      assert %{total: 0} = WorkflowPreview.unassigned_fleet(product, [], architecture: "something-else")
+
+      assert %{total: 2} = WorkflowPreview.unassigned_fleet(product, [], version: "== #{firmware.version}")
+      assert %{total: 0} = WorkflowPreview.unassigned_fleet(product, [], version: "> 99.0.0")
+
+      # The form refuses one that doesn't parse, so it narrows nothing here.
+      assert %{total: 2} = WorkflowPreview.unassigned_fleet(product, [], version: "soon")
+    end
+
     test "how long an update takes: the group's, the product's, or an assumed 5 minutes", context do
       %{deployment_group: deployment_group, product: product, firmware: firmware} = context
       assert WorkflowPreview.typical_update(deployment_group) == {300, :assumed}

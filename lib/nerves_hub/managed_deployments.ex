@@ -908,11 +908,11 @@ defmodule NervesHub.ManagedDeployments do
     Ecto.Changeset.change(%DeploymentGroup{})
   end
 
-  @spec create_deployment_group(map(), Product.t(), Firmware.t(), AuditLogs.actor()) ::
+  @spec create_deployment_group(map(), Product.t(), Firmware.t(), AuditLogs.actor(), keyword()) ::
           {:ok, DeploymentGroup.t()} | {:error, Changeset.t()}
-  def create_deployment_group(params, %Product{} = product, firmware, actor) do
+  def create_deployment_group(params, %Product{} = product, firmware, actor, opts \\ []) do
     Repo.transact(fn ->
-      changeset = DeploymentGroup.create_changeset(params, product, firmware, actor)
+      changeset = DeploymentGroup.create_changeset(params, product, firmware, actor, opts)
 
       with {:ok, deployment_group} <- Repo.insert(changeset) do
         DeploymentGroupTemplates.audit_deployment_created(actor, deployment_group)
