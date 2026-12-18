@@ -338,16 +338,6 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             status={devices_status(@status)}
           />
           <.nav_link
-            :if={@status.every_device? and @current_scope.product.extensions.components}
-            id="nav-components"
-            label="Components"
-            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/components"}
-            selected={@selected_tab == :components}
-            icon="lucide-microchip"
-            selected_icon="lucide-microchip--bold"
-            status={components_status(@status)}
-          />
-          <.nav_link
             :if={@status.every_device?}
             id="nav-deployment-groups"
             label="Deployment groups"
@@ -359,34 +349,38 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             count={@status.deployment_groups}
           />
 
-          <.divider />
+          <%!-- Every link here is product-wide, so a member who sees only
+                some devices gets neither them nor their divider. --%>
+          <%= if @status.every_device? do %>
+            <.divider />
 
-          <.nav_link
-            :if={@status.every_device?}
-            id="nav-firmware"
-            label="Firmware"
-            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/firmware"}
-            selected={@selected_tab == :firmware}
-            icon="lucide-binary"
-            selected_icon="lucide-binary--bold"
-          />
-          <.nav_link
-            :if={@status.every_device?}
-            id="nav-archives"
-            label="Archives"
-            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/archives"}
-            selected={@selected_tab == :archives}
-            icon="lucide-archive"
-            selected_icon="lucide-archive--bold"
-          />
-          <.nav_link
-            id="nav-support-scripts"
-            label="Support scripts"
-            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts"}
-            selected={@selected_tab == :support_scripts}
-            icon="lucide-file-code-corner"
-            selected_icon="lucide-file-code-corner--bold"
-          />
+            <.nav_link
+              id="nav-firmware"
+              label="Firmware"
+              path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/firmware"}
+              selected={@selected_tab == :firmware}
+              icon="lucide-binary"
+              selected_icon="lucide-binary--bold"
+            />
+            <.nav_link
+              :if={@current_scope.product.extensions.components}
+              id="nav-components"
+              label="Components"
+              path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/components"}
+              selected={@selected_tab == :components}
+              icon="lucide-microchip"
+              selected_icon="lucide-microchip--bold"
+              status={components_status(@status)}
+            />
+            <.nav_link
+              id="nav-archives"
+              label="Archives"
+              path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/archives"}
+              selected={@selected_tab == :archives}
+              icon="lucide-archive"
+              selected_icon="lucide-archive--bold"
+            />
+          <% end %>
 
           <.divider />
 
@@ -415,6 +409,14 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             selected_icon="lucide-heart-pulse--bold"
             pill={health_signals_pill(@status)}
             pill_label={health_signals_label(@status)}
+          />
+          <.nav_link
+            id="nav-support-scripts"
+            label="Support scripts"
+            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/scripts"}
+            selected={@selected_tab == :support_scripts}
+            icon="lucide-file-code-corner"
+            selected_icon="lucide-file-code-corner--bold"
           />
 
           <%= if @status.every_device? do %>
