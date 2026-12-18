@@ -159,7 +159,8 @@ defmodule NervesHubWeb.Components.ProductSidebar do
       %{
         every_device?: true,
         online: online,
-        health: Map.get(Health.status_counts_by_product([product.id]), product.id, @no_health),
+        # The Devices line's fallback reads the same two counts.
+        health: not_healthy,
         attention: Devices.attention_count(product, scope.user),
         deployment_groups: Map.get(ManagedDeployments.count_by_product([product.id]), product.id, 0),
         approvals: Workflows.awaiting_approval_in_products([product.id]),
