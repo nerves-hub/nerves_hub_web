@@ -24,6 +24,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
   alias NervesHub.ManagedDeployments.DeploymentWorkflowStep
   alias NervesHub.ManagedDeployments.Monitor
   alias NervesHub.ManagedDeployments.Workflows
+  alias NervesHub.ManagedDeployments.WorkflowTemplates
   alias NervesHubWeb.Components.DeploymentGroups
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.Switch
@@ -225,15 +226,15 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
 
         <div class="flex min-w-0 flex-col gap-4 max-sm:gap-3">
           <section id="settings-workflow" class={card_class()}>
-            <.card_header title="Workflow" description="The steps each release walks through, uploaded as JSON.">
+            <.card_header title="Workflow" description="The steps each release walks through.">
               <:action :if={@deployment_group.workflow_definition && @can_update?}>
-                <.button id="replace-workflow" size="sm" type="label" for={@uploads.workflow_definition.ref}>
-                  <span class="lucide-upload" aria-hidden="true"></span> Replace
+                <.button id="edit-workflow" size="sm" type="link" navigate={workflow_path(@current_scope, @deployment_group)}>
+                  <span class="lucide-pencil" aria-hidden="true"></span> Edit
                 </.button>
               </:action>
               <:action :if={!@deployment_group.workflow_definition && @can_update?}>
                 <.button id="upload-workflow" size="sm" type="label" for={@uploads.workflow_definition.ref}>
-                  <span class="lucide-upload" aria-hidden="true"></span> Upload
+                  <span class="lucide-upload" aria-hidden="true"></span> Upload JSON
                 </.button>
               </:action>
             </.card_header>
@@ -242,9 +243,39 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
               <.live_file_input upload={@uploads.workflow_definition} />
             </form>
 
-            <p :if={@steps == []} class="border-t border-line-default px-4 py-3.5 text-ui/4.5 text-content-muted">
-              No workflow. Each release goes to every device in the group at once, {@deployment_group.concurrent_updates} at a time.
-            </p>
+            <div :if={@steps == []} class="border-t border-line-default px-4 py-3.5">
+              <p class="text-ui/4.5 text-content-muted">
+                No workflow. Each release goes to every device in the group at once, {@deployment_group.concurrent_updates} at a time.
+              </p>
+              <div :if={@can_update?} id="workflow-start-from" class="mt-3">
+                <p class="mb-1.5 text-label text-content-muted uppercase">Start from</p>
+                <div class="flex flex-wrap gap-1.5">
+                  <.link
+                    :for={key <- template_keys(@available_tags)}
+                    navigate={workflow_path(@current_scope, @deployment_group, template: key)}
+                    class="flex h-7 items-center rounded border border-line-control bg-surface-raised px-2.5 text-ui text-content-body hover:border-line-strong hover:text-content-strong"
+                  >
+                    {WorkflowTemplates.name(key)}
+                  </.link>
+                </div>
+              </div>
+            </div>
+            <div
+              :if={@steps == [] and @can_update?}
+              class="flex items-center justify-between gap-4 border-t border-line-default px-4 py-3.5 max-sm:flex-col max-sm:items-stretch max-sm:gap-3"
+            >
+              <p class="text-xs/4 text-content-muted">A new workflow applies from the next release.</p>
+              <.button
+                id="build-workflow"
+                size="sm"
+                style="primary"
+                type="link"
+                navigate={workflow_path(@current_scope, @deployment_group)}
+                class="shrink-0 whitespace-nowrap"
+              >
+                <span class="lucide-plus" aria-hidden="true"></span> Build a workflow
+              </.button>
+            </div>
 
             <ol :if={@steps != []} id="workflow-steps" class="border-t border-line-default">
               <li
@@ -807,6 +838,17 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
 
   # The definition as a file to save, without a round trip: a `download`
   # link to a data URL, which <.link> takes as a {scheme, rest} pair.
+  defp workflow_path(scope, deployment_group, query \\ []) do
+    ~p"/org/#{scope.org}/#{scope.product}/deployment_groups/#{deployment_group.name}/workflow?#{query}"
+  end
+
+  # Site by site splits the group by its tags, so it needs a product with two.
+  defp template_keys(available_tags) do
+    if length(available_tags) >= 2,
+      do: WorkflowTemplates.keys(),
+      else: List.delete(WorkflowTemplates.keys(), :site_by_site)
+  end
+
   defp workflow_download(%{workflow_definition: definition}) do
     {:data,
      "application/json;charset=utf-8," <> URI.encode(Jason.encode!(definition, pretty: true), &URI.char_unreserved?/1)}

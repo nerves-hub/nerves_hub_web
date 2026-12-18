@@ -1126,4 +1126,24 @@ defmodule NervesHub.AccountsTest do
       assert %{name: ["can't be blank"]} = errors_on(changeset)
     end
   end
+
+  describe "members_with_permission/2" do
+    test "lists the members whose role grants it, built-in or custom" do
+      admin = Fixtures.user_fixture(%{name: "Ana Lind"})
+      org = Fixtures.org_fixture(admin)
+
+      viewer = Fixtures.user_fixture(%{name: "Vera"})
+      {:ok, _} = Accounts.add_org_user(org, viewer, %{role: :view})
+
+      lead = Fixtures.user_fixture(%{name: "Mira Holm"})
+      role = Fixtures.org_role_fixture(org, %{name: "Release lead", permissions: ["deployment_group:release:manage"]})
+      {:ok, org_user} = Accounts.add_org_user(org, lead, %{role: :view})
+      {:ok, _} = Accounts.change_org_user_role(org_user, role)
+
+      members = Accounts.members_with_permission(org, :"deployment_group:release:manage")
+
+      assert Enum.map(members, & &1.user.name) == ["Ana Lind", "Mira Holm"]
+      assert %{org_role: %{name: "Release lead"}} = List.last(members)
+    end
+  end
 end

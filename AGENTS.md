@@ -990,6 +990,19 @@ when adding or removing one.
   `deployment_group:toggle_delta_updates`, as it does in the API, and saving
   drops the field for a member without it). There's no Devices tab: the header's device count links to the
   devices list, filtered to the group.
+  A group's workflow is built on its own page
+  (`live/deployment_groups/workflow.ex`, at `.../deployment_groups/:name/workflow`,
+  drawn by `components/workflow_builder.ex`), which the Settings tab's Workflow
+  card links to, with a link per template. It edits a draft
+  (`ManagedDeployments.WorkflowDraft`, the definition's own step maps, so a
+  saved draft is what an upload would be) as a pipeline of steps, dragged into
+  place by the `WorkflowPipeline` hook or moved with buttons, with a panel for
+  the step picked and a JSON view of the same draft. Each step shows how many
+  of the group's devices it would cover and the release how long it would take
+  (`WorkflowPreview`, which reads the devices once, rolled up by tags and
+  interface, in a task as the page opens, and the typical update time from
+  `device_update_attempts`). Templates (`WorkflowTemplates`) are whole
+  workflows with fixed values. Only saving needs `deployment_group:update`.
   Anything done to a release (creating or editing one, approving, skipping or
   retrying its workflow step, retrying or deleting its deltas), on these pages,
   the firmware and archive pages, Slack or the API, needs
