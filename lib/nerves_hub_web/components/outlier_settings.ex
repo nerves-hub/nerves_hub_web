@@ -426,7 +426,11 @@ defmodule NervesHubWeb.Components.OutlierSettings do
 
   # A minimum as typed: empty or 0 is none.
   defp parse_least(text) do
-    case String.trim(String.replace(to_string(text), ",", "")) do
+    text
+    |> to_string()
+    |> String.trim()
+    |> without_thousands()
+    |> case do
       "" ->
         {:ok, nil}
 
@@ -439,10 +443,21 @@ defmodule NervesHubWeb.Components.OutlierSettings do
     end
   end
 
-  # A stored number as a person would type it: 5 rather than 5.0.
+  # "1,500" is 1500. Any other comma, such as the decimal comma in "0,5", is
+  # left for `Float.parse/1` to refuse, so the field shows as invalid rather
+  # than saving a number ten times larger.
+  defp without_thousands(text) do
+    if Regex.match?(~r/^\d{1,3}(,\d{3})+(\.\d+)?$/, text),
+      do: String.replace(text, ",", ""),
+      else: text
+  end
+
+  # A stored number as a person would type it: 5 rather than 5.0. Anything
+  # else is its shortest exact form, which `parse_least/1` reads back as the
+  # same number, so a saved minimum never looks changed.
   defp input_number(nil), do: ""
   defp input_number(value) when value == trunc(value), do: Integer.to_string(trunc(value))
-  defp input_number(value), do: value |> Float.round(4) |> Float.to_string()
+  defp input_number(value), do: Float.to_string(value)
 
   # Each row with its family, grouped in the order the families are listed
   # and, within one, in the draft's order.

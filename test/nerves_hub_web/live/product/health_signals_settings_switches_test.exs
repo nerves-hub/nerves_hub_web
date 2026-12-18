@@ -294,6 +294,41 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       )
     end
 
+    test "a decimal comma is refused rather than read as a number ten times larger, and a thousands comma is read",
+         %{conn: conn, org: org, product: product} do
+      typed = fn least ->
+        %{"metrics" => %{"2" => %{"key" => "load_5min", "direction" => "either", "least" => least}}}
+      end
+
+      conn
+      |> visit(outliers_path(org, product))
+      |> settled()
+      |> unwrap(&(&1 |> form("#outlier-settings-form", typed.("0,5")) |> render_change()))
+      |> assert_has(row("load_5min") <> " input[aria-invalid]")
+      |> assert_has("#outliers-save[disabled]")
+      |> unwrap(&(&1 |> form("#outlier-settings-form", typed.("1,500")) |> render_change()))
+      |> refute_has(row("load_5min") <> " input[aria-invalid]")
+      |> unwrap(&(&1 |> form("#outlier-settings-form") |> render_submit()))
+      |> settled()
+      |> assert_has("[role=alert]", text: "Saved.")
+
+      assert %OutlierMetric{min_difference: 1500.0} =
+               product |> Repo.reload!() |> Outliers.settings() |> Enum.find(&(&1.key == "load_5min"))
+    end
+
+    test "a saved minimum finer than four decimals comes back as itself", context do
+      %{conn: conn, org: org, product: product, user: user} = context
+      metrics = Outliers.default_settings() ++ [%OutlierMetric{key: "wifi_rssi", min_difference: 0.00002}]
+      {:ok, product} = Anomalies.save_outliers(product, %{enabled: true, metrics: metrics}, user)
+
+      conn
+      |> visit(outliers_path(org, product))
+      |> settled()
+      |> refute_has("#outliers-unsaved")
+      |> refute_has(row("wifi_rssi"), text: "changed")
+      |> assert_has("#outliers-save[disabled]")
+    end
+
     test "a changed metric no group of ten reported says so, not that no device did", context do
       %{conn: conn, org: org, product: product, user: user, weak: weak, now: now} = context
       Fixtures.hourly_metrics_fixture(weak, "other-build", now, 8, %{"soil_moisture" => 40.0})
