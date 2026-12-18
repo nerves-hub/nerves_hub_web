@@ -31,6 +31,7 @@ defmodule NervesHubWeb.Components.WorkflowBuilder do
   attr(:json_error, :string, default: nil)
   attr(:gallery?, :boolean, required: true)
   attr(:fleet, :map, default: nil)
+  attr(:fleet_failed?, :boolean, default: false)
   attr(:counts, :list, default: nil)
   attr(:minutes, :list, default: nil)
   attr(:update_seconds, :any, default: nil)
@@ -473,7 +474,11 @@ defmodule NervesHubWeb.Components.WorkflowBuilder do
     >
       <span class="text-label text-content-muted uppercase">Each release takes</span>
       <span class="text-ui text-content-muted">
-        {if @blocked, do: @blocked, else: "Working it out from the group's devices…"}
+        {cond do
+          @blocked -> @blocked
+          @fleet_failed? -> "Couldn't be worked out: the group's devices didn't load. Reload the page to try again."
+          true -> "Working it out from the group's devices…"
+        end}
       </span>
     </div>
 

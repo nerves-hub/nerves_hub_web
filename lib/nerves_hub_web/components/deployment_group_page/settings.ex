@@ -836,8 +836,6 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
 
   defp step_limit(_step), do: ""
 
-  # The definition as a file to save, without a round trip: a `download`
-  # link to a data URL, which <.link> takes as a {scheme, rest} pair.
   defp workflow_path(scope, deployment_group, query \\ []) do
     ~p"/org/#{scope.org}/#{scope.product}/deployment_groups/#{deployment_group.name}/workflow?#{query}"
   end
@@ -849,6 +847,8 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
       else: List.delete(WorkflowTemplates.keys(), :site_by_site)
   end
 
+  # The definition as a file to save, without a round trip: a `download`
+  # link to a data URL, which <.link> takes as a {scheme, rest} pair.
   defp workflow_download(%{workflow_definition: definition}) do
     {:data,
      "application/json;charset=utf-8," <> URI.encode(Jason.encode!(definition, pretty: true), &URI.char_unreserved?/1)}

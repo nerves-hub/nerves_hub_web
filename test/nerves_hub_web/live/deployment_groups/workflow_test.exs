@@ -39,6 +39,20 @@ defmodule NervesHubWeb.Live.DeploymentGroups.WorkflowTest do
              Repo.reload(deployment_group).workflow_definition
   end
 
+  test "Visual leaves the templates for the pipeline", %{
+    conn: conn,
+    org: org,
+    product: product,
+    deployment_group: deployment_group
+  } do
+    conn
+    |> visit(builder_path(org, product, deployment_group))
+    |> assert_has("#workflow-templates-gallery")
+    |> click_button("Visual")
+    |> refute_has("#workflow-templates-gallery")
+    |> assert_has("#workflow-pipeline")
+  end
+
   test "steps are added after the one picked, edited and removed", %{
     conn: conn,
     org: org,

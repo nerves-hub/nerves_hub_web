@@ -46,6 +46,16 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplatesTest do
     assert length(WorkflowTemplates.list(@fleet)) == length(WorkflowTemplates.keys())
   end
 
+  # A step that covers every device it matches waits for offline ones too,
+  # and can't be skipped until it fails, so it would hold a release for good.
+  test "every update step covers a share or a count, never every device it matches" do
+    for template <- WorkflowTemplates.list(@fleet),
+        %{"type" => "update_devices", "matching_conditions" => conditions} <- template.steps do
+      assert is_integer(conditions["match_percent"]) or is_integer(conditions["match_limit"]),
+             "#{template.key} has a step with no limit"
+    end
+  end
+
   test "takes a key as an event sends it" do
     assert %{key: :rings} = WorkflowTemplates.get("rings", @fleet)
     assert WorkflowTemplates.get("unknown", @fleet) == nil

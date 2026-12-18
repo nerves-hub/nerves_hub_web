@@ -4,7 +4,13 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
 
   Each is a whole workflow with fixed values, which the person changes in the
   builder rather than answering questions first. A template has a `summary`
-  for the builder's gallery and a shorter `brief` for the new-group form. Most cover a share of the
+  for the builder's gallery and a shorter `brief` for the new-group form.
+
+  No template has a step that covers every device it matches. Such a step
+  waits for each of them, offline ones too, and a step that's waiting can only
+  be skipped once it fails, so one device that never comes back would hold the
+  release there. A step meant for a whole set of devices (a network, a tag)
+  covers 80% of them instead, and the last step takes the rest. Most cover a share of the
   group (`match_percent`), so they fit a group of any size. Site by site is
   the exception: it takes the two tags most of the group's devices carry
   (`WorkflowPreview.fleet/1`), leaving out a tag every device has, and isn't
@@ -17,6 +23,10 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
   @type t :: %{key: key(), name: String.t(), summary: String.t(), brief: String.t(), steps: [map()]}
 
   @keys [:canary, :sign_off, :rings, :cellular_last, :site_by_site]
+
+  # The share of a whole set of devices a step covers, leaving room for the
+  # ones offline as it starts. See the moduledoc.
+  @most 80
 
   @doc "Every template's key, in the order they're offered, without Start from scratch."
   def keys(), do: @keys
@@ -102,12 +112,12 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
     %{
       key: :cellular_last,
       name: name(:cellular_last),
-      summary: "Devices on Wi-Fi or Ethernet first. Cellular ones go last, two at a time, once the rest went well.",
+      summary: "Most devices on Wi-Fi or Ethernet first. Cellular ones go last, two at a time, once those went well.",
       brief: "Wi-Fi and Ethernet first, cellular slowly.",
       steps: [
-        update("Wi-Fi and Ethernet", %{"network_interfaces" => ["wifi", "ethernet"], "match_limit" => nil}, 20, 5),
+        update("Wi-Fi and Ethernet", %{"network_interfaces" => ["wifi", "ethernet"], "match_percent" => @most}, 20, 5),
         watch("Watch Wi-Fi and Ethernet", 12 * 60, 3),
-        rest("Cellular", 2)
+        rest("Cellular and the rest", 2)
       ]
     }
   end
@@ -121,9 +131,9 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
           summary: "One tag at a time, such as a site or a customer, watching each before the next.",
           brief: "Its two biggest tags, watching each.",
           steps: [
-            update(step_name(first), %{"tags" => [first], "match_limit" => nil}, 20, 5),
+            update(step_name(first), %{"tags" => [first], "match_percent" => @most}, 20, 5),
             watch(step_name("Watch #{first}"), 24 * 60, 3),
-            update(step_name(second), %{"tags" => [second], "match_limit" => nil}, 20, 5),
+            update(step_name(second), %{"tags" => [second], "match_percent" => @most}, 20, 5),
             watch(step_name("Watch #{second}"), 24 * 60, 3),
             rest("The rest", 10)
           ]

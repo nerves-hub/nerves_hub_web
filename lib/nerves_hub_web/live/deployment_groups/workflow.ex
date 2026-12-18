@@ -56,6 +56,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Workflow do
     |> assign(:gallery?, can_edit? and is_nil(saved))
     |> assign(:pending_template, params["template"])
     |> assign(:fleet, nil)
+    |> assign(:fleet_failed?, false)
     |> assign(:update_seconds, nil)
     |> assign(:can_edit?, can_edit?)
     |> assign(:available_tags, Devices.distinct_tags_for_product(product))
@@ -85,8 +86,9 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Workflow do
     |> noreply()
   end
 
-  # The page works without counts, so a failure only leaves them out.
-  def handle_async(:fleet, {:exit, _reason}, socket), do: noreply(socket)
+  # The page works without counts, so a failure only leaves them out, and
+  # the estimate says it couldn't be worked out rather than wait for it.
+  def handle_async(:fleet, {:exit, _reason}, socket), do: noreply(assign(socket, :fleet_failed?, true))
 
   # A template from the Settings tab's links waits for the devices when it's
   # made from them; Site by site is.
@@ -235,7 +237,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Workflow do
   @decorate requires_membership()
   def handle_event("mode", %{"mode" => "visual"}, socket) do
     case read_json(socket) do
-      {:ok, socket} -> socket |> assign(mode: :visual, json: nil) |> noreply()
+      {:ok, socket} -> socket |> assign(mode: :visual, json: nil, gallery?: false) |> noreply()
       {:error, socket} -> noreply(socket)
     end
   end
@@ -384,6 +386,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Workflow do
         json_error={@json_error}
         gallery?={@gallery?}
         fleet={@fleet}
+        fleet_failed?={@fleet_failed?}
         counts={@counts}
         minutes={@minutes}
         update_seconds={@update_seconds}

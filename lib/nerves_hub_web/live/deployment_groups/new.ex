@@ -222,18 +222,11 @@ defmodule NervesHubWeb.Live.DeploymentGroups.New do
 
   @impl Phoenix.LiveView
   def handle_async(:matching, {:ok, {fleet, update_seconds}}, socket) do
-    # Site by site goes once fewer than two tags are left to take, and the
-    # form goes back to All at once rather than keep a choice it doesn't show.
-    rollout =
-      if socket.assigns.rollout == "all_at_once" or WorkflowTemplates.get(socket.assigns.rollout, fleet),
-        do: socket.assigns.rollout,
-        else: "all_at_once"
-
     socket
     |> assign(:matching, fleet)
     |> assign(:update_seconds, update_seconds)
     |> assign(:rollout_options, rollout_options(fleet, update_seconds))
-    |> assign(:rollout, rollout)
+    |> keep_offered_rollout()
     |> noreply()
   end
 
@@ -242,7 +235,19 @@ defmodule NervesHubWeb.Live.DeploymentGroups.New do
     socket
     |> assign(:matching, :unavailable)
     |> assign(:rollout_options, rollout_options(nil, nil))
+    |> keep_offered_rollout()
     |> noreply()
+  end
+
+  # Site by site goes once fewer than two tags are left to take, or the count
+  # fails. The form goes back to All at once rather than keep a choice it no
+  # longer shows, which would make the group without a workflow.
+  defp keep_offered_rollout(socket) do
+    %{rollout: rollout, rollout_options: options} = socket.assigns
+
+    if Enum.any?(options, &(&1.key == rollout)),
+      do: socket,
+      else: assign(socket, :rollout, "all_at_once")
   end
 
   # The devices the group would start with, read again as its matching
