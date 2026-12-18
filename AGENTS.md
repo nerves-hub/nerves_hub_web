@@ -228,7 +228,11 @@ when adding or removing one.
   is walked a step at a time (`Workflows`, `WorkflowCoordinator`), unless it
   keeps the current release's firmware: steps stage firmware, so it gets
   none. Each step transition is announced to webhooks and Slack
-  (`WorkflowEvents`).
+  (`WorkflowEvents`). An update step covers a number of the devices it
+  matches (`match_limit`, null for every one, 10 when its conditions don't
+  say) or a share of them (`match_percent`), which `Workflows.start_step/2`
+  works out into a `match_limit` from what earlier steps left, as the step
+  starts.
   A `monitor` step updates nothing: it watches the devices earlier update
   steps updated (or only the last one's, `watch: previous_step`) for
   `duration_minutes`, and stops the rollout once as many as its

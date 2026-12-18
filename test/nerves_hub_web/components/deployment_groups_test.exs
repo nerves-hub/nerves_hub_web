@@ -22,6 +22,32 @@ defmodule NervesHubWeb.Components.DeploymentGroupsTest do
 
       assert DeploymentGroups.step_detail(step) == "Up to 1 device"
     end
+
+    test "names a share until the step starts, then the number it came to" do
+      step = %DeploymentWorkflowStep{
+        type: :update_devices,
+        matching_conditions: %DeploymentWorkflowStep.Conditions{tags: ["LTE"], match_percent: 5, match_limit: 10}
+      }
+
+      assert DeploymentGroups.step_detail(step) == "Tagged LTE, 5% of them"
+
+      started = %{
+        step
+        | started_at: ~N[2026-12-18 10:00:00],
+          matching_conditions: %{step.matching_conditions | match_limit: 53}
+      }
+
+      assert DeploymentGroups.step_detail(started) == "Tagged LTE, up to 53 devices (5%)"
+    end
+
+    test "says nothing of a limit when the step covers every device it matches" do
+      step = %DeploymentWorkflowStep{
+        type: :update_devices,
+        matching_conditions: %DeploymentWorkflowStep.Conditions{tags: ["gothenburg"], match_limit: nil}
+      }
+
+      assert DeploymentGroups.step_detail(step) == "Tagged gothenburg"
+    end
   end
 
   describe "step_bars/1" do

@@ -584,18 +584,36 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
   def step_detail(%{type: :monitor} = step, steps),
     do: "Watches #{watched_name(step, steps)} for #{duration(step.monitor.duration_minutes)}"
 
-  def step_detail(%{matching_conditions: conditions}, _steps) do
+  def step_detail(%{matching_conditions: conditions} = step, _steps) do
     tags = (conditions && conditions.tags) || []
-    limit = conditions && conditions.match_limit
 
     [
       tags != [] && "Tagged #{Enum.join(tags, ", ")}",
-      limit && "up to #{ngettext("1 device", "%{count} devices", limit)}"
+      step_limit_phrase(step)
     ]
     |> Enum.filter(& &1)
     |> Enum.join(", ")
     |> upcase_first()
   end
+
+  @doc """
+  How many devices an update step covers at most, as a phrase to follow
+  which devices: "up to 5 devices", or for a share of them, "5% of them"
+  until the step starts and works out its number, then "up to 53 devices
+  (5%)". Nil for a step that covers every device it matches.
+  """
+  @spec step_limit_phrase(DeploymentWorkflowStep.t()) :: String.t() | nil
+  def step_limit_phrase(%{matching_conditions: %{match_percent: percent, match_limit: limit}, started_at: started_at})
+      when is_integer(percent) do
+    if started_at && limit,
+      do: "up to #{ngettext("1 device", "%{count} devices", limit)} (#{percent}%)",
+      else: "#{percent}% of them"
+  end
+
+  def step_limit_phrase(%{matching_conditions: %{match_limit: limit}}) when is_integer(limit),
+    do: "up to #{ngettext("1 device", "%{count} devices", limit)}"
+
+  def step_limit_phrase(_step), do: nil
 
   @doc """
   Capitalizes the first letter of a sentence and leaves the rest as written,

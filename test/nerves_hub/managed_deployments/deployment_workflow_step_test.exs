@@ -49,6 +49,29 @@ defmodule NervesHub.ManagedDeployments.DeploymentWorkflowStepTest do
       assert conditions.match_limit == 20
     end
 
+    # Conditions without a limit have always meant 10 devices, so a step that
+    # covers every device it matches says so with null.
+    test "a null match limit is kept, where leaving it out gets 10" do
+      conditions = fn matching ->
+        Changeset.get_field(
+          DeploymentWorkflowStep.new_changeset(%{"name" => "Site", "matching_conditions" => matching}, 1),
+          :matching_conditions
+        )
+      end
+
+      assert conditions.(%{"tags" => ["gothenburg"], "match_limit" => nil}).match_limit == nil
+      assert conditions.(%{"tags" => ["gothenburg"]}).match_limit == 10
+    end
+
+    test "a share keeps the default limit until the step starts" do
+      step = %{"name" => "Canary", "matching_conditions" => %{"match_percent" => 5}}
+
+      conditions = Changeset.get_field(DeploymentWorkflowStep.new_changeset(step, 1), :matching_conditions)
+
+      assert conditions.match_percent == 5
+      assert conditions.match_limit == 10
+    end
+
     test "unknown matching conditions are dropped rather than carried through" do
       step = %{"name" => "Canary", "matching_conditions" => %{"tags" => ["canary"], "nonsense" => "value"}}
 

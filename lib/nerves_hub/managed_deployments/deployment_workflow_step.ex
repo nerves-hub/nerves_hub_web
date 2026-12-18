@@ -42,7 +42,17 @@ defmodule NervesHub.ManagedDeployments.DeploymentWorkflowStep do
         default: []
       )
 
+      # How many devices the step covers at most: a number, or nil for every
+      # device it matches. A definition that gives conditions without either
+      # limit gets 10.
       field(:match_limit, :integer, default: 10)
+
+      # A share of the devices the step matches, from 1 to 100, which
+      # `Workflows.start_step/2` works out into `match_limit` as the step
+      # starts. Until then `match_limit` keeps its default, so a node on an
+      # earlier release that starts the step covers 10 devices rather than
+      # every one.
+      field(:match_percent, :integer)
     end
 
     field(:concurrency, :integer, default: 10)
@@ -211,8 +221,8 @@ defmodule NervesHub.ManagedDeployments.DeploymentWorkflowStep do
   defp matching_conditions(conditions) when is_map(conditions) do
     cast(
       %__MODULE__.Conditions{},
-      Map.take(conditions, ["tags", "network_interfaces", "match_limit"]),
-      [:tags, :network_interfaces, :match_limit]
+      Map.take(conditions, ["tags", "network_interfaces", "match_limit", "match_percent"]),
+      [:tags, :network_interfaces, :match_limit, :match_percent]
     )
   end
 

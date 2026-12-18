@@ -47,9 +47,15 @@
                 }
               },
               "match_limit": {
-                "description": "How many devices this step covers at most",
-                "type": "integer",
+                "description": "How many devices this step covers at most. Defaults to 10 when matching_conditions is given; null covers every device that matches. Give this or match_percent, not both.",
+                "type": ["integer", "null"],
                 "exclusiveMinimum": 0
+              },
+              "match_percent": {
+                "description": "How many devices this step covers at most, as a percentage of the devices it matches that earlier steps haven't taken, worked out as the step starts. Give this or match_limit, not both.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 100
               }
             }
           },

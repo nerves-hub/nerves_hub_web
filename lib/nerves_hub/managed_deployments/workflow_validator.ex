@@ -24,9 +24,10 @@ defmodule NervesHub.ManagedDeployments.WorkflowValidator do
 
   Beyond the schema, a `monitor` step needs `duration_minutes`, and an
   `update_devices` step before it: it watches the devices earlier steps
-  updated, so one with none would have nothing to watch. Both are checked
-  here rather than in the schema, whose conditional errors don't say which
-  field is missing.
+  updated, so one with none would have nothing to watch. And a step's
+  matching conditions limit it with `match_limit` or `match_percent`, not
+  both. These are checked here rather than in the schema, whose conditional
+  errors don't say which field is wrong.
   """
   @spec validate(term()) :: :ok | {:error, [String.t()]}
   def validate(definition) when is_map(definition) do
@@ -45,7 +46,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowValidator do
       |> Enum.reduce({[], false}, fn {step, index}, {errors, updated?} ->
         case Map.get(step, "type", "update_devices") do
           "update_devices" ->
-            {errors, true}
+            {limit_errors(step, index) ++ errors, true}
 
           "monitor" ->
             {monitor_errors(step, index, updated?) ++ errors, updated?}
@@ -57,6 +58,14 @@ defmodule NervesHub.ManagedDeployments.WorkflowValidator do
 
     if errors == [], do: :ok, else: {:error, Enum.reverse(errors)}
   end
+
+  defp limit_errors(%{"matching_conditions" => %{"match_limit" => _, "match_percent" => _}}, index) do
+    [
+      "steps/#{index}/matching_conditions: Give match_limit or match_percent, not both: a step covers a number of devices or a share of them."
+    ]
+  end
+
+  defp limit_errors(_step, _index), do: []
 
   # Prepended in reverse, as `check_steps/1` gathers them.
   defp monitor_errors(step, index, updated?) do

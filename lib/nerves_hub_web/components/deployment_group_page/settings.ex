@@ -750,11 +750,11 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
   defp step_covers(%{type: :approval_required}), do: "Someone approves before it goes on"
   defp step_covers(%{type: :catch_all}), do: "Everything else that matches"
 
-  defp step_covers(%{matching_conditions: conditions}) do
-    conditions = conditions || %{tags: [], network_interfaces: [], match_limit: nil}
+  defp step_covers(%{matching_conditions: nil}), do: "Every device"
 
+  defp step_covers(%{matching_conditions: conditions}) do
     [
-      conditions.match_limit && "Up to #{count_noun(conditions.match_limit, "device", "devices")}",
+      covers_how_many(conditions),
       conditions.tags != [] && "tagged #{Enum.join(conditions.tags, ", ")}",
       conditions.network_interfaces not in [nil, []] && "on #{Enum.join(conditions.network_interfaces, " or ")}"
     ]
@@ -762,6 +762,12 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
     |> Enum.join(" ")
     |> DeploymentGroups.upcase_first()
   end
+
+  # A share is worked out as the step starts, and a step that hasn't started
+  # is all this card shows.
+  defp covers_how_many(%{match_percent: percent}) when is_integer(percent), do: "#{percent}% of the devices"
+  defp covers_how_many(%{match_limit: nil}), do: "Every device"
+  defp covers_how_many(%{match_limit: limit}), do: "Up to #{count_noun(limit, "device", "devices")}"
 
   # How a monitor step judges the devices it watches.
   defp monitor_judges(%{monitor: monitor}) do
