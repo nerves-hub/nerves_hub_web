@@ -384,20 +384,6 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
           <.divider />
 
-          <%= if @status.every_device? do %>
-            <.nav_link
-              :if={@current_scope.product.extensions.error_reports}
-              id="nav-errors"
-              label="Errors"
-              path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/errors"}
-              selected={@selected_tab == :errors}
-              icon="lucide-circle-exclamation-point"
-              selected_icon="lucide-circle-exclamation-point--bold"
-              pill={(@status.errors || 0) > 0 && {:alert, "#{delimited(@status.errors)} open"}}
-              rail_count={@status.errors}
-            />
-          <% end %>
-
           <%!-- Every product's, to a member who sees only some devices too,
                 since the page lists only theirs. --%>
           <.nav_link
@@ -409,6 +395,17 @@ defmodule NervesHubWeb.Components.ProductSidebar do
             selected_icon="lucide-heart-pulse--bold"
             pill={health_signals_pill(@status)}
             pill_label={health_signals_label(@status)}
+          />
+          <.nav_link
+            :if={@status.every_device? and @current_scope.product.extensions.error_reports}
+            id="nav-errors"
+            label="Errors"
+            path={~p"/org/#{@current_scope.org}/#{@current_scope.product}/errors"}
+            selected={@selected_tab == :errors}
+            icon="lucide-circle-exclamation-point"
+            selected_icon="lucide-circle-exclamation-point--bold"
+            pill={(@status.errors || 0) > 0 && {:alert, "#{delimited(@status.errors)} open"}}
+            rail_count={@status.errors}
           />
           <.nav_link
             id="nav-support-scripts"
