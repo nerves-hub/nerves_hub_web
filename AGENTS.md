@@ -990,7 +990,9 @@ when adding or removing one.
   through `Workflows.act_on_held_step/3` so a step somebody already dealt with
   is refused) is in `components/deployment_groups.ex`, along
   with the form fields the Releases and Settings tabs draw (`field_class/2`,
-  `textarea_class/2`, `select_control/1`).
+  `textarea_class/2`, `select_control/1`). Past six steps, the list's step
+  bars and trail name only the step the release is on, since ten names don't
+  fit across a card or a row.
   The group page asks before pausing or resuming the group and before moving
   devices into or out of it (`components/deployment_group_page/dialogs.ex`).
   One `@confirm` assign drives every dialog on the page, approve and skip

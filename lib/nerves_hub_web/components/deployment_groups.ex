@@ -395,29 +395,49 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
     end
   end
 
+  # How many steps fit side by side with their names: in a line, or as bars
+  # with their names and counts under them in a card. A workflow can have
+  # more, and past this only the step the release is on is named.
+  @labelled_steps 6
+
   @doc """
   A group's steps in a line, each an icon and a name, joined by short rules.
+  With more steps than fit on a line, only the step under way, held or
+  stopped is named, and the others' names are in their titles.
   """
   attr(:steps, :list, required: true)
   attr(:class, :any, default: nil)
 
   def step_trail(assigns) do
+    assigns = assign(assigns, :compact?, length(assigns.steps) > @labelled_steps)
+
     ~H"""
-    <ol class={["flex flex-wrap items-center gap-x-2 gap-y-1", @class]} aria-label="Steps">
-      <li :for={{step, index} <- Enum.with_index(@steps)} class="flex items-center gap-2">
-        <span :if={index > 0} class="h-px w-4 shrink-0 bg-line-strong" aria-hidden="true"></span>
+    <ol class={["flex flex-wrap items-center gap-y-1", (@compact? && "gap-x-1.5") || "gap-x-2", @class]} aria-label="Steps">
+      <li
+        :for={{step, index} <- Enum.with_index(@steps)}
+        class={["flex items-center", (@compact? && "gap-1.5") || "gap-2"]}
+        title={@compact? and not current?(step) and step_name(step)}
+      >
+        <span :if={index > 0} class={["h-px shrink-0 bg-line-strong", (@compact? && "w-2") || "w-4"]} aria-hidden="true"></span>
         <span class="flex items-center gap-1">
           <.step_icon step={step} />
-          <span class={["text-xs whitespace-nowrap", step_name_class(step)]}>{step_name(step)}</span>
+          <span class={["text-xs whitespace-nowrap", step_name_class(step), (@compact? and not current?(step)) && "sr-only"]}>
+            {step_name(step)}
+          </span>
         </span>
       </li>
     </ol>
     """
   end
 
+  # Whether a step is the one the release is on: under way, held or stopped.
+  defp current?(step), do: step_state(step) in [:running, :awaiting, :failed]
+
   @doc """
   A group's steps side by side, each a bar filled by how far it has got, with
-  its name and counts under it unless `labels` is false.
+  its name and counts under it unless `labels` is false. With more steps than
+  fit that way, one line under the bars names the step the release is on and
+  how far it has got instead.
   """
   attr(:steps, :list, required: true)
   attr(:step_counts, :map, required: true)
@@ -425,18 +445,57 @@ defmodule NervesHubWeb.Components.DeploymentGroups do
   attr(:class, :any, default: nil)
 
   def step_bars(assigns) do
+    labelled? = assigns.labels and length(assigns.steps) <= @labelled_steps
+
+    assigns =
+      assign(assigns,
+        labelled?: labelled?,
+        current: assigns.labels and not labelled? and current_step(assigns.steps)
+      )
+
     ~H"""
-    <ol class={["flex gap-1", @class]} aria-label="Steps">
-      <li :for={step <- @steps} class="flex min-w-0 flex-1 flex-col gap-1.5">
-        <.step_bar step={step} counts={Map.get(@step_counts, step.id, %{devices: 0, updated: 0, failed: 0})} />
-        <div :if={@labels} class="flex min-w-0 flex-col gap-0.5">
-          <span class="line-clamp-2 text-xs text-content-body">{step_name(step)}</span>
-          <.step_progress step={step} counts={Map.get(@step_counts, step.id, %{devices: 0, updated: 0, failed: 0})} />
-        </div>
-      </li>
-    </ol>
+    <div class={["flex flex-col gap-1.5", @class]}>
+      <ol class="flex gap-1" aria-label="Steps">
+        <li :for={step <- @steps} class="flex min-w-0 flex-1 flex-col gap-1.5">
+          <.step_bar step={step} counts={Map.get(@step_counts, step.id, %{devices: 0, updated: 0, failed: 0})} />
+          <div :if={@labelled?} class="flex min-w-0 flex-col gap-0.5">
+            <span class="line-clamp-2 text-xs text-content-body">{step_name(step)}</span>
+            <.step_progress step={step} counts={Map.get(@step_counts, step.id, %{devices: 0, updated: 0, failed: 0})} />
+          </div>
+          <span :if={!@labelled?} class="sr-only">{step_name(step)}</span>
+        </li>
+      </ol>
+      <div :if={@labels and not @labelled?} class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs">
+        <%= case @current do %>
+          <% nil -> %>
+            <span class="text-content-muted">All {length(@steps)} steps done</span>
+          <% {step, number} -> %>
+            <span class={["max-w-full truncate font-medium", current_step_class(step_state(step))]}>
+              Step {number} of {length(@steps)} · {step_name(step)}
+            </span>
+            <span :if={step_state(step) == :waiting} class="shrink-0 text-2xs text-content-faint">Not yet</span>
+            <span :if={step_state(step) != :waiting} class="shrink-0">
+              <.step_progress step={step} counts={Map.get(@step_counts, step.id, %{devices: 0, updated: 0, failed: 0})} />
+            </span>
+        <% end %>
+      </div>
+    </div>
     """
   end
+
+  # The step a release is on, with its number: the one under way, held or
+  # stopped, or else the next to start. Nil once every step is done.
+  defp current_step(steps) do
+    numbered = Enum.with_index(steps, 1)
+
+    Enum.find(numbered, fn {step, _number} -> current?(step) end) ||
+      Enum.find(numbered, fn {step, _number} -> step_state(step) == :waiting end)
+  end
+
+  defp current_step_class(:awaiting), do: "text-waiting-content"
+  defp current_step_class(:failed), do: "text-alert-content"
+  defp current_step_class(:waiting), do: "text-content-muted"
+  defp current_step_class(_state), do: "text-content-strong"
 
   attr(:step, :map, required: true)
   attr(:counts, :map, required: true)
