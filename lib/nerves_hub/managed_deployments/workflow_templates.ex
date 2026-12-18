@@ -7,9 +7,9 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplates do
   for the builder's gallery and a shorter `brief` for the new-group form.
 
   No template has a step that covers every device it matches. Such a step
-  waits for each of them, offline ones too, and a step that's waiting can only
-  be skipped once it fails, so one device that never comes back would hold the
-  release there. A step meant for a whole set of devices (a network, a tag)
+  waits for each of them, offline ones too, and while `Workflows.skip_step/4`
+  can skip it, the web UI only offers to skip a step that has failed. So one
+  device that never comes back would hold the release there. A step meant for a whole set of devices (a network, a tag)
   covers 80% of them instead, and the last step takes the rest. Most cover a share of the
   group (`match_percent`), so they fit a group of any size. Site by site is
   the exception: it takes the two tags most of the group's devices carry

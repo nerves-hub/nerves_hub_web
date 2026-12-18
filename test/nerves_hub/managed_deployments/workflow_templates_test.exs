@@ -47,7 +47,8 @@ defmodule NervesHub.ManagedDeployments.WorkflowTemplatesTest do
   end
 
   # A step that covers every device it matches waits for offline ones too,
-  # and can't be skipped until it fails, so it would hold a release for good.
+  # and the web UI only offers to skip a failed step, so it would hold a
+  # release for good.
   test "every update step covers a share or a count, never every device it matches" do
     for template <- WorkflowTemplates.list(@fleet),
         %{"type" => "update_devices", "matching_conditions" => conditions} <- template.steps do
