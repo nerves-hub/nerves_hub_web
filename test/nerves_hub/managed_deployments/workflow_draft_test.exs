@@ -44,8 +44,8 @@ defmodule NervesHub.ManagedDeployments.WorkflowDraftTest do
       assert Enum.map(steps, &WorkflowDraft.kind/1) == [:update, :approval, :catch_all]
     end
 
-    test "can't make a workflow longer than six steps" do
-      steps = draft(List.duplicate(canary(), 5))
+    test "can't make a workflow longer than ten steps" do
+      steps = draft(List.duplicate(canary(), 9))
 
       refute WorkflowDraft.room?(steps)
       assert {:error, :full} = WorkflowDraft.insert(steps, :update, 0)

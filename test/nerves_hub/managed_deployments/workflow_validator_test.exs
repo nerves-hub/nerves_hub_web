@@ -28,6 +28,14 @@ defmodule NervesHub.ManagedDeployments.WorkflowValidatorTest do
     assert Enum.any?(errors, &(&1 =~ "steps"))
   end
 
+  test "a definition takes up to ten steps" do
+    steps = for number <- 1..11, do: %{"name" => "Step #{number}"}
+
+    assert :ok = WorkflowValidator.validate(definition(Enum.take(steps, 10)))
+    assert {:error, errors} = WorkflowValidator.validate(definition(steps))
+    assert Enum.any?(errors, &(&1 =~ "steps"))
+  end
+
   describe "step names" do
     test "an update_devices step needs a name" do
       assert {:error, errors} = WorkflowValidator.validate(definition([%{"concurrent_updates" => 5}]))

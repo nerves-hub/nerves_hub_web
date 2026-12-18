@@ -30,6 +30,7 @@ import LogDayStarts from "./hooks/logDayStarts.js"
 import { OtpInputHook, mountAll as mountOtpInputs, mountModeToggles as mountOtpModeToggles } from "./otpInput.js"
 import PageVisible from "./hooks/pageVisible.js"
 import ScriptAutocomplete from "./hooks/scriptAutocomplete.js"
+import StepFlow from "./hooks/stepFlow.js"
 import SharedSecretClipboardClick from "./hooks/sharedSecretClipboardClick.js"
 import SidebarToggle from "./hooks/sidebarToggle.js"
 import SupportScriptOutput from "./hooks/supportScriptOutput.js"
@@ -94,6 +95,7 @@ let liveSocket = new LiveSocket("/live", Socket, {
     SharedSecretClipboardClick,
     SidebarToggle,
     ScriptAutocomplete,
+    StepFlow,
     SupportScriptOutput,
     TagAutocomplete,
     ThemeSwitcher,

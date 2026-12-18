@@ -61,8 +61,9 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.WorkflowApprovalTest do
     |> visit_group(org, product, deployment_group)
     |> assert_has("#deployment-group-callout", text: "Step 1, Sign-off, is waiting for approval.")
     |> assert_has("#deployment-group-callout button", text: "Approve and continue")
-    |> assert_has("#step-1", text: "Check the canaries look healthy")
-    |> assert_has("#step-1", text: "Needs approval")
+    |> assert_has("#step-1 > div:not([data-step-popover])", text: "Needs approval · Waiting")
+    |> assert_has("#step-popover-1", text: "Step 1 of 2 · Needs approval")
+    |> assert_has("#step-popover-1", text: "Check the canaries look healthy")
     |> assert_has("#deployment-group-header", text: "Awaiting approval")
   end
 
