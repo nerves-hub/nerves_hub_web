@@ -43,8 +43,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFlappingTest do
       not_yet = suspected(second, %{metadata: %{"drops" => [], "interface" => "cellular"}})
 
       conn
-      |> visit("/org/#{org.name}/#{product.name}/devices")
-      |> assert_has("#nav-health-signals", text: "2 open")
       |> visit(page_path(org, product, "?tab=detections"))
       |> click_link("#detection-kind-flapping", "Flapping connections")
       |> assert_has("#detection-kind-flapping[aria-pressed=true]", text: "2")

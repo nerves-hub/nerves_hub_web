@@ -148,7 +148,9 @@ the member has no link. It reads
 Postgres alone, through the member's scope, so a member who sees only
 some devices sees only theirs. A member who sees every device also gets
 the change since yesterday under each count, read from
-`device_health_history` in ClickHouse.
+`device_health_history` in ClickHouse. The sidebar's link to the page
+counts the same devices its summary does, Unhealthy and Warning together,
+red while any is Unhealthy.
 
 Anomalies and outliers are on the Overview only where the Detections tab
 lists them for the member: anomalies where they're visible, and the

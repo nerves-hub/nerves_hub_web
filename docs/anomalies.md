@@ -143,17 +143,17 @@ other open anomalies under "Also needs attention for".
 
 ## The Health signals page
 
-Where a product's anomalies are visible, its sidebar links to its Health
-signals page (`/org/:org_name/:product_name/health`,
-`NervesHubWeb.Live.Product.HealthSignals`) with the number open. The old
+Anomalies are listed on a product's Health signals page
+(`/org/:org_name/:product_name/health`,
+`NervesHubWeb.Live.Product.HealthSignals`), whose sidebar link counts the
+devices that aren't healthy, whatever made them so. The old
 `/anomalies` address redirects to its Detections tab with Anomalies picked.
 The tab lists every detection the member may see in one list (see
 [health_detections.md](health_detections.md)); a rail beside it picks
 Anomalies, where they're visible, and Outliers, where they're shown, alone
 or with other kinds. It
 reads through the person's scope like every other read, so a member limited
-to tagged devices sees only theirs, and the sidebar counts only those, and
-leaves out a deleted device's.
+to tagged devices sees only theirs, and leaves out a deleted device's.
 
 - **Anomalies:** open, split by what each does to health (the suspected
   last), each with what the metric reads now against its usual range, when it

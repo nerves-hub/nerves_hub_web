@@ -8,7 +8,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   warnings. Components the
   components that need attention, Deployment groups the group
   count and any release awaiting approval, Errors the open issues, Health signals the
-  open anomalies, flapping connections and failing updates, and Notifications the total. Offline devices are never shown, since every product has some. On the
+  devices that aren't healthy, and Notifications the total. Offline devices are never shown, since every product has some. On the
   rail a dot or count on the icon stands in for the line, and a tooltip spells it
   out. Figures are counted synchronously when the product changes, so links don't
   shift as they arrive, and they never update live. The one exception is the
@@ -19,11 +19,10 @@ defmodule NervesHubWeb.Components.ProductSidebar do
   some devices gets none of the product-wide pages or figures, except the online
   count and the Health signals link, which cover only the devices they can see.
   Every product has the Health signals link, since every device has a
-  health status. Its count is the open anomalies, where they're visible
-  (`Anomalies.visible?/2`, so in preview only to server admins), flapping
-  connections, where they're looked for (`HealthDetections.available?/0`),
-  and failing updates. Outliers aren't counted, since that would read
-  ClickHouse on every page. The root carries
+  health status. Its count is the devices that aren't healthy, Unhealthy
+  and Warning together (`HealthDetections.Overview.not_healthy/2`), the
+  same number the page's summary and Overview give: red while any is
+  Unhealthy, amber while they're all at Warning. The root carries
   `data-attention` with the most severe status, which the phone top bar's menu
   button shows as a dot (see `app.css`).
   """
@@ -31,13 +30,11 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
   alias NervesHub.Accounts
   alias NervesHub.Accounts.Scope
-  alias NervesHub.Anomalies
   alias NervesHub.Devices
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.Health
   alias NervesHub.ErrorReports
-  alias NervesHub.HealthDetections
-  alias NervesHub.HealthDetections.UpdateFailures
+  alias NervesHub.HealthDetections.Overview
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.Workflows
   alias NervesHub.ProductNotifications
@@ -125,33 +122,26 @@ defmodule NervesHubWeb.Components.ProductSidebar do
 
   ## Figures
 
-  # The open anomalies, flapping connections and failing updates, violet
-  # while an anomaly is among them.
-  defp health_signals_pill(%{anomalies: anomalies, flapping: flapping, update_failures: failing}) do
-    case {anomalies || 0, (anomalies || 0) + (flapping || 0) + failing} do
-      {_anomalies, 0} -> false
-      {0, open} -> {:neutral, "#{delimited(open)} open"}
-      {_anomalies, open} -> {:anomaly, "#{delimited(open)} open"}
-    end
-  end
+  # The devices that aren't healthy, red while any is Unhealthy.
+  defp health_signals_pill(%{not_healthy: %{unhealthy: 0, warning: 0}}), do: false
+  defp health_signals_pill(%{not_healthy: %{unhealthy: 0, warning: warning}}), do: {:warning, delimited(warning)}
 
-  defp health_signals_label(%{anomalies: anomalies, flapping: flapping, update_failures: failing}) do
-    [
-      anomalies && Fleet.count_noun(anomalies, "open anomaly", "open anomalies"),
-      flapping && Fleet.count_noun(flapping, "open flapping connection", "open flapping connections"),
-      if(failing > 0, do: Fleet.count_noun(failing, "device failing updates", "devices failing updates"))
-    ]
-    |> Enum.reject(&is_nil/1)
-    |> Enum.join(", ")
-    |> then(&if(&1 != "", do: &1))
+  defp health_signals_pill(%{not_healthy: %{unhealthy: unhealthy, warning: warning}}),
+    do: {:alert, delimited(unhealthy + warning)}
+
+  # As the page's summary says it.
+  defp health_signals_label(%{not_healthy: %{unhealthy: unhealthy, warning: warning}}) do
+    case unhealthy + warning do
+      0 -> nil
+      1 -> "1 device isn't healthy"
+      count -> "#{delimited(count)} devices aren't healthy"
+    end
   end
 
   # Everything the links show for the scope's product.
   defp load_status(%Scope{product: product} = scope) do
     online = Products.get_product_counts(scope, product.id)
-    anomalies = if Anomalies.visible?(scope, product), do: Anomalies.open_count(scope, product)
-    flapping = if HealthDetections.available?(), do: HealthDetections.open_count(scope, product)
-    update_failures = UpdateFailures.open_count(scope, product)
+    not_healthy = Overview.not_healthy(scope, product)
 
     if Scope.devices_limited?(scope) do
       %{
@@ -163,24 +153,21 @@ defmodule NervesHubWeb.Components.ProductSidebar do
         errors: nil,
         components: nil,
         notifications: nil,
-        anomalies: anomalies,
-        flapping: flapping,
-        update_failures: update_failures
+        not_healthy: not_healthy
       }
     else
       %{
         every_device?: true,
         online: online,
-        health: Map.get(Health.status_counts_by_product([product.id]), product.id, @no_health),
+        # The Devices line's fallback reads the same two counts.
+        health: not_healthy,
         attention: Devices.attention_count(product, scope.user),
         deployment_groups: Map.get(ManagedDeployments.count_by_product([product.id]), product.id, 0),
         approvals: Workflows.awaiting_approval_in_products([product.id]),
         errors: if(product.extensions.error_reports, do: ErrorReports.status_counts(product).unresolved),
         components: if(product.extensions.components, do: Components.product_missing_count(product)),
         notifications: ProductNotifications.count(product),
-        anomalies: anomalies,
-        flapping: flapping,
-        update_failures: update_failures
+        not_healthy: not_healthy
       }
     end
   end
@@ -567,7 +554,7 @@ defmodule NervesHubWeb.Components.ProductSidebar do
           <.status_dot class={["size-1.5", tone_dot(elem(@status, 0))]} />
           <.status_text text={elem(@status, 1)} />
         </span>
-        <span :if={@pill} class={if elem(@pill, 0) == :alert, do: "text-red-300", else: "text-zinc-300"}>
+        <span :if={@pill} class={if elem(@pill, 0) in [:alert, :warning], do: tooltip_text(elem(@pill, 0)), else: "text-zinc-300"}>
           {@pill_label || elem(@pill, 1)}
         </span>
       </span>
@@ -597,9 +584,11 @@ defmodule NervesHubWeb.Components.ProductSidebar do
     """
   end
 
-  defp rail_marker(%{pill: {:anomaly, _text}} = assigns) do
+  defp rail_marker(%{pill: {tone, _text}} = assigns) when tone in [:alert, :warning] do
+    assigns = assign(assigns, :tone, tone)
+
     ~H"""
-    <span class="absolute -top-0.5 -right-0.5 hidden size-1.75 rounded-full bg-anomaly ring-2 ring-surface-muted collapsed:block"></span>
+    <span class={["absolute -top-0.5 -right-0.5 hidden size-1.75 rounded-full ring-2 ring-surface-muted collapsed:block", tone_dot(@tone)]}></span>
     """
   end
 

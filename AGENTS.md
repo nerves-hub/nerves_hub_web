@@ -481,8 +481,9 @@ when adding or removing one.
   for a member who isn't a server admin, outliers list the ones
   `Insights.Outliers.find/3` finds instead. Those aren't detections, so
   they're picked alone: picking them unpicks the other kinds. The
-  sidebar link carries `open_count/2` plus `HealthDetections.open_count/2`.
-  Each product watches up to
+  sidebar link carries the devices that aren't healthy, Unhealthy and
+  Warning together (`HealthDetections.Overview.not_healthy/2`), the number
+  the page's summary gives. Each product watches up to
   seven metrics, each for a rise or a fall with a minimum change
   (`Anomalies.metrics/1`, the defaults until it saves its own with
   `save_metrics/3`). A save moves `products.anomaly_metrics_version` on, ends
@@ -860,7 +861,7 @@ when adding or removing one.
   `components/product_sidebar.ex` is the sidebar's product
   half on a product's pages (`Layouts.sidebar/1`): the product switcher and
   the page links, each carrying what needs looking at on its page (devices
-  that need attention, a release awaiting approval, open errors, open anomalies), counted as the page
+  that need attention, a release awaiting approval, open errors, devices that aren't healthy), counted as the page
   mounts. On a phone the sidebar is a drawer, and the top bar reads menu
   button, then the page's breadcrumb (or the product and page names when it
   has none), then the avatar, which holds the user menu the drawer leaves out.
