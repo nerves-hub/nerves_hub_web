@@ -1209,7 +1209,7 @@ defmodule NervesHubWeb.Components.WorkflowBuilder do
       <section class="border-line-default px-6 py-5 lg:border-r">
         <.column_head label="What it does">
           <p class="text-ui text-content-body">
-            Holds the release{if @before, do: " after #{@before["name"]}", else: ""} until someone approves it. It never times out, and skipping it lets the release carry on too.
+            Holds the release{if @before, do: " after #{@before["name"]}", else: ""} until someone approves it. It never times out.
           </p>
           <p class="mt-3 mb-1.5 text-xs text-content-muted">On the group's Overview it shows as</p>
           <div class="flex items-center gap-3 rounded-card border border-primary/30 bg-notice-soft px-3.5 py-2.5" aria-hidden="true">
@@ -1220,8 +1220,7 @@ defmodule NervesHubWeb.Components.WorkflowBuilder do
                 {delimited(@updated)} updated so far. {delimited(@after_it)} go once it's approved.
               </span>
             </span>
-            <span class="rounded border border-line-control bg-surface-raised px-2.5 py-1 text-xs text-content-strong">Skip</span>
-            <span class="rounded bg-primary px-2.5 py-1 text-xs font-medium text-white">Approve</span>
+            <span class="rounded bg-primary px-2.5 py-1 text-xs font-medium text-white">Approve and continue</span>
           </div>
         </.column_head>
       </section>
