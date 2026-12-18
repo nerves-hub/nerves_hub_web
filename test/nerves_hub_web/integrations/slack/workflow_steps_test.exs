@@ -265,6 +265,43 @@ defmodule NervesHubWeb.Integrations.Slack.WorkflowStepsTest do
       assert {:error, :not_retryable} = WorkflowSteps.perform(click(:retry, failed))
       assert private_reply() == "Only a failed step can be retried, and *Canary* is running."
     end
+
+    test "a monitor step isn't watched again while the devices that stopped it are still worse", context do
+      %{deployment_group: deployment_group, org_key: org_key, tmp_dir: tmp_dir, user: user} = context
+      :ok = link!(user)
+
+      workflow = %{
+        "version" => 1,
+        "steps" => [
+          %{"name" => "Canary", "matching_conditions" => %{"tags" => ["canary"]}},
+          %{"name" => "Watch", "type" => "monitor", "duration_minutes" => 60, "failure_tolerance" => %{"devices" => 1}}
+        ]
+      }
+
+      {:ok, deployment_group} =
+        ManagedDeployments.update_deployment_group(deployment_group, %{workflow_definition: workflow}, user)
+
+      newer = Fixtures.firmware_fixture(org_key, deployment_group.product, %{version: "0.0.3", dir: tmp_dir})
+
+      {:ok, {release, _}} =
+        ManagedDeployments.create_deployment_release(deployment_group, newer, nil, user, %{}, broadcast: false)
+
+      {:ok, deployment_group} = ManagedDeployments.get_deployment_group(deployment_group.id)
+
+      # The canary is claimed but still on its old firmware, which the watch
+      # counts as reverted.
+      assert Workflows.claim_devices(deployment_group, step(release, 1)) == 1
+      now = NaiveDateTime.utc_now(:second)
+      NervesHub.Repo.update!(Ecto.Changeset.change(step(release, 1), status: :completed, finished_at: now))
+      watch = NervesHub.Repo.update!(Ecto.Changeset.change(step(release, 2), status: :in_progress, started_at: now))
+      {:ok, failed} = Workflows.fail_step(deployment_group, watch, 1)
+
+      assert {:error, :still_stopped} = WorkflowSteps.perform(click(:retry, failed))
+      assert step(release, 2).status == :error
+
+      assert private_reply() =~
+               "Watching *Watch* again would stop it at once: 1 device it watches is still worse. Dismiss what's behind its status in"
+    end
   end
 
   describe "who may" do

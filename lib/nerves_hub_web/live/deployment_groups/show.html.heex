@@ -119,6 +119,9 @@
       deltas={@deltas}
       released_by={@released_by}
       components={@components}
+      watch_rows={@watch_rows}
+      watch_show_all={@watch_show_all}
+      labels={@labels}
       current_scope={@current_scope}
       time_zone={@time_zone}
     />
@@ -166,4 +169,15 @@
   </div>
 
   <Dialogs.confirm_dialog :if={@confirm} confirm={@confirm} deployment_group={@deployment_group} />
+
+  <DetectionDismissal.dialog
+    :if={@watch_dismiss}
+    id="watch-dismiss"
+    title={"Dismiss #{HealthTimeline.name(@watch_dismiss.detection, @labels)} on #{@watch_dismiss.detection.device.identifier}?"}
+    dismissing={@watch_dismiss}
+    options={DetectionDismissal.options(@watch_dismiss.detection)}
+    effect={DetectionDismissal.effect(@watch_dismiss.detection, @watch_dismiss.detection.device.latest_health, @labels)}
+  >
+    {DetectionDismissal.description(@watch_dismiss.detection, @product, @watch_dismiss.detection.device.latest_health, @labels)}
+  </DetectionDismissal.dialog>
 </NervesHubWeb.Layouts.sidebar>

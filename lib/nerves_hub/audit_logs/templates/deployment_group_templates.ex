@@ -68,6 +68,22 @@ defmodule NervesHub.AuditLogs.DeploymentGroupTemplates do
   end
 
   @doc """
+  A monitor step stopped the rollout: `count` of the devices it watches got
+  worse after updating, which is at or over its tolerance.
+
+  The deployment group is the actor, as for `audit_workflow_step_failed/3`.
+  """
+  def audit_monitor_step_failed(deployment_group, step, count) do
+    description = """
+    Workflow step #{step.number} (#{DeploymentWorkflowStep.label(step)}) stopped the rollout for deployment group #{deployment_group.name}.
+    #{count} device(s) it watches got worse after updating, which is at or over the step's tolerance.
+    No further devices will be updated for this release until the step is retried or skipped.
+    """
+
+    AuditLogs.audit!(deployment_group, deployment_group, description)
+  end
+
+  @doc """
   Somebody approved, skipped or retried a workflow step. `via` names where
   they did it when it was not the deployment group's page, such as a Slack
   user.

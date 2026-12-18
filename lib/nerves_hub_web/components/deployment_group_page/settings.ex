@@ -22,6 +22,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.ManagedDeployments.DeploymentWorkflowStep
+  alias NervesHub.ManagedDeployments.Monitor
   alias NervesHub.ManagedDeployments.Workflows
   alias NervesHubWeb.Components.DeploymentGroups
   alias NervesHubWeb.Components.Dialog
@@ -112,6 +113,8 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
         can_toggle_deltas?: authorized?(:"deployment_group:toggle_delta_updates", assigns.current_scope),
         steps: Workflows.definition_steps(assigns.deployment_group.workflow_definition)
       )
+
+    assigns = assign(assigns, :blind_monitor, blind_monitor(assigns.steps, assigns.current_scope.product))
 
     ~H"""
     <div id="deployment-group-settings" class="@container flex flex-col gap-4 p-4 max-sm:gap-3 sm:p-6">
@@ -249,11 +252,35 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
                 class="grid grid-cols-[1.25rem_minmax(0,9rem)_minmax(0,1fr)_auto] items-center gap-x-3 border-b border-line-subtle px-4 py-2.5 text-ui/4.5 last:border-b-0 max-sm:grid-cols-[1.25rem_minmax(0,1fr)_auto]"
               >
                 <span class="flex size-5 items-center justify-center rounded-full border border-line-default text-xs text-content-muted tabular-nums">{step.number}</span>
-                <span class="truncate font-medium text-content-strong">{DeploymentWorkflowStep.label(step)}</span>
-                <span class="text-content-body max-sm:hidden">{step_covers(step)}</span>
+                <span class="flex min-w-0 flex-col items-start gap-1">
+                  <span class="max-w-full truncate font-medium text-content-strong">{DeploymentWorkflowStep.label(step)}</span>
+                  <span :if={step.type == :monitor} class="flex h-4.5 items-center gap-1 rounded bg-surface-muted px-1.25 text-2xs font-medium text-content-muted">
+                    <span class="lucide-eye--bold size-3" aria-hidden="true"></span> Monitor
+                  </span>
+                </span>
+                <span :if={step.type != :monitor} class="text-content-body max-sm:hidden">{step_covers(step)}</span>
+                <span :if={step.type == :monitor} class="flex flex-col text-content-body max-sm:hidden">
+                  <span>{DeploymentGroups.step_detail(%{step | description: nil}, @steps)}</span>
+                  <span class="text-xs text-content-muted">{monitor_judges(step)}</span>
+                </span>
                 <span class="text-xs whitespace-nowrap text-content-muted">{step_limit(step)}</span>
               </li>
             </ol>
+
+            <div :if={@blind_monitor} id="workflow-nothing-to-watch" class="border-t border-line-default px-4 py-3.5">
+              <p class="flex items-start gap-2.5 rounded-card bg-warning-soft px-3 py-2.5 text-xs/4.25 text-warning-content">
+                <span class="mt-px lucide-triangle-exclamation-point size-4 text-warning" aria-hidden="true"></span>
+                <span>
+                  Nothing in {@current_scope.product.name} counts toward {level_name(@blind_monitor.monitor.level)} yet, so {DeploymentWorkflowStep.label(@blind_monitor)} only catches devices that revert or go quiet.
+                  <.link
+                    navigate={~p"/org/#{@current_scope.org}/#{@current_scope.product}/health?tab=settings"}
+                    class="font-semibold hover:underline"
+                  >
+                    Set up health signals
+                  </.link>
+                </span>
+              </p>
+            </div>
 
             <div
               :if={@deployment_group.workflow_definition}
@@ -735,6 +762,31 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Settings do
     |> Enum.join(" ")
     |> DeploymentGroups.upcase_first()
   end
+
+  # How a monitor step judges the devices it watches.
+  defp monitor_judges(%{monitor: monitor}) do
+    how =
+      if monitor.compare_to_before, do: "Compared with their health before updating", else: "Judged by their health now"
+
+    if monitor.level == :warning, do: "#{how}, Warning included", else: how
+  end
+
+  # The first monitor step whose level nothing in the product can reach, so
+  # it would only catch devices that revert or go quiet.
+  defp blind_monitor(steps, product) do
+    steps
+    |> Enum.filter(&(&1.type == :monitor))
+    |> Enum.find(&(not Monitor.anything_counts?(product, &1.monitor.level)))
+  end
+
+  defp level_name(:unhealthy), do: "Unhealthy"
+  defp level_name(:warning), do: "Warning"
+
+  defp step_limit(%{type: :monitor, failure_tolerance: %{devices: n}}) when is_integer(n),
+    do: "Stops when #{n} #{ngettext("gets", "get", n)} worse"
+
+  defp step_limit(%{type: :monitor, failure_tolerance: %{percent: percent}}) when is_integer(percent),
+    do: "Stops when #{percent}% get worse"
 
   defp step_limit(%{type: :approval_required}), do: "Approval"
   defp step_limit(%{type: :catch_all, concurrency: at_once}), do: "#{at_once} at a time"

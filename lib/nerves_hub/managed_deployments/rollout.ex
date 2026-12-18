@@ -40,7 +40,8 @@ defmodule NervesHub.ManagedDeployments.Rollout do
   @type state :: :updated | :updates_off | :updating | :penalty_box | :failed | :waiting
 
   @typedoc "What a group's rollout adds up to; see `status/4`."
-  @type status :: :paused | :stopped | :awaiting_approval | :no_devices | :up_to_date | :rolling_out
+  @type status ::
+          :paused | :stopped | :awaiting_approval | :monitoring | :no_devices | :up_to_date | :rolling_out
 
   @type counts :: %{
           required(:total) => non_neg_integer(),
@@ -80,7 +81,7 @@ defmodule NervesHub.ManagedDeployments.Rollout do
     * `step_counts` - how far each step of the releases has come, keyed by step
       id. A step's devices are the ones it claimed. The trailing catch-all claims
       none, so its devices are the group's devices no step of the release has
-      claimed. An approval step has no devices of its own. `failed` counts
+      claimed. An approval step and a monitor step have no devices of their own. `failed` counts
       devices in the penalty box, which is what a step counts against its
       failure tolerance.
 
@@ -114,7 +115,8 @@ defmodule NervesHub.ManagedDeployments.Rollout do
 
   defp empty_tally(), do: %{counts: empty_counts(), devices: empty_step_counts()}
 
-  defp step_counts(%{type: :approval_required}, _deployment_group, _tallies, _claimed), do: empty_step_counts()
+  defp step_counts(%{type: type}, _deployment_group, _tallies, _claimed) when type in [:approval_required, :monitor],
+    do: empty_step_counts()
 
   defp step_counts(%{type: :update_devices} = step, _deployment_group, _tallies, claimed),
     do: claimed_count(claimed, step)
@@ -311,23 +313,32 @@ defmodule NervesHub.ManagedDeployments.Rollout do
   end
 
   @doc """
-  What a group's rollout needs from someone, if anything, given its counts and
-  the step it is stopped or waiting on.
+  What a group's rollout needs from someone, if anything, given its counts,
+  the step it is stopped or waiting on, and the monitor step watching, if
+  one is.
 
     * `:paused` - the group is paused, so nothing moves until it is resumed.
     * `:stopped` - a step failed and is waiting to be retried or skipped.
     * `:awaiting_approval` - a step is waiting to be approved.
+    * `:monitoring` - a monitor step is watching the devices earlier steps
+      updated, and the rest wait until it's done.
     * `:no_devices` - the group has no devices.
     * `:up_to_date` - every device that can take the release has it.
     * `:rolling_out` - anything else: the release is on its way.
   """
-  @spec status(DeploymentGroup.t(), counts(), DeploymentWorkflowStep.t() | nil, DeploymentWorkflowStep.t() | nil) ::
-          status()
-  def status(deployment_group, counts, failed_step, awaiting_approval) do
+  @spec status(
+          DeploymentGroup.t(),
+          counts(),
+          DeploymentWorkflowStep.t() | nil,
+          DeploymentWorkflowStep.t() | nil,
+          DeploymentWorkflowStep.t() | nil
+        ) :: status()
+  def status(deployment_group, counts, failed_step, awaiting_approval, watching \\ nil) do
     cond do
       not deployment_group.is_active -> :paused
       failed_step -> :stopped
       awaiting_approval -> :awaiting_approval
+      watching -> :monitoring
       counts.total == 0 -> :no_devices
       counts.updated + counts.updates_off == counts.total -> :up_to_date
       true -> :rolling_out
