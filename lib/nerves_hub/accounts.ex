@@ -10,6 +10,7 @@ defmodule NervesHub.Accounts do
   alias NervesHub.Accounts.OrgRole
   alias NervesHub.Accounts.OrgRoles
   alias NervesHub.Accounts.OrgUser
+  alias NervesHub.Accounts.Permissions
   alias NervesHub.Accounts.PubSub, as: AccessPubSub
   alias NervesHub.Accounts.RemoveAccount
   alias NervesHub.Accounts.Scope
@@ -626,6 +627,19 @@ defmodule NervesHub.Accounts do
     |> where([ou, user: user], is_nil(user.deleted_at))
     |> Repo.exclude_deleted()
     |> Repo.all()
+  end
+
+  @doc """
+  The organization's members whose role grants `permission`, with each one's
+  user and role loaded, by name. For a page that says who can do something,
+  such as approving a workflow step.
+  """
+  @spec members_with_permission(Org.t(), Permissions.permission()) :: [OrgUser.t()]
+  def members_with_permission(org, permission) do
+    org
+    |> get_org_users()
+    |> Enum.filter(&Permissions.granted?(Permissions.for_role(&1.org_role || &1.role), permission))
+    |> Enum.sort_by(&String.downcase(&1.user.name || ""))
   end
 
   def get_org_admins(org) do

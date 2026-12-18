@@ -341,6 +341,71 @@ defmodule NervesHubWeb.Live.DelploymentGroups.NewTest do
     end
   end
 
+  describe "how each release rolls out" do
+    test "counts the devices in no group that would match", %{
+      conn: conn,
+      org: org,
+      product: product,
+      fixture: fixture
+    } do
+      Fixtures.device_fixture(org, product, fixture.firmware, %{tags: ["prod"]})
+
+      conn
+      |> select("Platform", option: fixture.firmware.platform)
+      |> select("Architecture", option: fixture.firmware.architecture)
+      |> assert_has("#matching-devices", text: "2 devices with no group match today", timeout: 1_000)
+      |> fill_in("Tag(s) distributed to", with: "prod")
+      |> assert_has("#matching-devices", text: "1 device with no group matches today", timeout: 1_000)
+      |> assert_has("#rollout", text: "Worked out for the 1 device that matches today.", timeout: 1_000)
+      |> fill_in("Version requirement", with: "> 99.0.0")
+      |> assert_has("#matching-devices", text: "0 devices with no group match today", timeout: 1_000)
+    end
+
+    test "a group made with a template walks it from its next release", %{
+      conn: conn,
+      product: product,
+      fixture: fixture
+    } do
+      conn
+      |> select("Platform", option: fixture.firmware.platform)
+      |> select("Architecture", option: fixture.firmware.architecture)
+      |> fill_in("Name", with: "Canaries first")
+      |> select("Firmware", option: fixture.firmware.uuid, exact_option: false)
+      |> refute_has("#rollout-steps")
+      |> choose("#rollout-canary input", "Canary, then everyone", exact: false)
+      |> assert_has("#rollout", text: "The steps apply from the group's second release")
+      |> assert_has("#rollout-steps", text: "Canary 5%")
+      |> assert_has("#rollout-steps", text: "Watch canaries")
+      |> click_button("Save changes")
+      |> assert_has("div", text: "Deployment Group created")
+
+      deployment_group =
+        DeploymentGroup
+        |> Repo.get_by!(name: "Canaries first", product_id: product.id)
+        |> Repo.preload(current_release: :steps)
+
+      assert Enum.map(deployment_group.workflow_definition["steps"], & &1["name"]) ==
+               ["Canary 5%", "Watch canaries", "Remaining devices"]
+
+      # The group is empty until devices join it, so its first release has
+      # no steps to share them out with.
+      assert deployment_group.current_release.steps == []
+    end
+
+    test "All at once makes a group without a workflow", %{conn: conn, product: product, fixture: fixture} do
+      conn
+      |> select("Platform", option: fixture.firmware.platform)
+      |> select("Architecture", option: fixture.firmware.architecture)
+      |> fill_in("Name", with: "Everyone")
+      |> select("Firmware", option: fixture.firmware.uuid, exact_option: false)
+      |> assert_has("#rollout-all_at_once input[checked]")
+      |> click_button("Save changes")
+      |> assert_has("div", text: "Deployment Group created")
+
+      assert %{workflow_definition: nil} = Repo.get_by!(DeploymentGroup, name: "Everyone", product_id: product.id)
+    end
+  end
+
   describe "starting from a firmware" do
     test "the firmware list's link starts with that firmware chosen", %{
       conn: conn,

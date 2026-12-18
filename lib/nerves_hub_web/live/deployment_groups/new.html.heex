@@ -95,7 +95,13 @@
               <.inputs_for :let={conditions} field={@form[:conditions]}>
                 <div class="flex gap-6">
                   <div class="w-1/2">
-                    <.tag_input field={conditions[:tags]} label="Tag(s) distributed to" placeholder="eg. batch-123" available_tags={@available_tags} />
+                    <.tag_input
+                      field={conditions[:tags]}
+                      label="Tag(s) distributed to"
+                      placeholder="eg. batch-123"
+                      available_tags={@available_tags}
+                      phx-debounce="400"
+                    />
                   </div>
 
                   <div class="w-1/2">
@@ -110,10 +116,80 @@
                 </div>
                 <div class="flex gap-6">
                   <div class="w-1/2">
-                    <.input field={conditions[:version]} label="Version requirement" placeholder="eg. 1.2.3" />
+                    <.input field={conditions[:version]} label="Version requirement" placeholder="eg. 1.2.3" phx-debounce="400" />
+                  </div>
+
+                  <div id="matching-devices" class="w-1/2">
+                    <div class="text-sm font-medium text-content-strong">Matching devices</div>
+                    <p class="mt-2.5 text-sm text-content-body">
+                      <%= case @matching do %>
+                        <% nil -> %>
+                          <span class="text-content-muted">Counting…</span>
+                        <% :unavailable -> %>
+                          <span class="text-content-muted">Couldn't count them.</span>
+                        <% matching -> %>
+                          <span class="font-semibold text-content-strong">{Fleet.delimited(matching.total)}</span> {matching_line(matching)}
+                      <% end %>
+                    </p>
                   </div>
                 </div>
               </.inputs_for>
+            </div>
+          </div>
+
+          <div id="rollout" class="flex flex-col gap-3 border-t border-line-default p-4">
+            <div>
+              <div class="text-base font-medium text-content-strong">How each release rolls out</div>
+              <p class="mt-1 text-sm text-content-muted">
+                <%= case @matching do %>
+                  <% %{total: 0} -> %>
+                    No device matches today, so there's no time to work out yet.
+                  <% %{total: total} -> %>
+                    Worked out for the {Fleet.delimited(total)} {if total == 1, do: "device that matches", else: "devices that match"} today.
+                  <% _counting -> %>
+                    Worked out for the devices that match today.
+                <% end %>
+                <span :if={@rollout != "all_at_once"}>
+                  The steps apply from the group's second release: its first goes to each device as it joins. Change them on the group's Workflow page once it's made.
+                </span>
+              </p>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2" role="radiogroup" aria-label="How each release rolls out">
+              <label
+                :for={option <- @rollout_options}
+                id={"rollout-#{option.key}"}
+                class={[
+                  "flex cursor-pointer items-start gap-2.5 rounded-card border px-3 py-2.5 has-focus-visible:outline-2 has-focus-visible:outline-focus-ring",
+                  if(@rollout == option.key, do: "border-primary bg-notice-soft", else: "border-line-default bg-surface-raised hover:border-line-strong")
+                ]}
+              >
+                <input
+                  type="radio"
+                  name="rollout"
+                  value={option.key}
+                  checked={@rollout == option.key}
+                  class="mt-0.5 size-4 shrink-0 cursor-pointer border-line-strong bg-surface-raised text-primary focus:ring-0 focus:ring-offset-0"
+                />
+                <span class="flex min-w-0 flex-col">
+                  <span class="text-ui font-medium text-content-strong">{option.name}</span>
+                  <span class="mt-0.5 text-xs text-content-body">{option.brief}</span>
+                  <span :if={option.detail} class="mt-1.5 text-xs text-content-muted">{option.detail}</span>
+                </span>
+              </label>
+            </div>
+
+            <div
+              :if={(steps = picked_steps(@rollout_options, @rollout)) != []}
+              id="rollout-steps"
+              class="flex flex-wrap items-baseline gap-x-1.5 gap-y-1 rounded-card bg-surface-muted px-3 py-2 text-xs"
+            >
+              <span class="mr-1.5 text-label text-content-muted uppercase">Steps</span>
+              <%= for {step, index} <- Enum.with_index(steps) do %>
+                <span :if={index > 0} class="lucide-arrow-right size-3 self-center text-content-muted" aria-hidden="true"></span>
+                <span class="font-medium text-content-strong">{step.name}</span>
+                <span :if={step.detail} class="text-content-muted">{step.detail}</span>
+              <% end %>
             </div>
           </div>
 

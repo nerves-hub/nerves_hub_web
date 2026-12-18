@@ -755,6 +755,13 @@ html:has(#product-sidebar[data-attention="waiting"]) .menu-attention {
     100% 100%,
     20px 20px;
 }
+/* The workflow builder's canvas: the same dots as perfboard, 16px apart, on
+   the muted surface, so the steps read as pieces laid out on a board. */
+@utility workflow-canvas {
+  background-color: var(--color-surface-muted);
+  background-image: radial-gradient(circle, var(--perfboard-dot) 1px, transparent 1.4px);
+  background-size: 16px 16px;
+}
 /* ---- PCB backdrop ----------------------------------------------------------
    The auth pages' backdrop, shared with the marketing site (markup in
    layouts/auth.html.heex). /images/pcb-backdrop.svg is one 1280×880 tile of a

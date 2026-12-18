@@ -13,7 +13,8 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   match each time would pick a different twenty as devices connect and
   disconnect, so a step would never finish. `claim_devices/2` writes the devices
   it picked into `deployment_workflow_steps_devices` and only ever tops the step
-  up towards its limit.
+  up towards its limit. A step given a share instead (`match_percent`) has it
+  worked out into a `match_limit` once, as it starts.
 
   A device belongs to at most one step of a release. Claiming skips anything an
   earlier step already took, which is what stops the trailing `catch_all` from
@@ -401,6 +402,11 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   started, since waiting is all it does. Waiting halts the workflow, so its
   halt is raised as it starts.
 
+  A step limited to a share of the devices it matches (`match_percent`) gets
+  its `match_limit` here, worked out with `share/2` from the devices it
+  matches that earlier steps haven't taken. So "10% of the rest" after a 1%
+  ring is 10% of what the ring left.
+
   `{:error, :not_waiting}` when the step has moved since it was read, as when
   somebody skipped it.
   """
@@ -409,7 +415,7 @@ defmodule NervesHub.ManagedDeployments.Workflows do
   def start_step(deployment_group, step) do
     start = fn ->
       with {:ok, step} <- lock_step(step, &(&1.status == :waiting), :not_waiting) do
-        step = update_step!(step, status: :in_progress, started_at: now())
+        step = update_step!(step, [status: :in_progress, started_at: now()] ++ worked_out_share(deployment_group, step))
 
         notice =
           if step.type == :approval_required do
@@ -430,6 +436,25 @@ defmodule NervesHub.ManagedDeployments.Workflows do
       {:ok, step}
     end
   end
+
+  @doc """
+  How many devices a step limited to `percent` of `count` covers: rounded
+  up, and never none, so 5% of 30 devices is 2 and 1% of 40 is 1.
+  """
+  @spec share(non_neg_integer(), 1..100) :: pos_integer()
+  def share(count, percent), do: max(div(count * percent + 99, 100), 1)
+
+  defp worked_out_share(
+         deployment_group,
+         %DeploymentWorkflowStep{type: :update_devices, matching_conditions: %{match_percent: percent}} = step
+       )
+       when is_integer(percent) do
+    matching = deployment_group |> unclaimed_matching_devices_query(step) |> Repo.aggregate(:count)
+
+    [matching_conditions: %{match_limit: share(matching, percent)}]
+  end
+
+  defp worked_out_share(_deployment_group, _step), do: []
 
   @doc """
   Mark an in-progress step as finished.

@@ -37,6 +37,7 @@ import TagAutocomplete from "./hooks/tagAutocomplete.js"
 import ThemeSwitcher from "./hooks/themeSwitcher.js"
 import ToolTip from "./hooks/toolTip.js"
 import UpdatingTimeAgo from "./hooks/updatingTimeAgo.js"
+import WorkflowPipeline from "./hooks/workflowPipeline.js"
 import WorldMap from "./hooks/worldMap.js"
 
 
@@ -98,6 +99,7 @@ let liveSocket = new LiveSocket("/live", Socket, {
     ThemeSwitcher,
     ToolTip,
     UpdatingTimeAgo,
+    WorkflowPipeline,
     WorldMap,
   },
 })

@@ -87,6 +87,37 @@ defmodule NervesHub.Integrations do
   end
 
   @doc """
+  The enabled integrations that hear the product and want `type`, each by
+  the name it's known by: a webhook by its description or else its host, a
+  Slack channel by its name, a Teams or Discord channel by the name it was
+  given. For a page that says who an event will reach.
+  """
+  @spec listening(pos_integer(), String.t()) :: [%{kind: :webhook | :slack | :teams | :discord, name: String.t()}]
+  def listening(product_id, type) do
+    ids = product_id |> listeners(type) |> elem(1) |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    webhooks =
+      from(w in Webhook, where: w.id in ^Map.get(ids, :webhook, []), select: {w.description, w.url})
+      |> Repo.all()
+      |> Enum.map(fn {description, url} -> %{kind: :webhook, name: webhook_name(description, url)} end)
+
+    slack =
+      from(s in Subscription, where: s.id in ^Map.get(ids, :slack, []), select: s.channel_name)
+      |> Repo.all()
+      |> Enum.map(&%{kind: :slack, name: "#" <> to_string(&1)})
+
+    chat =
+      from(w in ChatWebhook, where: w.id in ^Map.get(ids, :chat_webhook, []), select: {w.provider, w.name})
+      |> Repo.all()
+      |> Enum.map(fn {provider, name} -> %{kind: provider, name: name} end)
+
+    Enum.sort_by(slack ++ chat ++ webhooks, &String.downcase(&1.name))
+  end
+
+  defp webhook_name(description, url) when description in [nil, ""], do: URI.parse(url).host || url
+  defp webhook_name(description, _url), do: description
+
+  @doc """
   Forget who hears the organization's products, here and on every other
   node. Called after any change to the organization's integrations commits.
   """

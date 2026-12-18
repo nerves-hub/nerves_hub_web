@@ -7,6 +7,7 @@ defmodule NervesHubWeb.Router do
 
   alias Live.Account.SlackLink
   alias Live.Account.TwoFactor
+  alias Live.DeploymentGroups.Workflow
   alias Live.Org.CertificateAuthorities
   alias Live.Org.Delete
   alias Live.Org.Integrations
@@ -628,6 +629,8 @@ defmodule NervesHubWeb.Router do
         Live.DeploymentGroups.Show,
         :settings
       )
+
+      live("/org/:org_name/:product_name/deployment_groups/:name/workflow", Workflow)
 
       live("/org/:org_name/:product_name/scripts", Live.SupportScripts.Index)
       live("/org/:org_name/:product_name/scripts/new", Live.SupportScripts.New)
