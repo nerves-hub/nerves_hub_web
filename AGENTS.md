@@ -970,7 +970,14 @@ when adding or removing one.
   step, the rollout and its steps, how each component artifact the release
   carries is going (`components/deployment_group_page/component_rollout.ex`,
   only for a release that carries some), the devices the release didn't
-  reach, and the release and matching rules. While a monitor step watches,
+  reach, and the release and matching rules. The steps
+  (`components/deployment_group_page/step_flow.ex`) are titled pills while
+  they all fit on one line, icons once they don't (the step under way a card
+  either way), and a column when even the icons don't, which the `StepFlow`
+  hook measures and settles as the page changes width (the `flow-icons:` and
+  `flow-stack:` variants in `app.css`). Each step opens a popover with what
+  it's done or will do, which the hook shows one at a time; its buttons stay
+  in the callout. While a monitor step watches,
   or once it stops, the watch card
   (`components/deployment_group_page/watch_card.ex`) takes the place of the
   devices the release didn't reach: how long is left, a square per device
@@ -1007,6 +1014,8 @@ when adding or removing one.
   `deployment_group:toggle_delta_updates`, as it does in the API, and saving
   drops the field for a member without it). There's no Devices tab: the header's device count links to the
   devices list, filtered to the group.
+  A workflow has at most ten steps (`WorkflowDraft.max_steps/0`, and
+  `maxItems` in `workflow-definition.schema.json`).
   A group's workflow is built on its own page
   (`live/deployment_groups/workflow.ex`, at `.../deployment_groups/:name/workflow`,
   drawn by `components/workflow_builder.ex`), which the Settings tab's Workflow

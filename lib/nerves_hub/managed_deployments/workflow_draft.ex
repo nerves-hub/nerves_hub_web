@@ -21,7 +21,7 @@ defmodule NervesHub.ManagedDeployments.WorkflowDraft do
   @type problem :: %{field: atom(), message: String.t(), fix: nil | {:move, non_neg_integer(), non_neg_integer()}}
 
   # The most steps a definition takes, the catch_all included.
-  @max_steps 6
+  @max_steps 10
 
   @default_at_once 10
 
