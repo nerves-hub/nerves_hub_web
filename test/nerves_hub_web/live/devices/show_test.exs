@@ -3309,6 +3309,55 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
     end
   end
 
+  describe "stepping to the previous and next device" do
+    setup %{org: org, user: user, firmware: firmware} do
+      product = Fixtures.product_fixture(user, org, %{name: "Stepping"})
+
+      for {identifier, tags} <- [{"step-a", ["x"]}, {"step-b", ["y"]}, {"step-c", ["x"]}] do
+        Fixtures.device_fixture(org, product, firmware, %{identifier: identifier, tags: tags})
+      end
+
+      %{base: "/org/#{org.name}/#{product.name}/devices"}
+    end
+
+    test "goes through the product's devices and round again, saying when it's at either end", %{conn: conn, base: base} do
+      conn
+      |> visit("#{base}/step-a")
+      |> assert_has("#device-stepper-edge", text: "Start of list", timeout: 1000)
+      |> assert_has("#device-stepper a[aria-label='Go to the last device'][href='#{base}/step-c']")
+      |> click_link("Next device")
+      |> assert_path("#{base}/step-b")
+      |> assert_has("h1", text: "step-b")
+      |> assert_has("#device-stepper a[aria-label='Next device']", timeout: 1000)
+      |> refute_has("#device-stepper-edge")
+      |> click_link("Next device")
+      |> assert_has("h1", text: "step-c")
+      |> assert_has("#device-stepper-edge", text: "End of list", timeout: 1000)
+      |> refute_has("#device-stepper a[aria-label='Next device']")
+      |> click_link("Back to the first device")
+      |> assert_path("#{base}/step-a")
+      |> assert_has("h1", text: "step-a")
+    end
+
+    test "follows the list the device was opened from, on the tab that's open", %{conn: conn, base: base} do
+      conn
+      |> visit("#{base}?tags=x&sort_direction=desc")
+      |> assert_has("a[href^='#{base}/step-c?list']", timeout: 1000)
+      |> click_link("step-c")
+      |> click_link("#device-tabs a", "Settings")
+      |> assert_has("#device-stepper a[aria-label='Next device']", timeout: 1000)
+      |> click_link("Next device")
+      |> assert_path("#{base}/step-a/settings", query_params: %{"list" => %{"tags" => "x", "sort_direction" => "desc"}})
+      |> assert_has("h1", text: "step-a")
+    end
+
+    test "opens a device whose list is malformed", %{conn: conn, base: base} do
+      conn
+      |> visit("#{base}/step-a?list=nonsense")
+      |> assert_has("#device-stepper a[href='#{base}/step-b']", timeout: 1000)
+    end
+  end
+
   def device_show_path(%{device: device, org: org, product: product}) do
     ~p"/org/#{org}/#{product}/devices/#{device}"
   end

@@ -4774,6 +4774,65 @@ defmodule NervesHub.DevicesTest do
     end
   end
 
+  describe "adjacent/4" do
+    setup %{org: org, user: user, firmware: firmware} do
+      product = Fixtures.product_fixture(user, org, %{name: "Adjacent"})
+
+      [a, b, c] =
+        for {identifier, tags} <- [{"a", ["x"]}, {"b", ["y"]}, {"c", ["x"]}] do
+          Fixtures.device_fixture(org, product, firmware, %{identifier: "adjacent-#{identifier}", tags: tags})
+        end
+
+      %{product: product, a: a, b: b, c: c, filters: DeviceFiltering.default_filters()}
+    end
+
+    test "is the devices before and after, by identifier by default, going round at either end", context do
+      %{product: product, user: user, a: a, b: b, c: c} = context
+
+      assert Devices.adjacent(product, user, a, %{}) == %{previous: c.identifier, next: b.identifier, edge: :first}
+      assert Devices.adjacent(product, user, b, %{}) == %{previous: a.identifier, next: c.identifier, edge: nil}
+      assert Devices.adjacent(product, user, c, %{}) == %{previous: b.identifier, next: a.identifier, edge: :last}
+    end
+
+    test "follows the list's filters and sort", context do
+      %{product: product, user: user, a: a, b: b, c: c, filters: filters} = context
+
+      assert Devices.adjacent(product, user, a, %{filters: %{filters | tags: "x"}}) ==
+               %{previous: c.identifier, next: c.identifier, edge: :first}
+
+      assert Devices.adjacent(product, user, b, %{sort: {:desc, :identifier}}) ==
+               %{previous: c.identifier, next: a.identifier, edge: nil}
+    end
+
+    test "agrees with the list when devices tie on its sort", %{product: product, user: user} do
+      # None of them ever connected.
+      opts = %{sort: {:desc, :connection_last_seen_at}}
+      {[first, second, third], _meta} = Devices.filter(product, user, opts)
+
+      assert Devices.adjacent(product, user, second, opts) ==
+               %{previous: first.identifier, next: third.identifier, edge: nil}
+
+      assert Devices.adjacent(product, user, third, opts) ==
+               %{previous: second.identifier, next: first.identifier, edge: :last}
+    end
+
+    test "is neither for a device that's alone in the list, or that it doesn't have", context do
+      %{product: product, user: user, a: a, b: b, filters: filters} = context
+      only_b = %{filters: %{filters | tags: "y"}}
+
+      assert Devices.adjacent(product, user, b, only_b) == %{previous: nil, next: nil, edge: nil}
+      assert Devices.adjacent(product, user, a, only_b) == %{previous: nil, next: nil, edge: nil}
+    end
+
+    test "skips the devices a role limited to tags can't see", %{org: org, product: product, a: a, c: c} do
+      member = Fixtures.user_fixture()
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["x"]})
+      {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
+
+      assert Devices.adjacent(product, member, a, %{}) == %{previous: c.identifier, next: c.identifier, edge: :first}
+    end
+  end
+
   describe "count_by_product/2" do
     test "counts each product's devices, leaving out deleted ones", context do
       %{user: user, org: org, product: product, device: device} = context
