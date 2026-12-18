@@ -533,7 +533,10 @@ when adding or removing one.
   tab compares the device with its peers itself. A detector writes through
   `suspect/2`, `record_check/2` (or `record_checks/1`, which both detectors
   use to record a run's checks in one read and one write per 1,000),
-  `confirm/2`, `finish/3` and `record_ranges/3`, and reads through
+  `confirm/2`, `finish/3` and `record_ranges/3`, with `suspect_all/2`,
+  `confirm_all/1` and `finish_all/1` doing what `suspect/2`, `confirm/2` and
+  `finish/3` do for many in one transaction (both detectors write a run's
+  changes through them, Activity entries in one insert), and reads through
   `judged_product_ids/0`, `judged_products/0`, `open_for_product/2` and
   `dismissed_since/2`, all of which take and return plain data, since a
   detector in another application
@@ -632,7 +635,8 @@ when adding or removing one.
   (`Components.CountsTowardHealth`).
   Whatever opens, confirms, moves or ends a detection works it out again in
   the same transaction, locking the device's `device_health` row before
-  reading its detections (`Status.update/1`, or `Status.save/4` from health
+  reading its detections (`Status.update/1`, which saves every device whose
+  status changed in one INSERT, or `Status.save/4` from health
   evaluation), and announces it once committed (`Status.announce/1`); a
   change to a whole product queues `Workers.RefreshHealthStatus`. The row
   keeps the detections that count (`causes`) and when the status began

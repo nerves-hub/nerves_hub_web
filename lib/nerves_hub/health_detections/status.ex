@@ -94,6 +94,14 @@ defmodule NervesHub.HealthDetections.Status do
 
   @fields [:status, :status_reasons, :causes, :metrics_judged]
 
+  # What a save writes of each row: every field but those the database or
+  # the insert fills in.
+  @insert_fields DeviceHealth.__schema__(:fields) -- [:id, :inserted_at, :updated_at]
+
+  # Rows per INSERT in `update/2`, each taking one parameter per field, well
+  # under PostgreSQL's 65,535.
+  @rows_per_write 1_000
+
   ## Reading
 
   @doc "The device's health row, read without a lock, or `nil` for a device with none yet."
@@ -168,7 +176,10 @@ defmodule NervesHub.HealthDetections.Status do
   end
 
   # One lock per device, keyed by the low 32 bits of its id and taken in
-  # key order: two devices that share a key only wait on each other.
+  # key order: two devices that share a key only wait on each other. One
+  # query takes them all, in the order of the array it's given.
+  defp lock_missing([]), do: :ok
+
   defp lock_missing(device_ids) do
     keys =
       device_ids
@@ -179,7 +190,10 @@ defmodule NervesHub.HealthDetections.Status do
       |> Enum.uniq()
       |> Enum.sort()
 
-    Enum.each(keys, &Repo.query!("SELECT pg_advisory_xact_lock($1, $2)", [@lock_class, &1]))
+    %{num_rows: _locked} =
+      Repo.query!("SELECT pg_advisory_xact_lock($1, key) FROM unnest($2::int4[]) AS key", [@lock_class, keys])
+
+    :ok
   end
 
   @doc """
@@ -234,7 +248,8 @@ defmodule NervesHub.HealthDetections.Status do
   Locks their health rows in order (`lock_all/1`), then reads their
   detections, so it waits out an evaluation under way. Returns the changes
   to `announce/1` once the transaction commits. A deleted device is left
-  out. A write that fails raises, rolling the transaction back.
+  out. Every device whose status changed is saved in one INSERT per 1,000.
+  A write that fails raises, rolling the transaction back.
 
   Each keeps what its last evaluation found over its thresholds, unless
   `verdict` says otherwise: a device that moved to another product starts
@@ -253,14 +268,19 @@ defmodule NervesHub.HealthDetections.Status do
     detections = ids |> detections_query() |> Repo.all() |> Enum.group_by(& &1.device_id)
     counting = products_counting(devices)
 
-    Enum.flat_map(devices, fn device ->
-      was = previous[device.id]
+    {:ok, changes} =
+      devices
+      |> Enum.flat_map(fn device ->
+        was = previous[device.id]
 
-      case write(device, was, next(was, Map.get(detections, device.id, []), verdict, counting[device.product_id])) do
-        {:ok, nil} -> []
-        {:ok, change} -> [change]
-      end
-    end)
+        case next(was, Map.get(detections, device.id, []), verdict, counting[device.product_id]) do
+          :unchanged -> []
+          row -> [{device, was, row}]
+        end
+      end)
+      |> write_all()
+
+    changes
   end
 
   @doc """
@@ -336,37 +356,76 @@ defmodule NervesHub.HealthDetections.Status do
   defp write(_subject, _previous, :unchanged), do: {:ok, nil}
 
   defp write(subject, previous, row) do
-    {device_id, _product_id, _org_id} = ids(subject)
+    with {:ok, [change]} <- write_all([{subject, previous, row}]), do: {:ok, change}
+  end
+
+  # Saves each `{subject, previous, row}`, in one INSERT per
+  # `@rows_per_write`, and returns the changes in the same order, or the
+  # first changeset that refused its row, writing none.
+  defp write_all([]), do: {:ok, []}
+
+  defp write_all(rows) do
     now = DateTime.utc_now()
 
-    attrs =
-      row
-      |> Map.merge(%{device_id: device_id, status_since: now})
-      |> DeviceHealth.save()
+    changesets =
+      Enum.map(rows, fn {subject, _previous, row} ->
+        {device_id, _product_id, _org_id} = ids(subject)
+        row |> Map.merge(%{device_id: device_id, status_since: now}) |> DeviceHealth.save()
+      end)
 
-    # A status that hasn't moved keeps when it began.
-    replace =
-      from(h in DeviceHealth,
-        update: [
-          set: [
-            status: fragment("EXCLUDED.status"),
-            status_reasons: fragment("EXCLUDED.status_reasons"),
-            causes: fragment("EXCLUDED.causes"),
-            metrics_judged: fragment("EXCLUDED.metrics_judged"),
-            status_since:
-              fragment(
-                "CASE WHEN ? IS DISTINCT FROM EXCLUDED.status THEN EXCLUDED.status_since ELSE ? END",
-                h.status,
-                h.status_since
-              ),
-            updated_at: fragment("EXCLUDED.updated_at")
-          ]
-        ]
-      )
+    case Enum.find(changesets, &(not &1.valid?)) do
+      %Ecto.Changeset{} = refused ->
+        {:error, refused}
 
-    with {:ok, saved} <- Repo.insert(attrs, on_conflict: replace, conflict_target: [:device_id], returning: true) do
-      {:ok, {subject, saved, previous && previous.status}}
+      nil ->
+        saved =
+          changesets
+          |> Enum.map(fn changeset ->
+            changeset
+            |> Ecto.Changeset.apply_changes()
+            |> Map.take(@insert_fields)
+            |> Map.merge(%{inserted_at: now, updated_at: now})
+          end)
+          |> Enum.chunk_every(@rows_per_write)
+          |> Enum.flat_map(fn chunk ->
+            {_count, saved} =
+              Repo.insert_all(DeviceHealth, chunk,
+                on_conflict: replace(),
+                conflict_target: [:device_id],
+                returning: true
+              )
+
+            saved
+          end)
+          |> Map.new(&{&1.device_id, &1})
+
+        {:ok,
+         Enum.map(rows, fn {subject, previous, _row} ->
+           {device_id, _product_id, _org_id} = ids(subject)
+           {subject, Map.fetch!(saved, device_id), previous && previous.status}
+         end)}
     end
+  end
+
+  # A status that hasn't moved keeps when it began.
+  defp replace() do
+    from(h in DeviceHealth,
+      update: [
+        set: [
+          status: fragment("EXCLUDED.status"),
+          status_reasons: fragment("EXCLUDED.status_reasons"),
+          causes: fragment("EXCLUDED.causes"),
+          metrics_judged: fragment("EXCLUDED.metrics_judged"),
+          status_since:
+            fragment(
+              "CASE WHEN ? IS DISTINCT FROM EXCLUDED.status THEN EXCLUDED.status_since ELSE ? END",
+              h.status,
+              h.status_since
+            ),
+          updated_at: fragment("EXCLUDED.updated_at")
+        ]
+      ]
+    )
   end
 
   ## Working it out

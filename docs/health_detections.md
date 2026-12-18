@@ -55,7 +55,10 @@ another product. Each locks
 the device's health row before it changes or reads its detections
 (`Status.lock_all/1`), or, for a device with no row yet, an advisory lock
 on its id, so whichever writes last has seen every change before it, and
-two can't each hold a lock the other waits for. A device's move takes it
+two can't each hold a lock the other waits for. One query takes every
+advisory lock a change needs, in order, and every device whose status
+changed is saved in one INSERT (`Status.update/2`), however many devices
+the change touched. A device's move takes it
 before the device's own row. Anything that locks a product and then a
 health row locks the product `FOR NO KEY UPDATE`, which leaves the key
 share lock a detection's insert takes on its product free.

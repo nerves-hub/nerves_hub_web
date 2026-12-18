@@ -9,8 +9,10 @@ defmodule NervesHub.Anomalies.BasicDetectorTest do
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Anomalies.BasicDetector
   alias NervesHub.Anomalies.RangeRun
+  alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Fixtures
   alias NervesHub.Products.Product
+  alias NervesHub.Support.Queries
 
   @moduletag :tmp_dir
 
@@ -316,6 +318,55 @@ defmodule NervesHub.Anomalies.BasicDetectorTest do
       # Two hours with nothing from the device ends it.
       assert {:ok, %{ended: 1}} = BasicDetector.check(product, DateTime.add(later, 3, :hour))
       assert %Anomaly{end_reason: :offline} = Repo.reload!(anomaly)
+    end
+
+    test "a check writes many anomalies and their Activity entries with one statement each", context do
+      %{org: org, product: product, firmware: firmware, until: until} = context
+      devices = for _ <- 1..5, do: Fixtures.device_fixture(org, product, firmware)
+
+      for device <- devices do
+        Fixtures.quarter_metrics_fixture(device, firmware.uuid, DateTime.add(until, -2, :hour), 120, fn quarter ->
+          %{"mem_used_mb" => 1000 + rem(quarter, 4) * 20}
+        end)
+      end
+
+      assert :ok = BasicDetector.compute_bands(product, DateTime.add(until, -2, :hour))
+
+      for device <- devices do
+        Fixtures.quarter_metrics_fixture(device, firmware.uuid, until, 8, fn quarter ->
+          %{"mem_used_mb" => if(quarter <= 4, do: 1200, else: 1020)}
+        end)
+      end
+
+      # A stage's UPDATE joins a list of values; the anomalies and their
+      # Activity entries are each one INSERT.
+      writes = fn queries ->
+        Enum.filter(
+          queries,
+          &(&1 =~ ~r/^(INSERT INTO "(device_health_detections|audit_logs)"|UPDATE "device_health_detections".*VALUES)/s)
+        )
+      end
+
+      check = fn at -> Queries.capture(fn -> BasicDetector.check(product, at) end) end
+
+      assert {{:ok, %{raised: 5}}, queries} = check.(DateTime.add(until, 5, :minute))
+      assert [_anomalies, _activity] = writes.(queries)
+
+      later = DateTime.add(until, 12, :hour)
+
+      for device <- devices do
+        Fixtures.quarter_metrics_fixture(device, firmware.uuid, later, 8, %{"mem_used_mb" => 1200})
+      end
+
+      assert {{:ok, %{confirmed: 5}}, queries} = check.(DateTime.add(later, 5, :minute))
+      assert [_anomalies, _activity] = writes.(queries)
+
+      assert {{:ok, %{ended: 5}}, queries} = check.(DateTime.add(later, 3, :hour))
+      assert [_anomalies, _activity] = writes.(queries)
+
+      for kind <- [:anomaly_suspected, :anomaly_confirmed, :anomaly_ended] do
+        assert AuditLog |> where(kind: ^kind) |> Repo.aggregate(:count) == 5
+      end
     end
 
     test "a check counts each mean once when two refreshes land in the same quarter-hour", context do
