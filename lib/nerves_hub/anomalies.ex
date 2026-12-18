@@ -46,10 +46,15 @@ defmodule NervesHub.Anomalies do
   current version, and can't raise an anomaly of a metric the product
   doesn't watch that way (`suspect/2`).
 
-  The writes (`suspect/2`, `record_check/2`, `record_checks/1`, `confirm/2`,
-  `finish/3`, `record_ranges/3`) and reads (`judged_product_ids/0`,
+  The writes (`suspect/2`, `record_check/2`, `confirm/2`, `finish/3`,
+  `record_ranges/3`) and reads (`judged_product_ids/0`,
   `judged_products/0`, `open_for_product/2`, `dismissed_since/2`) are a
   detector's, which the basic one (`NervesHub.Anomalies.BasicDetector`) uses.
+  Each of the first four has a batched form (`suspect_all/2`,
+  `record_checks/1`, `confirm_all/1`, `finish_all/1`) that gives what it
+  would for each of many, in a few queries rather than a transaction each,
+  Activity entries included. Both detectors write a run's changes through
+  them.
   Each write that moves an anomaly to another stage announces it on the
   device's reports topic as `anomalies:updated`, so an open Health tab reloads.
 
@@ -153,9 +158,23 @@ defmodule NervesHub.Anomalies do
     metadata: :map
   }
 
-  # Anomalies per UPDATE in `record_checks/1`, each taking one parameter per
-  # field, well under PostgreSQL's 65,535.
-  @checks_per_update 1_000
+  # What `confirm_all/1` and `finish_all/1` write of each anomaly: a check's
+  # fields and its stage's. An enum goes as the text it's stored as.
+  @stage_types Map.merge(@check_types, %{
+                 stage: :string,
+                 confirmed_at: :utc_datetime,
+                 end_reason: :string,
+                 ended_at: :utc_datetime
+               })
+
+  # What `suspect_all/2` can insert of each anomaly: every field but those
+  # the database fills in.
+  @insert_fields Anomaly.__schema__(:fields) -- [:id, :inserted_at, :updated_at]
+
+  # Anomalies per INSERT or UPDATE in the batched writes (`suspect_all/2`,
+  # `record_checks/1`, `confirm_all/1`, `finish_all/1`), each taking one
+  # parameter per field it writes, so well under PostgreSQL's 65,535.
+  @rows_per_write 1_000
 
   # The metrics read in whole numbers, whatever their scale.
   @whole_numbers ~w(cpu_usage_percent mem_used_mb disk_used_percentage mem_used_percent)
@@ -1709,49 +1728,8 @@ defmodule NervesHub.Anomalies do
   @spec suspect(pos_integer(), map()) ::
           {:ok, map()} | {:error, :not_found | :off | :not_watched | :already_open | Ecto.Changeset.t()}
   def suspect(product_id, attrs) do
-    device_id = attrs[:device_id] || attrs["device_id"]
-
-    Repo.transact(fn ->
-      with {:ok, product} <- lock_judged_product(product_id),
-           {:ok, device} <- fetch_device(product, device_id) do
-        insert_suspected(product, device, attrs)
-      end
-    end)
-    |> case do
-      {:ok, anomaly} ->
-        broadcast(anomaly)
-        {:ok, to_map(anomaly)}
-
-      error ->
-        error
-    end
-  end
-
-  defp insert_suspected(product, device, attrs) do
-    changeset = Anomaly.create_changeset(product, attrs)
-
-    if changeset.valid? and not watched?(product, changeset) do
-      {:error, :not_watched}
-    else
-      changeset
-      |> Repo.insert(
-        on_conflict: :nothing,
-        conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"}
-      )
-      |> case do
-        {:ok, %Anomaly{id: nil}} ->
-          {:error, :already_open}
-
-        {:ok, anomaly} ->
-          if product.anomalies == :on and not peers?(anomaly),
-            do: :ok = DeviceTemplates.audit_anomaly_suspected(device, anomaly)
-
-          {:ok, anomaly}
-
-        {:error, changeset} ->
-          {:error, changeset}
-      end
-    end
+    [result] = suspect_all(product_id, [attrs])
+    result
   end
 
   # A check reads the metrics a product watches before its ClickHouse query,
@@ -1770,6 +1748,163 @@ defmodule NervesHub.Anomalies do
         direction = Ecto.Changeset.get_field(changeset, :direction)
         Enum.any?(metrics(product), &(&1.key == key and &1.direction == direction))
     end
+  end
+
+  @doc """
+  Raises many suspected anomalies in a product at once, each as `suspect/2`
+  does: `attrs_list` is a list of the attributes `suspect/2` takes.
+
+  Returns what `suspect/2` would have returned for each, in the order given.
+  It locks the product once, reads every device in one query and inserts the
+  anomalies in one INSERT per 1,000, so raising many takes no more queries
+  than raising one (`suspect/2` is this for a list of one). Two for the same
+  device, metric and detector raise one anomaly, and the later is
+  `{:error, :already_open}`. A `device_id` that isn't an id is
+  `{:error, :not_found}`.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
+  """
+  @spec suspect_all(pos_integer(), [map()]) :: [
+          {:ok, map()} | {:error, :not_found | :off | :not_watched | :already_open | Ecto.Changeset.t()}
+        ]
+  def suspect_all(_product_id, []), do: []
+
+  def suspect_all(product_id, attrs_list) do
+    Repo.transact(fn ->
+      with {:ok, product} <- lock_judged_product(product_id) do
+        {:ok, insert_all_suspected(product, attrs_list)}
+      end
+    end)
+    |> case do
+      {:ok, results} ->
+        Enum.map(results, fn
+          {:ok, anomaly} ->
+            broadcast(anomaly)
+            {:ok, to_map(anomaly)}
+
+          refused ->
+            refused
+        end)
+
+      {:error, reason} ->
+        List.duplicate({:error, reason}, length(attrs_list))
+    end
+  end
+
+  # Refuses each of `attrs_list` as `suspect/2` would, in the same order of
+  # reasons, and inserts the rest together.
+  defp insert_all_suspected(product, attrs_list) do
+    changesets = Enum.map(attrs_list, &Anomaly.create_changeset(product, &1))
+    devices = devices_in(product, Enum.map(changesets, &Ecto.Changeset.get_field(&1, :device_id)))
+    {judged, _raising} = Enum.map_reduce(changesets, MapSet.new(), &judge_suspected(product, devices, &1, &2))
+
+    inserted =
+      judged
+      |> Enum.flat_map(fn
+        {:insert, _series, changeset} -> [changeset]
+        _refused -> []
+      end)
+      |> insert_suspected_rows()
+      |> Map.new(&{{&1.device_id, &1.key, &1.detector}, &1})
+
+    results = Enum.map(judged, &raised(inserted, &1))
+
+    if product.anomalies == :on do
+      results
+      |> Enum.flat_map(fn
+        {:ok, %Anomaly{} = anomaly} ->
+          if peers?(anomaly),
+            do: [],
+            else: [DeviceTemplates.anomaly_suspected_entry(Map.fetch!(devices, anomaly.device_id), anomaly)]
+
+        _refused ->
+          []
+      end)
+      |> AuditLogs.audit_all!()
+    end
+
+    results
+  end
+
+  # Whether to insert `changeset`, or why it's refused. `raising` holds the
+  # device, metric and detector of each before it that will be inserted.
+  defp judge_suspected(product, devices, changeset, raising) do
+    device_id = Ecto.Changeset.get_field(changeset, :device_id)
+    series = {device_id, Ecto.Changeset.get_field(changeset, :key), Ecto.Changeset.get_field(changeset, :detector)}
+
+    cond do
+      not Map.has_key?(devices, device_id) -> {{:error, :not_found}, raising}
+      not changeset.valid? -> {{:error, changeset}, raising}
+      not watched?(product, changeset) -> {{:error, :not_watched}, raising}
+      MapSet.member?(raising, series) -> {{:error, :already_open}, raising}
+      true -> {{:insert, series, changeset}, MapSet.put(raising, series)}
+    end
+  end
+
+  # What `suspect/2` would have returned for one judged to be inserted. One
+  # already open in the database isn't returned by the insert.
+  defp raised(inserted, {:insert, series, _changeset}) do
+    case Map.fetch(inserted, series) do
+      {:ok, anomaly} -> {:ok, anomaly}
+      :error -> {:error, :already_open}
+    end
+  end
+
+  defp raised(_inserted, refused), do: refused
+
+  # The devices of `device_ids` in the product, unless deleted, by ID. The
+  # key share lock keeps each from being deleted before the insert, whose
+  # foreign key would then fail every anomaly in it, where `suspect/2`
+  # turns that into a changeset error for its one.
+  defp devices_in(product, device_ids) do
+    device_ids
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+    |> case do
+      [] ->
+        %{}
+
+      ids ->
+        Device
+        |> where([d], d.id in ^ids and d.product_id == ^product.id)
+        |> where([d], is_nil(d.deleted_at))
+        |> order_by([d], d.id)
+        |> lock("FOR KEY SHARE")
+        |> Repo.all()
+        |> Map.new(&{&1.id, &1})
+    end
+  end
+
+  # The fields `Repo.insert/2` would send for each, which leaves out those
+  # that are nil so the database's defaults apply, with one INSERT per
+  # `@rows_per_write`. Those already open aren't inserted or returned.
+  defp insert_suspected_rows([]), do: []
+
+  defp insert_suspected_rows(changesets) do
+    now = NaiveDateTime.utc_now(:second)
+
+    changesets
+    |> Enum.map(fn changeset ->
+      changeset
+      |> Ecto.Changeset.apply_changes()
+      |> Map.take(@insert_fields)
+      |> Map.reject(fn {_field, value} -> is_nil(value) end)
+      |> Map.merge(%{inserted_at: now, updated_at: now})
+    end)
+    |> Enum.chunk_every(@rows_per_write)
+    |> Enum.flat_map(fn rows ->
+      {_count, inserted} =
+        Repo.insert_all(Anomaly, rows,
+          on_conflict: :nothing,
+          conflict_target: {:unsafe_fragment, "(device_id, key, detector) WHERE ended_at IS NULL"},
+          returning: true
+        )
+
+      inserted
+    end)
   end
 
   @doc """
@@ -1837,7 +1972,7 @@ defmodule NervesHub.Anomalies do
 
     changesets
     |> Enum.map(&(&1 |> Ecto.Changeset.apply_changes() |> Map.take(Map.keys(@check_types))))
-    |> Enum.chunk_every(@checks_per_update)
+    |> Enum.chunk_every(@rows_per_write)
     |> Enum.flat_map(fn rows ->
       {_count, updated} =
         Repo.update_all(
@@ -1906,6 +2041,54 @@ defmodule NervesHub.Anomalies do
     update_open(id, &Anomaly.finish_changeset(&1, reason, attrs), :ended)
   end
 
+  @doc """
+  Confirms many open anomalies at once, each as `confirm/2` does:
+  `confirmations` is a list of `{id, attrs}`.
+
+  Returns a map of each ID to what `confirm/2` would have returned for it.
+  It takes one transaction for all of them, as `finish_all/1` does, where
+  `confirm/2` takes one for each. An ID given twice is confirmed with its
+  last attributes.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
+  """
+  @spec confirm_all([{pos_integer(), map()}]) :: %{
+          pos_integer() => {:ok, map()} | {:error, :not_found | :not_suspected | Ecto.Changeset.t()}
+        }
+  def confirm_all(confirmations) do
+    update_all_open(confirmations, :confirmed, fn
+      %Anomaly{stage: :suspected} = anomaly, attrs -> Anomaly.confirm_changeset(anomaly, attrs)
+      _confirmed, _attrs -> {:error, :not_suspected}
+    end)
+  end
+
+  @doc """
+  Ends many open anomalies at once, each as `finish/3` does: `endings` is a
+  list of `{id, reason, attrs}`.
+
+  Returns a map of each ID to what `finish/3` would have returned for it.
+  It takes one transaction for all of them, where `finish/3` takes one for
+  each: it locks every device's health row and every anomaly once, writes
+  them in one UPDATE per 1,000, and works out each device's health status
+  once. An ID given twice is ended with its last reason and attributes.
+
+  ## Called over `:erpc` by other applications in the cluster
+
+  A detector in another application calls it, so it keeps to "Detectors in
+  other applications" in the moduledoc.
+  """
+  @spec finish_all([{pos_integer(), :recovered | :reset | :offline, map()}]) :: %{
+          pos_integer() => {:ok, map()} | {:error, :not_found | Ecto.Changeset.t()}
+        }
+  def finish_all(endings) do
+    endings
+    |> Enum.map(fn {id, reason, attrs} when reason in [:recovered, :reset, :offline] -> {id, {reason, attrs}} end)
+    |> update_all_open(:ended, fn anomaly, {reason, attrs} -> Anomaly.finish_changeset(anomaly, reason, attrs) end)
+  end
+
   # Locks the open anomaly, so a dismissal and a check can't both end it, and
   # records the change as an Activity entry when the product is on. A stage
   # change can change what counts toward the device's health status, which
@@ -1914,7 +2097,7 @@ defmodule NervesHub.Anomalies do
   # stage, so it takes neither.
   defp update_open(id, change, event) do
     Repo.transact(fn ->
-      with :ok <- if(event, do: Status.lock_all(device_of(id)), else: :ok),
+      with :ok <- if(event, do: Status.lock_all(devices_of([id])), else: :ok),
            {:ok, anomaly} <- lock_open(id),
            %Ecto.Changeset{} = changeset <- change.(anomaly),
            {:ok, anomaly} <- Repo.update(changeset) do
@@ -1933,7 +2116,120 @@ defmodule NervesHub.Anomalies do
     end
   end
 
-  defp device_of(id), do: Anomaly |> where([a], a.id == ^id) |> select([a], a.device_id) |> Repo.all()
+  # `update_open/3` for many anomalies, in one transaction. Every device's
+  # health row is locked first, in order (`Status.lock_all/1`), then every
+  # open anomaly, in ID order, so it waits on a dismissal or another write as
+  # `update_open/3` does, and neither holds a lock the other waits for. Each
+  # is written as its changeset left it, and each device's status is worked
+  # out once.
+  defp update_all_open([], _event, _change), do: %{}
+
+  defp update_all_open(changes, event, change) do
+    changes = Map.new(changes)
+    ids = Map.keys(changes)
+
+    {:ok, {updated, refused}} =
+      Repo.transact(fn ->
+        :ok = Status.lock_all(devices_of(ids))
+
+        {valid, refused} =
+          episodes()
+          |> where([a], a.id in ^ids and is_nil(a.ended_at))
+          |> order_by([a], a.id)
+          |> lock("FOR UPDATE")
+          |> Repo.all()
+          |> Enum.map(&{&1.id, change.(&1, Map.fetch!(changes, &1.id))})
+          |> Enum.split_with(&match?({_id, %Ecto.Changeset{valid?: true}}, &1))
+
+        updated = valid |> Enum.map(&elem(&1, 1)) |> write_stages()
+        :ok = audit_all(event, updated)
+
+        {:ok, {{updated, refused}, Status.update(Enum.map(updated, & &1.device_id))}}
+      end)
+      |> Status.announced()
+
+    Enum.each(updated, &broadcast/1)
+
+    ids
+    |> Map.new(&{&1, {:error, :not_found}})
+    |> Map.merge(
+      Map.new(refused, fn
+        {id, %Ecto.Changeset{} = changeset} -> {id, {:error, changeset}}
+        {id, {:error, reason}} -> {id, {:error, reason}}
+      end)
+    )
+    |> Map.merge(Map.new(updated, &{&1.id, {:ok, to_map(&1)}}))
+  end
+
+  # Each anomaly's check and stage fields as its changeset left them, those
+  # it didn't change included, in one UPDATE per `@rows_per_write`. The
+  # `ended_at` guard keeps one that ended meanwhile as it is, though the
+  # caller holds the rows' locks.
+  defp write_stages([]), do: []
+
+  defp write_stages(changesets) do
+    now = NaiveDateTime.utc_now(:second)
+
+    changesets
+    |> Enum.map(fn changeset ->
+      anomaly = Ecto.Changeset.apply_changes(changeset)
+
+      anomaly
+      |> Map.take(Map.keys(@stage_types))
+      |> Map.merge(%{
+        stage: Atom.to_string(anomaly.stage),
+        end_reason: anomaly.end_reason && Atom.to_string(anomaly.end_reason)
+      })
+    end)
+    |> Enum.chunk_every(@rows_per_write)
+    |> Enum.flat_map(fn rows ->
+      {_count, updated} =
+        Repo.update_all(
+          from(a in episodes(),
+            join: v in values(rows, @stage_types),
+            on: a.id == v.id,
+            where: is_nil(a.ended_at),
+            update: [
+              set: [
+                latest: v.latest,
+                latest_at: v.latest_at,
+                peak: v.peak,
+                last_outside_at: v.last_outside_at,
+                metadata: v.metadata,
+                stage: v.stage,
+                confirmed_at: v.confirmed_at,
+                end_reason: v.end_reason,
+                ended_at: v.ended_at,
+                updated_at: ^now
+              ]
+            ],
+            select: a
+          ),
+          []
+        )
+
+      updated
+    end)
+  end
+
+  # `audit/3` for many, reading their devices and products together and
+  # writing every entry in one insert. The peers detector's write none, so
+  # nothing is read for them.
+  defp audit_all(event, anomalies) do
+    anomalies
+    |> Enum.reject(&peers?/1)
+    |> Repo.preload([:device, :product])
+    |> Enum.filter(&(&1.product.anomalies == :on))
+    |> Enum.map(fn anomaly ->
+      case event do
+        :confirmed -> DeviceTemplates.anomaly_confirmed_entry(anomaly.device, anomaly)
+        :ended -> DeviceTemplates.anomaly_ended_entry(anomaly.device, anomaly)
+      end
+    end)
+    |> AuditLogs.audit_all!()
+  end
+
+  defp devices_of(ids), do: Anomaly |> where([a], a.id in ^ids) |> select([a], a.device_id) |> Repo.all()
 
   defp lock_open(id) do
     episodes()
@@ -1959,15 +2255,6 @@ defmodule NervesHub.Anomalies do
     else
       {:error, :off}
     end
-  end
-
-  defp fetch_device(_product, nil), do: {:error, :not_found}
-
-  defp fetch_device(product, device_id) do
-    Device
-    |> where(id: ^device_id, product_id: ^product.id)
-    |> where([d], is_nil(d.deleted_at))
-    |> Repo.fetch()
   end
 
   # Activity entries only when the product is on: in preview they'd show its

@@ -19,6 +19,14 @@ defmodule NervesHub.AuditLogs do
   """
   @type actor() :: User.t() | ApiKey.t()
 
+  # What `audit_all!/1` writes of each entry: every field but those the
+  # database or the insert fills in.
+  @insert_fields AuditLog.__schema__(:fields) -- [:id, :inserted_at]
+
+  # Entries per INSERT in `audit_all!/1`, each taking one parameter per field
+  # it writes, so well under PostgreSQL's 65,535.
+  @entries_per_insert 1_000
+
   @doc """
   How an actor is named at the start of an audit log description.
   """
@@ -65,6 +73,34 @@ defmodule NervesHub.AuditLogs do
     |> Repo.insert!()
 
     :ok
+  end
+
+  @typedoc "What `audit!/4` takes, as one value, for `audit_all!/1`."
+  @type entry() :: {actor :: struct(), resource :: struct(), description :: String.t(), opts :: keyword()}
+
+  @doc """
+  `audit!/4` for many entries at once, in one INSERT per 1,000 rather than one
+  each. Each is checked as `audit!/4` checks it, and an entry that can't be
+  written raises before any is.
+  """
+  @spec audit_all!([entry()]) :: :ok
+  def audit_all!([]), do: :ok
+
+  def audit_all!(entries) do
+    now = NaiveDateTime.utc_now()
+
+    entries
+    |> Enum.map(fn {actor, resource, description, opts} ->
+      actor
+      |> AuditLog.build(resource, description, opts)
+      |> AuditLog.changeset()
+      |> Ecto.Changeset.apply_action!(:insert)
+      |> Map.take(@insert_fields)
+      |> Map.reject(fn {_field, value} -> is_nil(value) end)
+      |> Map.put(:inserted_at, now)
+    end)
+    |> Enum.chunk_every(@entries_per_insert)
+    |> Enum.each(&Repo.insert_all(AuditLog, &1))
   end
 
   def audit_with_ref!(actor, resource, description, reference_id, opts \\ []) do
