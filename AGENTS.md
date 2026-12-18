@@ -973,7 +973,7 @@ when adding or removing one.
   reach, and the release and matching rules. The steps
   (`components/deployment_group_page/step_flow.ex`) are titled pills while
   they all fit on one line, icons once they don't (the step under way a card
-  either way), and a column when even the icons don't, which the `StepFlow`
+  among them), and a column when even the icons don't, which the `StepFlow`
   hook measures and settles as the page changes width (the `flow-icons:` and
   `flow-stack:` variants in `app.css`). Each step opens a popover with what
   it's done or will do, which the hook shows one at a time; its buttons stay

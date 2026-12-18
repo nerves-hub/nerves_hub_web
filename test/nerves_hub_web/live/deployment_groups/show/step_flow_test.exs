@@ -16,7 +16,11 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StepFlowTest do
     %{"name" => "Ring 2 · 10%", "matching_conditions" => %{"tags" => ["ring-2"]}},
     %{"name" => "Watch ring 2", "type" => "monitor", "duration_minutes" => 1440},
     %{"name" => "Sign-off", "type" => "approval_required"},
-    %{"name" => "Gothenburg sites", "matching_conditions" => %{"tags" => ["gothenburg"]}},
+    %{
+      "name" => "Gothenburg sites",
+      "matching_conditions" => %{"tags" => ["gothenburg"]},
+      "failure_tolerance" => %{"percent" => 10}
+    },
     %{"name" => "Watch Gothenburg", "type" => "monitor", "duration_minutes" => 720},
     %{"name" => "Cellular devices", "matching_conditions" => %{"network_interfaces" => ["cellular"]}},
     %{"name" => "Watch cellular", "type" => "monitor", "duration_minutes" => 1440},
@@ -90,6 +94,8 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StepFlowTest do
       |> assert_has("#step-popover-2", text: "Step 2 of 10 · Not yet")
       |> assert_has("#step-popover-2", text: "After Canary 1%")
       |> assert_has("#step-popover-10", text: "The release is done")
+      # It hasn't claimed its devices, so its share can't be counted yet.
+      |> assert_has("#step-popover-6 dl", text: "10% failing")
     end
   end
 

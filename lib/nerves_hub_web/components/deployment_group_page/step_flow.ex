@@ -538,6 +538,11 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.StepFlow do
     end
   end
 
+  # How many failures stop an update step. One that hasn't started has
+  # claimed no devices yet, so a share of them is given as the share.
+  defp stops_at(%{state: :waiting, step: %{failure_tolerance: %{percent: percent}}}) when is_integer(percent),
+    do: "#{percent}% failing"
+
   defp stops_at(%{step: step, counts: counts}) do
     case Workflows.failure_limit(step, counts.devices) do
       :never -> "Never"
