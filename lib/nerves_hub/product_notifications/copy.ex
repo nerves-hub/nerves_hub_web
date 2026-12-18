@@ -154,6 +154,9 @@ defmodule NervesHub.ProductNotifications.Copy do
   defp title(:workflow_halted, %{"reason" => "failed"}),
     do: "A deployment workflow stopped after devices failed to update."
 
+  defp title(:workflow_halted, %{"reason" => "got_worse"}),
+    do: "A deployment workflow stopped after updated devices got worse."
+
   defp title(:workflow_halted, _m), do: "A deployment workflow is waiting for approval."
   defp title(:wrong_websocket_host, _m), do: "A device connected to the wrong host."
 
@@ -301,6 +304,12 @@ defmodule NervesHub.ProductNotifications.Copy do
 
         "#{step} failed: #{delimited(failed)} #{plural(failed, "device", "devices")} could not take the update. " <>
           "No more devices will update to this release until the step is retried or skipped."
+
+      %{"reason" => "got_worse"} ->
+        count = m["failed_count"] || 0
+
+        "#{step} stopped the rollout: #{delimited(count)} #{plural(count, "device", "devices")} it watches got worse after updating. " <>
+          "No more devices will update to this release until somebody watches again or skips the step."
 
       _awaiting_approval ->
         "#{step} needs approving before the rollout continues. " <>

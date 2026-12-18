@@ -14,6 +14,7 @@ defmodule NervesHub.DeviceEvents do
   alias NervesHub.Firmwares
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.FirmwareUpdates
+  alias NervesHub.HealthDetections.Status
   alias NervesHub.Integrations
   alias NervesHub.ManagedDeployments
   alias NervesHub.ManagedDeployments.DeploymentGroup
@@ -151,7 +152,13 @@ defmodule NervesHub.DeviceEvents do
       target_release = ManagedDeployments.target_release(deployment_group, device)
 
       inflight_changeset =
-        DeviceUpdateAttempt.deployment_requested_changeset(deployment_group, device_id, priority_queue, target_release)
+        DeviceUpdateAttempt.deployment_requested_changeset(
+          deployment_group,
+          device_id,
+          priority_queue,
+          target_release,
+          health_status(device_id)
+        )
 
       with {:ok, inflight_update} <- insert_inflight_update(inflight_changeset) do
         send_scheduled_update(device, deployment_group, target_release, inflight_update, opts)
@@ -167,6 +174,15 @@ defmodule NervesHub.DeviceEvents do
 
       res ->
         res
+    end
+  end
+
+  # Kept on the attempt for a workflow's monitor step, which compares it with
+  # the device's status after the update. A device never judged has no row.
+  defp health_status(device_id) do
+    case Status.current(device_id) do
+      %{status: status} -> status
+      nil -> :unknown
     end
   end
 

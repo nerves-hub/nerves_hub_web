@@ -207,11 +207,13 @@ defmodule NervesHub.Anomalies.Anomaly do
 
   @doc """
   An open anomaly ending, for one of `end_reasons/0` a detector judges: not a
-  dismissal, which is a person's, nor switching off or a move, which happen
-  to the product and the device.
+  dismissal, which is a person's, nor a move, which happens to the device.
+  Switching off usually happens to the product, but the peers detector also
+  judges it, for an outlier a raised minimum difference no longer finds.
   """
   @spec finish_changeset(t(), atom(), map()) :: Ecto.Changeset.t()
-  def finish_changeset(%__MODULE__{} = anomaly, reason, attrs) when reason in [:recovered, :reset, :offline] do
+  def finish_changeset(%__MODULE__{} = anomaly, reason, attrs)
+      when reason in [:recovered, :reset, :offline, :switched_off] do
     anomaly
     |> check_changeset(attrs)
     |> change(end_reason: reason)

@@ -82,6 +82,12 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
 
     field(:status, Ecto.Enum, values: @active_statuses ++ @outcomes, default: :requested)
 
+    # The device's health status when the server sent the update, for a
+    # workflow's monitor step to tell a device that got worse after updating
+    # from one already that way (`NervesHub.ManagedDeployments.Monitor`). Nil
+    # for an attempt the device reported without being sent one.
+    field(:health_status_before, Ecto.Enum, values: [:unknown, :healthy, :warning, :unhealthy])
+
     field(:progress, :integer)
     field(:reason, :string)
     field(:ended_at, :utc_datetime)
@@ -159,8 +165,15 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
   end
 
   # `target_release` is the release the device is being sent, when a required
-  # release puts that ahead of the current one.
-  def deployment_requested_changeset(deployment_group, device_id, priority_queue, target_release \\ nil) do
+  # release puts that ahead of the current one. `health_status_before` is the
+  # device's health status as the update is sent.
+  def deployment_requested_changeset(
+        deployment_group,
+        device_id,
+        priority_queue,
+        target_release \\ nil,
+        health_status_before \\ nil
+      ) do
     target_release = target_release || deployment_group.current_release
 
     %DeviceUpdateAttempt{}
@@ -170,7 +183,8 @@ defmodule NervesHub.Devices.DeviceUpdateAttempt do
       deployment_id: deployment_group.id,
       firmware_id: target_release.firmware_id,
       firmware_uuid: target_release.firmware.uuid,
-      priority_queue: priority_queue
+      priority_queue: priority_queue,
+      health_status_before: health_status_before
     })
     |> validate_required([:device_id, :product_id, :deployment_id, :firmware_id, :firmware_uuid])
     |> unique_constraint(:device_id, name: @unique_active_index)

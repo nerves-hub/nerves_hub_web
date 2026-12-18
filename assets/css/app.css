@@ -586,6 +586,11 @@ html:has(#product-sidebar[data-attention="waiting"]) .menu-attention {
 @custom-variant header-scrolled (&:where(html[data-device-header-scrolled] *));
 /* A phone's terminal while its keyboard is open; see terminalKeyboard.js. */
 @custom-variant terminal-typing (&:where(html[data-terminal-typing] *));
+/* A deployment group's steps on its Overview, as the StepFlow hook draws
+   them: titled pills unless marked otherwise, icons when the titles don't fit
+   on one line, a column when even the icons don't (see stepFlow.js). */
+@custom-variant flow-icons (&:where([data-flow=icons] *));
+@custom-variant flow-stack (&:where([data-flow=stack] *));
 @custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
 @custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
 @custom-variant phx-change-loading (.phx-change-loading&, .phx-change-loading &);
@@ -754,6 +759,13 @@ html:has(#product-sidebar[data-attention="waiting"]) .menu-attention {
   background-size:
     100% 100%,
     20px 20px;
+}
+/* The workflow builder's canvas: the same dots as perfboard, 16px apart, on
+   the muted surface, so the steps read as pieces laid out on a board. */
+@utility workflow-canvas {
+  background-color: var(--color-surface-muted);
+  background-image: radial-gradient(circle, var(--perfboard-dot) 1px, transparent 1.4px);
+  background-size: 16px 16px;
 }
 /* ---- PCB backdrop ----------------------------------------------------------
    The auth pages' backdrop, shared with the marketing site (markup in

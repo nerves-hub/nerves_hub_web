@@ -130,7 +130,8 @@ those the member can't see.
 Where a product's anomalies are visible, open anomalies are reasons a device
 needs attention, beside the problems (unhealthy, failing updates):
 **Anomaly** for those of the device's own detectors and **Outliers** for the
-peers detector's, which can be narrowed to a family of metrics. They
+peers detector's, which can be narrowed to a family of metrics the product
+compares. They
 share one row of reasons with the problems. The Needs attention
 tab, its **All** reason and the product sidebar's Devices line all count every
 device the tab lists, suspected anomalies included. With no reason picked it
@@ -143,17 +144,17 @@ other open anomalies under "Also needs attention for".
 
 ## The Health signals page
 
-Where a product's anomalies are visible, its sidebar links to its Health
-signals page (`/org/:org_name/:product_name/health`,
-`NervesHubWeb.Live.Product.HealthSignals`) with the number open. The old
+Anomalies are listed on a product's Health signals page
+(`/org/:org_name/:product_name/health`,
+`NervesHubWeb.Live.Product.HealthSignals`), whose sidebar link counts the
+devices that aren't healthy, whatever made them so. The old
 `/anomalies` address redirects to its Detections tab with Anomalies picked.
 The tab lists every detection the member may see in one list (see
 [health_detections.md](health_detections.md)); a rail beside it picks
 Anomalies, where they're visible, and Outliers, where they're shown, alone
 or with other kinds. It
 reads through the person's scope like every other read, so a member limited
-to tagged devices sees only theirs, and the sidebar counts only those, and
-leaves out a deleted device's.
+to tagged devices sees only theirs, and leaves out a deleted device's.
 
 - **Anomalies:** open, split by what each does to health (the suspected
   last), each with what the metric reads now against its usual range, when it
@@ -405,10 +406,13 @@ node without NervesHub's modules can use it. Their docs say so, and
 | `open_for_product/2` | A product's open anomalies from one detector, to judge. |
 | `dismissed_since/2` | What people dismissed in a product, to learn ranges again from after it. |
 | `suspect/2` | Raise a suspected anomaly. `{:error, :already_open}` if that detector has one open for the device and metric, `{:error, :off}` if the product is off or the instance has anomalies off, `{:error, :not_watched}` if the product doesn't watch the metric that way. |
+| `suspect_all/2` | Raise many suspected anomalies in a product, in one transaction with one insert per 1,000. A list of what `suspect/2` would return for each, in the order given. |
 | `record_check/2` | Record what a check saw of an open anomaly. |
 | `record_checks/1` | Record what a check saw of many open anomalies, in one read and one write per 1,000. A map of each ID to what `record_check/2` would return. |
 | `confirm/2` | Confirm an open anomaly. `{:error, :not_suspected}` if it's already confirmed. |
-| `finish/3` | End an open anomaly as `recovered`, `reset` or `offline`. |
+| `confirm_all/1` | Confirm many open anomalies, in one transaction with one write per 1,000. A map of each ID to what `confirm/2` would return. |
+| `finish/3` | End an open anomaly as `recovered`, `reset`, `offline` or `switched_off`. |
+| `finish_all/1` | End many open anomalies, in one transaction with one write per 1,000. A map of each ID to what `finish/3` would return. |
 
 An anomaly that has ended, or a device not in the product, is
 `{:error, :not_found}`. Only a changeset, for attributes a write refuses, comes
@@ -442,8 +446,11 @@ The peers detector (detector `peers`) keeps what Outliers finds as anomalies, so
 the devices list can count and filter them as it does every other reason a device
 needs attention. A device's peers are the devices on the same firmware build with
 the same amount of memory, compared hour by hour over the last day; how far is
-too far is `NervesHub.Insights.Outliers`' rule, a score of 4 spreads from the
-group's median in at least half the device's hours, in a group of at least 10.
+too far is `NervesHub.Insights.Outliers`' rule. An hour counts when the device
+is 4 spreads or more from its group's median, the way the metric is flagged
+(higher, lower or either), and by at least the metric's minimum difference.
+It's an outlier when at least half of its hours count, in a group of at least
+10.
 
 `Workers.CheckPeers` runs `Outliers.find/3` once an hour for each product that
 isn't off, at minute 10 so the hour that just ended has been written out, and
@@ -455,7 +462,10 @@ turns what it finds into anomalies:
 - Found on other firmware than the anomaly's, it ends `reset`, and a new one is
   raised in its new group.
 - No longer found, it ends `reset` when its readings are on other firmware, and
-  `recovered` otherwise.
+  `recovered` otherwise. One still 4 spreads out but under a minimum raised
+  since it was last found (each episode keeps the setting it was last found
+  by, in `metadata["setting"]`) ends `switched_off` instead: the device
+  didn't go back to its peers, the setting moved.
 - Found or not, it ends `offline` once the device has sent no reading in two
   hours: `find/3` looks back a day, so it goes on finding a device for hours
   after it stops.
@@ -463,22 +473,42 @@ turns what it finds into anomalies:
 Its range is its group's: `typical` is the group's median, and `usual_low` to
 `usual_high` is how far from it a device can sit before it counts as far out.
 `latest` is the device's median over the day, and `direction` says whether it's
-above (`up`) or below (`down`) its peers. Unlike the basic detector, it judges
-both directions, but only the metrics the product compares
-(`Outliers.metrics/1`) and never a device's size (memory size, disk size, free
-disk).
+above (`up`) or below (`down`) its peers. It judges only the metrics the
+product compares (`Outliers.metrics/1`), each the way its settings say
+(`Outliers.settings/1`), and never a device's size (memory size, disk size,
+free disk).
 
-A product compares the CPU, memory, load, disk and temperature families until
-its members list their own, in the Outliers section of the Health signals
-page's Settings tab (`products.outlier_metrics`, empty meaning the defaults).
-A row is a whole family or one metric a device names itself, at most ten. A
-metric is checked against last week's readings (`Outliers.last_week/3`) before
-it can be added, and one no group of ten reported can't be. Saving
-(`Anomalies.save_outliers/3`, `product:update`) ends the open peers anomalies of
-a metric no longer compared as `switched_off`, clears its dismissals, and
-writes the product's audit log. Each hourly run ends any still open on such a
-metric the same way before it judges (`Anomalies.end_peers_not_compared/1`), so
-one a save raced doesn't end as recovered.
+A product compares `cpu_usage_percent`, `mem_used_percent`, `load_5min` and
+`disk_used_percentage` until its members list their own, in the Outliers
+section of the Health signals page's Settings tab, at most ten metrics, each
+on its own. Each metric is flagged higher than its peers, lower, or either,
+and by at least a minimum difference in its own unit (points for a
+percentage). The built-in metrics start with a minimum (10 points for CPU,
+memory and disk, 100 MB of memory, 0.5 of load, 15 °C of temperature, disk
+and temperature only higher), and a metric a device names itself with none,
+either way. These are starting guesses, to be checked against production
+readings. `products.outlier_metrics` holds the names, empty meaning the
+defaults, and `products.outlier_metric_settings` how each is judged: a node
+on an earlier release writes only the names, so a name with no settings is
+judged by its metric's defaults (`Outliers.default_setting/1`). A product
+saved with more than ten, from when a family counted as one, still compares
+them all, but can't save until it's down to ten.
+
+A metric is checked against last week's readings (`Outliers.last_week/3`)
+before it can be added, and one no group of ten reported can't be. The check
+reads, for each device that stood out, the largest minimum that would still
+flag it each way, so a row whose direction or minimum changes says what it
+would have flagged without reading again (`Outliers.flagged_last_week/2`).
+Saving (`Anomalies.save_outliers/3`, `product:update`, refused as `:stale`
+if `products.outlier_metrics_version` moved on since the draft began) ends
+at once, as `switched_off`, the open peers anomalies that can't be found any
+more: those of a metric no longer compared, and those the other way from a
+metric now flagged one way only. It clears their dismissals, and writes the
+product's audit log. A raised minimum is left to the next hourly run, since
+only readings can say who falls under it. Each hourly run ends any still open
+on a metric or direction no longer compared the same way before it judges
+(`Anomalies.end_peers_not_compared/1`), so one a save raced doesn't end as
+recovered.
 
 It follows the product's anomaly mode like the basic detector, rather than the
 Outliers section of Insights, which shows outliers whatever the mode. It also

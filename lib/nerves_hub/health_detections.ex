@@ -613,18 +613,6 @@ defmodule NervesHub.HealthDetections do
   end
 
   @doc """
-  How many flapping detections are open in `product` on devices `scope`
-  sees, for the sidebar. Callers check `available?/0` first.
-  """
-  @spec open_count(Scope.t(), Product.t()) :: non_neg_integer()
-  def open_count(%Scope{} = scope, %Product{} = product) do
-    scope
-    |> product_query(product)
-    |> where([_d, f], is_nil(f.ended_at))
-    |> Repo.aggregate(:count)
-  end
-
-  @doc """
   The devices with a flapping detection open in `product` that `scope`
   sees, for the Settings tab's count of them.
   """

@@ -257,6 +257,17 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Index do
     do: "#{delimited(off)} with updates off"
 
   defp status_detail(%{status: :up_to_date, counts: counts}), do: "All #{delimited(counts.total)} on it"
+
+  defp status_detail(%{status: :monitoring, watching_step: step, watch: %{summary: summary}}) do
+    [
+      "Watching #{delimited(summary.watched)}",
+      summary.worse > 0 && "#{delimited(summary.worse)} worse",
+      "#{DeploymentGroups.time_left(step)} left"
+    ]
+    |> Enum.filter(& &1)
+    |> Enum.join(" · ")
+  end
+
   defp status_detail(%{status: :paused}), do: "Sends nothing until resumed"
   defp status_detail(%{status: :no_devices}), do: "No devices match yet"
   defp status_detail(_entry), do: nil
@@ -265,6 +276,18 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Index do
   # The phone's card leaves out how many are waiting, so the line fits beside
   # the step it names.
   defp held_counts(entry, waiting? \\ true)
+
+  # A monitor step stopped: why the devices that got worse count.
+  defp held_counts(%{status: :stopped, failed_step: %{type: :monitor}, watch: %{summary: summary}}, _waiting?) do
+    [
+      summary.reasons[:unhealthy] && "#{delimited(summary.reasons.unhealthy)} Unhealthy",
+      summary.reasons[:warning] && "#{delimited(summary.reasons.warning)} Warning",
+      summary.reasons[:reverted] && "#{delimited(summary.reasons.reverted)} reverted",
+      summary.reasons[:quiet] && "#{delimited(summary.reasons.quiet)} gone quiet"
+    ]
+    |> Enum.filter(& &1)
+    |> Enum.join(" · ")
+  end
 
   defp held_counts(%{status: :stopped, counts: counts}, waiting?) do
     [
@@ -422,7 +445,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Index do
       </.button>
       <.button :if={@entry.status == :stopped} size="sm" phx-click="skip" phx-value-id={@entry.group.id}>Skip step</.button>
       <.button :if={@entry.status == :stopped} style="primary" size="sm" phx-click="retry" phx-value-id={@entry.group.id}>
-        <span class="lucide-rotate-ccw" aria-hidden="true"></span> Retry step
+        <span class="lucide-rotate-ccw" aria-hidden="true"></span> {(@entry.failed_step.type == :monitor && "Watch again") || "Retry step"}
       </.button>
     <% end %>
     """

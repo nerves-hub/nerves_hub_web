@@ -3,11 +3,13 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
   A deployment group's Overview tab: how far its current release has got.
 
   A callout says why the group is held, if it is (a step waiting for approval,
-  a step stopped on failures, or the group paused). Under it, the rollout
-  card counts the group's devices by state and walks the release's steps,
-  then, for a release that carries component artifacts, how each is going
-  (`ComponentRollout`). The devices the release didn't reach are listed
-  beside a rail with the release itself and how the group matches devices.
+  a step stopped on failures, a monitor step stopped because devices got
+  worse, or the group paused). Under it, the rollout card counts the group's
+  devices by state and walks the release's steps (`StepFlow`), then, for a
+  release that carries component artifacts, how each is going
+  (`ComponentRollout`). The devices the release didn't reach are listed beside
+  a rail with the release itself and how the group matches devices, unless a
+  monitor step is watching or stopped, whose `WatchCard` takes their place.
 
   Everything here is drawn from what `NervesHubWeb.Live.DeploymentGroups.Show`
   loads, and its buttons send their events to it.
@@ -24,6 +26,8 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Helpers.RelativeTime
   alias NervesHubWeb.Components.DeploymentGroupPage.ComponentRollout
+  alias NervesHubWeb.Components.DeploymentGroupPage.StepFlow
+  alias NervesHubWeb.Components.DeploymentGroupPage.WatchCard
   alias NervesHubWeb.Components.DeploymentGroups
 
   attr(:entry, :map, required: true)
@@ -38,6 +42,9 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
     doc: "how the release's component artifacts are going (`NervesHub.ComponentUpdates.Rollout`), or nil"
   )
 
+  attr(:watch_rows, :list, default: [], doc: "the devices a monitor step watches, for `WatchCard`")
+  attr(:watch_show_all, :boolean, default: false)
+  attr(:labels, :map, default: %{}, doc: "the product's custom health metric labels")
   attr(:current_scope, :map, required: true)
   attr(:time_zone, :string, required: true)
 
@@ -48,7 +55,16 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
       <.rollout_card entry={@entry} components={@components} current_scope={@current_scope} time_zone={@time_zone} />
 
       <div class="grid items-start gap-6 @5xl:grid-cols-[minmax(0,1fr)_20rem]">
-        <.unreached_card unreached={@unreached} entry={@entry} current_scope={@current_scope} />
+        <WatchCard.render
+          :if={@entry.watch}
+          entry={@entry}
+          rows={@watch_rows}
+          show_all={@watch_show_all}
+          labels={@labels}
+          current_scope={@current_scope}
+          time_zone={@time_zone}
+        />
+        <.unreached_card :if={!@entry.watch} unreached={@unreached} entry={@entry} current_scope={@current_scope} />
         <.rail
           entry={@entry}
           matched_outside={@matched_outside}
@@ -82,6 +98,28 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
       <.button :if={authorized?(:"deployment_group:release:manage", @current_scope)} style="primary" size="sm" phx-click="approve" class="shrink-0">
         <span class="lucide-check" aria-hidden="true"></span> Approve and continue
       </.button>
+    </div>
+    """
+  end
+
+  defp callout(%{entry: %{status: :stopped, failed_step: %{type: :monitor}}} = assigns) do
+    assigns = assign(assigns, :step, assigns.entry.failed_step)
+
+    ~H"""
+    <div id="deployment-group-callout" role="status" class="flex items-center gap-3 rounded-card bg-surface-muted p-3 max-sm:flex-col max-sm:items-stretch">
+      <div class="flex min-w-0 flex-1 items-start gap-2.5">
+        <span class="mt-px lucide-circle-x size-4 text-alert" aria-hidden="true"></span>
+        <p class="text-ui/4.5 text-content-body">
+          <span class="font-semibold text-content-strong">Step {@step.number}, {DeploymentGroups.step_name(@step)}, stopped.</span>
+          <DeploymentGroups.held_sentence entry={@entry} />
+        </p>
+      </div>
+      <div :if={authorized?(:"deployment_group:release:manage", @current_scope)} class="flex shrink-0 gap-2 max-sm:*:flex-1 max-sm:*:justify-center">
+        <.button size="sm" phx-click="skip">Skip step</.button>
+        <.button style="primary" size="sm" phx-click="retry">
+          <span class="lucide-rotate-ccw" aria-hidden="true"></span> Watch again
+        </.button>
+      </div>
     </div>
     """
   end
@@ -152,9 +190,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
         No steps. Every device that matches gets the release the next time it connects.
       </p>
 
-      <ol :if={@entry.steps != []} aria-label="Steps" class="grid border-t border-line-subtle @3xl/rollout:auto-cols-fr @3xl/rollout:grid-flow-col">
-        <.step_cell :for={step <- @entry.steps} step={step} entry={@entry} time_zone={@time_zone} />
-      </ol>
+      <StepFlow.render :if={@entry.steps != []} entry={@entry} time_zone={@time_zone} />
 
       <ComponentRollout.section
         :if={@components}
@@ -166,106 +202,6 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Overview do
     </section>
     """
   end
-
-  attr(:step, :map, required: true)
-  attr(:entry, :map, required: true)
-  attr(:time_zone, :string, required: true)
-
-  defp step_cell(assigns) do
-    assigns =
-      assign(assigns,
-        state: DeploymentGroups.step_state(assigns.step),
-        counts: Map.get(assigns.entry.step_counts, assigns.step.id, %{devices: 0, updated: 0, failed: 0})
-      )
-
-    ~H"""
-    <li
-      id={"step-#{@step.number}"}
-      class={[
-        "flex flex-col gap-3 border-line-subtle p-5 not-last:border-b @3xl/rollout:not-last:border-r @3xl/rollout:not-last:border-b-0",
-        @state == :awaiting && "bg-waiting-soft",
-        @state == :failed && "bg-alert-soft/50"
-      ]}
-    >
-      <div class="flex flex-col gap-1">
-        <span class={["flex items-center gap-1.5 text-label uppercase", step_label_class(@state)]}>
-          <DeploymentGroups.step_icon step={@step} /> Step {@step.number}
-        </span>
-        <span class="text-ui font-semibold text-content-strong">{DeploymentGroups.step_name(@step)}</span>
-        <span class="text-xs text-content-muted">{DeploymentGroups.step_detail(@step)}</span>
-      </div>
-      <div class="mt-auto flex flex-col gap-2">
-        <.step_progress_bar state={@state} counts={@counts} />
-        <div class="flex items-baseline justify-between gap-2 text-xs">
-          <span :if={@step.type == :approval_required} class={(@state == :awaiting && "text-waiting-content") || "text-content-muted"}>
-            {approval_label(@state)}
-          </span>
-          <span :if={@step.type != :approval_required} class="font-mono text-content-strong">
-            {delimited(@counts.updated)}/{delimited(@counts.devices)}<span :if={@counts.failed > 0} class="text-alert-content"> · {delimited(@counts.failed)} failed</span>
-          </span>
-          <span class="truncate text-content-muted">{step_when(@step, @state, @entry, @time_zone)}</span>
-        </div>
-      </div>
-    </li>
-    """
-  end
-
-  attr(:state, :atom, required: true)
-  attr(:counts, :map, required: true)
-
-  defp step_progress_bar(assigns) do
-    ~H"""
-    <div class="flex h-1 overflow-hidden rounded-full bg-line-subtle" aria-hidden="true">
-      <%= case @state do %>
-        <% :completed -> %>
-          <span class="size-full bg-success"></span>
-        <% :awaiting -> %>
-          <span class="size-full bg-waiting"></span>
-        <% _ when @counts.devices > 0 -> %>
-          <span class="h-full bg-success" style={"width: #{@counts.updated * 100 / @counts.devices}%"}></span>
-          <span class="h-full bg-alert" style={"width: #{@counts.failed * 100 / @counts.devices}%"}></span>
-        <% _ -> %>
-      <% end %>
-    </div>
-    """
-  end
-
-  defp step_label_class(:awaiting), do: "text-waiting-content"
-  defp step_label_class(:failed), do: "text-alert-content"
-  defp step_label_class(:running), do: "text-notice-content"
-  defp step_label_class(_state), do: "text-content-muted"
-
-  defp approval_label(:awaiting), do: "Needs approval"
-  defp approval_label(:completed), do: "Approved"
-  defp approval_label(:skipped), do: "Skipped"
-  defp approval_label(_state), do: "Not yet"
-
-  # When a step finished, or what it waits on. An approval step is done when
-  # it is approved, whether or not the next step has started.
-  defp step_when(%{type: :approval_required, approved_at: %NaiveDateTime{} = at}, :completed, _entry, time_zone),
-    do: "Done #{day_label(at, time_zone)}"
-
-  defp step_when(%{finished_at: %NaiveDateTime{} = at}, :completed, _entry, time_zone),
-    do: "Done #{day_label(at, time_zone)}"
-
-  defp step_when(%{skipped_at: %NaiveDateTime{} = at}, :skipped, _entry, time_zone),
-    do: "Skipped #{day_label(at, time_zone)}"
-
-  defp step_when(%{finished_at: %NaiveDateTime{} = at}, :failed, _entry, _time_zone), do: "Stopped #{from_now(at)}"
-
-  defp step_when(%{started_at: %NaiveDateTime{} = at}, :awaiting, _entry, _time_zone),
-    do: "Waiting #{RelativeTime.elapsed(at)}"
-
-  defp step_when(%{started_at: %NaiveDateTime{} = at}, :running, _entry, _time_zone), do: "Started #{from_now(at)}"
-
-  defp step_when(step, :waiting, entry, _time_zone) do
-    case Enum.filter(entry.steps, &(&1.number < step.number)) do
-      [] -> "Waiting"
-      earlier -> "After #{earlier |> List.last() |> DeploymentGroups.step_name()}"
-    end
-  end
-
-  defp step_when(_step, _state, _entry, _time_zone), do: nil
 
   attr(:unreached, :any, required: true)
   attr(:entry, :map, required: true)

@@ -61,8 +61,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsFailingUpdatesTest do
       Status.update([device.id, second.id])
 
       conn
-      |> visit("/org/#{org.name}/#{product.name}/devices")
-      |> assert_has("#nav-health-signals", text: "2 open")
       |> visit(page_path(org, product, "?tab=detections"))
       |> click_link("#detection-kind-update_failure", "Failing updates")
       |> assert_has("#detection-kind-update_failure[aria-pressed=true]", text: "2")

@@ -5,6 +5,7 @@ defmodule NervesHub.AuditLogsTest do
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Fixtures
   alias NervesHub.Repo
+  alias NervesHub.Support.Queries
 
   describe "truncate" do
     test "delete audit log entries older than 3 days" do
@@ -78,6 +79,47 @@ defmodule NervesHub.AuditLogsTest do
       refute changeset.valid?
       assert {_, error} = changeset.errors[:kind]
       assert error[:validation] == :inclusion
+    end
+  end
+
+  describe "audit_all!/1" do
+    setup do
+      user = Fixtures.user_fixture()
+      org = Fixtures.org_fixture(user)
+
+      %{user: user, org: org}
+    end
+
+    test "writes every entry as audit!/4 would, in one INSERT", %{user: user, org: org} do
+      long = String.duplicate("x", 600)
+
+      {:ok, [insert]} =
+        Queries.capture(fn ->
+          AuditLogs.audit_all!([
+            {user, org, "rebooted", [kind: :device_rebooted]},
+            {user, org, long, []}
+          ])
+        end)
+
+      assert insert =~ ~s(INSERT INTO "audit_logs")
+
+      assert [%AuditLog{kind: :device_rebooted}, %AuditLog{kind: nil, description: truncated}] =
+               org |> AuditLogs.logs_for() |> Enum.sort_by(&String.length(&1.description))
+
+      assert String.length(truncated) == 500
+      assert Enum.all?(AuditLogs.logs_for(org), &(&1.actor_id == user.id and &1.org_id == org.id))
+    end
+
+    test "writes none when one can't be written", %{user: user, org: org} do
+      assert_raise Ecto.InvalidChangesetError, fn ->
+        AuditLogs.audit_all!([{user, org, "rebooted", []}, {user, org, "did something", [kind: :made_up]}])
+      end
+
+      assert AuditLogs.logs_for(org) == []
+    end
+
+    test "writes nothing for no entries" do
+      assert Queries.capture(fn -> AuditLogs.audit_all!([]) end) == {:ok, []}
     end
   end
 

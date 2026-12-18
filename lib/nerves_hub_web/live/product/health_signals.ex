@@ -3,14 +3,20 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   A product's health, on four tabs: Overview, which it opens on, History,
   Detections and Settings.
 
-  The Overview tab counts the devices at each status, what drives them and
-  the devices unhealthy longest (`NervesHub.HealthDetections.Overview`, from
-  PostgreSQL, through the member's scope), with the change since yesterday
-  from ClickHouse in a task for a member who sees every device. The History
+  The Overview tab counts the devices at each status, then lists the
+  devices Unhealthy or Warning longest and what drives them
+  (`NervesHub.HealthDetections.Overview`, from PostgreSQL, through the
+  member's scope), with the change since yesterday from ClickHouse in a task
+  for a member who sees every device. Each driver opens the Detections tab
+  on its kind and, for a metric or an alarm, on it (`detail=`), wherever
+  that tab lists those detections for the member. The History
   tab is how it went over 7, 30 or 90 days
   (`NervesHub.HealthDetections.History`, in a task), for a member who sees
-  every device where analytics is on. The Settings tab opens on what each
-  kind of detection counts as toward a device's health status
+  every device where analytics is on. Both read anomalies and outliers only
+  where the Detections tab lists them, so not the outliers the peers
+  detector keeps where that tab lists the ones found instead. The Settings
+  tab opens on what each kind of detection counts as toward a device's
+  health status
   (`NervesHubWeb.Components.HealthStatusSection`), then each signal's
   settings. Thresholds lists the product's health profiles under it, and
   edits the one picked (`?profile=`) in
@@ -473,7 +479,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   def section_count(:outliers, product) do
     if Outliers.enabled?(product),
-      do: count_noun(length(Outliers.rows(Outliers.metrics(product))), "metric", "metrics"),
+      do: count_noun(length(Outliers.metrics(product)), "metric", "metrics"),
       else: "Off"
   end
 
@@ -1409,8 +1415,8 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
     end
   end
 
-  # The Overview tab: the devices by status, what drives them and the ones
-  # unhealthy longest, all through the member's scope.
+  # The Overview tab: the devices by status, the ones Unhealthy or Warning longest
+  # and what drives them, all through the member's scope.
   defp load(%{assigns: %{tab: :overview} = assigns} = socket) do
     %{current_scope: scope, product: product} = assigns
     now = DateTime.truncate(DateTime.utc_now(), :second)
@@ -1589,15 +1595,17 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   # The kinds of detection the member may see on the Overview tab:
   # thresholds, failing updates and alarms always, flapping connections
-  # where they're looked for, anomalies where they're visible and outliers
-  # where they're shown.
+  # where they're looked for, anomalies where they're visible, and outliers
+  # where the Detections tab lists the ones the peers detector keeps. Where
+  # it lists the ones found instead, the ones kept are in preview for a
+  # member who isn't a server admin, or ended when anomalies went off.
   defp overview_kinds(assigns) do
     Enum.concat([
       [:threshold],
       if(assigns.flapping?, do: [:flapping], else: []),
       [:update_failure],
       if(assigns.anomalies?, do: [:anomaly], else: []),
-      if(assigns.outliers?, do: [:outlier], else: []),
+      if(assigns.outliers? and not assigns.outliers_live?, do: [:outlier], else: []),
       [:alarm]
     ])
   end
@@ -1849,8 +1857,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
     options =
       [{"all", "All", length(outliers)}] ++
-        for family <- Outliers.families(),
-            family != "other" or Map.has_key?(counts, family),
+        for family <- Outliers.compared_families(assigns.product),
             do: {family, OutliersView.family_label(family), Map.get(counts, family, 0)}
 
     filters = %{metric: assigns.outlier_metric, search: assigns.detection_filters.search || ""}
@@ -2006,6 +2013,20 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
   @doc false
   # The Detections tab open on one kind.
   def kind_path(assigns, kind), do: list_path(assigns, %{"tab" => "detections", "kind" => Atom.to_string(kind)})
+
+  @doc false
+  # An Overview driver's detections on the Detections tab: its kind, and
+  # its metric or alarm when it has one. Flapping connections and failing
+  # updates are a row each, and the alarms that don't count are one row of
+  # several names, so those open on the whole kind. Nil for a kind the tab
+  # doesn't list for the member. The Overview has no outliers where the tab
+  # lists them as found (`overview_kinds/1`).
+  def driver_path(assigns, %{kind: kind, key: key}) do
+    if kind in detection_kinds(assigns) do
+      detail = if kind in [:threshold, :anomaly, :outlier, :alarm], do: key
+      list_path(assigns, %{"tab" => "detections", "kind" => Atom.to_string(kind), "detail" => detail})
+    end
+  end
 
   @doc false
   def list_path(assigns, params) do

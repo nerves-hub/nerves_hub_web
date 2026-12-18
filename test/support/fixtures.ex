@@ -725,6 +725,7 @@ defmodule NervesHub.Fixtures do
     * `:deployment_group` - the deployment group that sent it.
     * `:source_firmware_uuid` - the firmware the device was running.
     * `:reason` - what the device said.
+    * `:health_status_before` - the device's health status when it was sent.
   """
   def update_attempt(device, outcome, opts \\ []) do
     ended_at = opts |> Keyword.get_lazy(:ended_at, &DateTime.utc_now/0) |> DateTime.truncate(:second)
@@ -739,6 +740,7 @@ defmodule NervesHub.Fixtures do
       firmware_uuid: firmware && firmware.uuid,
       source_firmware_uuid: opts[:source_firmware_uuid],
       reason: opts[:reason],
+      health_status_before: opts[:health_status_before],
       status: outcome,
       ended_at: ended_at,
       inserted_at: started_at,

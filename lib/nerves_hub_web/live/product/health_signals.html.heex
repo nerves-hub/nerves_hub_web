@@ -87,13 +87,6 @@
       <% @tab == :overview -> %>
         <div id="health-overview" class="flex flex-col gap-5 p-6 max-sm:p-4">
           <HealthOverview.figures counts={@status_counts} changes={@changes} devices_path={&devices_path(assigns, &1)} />
-          <HealthOverview.drivers_card
-            drivers={@drivers}
-            settings={Status.counting(@product)}
-            flapping={@flapping? and @product.flapping.enabled}
-            labels={@product_labels}
-            settings_path={settings_path(assigns, :health_status)}
-          />
           <HealthOverview.longest_card
             rows={@longest}
             not_healthy={@status_counts.unhealthy + @status_counts.warning}
@@ -102,6 +95,14 @@
             time_zone={@time_zone}
             health_path={&outlier_health_path(@current_scope, &1.identifier)}
             devices_path={devices_path(assigns, %{"health_status" => "unhealthy,warning"})}
+          />
+          <HealthOverview.drivers_card
+            drivers={@drivers}
+            settings={Status.counting(@product)}
+            flapping={@flapping? and @product.flapping.enabled}
+            labels={@product_labels}
+            settings_path={settings_path(assigns, :health_status)}
+            detections_path={&driver_path(assigns, &1)}
           />
         </div>
       <% @tab == :history -> %>
@@ -304,6 +305,7 @@
                 product={@product}
                 current_scope={@current_scope}
                 found={@found}
+                time_zone={@time_zone}
                 health_status_path={settings_path(assigns, :health_status)}
               />
             <% end %>

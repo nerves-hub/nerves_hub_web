@@ -326,6 +326,14 @@ defmodule NervesHub.Integrations.Teams.Cards do
     end
   end
 
+  # A monitor step fails when devices it watches get worse, not when they
+  # can't take the update.
+  defp failed_devices(%{"step" => %{"type" => "monitor"}, "failed_devices" => 1}),
+    do: ": 1 device got worse after updating"
+
+  defp failed_devices(%{"step" => %{"type" => "monitor"}, "failed_devices" => count}) when is_integer(count),
+    do: ": #{count} devices got worse after updating"
+
   defp failed_devices(%{"failed_devices" => 1}), do: ": 1 device could not take the update"
 
   defp failed_devices(%{"failed_devices" => count}) when is_integer(count),

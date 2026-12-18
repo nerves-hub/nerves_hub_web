@@ -309,6 +309,68 @@ defmodule NervesHub.ManagedDeployments.WorkflowMatchingTest do
     end
   end
 
+  describe "a step limited to a share" do
+    test "works out its number as it starts, rounding up", context do
+      for _ <- 1..7, do: add_device(context, %{tags: ["canary"]})
+
+      definition = %{
+        "version" => 1,
+        "steps" => [%{"name" => "Canary", "matching_conditions" => %{"tags" => ["canary"], "match_percent" => 30}}]
+      }
+
+      %{release: release, deployment_group: deployment_group} = release_with(context, definition)
+      [step | _] = steps(release)
+
+      assert {:ok, started} = Workflows.start_step(deployment_group, step)
+      assert started.matching_conditions.match_limit == 3
+      assert Workflows.claim_devices(deployment_group, started) == 3
+    end
+
+    # "10% of the rest" after a ring is 10% of what the ring left.
+    test "takes its share of the devices earlier steps left", context do
+      for _ <- 1..6, do: add_device(context, %{tags: []})
+
+      definition = %{
+        "version" => 1,
+        "steps" => [
+          %{"name" => "Ring 1", "matching_conditions" => %{"match_limit" => 2}},
+          %{"name" => "Ring 2", "matching_conditions" => %{"match_percent" => 50}}
+        ]
+      }
+
+      %{release: release, deployment_group: deployment_group} = release_with(context, definition)
+      [ring_1, ring_2 | _] = steps(release)
+
+      assert Workflows.claim_devices(deployment_group, ring_1) == 2
+
+      assert {:ok, started} = Workflows.start_step(deployment_group, ring_2)
+      assert started.matching_conditions.match_limit == 2
+    end
+
+    test "share/2 rounds up and never comes to none" do
+      assert Workflows.share(1050, 5) == 53
+      assert Workflows.share(1039, 10) == 104
+      assert Workflows.share(40, 1) == 1
+      assert Workflows.share(0, 5) == 1
+      assert Workflows.share(200, 100) == 200
+    end
+
+    test "covers one device when too few match for its share to make one", context do
+      add_device(context, %{tags: ["canary"]})
+
+      definition = %{
+        "version" => 1,
+        "steps" => [%{"name" => "Canary", "matching_conditions" => %{"match_percent" => 1}}]
+      }
+
+      %{release: release, deployment_group: deployment_group} = release_with(context, definition)
+      [step | _] = steps(release)
+
+      assert {:ok, started} = Workflows.start_step(deployment_group, step)
+      assert started.matching_conditions.match_limit == 1
+    end
+  end
+
   describe "available_for_workflow_step/3" do
     test "offers only the step's own devices", context do
       claimed = add_device(context, %{tags: ["canary"]})

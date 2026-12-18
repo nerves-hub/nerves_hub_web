@@ -16,6 +16,7 @@ defmodule NervesHub.Products.Product do
   alias NervesHub.HealthDetections.FlappingSettings
   alias NervesHub.HealthDetections.HealthStatusSettings
   alias NervesHub.HealthDetections.UpdateFailureSettings
+  alias NervesHub.Insights.OutlierMetric
   alias NervesHub.Insights.Outliers
   alias NervesHub.ManagedDeployments.DeploymentGroup
   alias NervesHub.Products.CustomHealthMetricsLabel
@@ -101,10 +102,17 @@ defmodule NervesHub.Products.Product do
 
     # The metrics its devices are compared on with their peers, empty until
     # its members choose their own (`NervesHub.Insights.Outliers.metrics/1`
-    # gives the defaults then). Not one of `@settings`: saving it ends the
-    # open outliers of a metric taken off, so it changes through
-    # `NervesHub.Anomalies.save_outliers/3` alone.
+    # gives the defaults then), how each is judged, and the version every
+    # save moves on. The names are what a node on the release before
+    # `outlier_metric_settings` reads, so they're still written, and still
+    # say which metrics are compared: a name with no settings is judged by
+    # its defaults (`NervesHub.Insights.Outliers.settings/1`). Not one of
+    # `@settings`: saving them ends the open outliers nothing can find any
+    # more, so they change through `NervesHub.Anomalies.save_outliers/3`
+    # alone.
     field(:outlier_metrics, {:array, :string}, default: [])
+    embeds_many(:outlier_metric_settings, OutlierMetric, on_replace: :delete)
+    field(:outlier_metrics_version, :integer, default: 0)
 
     # The metrics anomalies watch in the product, empty until its members
     # choose their own (`NervesHub.Anomalies.metrics/1` gives the defaults
@@ -280,21 +288,30 @@ defmodule NervesHub.Products.Product do
   end
 
   @doc """
-  Changes whether the product's devices are compared with their peers, and on which metrics.
+  Changes whether the product's devices are compared with their peers, on
+  which metrics and how, and moves the version on.
 
   `metrics` are as `NervesHub.Insights.Outliers.check_metrics/1` takes them,
-  already turned into what's stored (empty for the defaults).
+  already checked one by one. Equal to the defaults, nothing is stored, so
+  the product follows the defaults if they change.
   """
-  @spec outliers_changeset(t(), boolean(), [String.t()]) :: Ecto.Changeset.t()
+  @spec outliers_changeset(t(), boolean(), [OutlierMetric.t()]) :: Ecto.Changeset.t()
   def outliers_changeset(%__MODULE__{} = product, enabled, metrics) when is_boolean(enabled) and is_list(metrics) do
-    product
-    |> change(outliers_enabled: enabled, outlier_metrics: metrics)
-    |> validate_change(:outlier_metrics, fn :outlier_metrics, metrics ->
-      case Outliers.check_metrics(metrics) do
-        :ok -> []
-        {:error, message} -> [outlier_metrics: message]
-      end
-    end)
+    stored = Outliers.stored_metrics(metrics)
+
+    changeset =
+      product
+      |> change(
+        outliers_enabled: enabled,
+        outlier_metrics: Enum.map(stored, & &1.key),
+        outlier_metrics_version: product.outlier_metrics_version + 1
+      )
+      |> put_embed(:outlier_metric_settings, stored)
+
+    case Outliers.check_metrics(metrics) do
+      :ok -> changeset
+      {:error, message} -> add_error(changeset, :outlier_metrics, message)
+    end
   end
 
   defp validate(changeset) do

@@ -28,8 +28,8 @@ A Teams channel can get the same events as a Slack channel:
 | Error reopened | An error that was marked resolved happens again. |
 | Workflow step started | A deployment group's workflow begins a step, or begins it again after somebody retries it. |
 | Workflow waiting for approval | A workflow reaches a step that holds the rollout until somebody approves it. |
-| Workflow step completed | Every device a step covers is on the release's firmware, or somebody approved an approval step. |
-| Workflow step failed | Too many of a step's devices fail to update, and the rollout stops there. |
+| Workflow step completed | Every device a step covers is on the release's firmware, somebody approved an approval step, or a monitor step watched its devices for its whole time without too many getting worse. |
+| Workflow step failed | Too many of a step's devices fail to update, or too many of the devices a monitor step watches get worse, and the rollout stops there. |
 | Workflow step skipped | Somebody skips a step. |
 | Product notifications | NervesHub adds something to a product's Notifications page. |
 

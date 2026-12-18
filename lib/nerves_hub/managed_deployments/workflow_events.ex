@@ -4,19 +4,21 @@ defmodule NervesHub.ManagedDeployments.WorkflowEvents do
   channels as its steps move (`NervesHub.Integrations.dispatch/3`):
 
     * `deployment_group.workflow_step.started`: a step began updating its
-      devices, or began again after somebody retried it
+      devices (or, for a monitor step, watching them), or began again after
+      somebody retried it
     * `deployment_group.workflow_step.awaiting_approval`: the workflow
       reached an approval step, which is raised in place of `started` for
       one
     * `deployment_group.workflow_step.completed`: every device the step
       covers is on the release's firmware or, for an approval step,
-      somebody approved it
+      somebody approved it, or a monitor step watched for its whole time
     * `deployment_group.workflow_step.failed`: more of the step's devices
-      failed to update than it tolerates, and the workflow stopped there
+      failed to update than it tolerates (for a monitor step, more of the
+      devices it watches got worse), and the workflow stopped there
     * `deployment_group.workflow_step.skipped`: somebody skipped the step
 
   `NervesHub.ManagedDeployments.Workflows` raises each one as it writes the
-  change, so a step moved by the orchestrator, from the dashboard or from
+  change, so a step moved by the orchestrator, from the web UI or from
   Slack is announced the same way. The data is
   `NervesHub.Webhooks.Payloads.workflow_step/3`.
   """

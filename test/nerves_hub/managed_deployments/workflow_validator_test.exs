@@ -28,6 +28,14 @@ defmodule NervesHub.ManagedDeployments.WorkflowValidatorTest do
     assert Enum.any?(errors, &(&1 =~ "steps"))
   end
 
+  test "a definition takes up to ten steps" do
+    steps = for number <- 1..11, do: %{"name" => "Step #{number}"}
+
+    assert :ok = WorkflowValidator.validate(definition(Enum.take(steps, 10)))
+    assert {:error, errors} = WorkflowValidator.validate(definition(steps))
+    assert Enum.any?(errors, &(&1 =~ "steps"))
+  end
+
   describe "step names" do
     test "an update_devices step needs a name" do
       assert {:error, errors} = WorkflowValidator.validate(definition([%{"concurrent_updates" => 5}]))
@@ -79,6 +87,34 @@ defmodule NervesHub.ManagedDeployments.WorkflowValidatorTest do
 
       assert {:error, errors} = WorkflowValidator.validate(definition(steps))
       assert Enum.any?(errors, &(&1 =~ "match_limit"))
+    end
+
+    test "a share of the devices is taken in place of a number" do
+      steps = [%{"name" => "Canary", "matching_conditions" => %{"match_percent" => 5}}]
+
+      assert WorkflowValidator.validate(definition(steps)) == :ok
+    end
+
+    test "a share must be between 1 and 100" do
+      for percent <- [0, 101, 2.5] do
+        steps = [%{"name" => "Canary", "matching_conditions" => %{"match_percent" => percent}}]
+
+        assert {:error, errors} = WorkflowValidator.validate(definition(steps))
+        assert Enum.any?(errors, &(&1 =~ "match_percent"))
+      end
+    end
+
+    test "a step limited both ways is refused, saying which to give" do
+      steps = [%{"name" => "Canary", "matching_conditions" => %{"match_limit" => 5, "match_percent" => 5}}]
+
+      assert {:error, [error]} = WorkflowValidator.validate(definition(steps))
+      assert error =~ "steps/0/matching_conditions: Give match_limit or match_percent, not both"
+    end
+
+    test "a null match limit covers every device that matches" do
+      steps = [%{"name" => "Gothenburg", "matching_conditions" => %{"tags" => ["gothenburg"], "match_limit" => nil}}]
+
+      assert WorkflowValidator.validate(definition(steps)) == :ok
     end
 
     test "every problem is reported, not just the first" do

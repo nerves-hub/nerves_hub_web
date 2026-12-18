@@ -12,9 +12,11 @@ defmodule NervesHub.AnomaliesTest do
   alias NervesHub.Devices
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceFirmware
+  alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Extensions.PubSub
   alias NervesHub.Firmwares.FirmwareMetadata
   alias NervesHub.Fixtures
+  alias NervesHub.HealthDetections
   alias NervesHub.Products.Product
   alias NervesHub.Support.Queries
   alias NervesHub.Workers.ComputeAnomalyBands
@@ -129,6 +131,11 @@ defmodule NervesHub.AnomaliesTest do
       assert Repo.aggregate(Anomaly, :count) == 0
     end
 
+    test "refuses a device id that isn't an id", %{product: product, device: device} do
+      assert {:error, :not_found} = Anomalies.suspect(product.id, attrs(device, %{device_id: "abc"}))
+      assert Anomalies.suspect_all(product.id, [attrs(device, %{device_id: "abc"})]) == [{:error, :not_found}]
+    end
+
     test "refuses a metric the product doesn't watch, or doesn't watch that way", context do
       %{product: product, device: device, owner: owner} = context
 
@@ -237,6 +244,185 @@ defmodule NervesHub.AnomaliesTest do
       assert update =~ ~r/^UPDATE/
 
       assert Anomalies.record_checks([]) == %{}
+    end
+  end
+
+  describe "suspect_all/2, confirm_all/1 and finish_all/1" do
+    setup %{product: product}, do: %{product: set_mode(product, :preview)}
+
+    test "raise many in one INSERT, refusing each as suspect/2 would", context do
+      %{org: org, product: product, firmware: firmware, device: device} = context
+      second = Fixtures.device_fixture(org, product, firmware)
+      {:ok, _} = Anomalies.suspect(product.id, attrs(device, %{key: "cpu_usage_percent"}))
+
+      {results, queries} =
+        Queries.capture(fn ->
+          Anomalies.suspect_all(product.id, [
+            attrs(device),
+            attrs(second),
+            # The same device, metric and detector twice raises one.
+            attrs(device),
+            attrs(device, %{key: "cpu_usage_percent"}),
+            attrs(device, %{key: "temperature"}),
+            attrs(device, %{device_id: -1}),
+            attrs(device, %{key: "load_5min", latest: nil}),
+            attrs(device, %{key: "cpu_temp", detector: "peers"})
+          ])
+        end)
+
+      assert [
+               {:ok, %{id: first, device_id: device_id, key: "mem_used_mb", stage: :suspected, latest: 1302.0}},
+               {:ok, %{device_id: second_id}},
+               {:error, :already_open},
+               {:error, :already_open},
+               {:error, :not_watched},
+               {:error, :not_found},
+               {:error, %Ecto.Changeset{errors: [latest: _]}},
+               {:ok, %{detector: "peers", key: "cpu_temp"}}
+             ] = results
+
+      assert {device_id, second_id} == {device.id, second.id}
+      assert %Anomaly{kind: :anomaly, org_id: org_id, metadata: %{}} = Repo.get!(Anomaly, first)
+      assert org_id == org.id
+      assert Repo.aggregate(Anomaly, :count) == 4
+      assert [insert] = Enum.filter(queries, &(&1 =~ ~r/^INSERT/))
+      assert insert =~ ~s(INSERT INTO "device_health_detections")
+    end
+
+    test "announce each, and write Activity entries while the product is on", %{product: product, device: device} do
+      set_mode(product, :on)
+      PubSub.subscribe_reports(device.id)
+
+      {[{:ok, _}, {:ok, _}], queries} =
+        Queries.capture(fn ->
+          Anomalies.suspect_all(product.id, [attrs(device), attrs(device, %{key: "cpu_usage_percent"})])
+        end)
+
+      assert_receive %Broadcast{event: "anomalies:updated"}
+      assert_receive %Broadcast{event: "anomalies:updated"}
+      assert kinds(device) == [:anomaly_suspected, :anomaly_suspected]
+      assert [_insert] = Enum.filter(queries, &(&1 =~ ~r/^INSERT INTO "audit_logs"/))
+    end
+
+    test "refuse every one in a product that's off or missing", %{product: product, device: device} do
+      assert Anomalies.suspect_all(-1, [attrs(device)]) == [{:error, :not_found}]
+
+      set_mode(product, :off)
+      list = [attrs(device), attrs(device, %{key: "cpu_usage_percent"})]
+      assert Anomalies.suspect_all(product.id, list) == [{:error, :off}, {:error, :off}]
+      assert Repo.aggregate(Anomaly, :count) == 0
+
+      assert Anomalies.suspect_all(product.id, []) == []
+    end
+
+    test "confirm and end many in one UPDATE, as confirm/2 and finish/3 would", context do
+      %{product: product, device: device} = context
+
+      [first, second, confirmed, ended, refused] =
+        for key <- ~w(mem_used_mb cpu_usage_percent load_15min load_5min disk_used_percentage) do
+          {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device, %{key: key, metadata: %{"score" => 4.0}}))
+          id
+        end
+
+      at = DateTime.truncate(DateTime.utc_now(), :second)
+      {:ok, _} = Anomalies.confirm(confirmed, %{confirmed_at: at})
+      {:ok, _} = Anomalies.finish(ended, :recovered, %{ended_at: at})
+      missing = first + 1_000_000
+
+      {confirmations, queries} =
+        Queries.capture(fn ->
+          Anomalies.confirm_all([
+            {first, %{confirmed_at: at, latest: 1350.0}},
+            {second, %{confirmed_at: at}},
+            {confirmed, %{confirmed_at: at}},
+            {ended, %{confirmed_at: at}},
+            {refused, %{confirmed_at: at, metadata: %{"evidence" => String.duplicate("x", 5_000)}}},
+            {missing, %{confirmed_at: at}}
+          ])
+        end)
+
+      assert %{
+               ^first => {:ok, %{stage: :confirmed, confirmed_at: ^at, latest: 1350.0, peak: 1302.0}},
+               ^second => {:ok, %{stage: :confirmed, latest: 1302.0, metadata: %{"score" => 4.0}}},
+               ^confirmed => {:error, :not_suspected},
+               ^ended => {:error, :not_found},
+               ^refused => {:error, %Ecto.Changeset{errors: [metadata: _]}},
+               ^missing => {:error, :not_found}
+             } = confirmations
+
+      assert map_size(confirmations) == 6
+      assert [_update] = Enum.filter(queries, &(&1 =~ ~r/^UPDATE "device_health_detections"/))
+      assert %Anomaly{stage: :suspected, confirmed_at: nil} = Repo.get!(Anomaly, refused)
+
+      {endings, queries} =
+        Queries.capture(fn ->
+          Anomalies.finish_all([
+            {first, :offline, %{ended_at: at}},
+            {second, :reset, %{ended_at: at, latest: 1.0}},
+            {refused, :recovered, %{ended_at: at}},
+            {ended, :offline, %{ended_at: at}},
+            {missing, :offline, %{ended_at: at}}
+          ])
+        end)
+
+      assert %{
+               ^first => {:ok, %{end_reason: :offline, ended_at: ^at, stage: :confirmed, confirmed_at: ^at}},
+               ^second => {:ok, %{end_reason: :reset, latest: 1.0}},
+               ^refused => {:ok, %{end_reason: :recovered, stage: :suspected}},
+               ^ended => {:error, :not_found},
+               ^missing => {:error, :not_found}
+             } = endings
+
+      assert map_size(endings) == 5
+      assert [_update] = Enum.filter(queries, &(&1 =~ ~r/^UPDATE "device_health_detections"/))
+
+      assert %Anomaly{end_reason: :offline, stage: :confirmed, latest: 1350.0} = Repo.get!(Anomaly, first)
+      assert %Anomaly{end_reason: :reset, latest: 1.0} = Repo.get!(Anomaly, second)
+      assert %Anomaly{end_reason: :recovered, ended_at: ^at} = Repo.get!(Anomaly, ended)
+
+      assert Anomalies.confirm_all([]) == %{}
+      assert Anomalies.finish_all([]) == %{}
+    end
+
+    test "work out each device's status, announce each, and write Activity entries while on", context do
+      %{owner: owner, org: org, product: product, firmware: firmware, device: device} = context
+      second = Fixtures.device_fixture(org, product, firmware)
+      {:ok, product} = HealthDetections.save_health_status(set_mode(product, :on), %{"anomaly" => "warning"}, owner)
+
+      [first_id, second_id] =
+        for device <- [device, second] do
+          {:ok, %{id: id}} = Anomalies.suspect(product.id, attrs(device))
+          id
+        end
+
+      PubSub.subscribe_reports(device.id)
+      at = DateTime.truncate(DateTime.utc_now(), :second)
+
+      {%{^first_id => {:ok, _}, ^second_id => {:ok, _}}, queries} =
+        Queries.capture(fn ->
+          Anomalies.confirm_all([{first_id, %{confirmed_at: at}}, {second_id, %{confirmed_at: at}}])
+        end)
+
+      assert [_insert] = Enum.filter(queries, &(&1 =~ ~r/^INSERT INTO "audit_logs"/))
+
+      assert_receive %Broadcast{event: "anomalies:updated"}
+      assert %DeviceHealth{status: :warning} = Repo.get_by!(DeviceHealth, device_id: device.id)
+      assert %DeviceHealth{status: :warning} = Repo.get_by!(DeviceHealth, device_id: second.id)
+
+      {%{^first_id => {:ok, _}, ^second_id => {:ok, _}}, queries} =
+        Queries.capture(fn ->
+          Anomalies.finish_all([{first_id, :recovered, %{ended_at: at}}, {second_id, :offline, %{ended_at: at}}])
+        end)
+
+      assert [_insert] = Enum.filter(queries, &(&1 =~ ~r/^INSERT INTO "audit_logs"/))
+
+      assert_receive %Broadcast{event: "anomalies:updated"}
+      refute Repo.get_by!(DeviceHealth, device_id: device.id).status == :warning
+      refute Repo.get_by!(DeviceHealth, device_id: second.id).status == :warning
+
+      for device <- [device, second] do
+        assert Enum.sort(kinds(device)) == Enum.sort([:anomaly_suspected, :anomaly_confirmed, :anomaly_ended])
+      end
     end
   end
 
@@ -573,27 +759,25 @@ defmodule NervesHub.AnomaliesTest do
       }
     end
 
-    test "count the open ones for the sidebar, but not the peers detector's", context do
-      member = scope(context.owner, context.org)
-      assert Anomalies.open_count(member, context.product) == 2
-    end
-
     test "leave out deleted devices, and what the scope can't see", context do
-      %{owner: owner, org: org, product: product} = context
+      %{owner: owner, org: org, product: product, device: device} = context
 
       {:ok, _} = Devices.delete_device(context.second)
-      assert Anomalies.open_count(scope(owner, org), product) == 1
+      assert owner |> scope(org) |> Anomalies.open_since_by_device(product) |> Map.keys() == [device.id]
 
       member = Fixtures.user_fixture()
       role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
       {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
       limited = scope(member, org)
 
-      assert Anomalies.open_count(limited, product) == 0
+      assert Anomalies.open_since_by_device(limited, product) == %{}
 
       product = set_mode(product, :preview)
-      assert Anomalies.open_count(scope(owner, org), product) == 0
-      assert owner |> server_admin() |> scope(org) |> Anomalies.open_count(product) == 1
+      assert Anomalies.open_since_by_device(scope(owner, org), product) == %{}
+
+      assert owner |> server_admin() |> scope(org) |> Anomalies.open_since_by_device(product) |> Map.keys() == [
+               device.id
+             ]
     end
 
     test "name the firmware each was raised on, and the update that reset one", context do
@@ -1182,7 +1366,6 @@ defmodule NervesHub.AnomaliesTest do
       assert Anomalies.open_counts(scope, product) == %{}
       assert Anomalies.open_since_by_device(scope, product) == %{}
       assert Anomalies.open_on_devices(scope, product, [device.id]) == %{}
-      assert Anomalies.open_count(scope, product) == 0
 
       assert Anomalies.list_for_product(product) == %{open: [], ended: []}
       assert Anomalies.counts_by_detector(product) == []
@@ -1198,7 +1381,9 @@ defmodule NervesHub.AnomaliesTest do
       assert Anomalies.record_check(open, %{latest: 1.0, latest_at: now}) == {:error, :not_found}
       assert Anomalies.record_checks([{open, %{latest: 1.0, latest_at: now}}]) == %{open => {:error, :not_found}}
       assert Anomalies.confirm(open, %{confirmed_at: now}) == {:error, :not_found}
+      assert Anomalies.confirm_all([{open, %{confirmed_at: now}}]) == %{open => {:error, :not_found}}
       assert Anomalies.finish(open, :recovered, %{ended_at: now}) == {:error, :not_found}
+      assert Anomalies.finish_all([{open, :recovered, %{ended_at: now}}]) == %{open => {:error, :not_found}}
     end
 
     test "can't be dismissed or rated as an anomaly", %{owner: owner, org: org, open: open, recovered: recovered} do
@@ -1309,6 +1494,42 @@ defmodule NervesHub.AnomaliesTest do
       assert map_size(results) == 2
       assert_fields(checked)
       assert %{latest: 1320.0, peak: 1400.0, latest_at: ^at, last_outside_at: ^at} = checked
+    end
+
+    test "suspect_all/2, confirm_all/1 and finish_all/1 return what suspect/2, confirm/2 and finish/3 would",
+         context do
+      %{product: product, device: device} = context
+      at = DateTime.truncate(DateTime.utc_now(), :second)
+
+      assert [{:ok, raised}, {:error, :already_open}, {:error, :not_watched}, {:error, :not_found}] =
+               Anomalies.suspect_all(product.id, [
+                 external(device),
+                 external(device),
+                 external(device, %{key: "temperature"}),
+                 external(device, %{device_id: -1})
+               ])
+
+      assert_fields(raised)
+      assert %{id: id, detector: "external", detector_version: "2026.12.1", stage: :suspected} = raised
+
+      assert %{^id => {:ok, confirmed}} =
+               confirmations = Anomalies.confirm_all([{id, %{confirmed_at: at, metadata: %{"score" => 4.2}}}])
+
+      assert map_size(confirmations) == 1
+      assert_fields(confirmed)
+      assert %{stage: :confirmed, confirmed_at: ^at, metadata: %{"score" => 4.2}} = confirmed
+      assert Anomalies.confirm_all([{id, %{confirmed_at: at}}]) == %{id => {:error, :not_suspected}}
+
+      assert %{^id => {:ok, ended}} = endings = Anomalies.finish_all([{id, :recovered, %{ended_at: at}}])
+      assert map_size(endings) == 1
+      assert_fields(ended)
+      assert %{end_reason: :recovered, ended_at: ^at} = ended
+
+      assert Anomalies.confirm_all([{id, %{confirmed_at: at}}]) == %{id => {:error, :not_found}}
+      assert Anomalies.finish_all([{id, :offline, %{ended_at: at}}]) == %{id => {:error, :not_found}}
+
+      set_mode(product, :off)
+      assert Anomalies.suspect_all(product.id, [external(device)]) == [{:error, :off}]
     end
 
     test "open_for_product/2 returns plain maps of that detector's open anomalies only", context do

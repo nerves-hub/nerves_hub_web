@@ -228,7 +228,25 @@ when adding or removing one.
   is walked a step at a time (`Workflows`, `WorkflowCoordinator`), unless it
   keeps the current release's firmware: steps stage firmware, so it gets
   none. Each step transition is announced to webhooks and Slack
-  (`WorkflowEvents`).
+  (`WorkflowEvents`). An update step covers a number of the devices it
+  matches (`match_limit`, null for every one, 10 when its conditions don't
+  say) or a share of them (`match_percent`), which `Workflows.start_step/2`
+  works out into a `match_limit` from what earlier steps left, as the step
+  starts.
+  A `monitor` step updates nothing: it watches the devices earlier update
+  steps updated (or only the last one's, `watch: previous_step`) for
+  `duration_minutes`, and stops the rollout once as many as its
+  `failure_tolerance` get worse (`Monitor`). A device gets worse when its
+  health status reaches the step's level (Unhealthy, or Warning too),
+  reverts to other firmware, or hasn't connected for an hour since updating
+  and isn't asleep. With `compare_to_before` (the default) a status counts
+  only if it's worse than the one the device had before updating, which
+  each attempt keeps (`device_update_attempts.health_status_before`, read
+  as the update is scheduled). Watch again is `retry_step`, which starts a
+  new watch of the same devices, judged on their status now, so it's refused
+  while as many are still worse as stop the step (`Monitor.still_stopped/2`).
+  Ending a watch early is `act_on_held_step(:end_watch, ...)`, which skips
+  it. A monitor step with nothing to watch completes at once.
   `Rollout` is how far a release has got, for the web UI: each group's and
   step's device counts from Postgres alone, the group's status (paused,
   stopped, awaiting approval, ...), and the devices it won't reach without
@@ -388,13 +406,20 @@ when adding or removing one.
   `insights/outliers.ex` finds the devices whose metrics stand out from the
   others on the same firmware and memory size (their group), from
   ClickHouse: each device's hourly median of each metric is scored against
-  its group's median and spread that hour, and a metric counts when it's far
-  off in at least half of the device's hours. A group under 10 devices isn't
+  its group's median and spread that hour. An hour counts when it's far off
+  the way the metric is flagged (higher, lower or either) and by at least
+  its minimum difference, in its own unit, and a metric counts when at least
+  half of the device's hours do. A group under 10 devices isn't
   compared (so `find/3` reads nothing for a product with fewer), and sizes
   (memory, disk) aren't judged. Only the metrics a product compares are read
-  (`Outliers.metrics/1`): the CPU, memory, load, disk and temperature
-  families until its members list their own (`products.outlier_metrics`,
-  empty meaning the defaults), at most ten rows, a family counting as one.
+  (`Outliers.settings/1`): CPU, memory used, 5-minute load and disk used
+  until its members list their own, at most ten, each on its own. The names
+  are `products.outlier_metrics` (empty meaning the defaults), which a node on
+  an earlier release still writes, and how each is judged is
+  `products.outlier_metric_settings`; a name with no settings goes by its
+  metric's defaults (`Outliers.default_setting/1`), whose minimums are
+  starting guesses. A product saved with more than ten, from when a family
+  counted as one, compares them all but can't save until it's down to ten.
   A metric a device names itself is compared only once it's listed. The
   only thing stored is what the peers
   detector keeps (`anomalies/` below), which runs `find/3` once an hour;
@@ -467,8 +492,9 @@ when adding or removing one.
   for a member who isn't a server admin, outliers list the ones
   `Insights.Outliers.find/3` finds instead. Those aren't detections, so
   they're picked alone: picking them unpicks the other kinds. The
-  sidebar link carries `open_count/2` plus `HealthDetections.open_count/2`.
-  Each product watches up to
+  sidebar link carries the devices that aren't healthy, Unhealthy and
+  Warning together (`HealthDetections.Overview.not_healthy/2`), the number
+  the page's summary gives. Each product watches up to
   seven metrics, each for a rise or a fall with a minimum change
   (`Anomalies.metrics/1`, the defaults until it saves its own with
   `save_metrics/3`). A save moves `products.anomaly_metrics_version` on, ends
@@ -503,13 +529,23 @@ when adding or removing one.
   the product and the platform (`Outliers.enabled?/1`), ending its open
   episodes as switched off when they're turned off. The Settings tab's
   Outliers section (`Components.OutlierSettings`, only for a member who sees
-  every device) switches outliers and edits the metrics compared as a draft,
-  saved whole by `save_outliers/3` (`product:update`), which ends the open
-  episodes of a metric no longer compared, or every one when it turns
-  outliers off (the hourly check ends any left on such a metric, also as
-  switched off); only turning them off asks first. A metric is checked
-  against last week's readings (`Outliers.last_week/3`, in a task) before it
-  can be added. It announces nothing
+  every device) switches outliers and edits the metrics compared, each with
+  which way it's flagged and its minimum difference, as a draft, saved whole
+  by `save_outliers/3` (`product:update`) with the
+  `products.outlier_metrics_version` the draft began from, so a save made
+  meanwhile is refused (`:stale`). Saving ends at once the open episodes of a
+  metric no longer compared, or no longer flagged that way, or every one
+  when it turns outliers off (the hourly check ends any left on such a
+  metric, also as switched off). A raised minimum is left to the hourly
+  check, which ends an episode found by a lower one as switched off rather
+  than recovered (each keeps the setting it was last found by in its metadata).
+  Only turning them off asks first. A metric is checked against last week's
+  readings (`Outliers.last_week/3`, once per metric, in a task) before it can
+  be added, and a row whose settings change says what they'd have flagged
+  (`Outliers.flagged_last_week/2`, counted from that one read). An outlier's
+  row on the Detections tab and the Health tab's peers row name the setting
+  it's flagged at, linked to its row in the section
+  (`Detections.outlier_setting_path/2`). It announces nothing
   and writes no Activity entry, except when a person dismisses one
   (`anomaly:dismiss`, `outlier_dismissed`), which keeps that device and
   metric quiet until the device is back with its peers or on other
@@ -518,7 +554,10 @@ when adding or removing one.
   tab compares the device with its peers itself. A detector writes through
   `suspect/2`, `record_check/2` (or `record_checks/1`, which both detectors
   use to record a run's checks in one read and one write per 1,000),
-  `confirm/2`, `finish/3` and `record_ranges/3`, and reads through
+  `confirm/2`, `finish/3` and `record_ranges/3`, with `suspect_all/2`,
+  `confirm_all/1` and `finish_all/1` doing what `suspect/2`, `confirm/2` and
+  `finish/3` do for many in one transaction (both detectors write a run's
+  changes through them, Activity entries in one insert), and reads through
   `judged_product_ids/0`, `judged_products/0`, `open_for_product/2` and
   `dismissed_since/2`, all of which take and return plain data, since a
   detector in another application
@@ -617,23 +656,29 @@ when adding or removing one.
   (`Components.CountsTowardHealth`).
   Whatever opens, confirms, moves or ends a detection works it out again in
   the same transaction, locking the device's `device_health` row before
-  reading its detections (`Status.update/1`, or `Status.save/4` from health
+  reading its detections (`Status.update/1`, which saves every device whose
+  status changed in one INSERT, or `Status.save/4` from health
   evaluation), and announces it once committed (`Status.announce/1`); a
   change to a whole product queues `Workers.RefreshHealthStatus`. The row
   keeps the detections that count (`causes`) and when the status began
   (`status_since`). The Health signals page's Overview tab
   (`HealthDetections.Overview`, drawn by `Components.HealthOverview`) counts
-  the devices at each status, what drives them (each kind and metric open,
-  read from `causes`, with alarms by name and the names that don't count
-  rolled into one row) and the five unhealthy longest, all from Postgres
-  through the member's scope; the change since yesterday under each count
-  is read from ClickHouse in a task, for a member who sees every device.
+  the devices at each status, then lists the five devices Unhealthy or
+  Warning longest and what drives them (each kind and metric open, read from `causes`, with
+  alarms by name and the names that don't count rolled into one row), all
+  from Postgres through the member's scope; the change since yesterday
+  under each count is read from ClickHouse in a task, for a member who sees
+  every device. Each driver row opens the Detections tab on its kind and,
+  for a metric or an alarm, on it (`detail=`), only where that tab lists
+  those detections for the member.
   Its History tab (`HealthDetections.History`, 7, 30 or 90 days in its
   `days` param) is only for a member who sees every device, with analytics
   on: each day's worst statuses and the median time back to healthy from
   ClickHouse's `device_health_history`, and what each detector opened,
-  ended and made worse from Postgres, read together in one task. See
-  [docs/health_detections.md](docs/health_detections.md).
+  ended and made worse from Postgres, read together in one task. Both read
+  anomalies and outliers only where the Detections tab lists them for the
+  member, so not the ones kept in preview for a member who isn't a server
+  admin. See [docs/health_detections.md](docs/health_detections.md).
 - `scripts.ex` / `scripts/` — support scripts run against a device console.
 - `workers/` — Oban workers (e.g. firmware delta building, firmware deletion).
 - `audit_logs.ex` / `audit_logs/` - the audit log, written from the templates
@@ -844,7 +889,7 @@ when adding or removing one.
   `components/product_sidebar.ex` is the sidebar's product
   half on a product's pages (`Layouts.sidebar/1`): the product switcher and
   the page links, each carrying what needs looking at on its page (devices
-  that need attention, a release awaiting approval, open errors, open anomalies), counted as the page
+  that need attention, a release awaiting approval, open errors, devices that aren't healthy), counted as the page
   mounts. On a phone the sidebar is a drawer, and the top bar reads menu
   button, then the page's breadcrumb (or the product and page names when it
   has none), then the avatar, which holds the user menu the drawer leaves out.
@@ -923,20 +968,38 @@ when adding or removing one.
   share: the footer pager, the sort arrow, and how a UUID, a size and an
   upload time are written.
   A product's deployment groups (`live/deployment_groups/index.ex`) are split
-  into Needs you (a step waiting for approval or stopped on failures, with the
-  button that moves it on) and Running on their own, shown as rows or cards
+  into Needs you (a step waiting for approval or stopped on failures, or a
+  monitor step stopped, with the button that moves it on) and Running on
+  their own (a group whose monitor step is watching is Monitoring there), shown as rows or cards
   by the user's `deployment_group_view` preference. A group's page
   (`live/deployment_groups/show.ex`) opens on its Overview
   (`components/deployment_group_page/overview.ex`): a callout for a held
   step, the rollout and its steps, how each component artifact the release
   carries is going (`components/deployment_group_page/component_rollout.ex`,
   only for a release that carries some), the devices the release didn't
-  reach, and the release and matching rules. What both share (status badges, step bars,
+  reach, and the release and matching rules. The steps
+  (`components/deployment_group_page/step_flow.ex`) are titled pills while
+  they all fit on one line, icons once they don't (the step under way a card
+  among them), and a column when even the icons don't, which the `StepFlow`
+  hook measures and settles as the page changes width (the `flow-icons:` and
+  `flow-stack:` variants in `app.css`). Each step opens a popover with what
+  it's done or will do, which the hook shows one at a time; its buttons stay
+  in the callout. While a monitor step watches,
+  or once it stops, the watch card
+  (`components/deployment_group_page/watch_card.ex`) takes the place of the
+  devices the release didn't reach: how long is left, a square per device
+  that changed (every device with Show all, the user's choice for the
+  visit), and a table of those that got worse, each with an X that
+  dismisses the detection behind its status, through the same dialog as the
+  Health tab (`Components.DetectionDismissal`), checked against the kind's
+  permission. Its rows are read with `Monitor.devices/4` on each refresh. What both share (status badges, step bars,
   the approve and skip dialogs, and `DeploymentGroups.act/3`, which acts
   through `Workflows.act_on_held_step/3` so a step somebody already dealt with
   is refused) is in `components/deployment_groups.ex`, along
   with the form fields the Releases and Settings tabs draw (`field_class/2`,
-  `textarea_class/2`, `select_control/1`).
+  `textarea_class/2`, `select_control/1`). Past six steps, the list's step
+  bars and trail name only the step the release is on, since ten names don't
+  fit across a card or a row.
   The group page asks before pausing or resuming the group and before moving
   devices into or out of it (`components/deployment_group_page/dialogs.ex`).
   One `@confirm` assign drives every dialog on the page, approve and skip
@@ -960,6 +1023,27 @@ when adding or removing one.
   `deployment_group:toggle_delta_updates`, as it does in the API, and saving
   drops the field for a member without it). There's no Devices tab: the header's device count links to the
   devices list, filtered to the group.
+  A workflow has at most ten steps (`WorkflowDraft.max_steps/0`, and
+  `maxItems` in `workflow-definition.schema.json`).
+  A group's workflow is built on its own page
+  (`live/deployment_groups/workflow.ex`, at `.../deployment_groups/:name/workflow`,
+  drawn by `components/workflow_builder.ex`), which the Settings tab's Workflow
+  card links to, with a link per template. It edits a draft
+  (`ManagedDeployments.WorkflowDraft`, the definition's own step maps, so a
+  saved draft is what an upload would be) as a pipeline of steps, dragged into
+  place by the `WorkflowPipeline` hook or moved with buttons, with a panel for
+  the step picked and a JSON view of the same draft. Each step shows how many
+  of the group's devices it would cover and the release how long it would take
+  (`WorkflowPreview`, which reads the devices once, rolled up by tags and
+  interface, in a task as the page opens, and the typical update time from
+  `device_update_attempts`). Templates (`WorkflowTemplates`) are whole
+  workflows with fixed values. Only saving needs `deployment_group:update`.
+  The new-group form (`live/deployment_groups/new.ex`) offers the templates
+  too, beside All at once, sized for the devices in no group that would match
+  it (`WorkflowPreview.unassigned_fleet/3`, counted in a task as its
+  conditions change). The one picked is saved as the group's workflow and
+  applies from its second release: a new group is empty until devices join,
+  so its first release has no steps to share them out with.
   Anything done to a release (creating or editing one, approving, skipping or
   retrying its workflow step, retrying or deleting its deltas), on these pages,
   the firmware and archive pages, Slack or the API, needs

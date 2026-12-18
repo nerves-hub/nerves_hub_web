@@ -51,7 +51,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.WorkflowUploadTest do
 
     conn
     |> visit(settings_path(org, product, deployment_group))
-    |> upload("Upload", path)
+    |> upload("Upload JSON", path)
     |> assert_has("div", text: "could not be read as JSON")
 
     refute Repo.reload(deployment_group).workflow_definition
@@ -72,7 +72,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.WorkflowUploadTest do
 
     conn
     |> visit(settings_path(org, product, deployment_group))
-    |> upload("Upload", path)
+    |> upload("Upload JSON", path)
     |> assert_has("div", text: "not valid")
 
     refute Repo.reload(deployment_group).workflow_definition
@@ -95,10 +95,10 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.WorkflowUploadTest do
 
     conn
     |> visit(settings_path(org, product, deployment_group))
-    |> upload("Upload", path)
+    |> upload("Upload JSON", path)
     |> assert_has("[role=alert]", text: "Workflow saved. It applies from the next release.")
     |> assert_has("#workflow-steps li", text: "Canary")
-    |> assert_has("#replace-workflow", text: "Replace")
+    |> assert_has("#edit-workflow", text: "Edit")
 
     assert %{"steps" => [%{"name" => "Canary"}]} = Repo.reload(deployment_group).workflow_definition
   end

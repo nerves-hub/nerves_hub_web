@@ -124,11 +124,12 @@ defmodule NervesHub.ManagedDeployments.DeploymentGroup do
   A virtual field for `firmware` is used for simplifying the UI form (and errors), as well
   as the API post payload and errors.
   """
-  @spec create_changeset(map(), Product.t(), Firmware.t(), User.t() | ApiKey.t()) :: Ecto.Changeset.t()
-  def create_changeset(params, product, firmware, created_by) do
+  @spec create_changeset(map(), Product.t(), Firmware.t(), User.t() | ApiKey.t(), keyword()) :: Ecto.Changeset.t()
+  def create_changeset(params, product, firmware, created_by, opts \\ []) do
     %DeploymentGroup{}
     |> cast(params, [:name, :delta_updatable, :platform, :architecture, :notes])
     |> cast_embed(:conditions, required: true, with: &conditions_changeset/2)
+    |> put_workflow_definition(Keyword.get(opts, :workflow_definition))
     |> put_change(:product_id, product.id)
     |> put_change(:org_id, product.org_id)
     |> put_change(:firmware, firmware)
@@ -146,6 +147,18 @@ defmodule NervesHub.ManagedDeployments.DeploymentGroup do
 
       put_assoc(changeset, :deployment_releases, [first_release])
     end)
+  end
+
+  # A workflow given as the group is made (a template picked in the web UI)
+  # applies from its next release, as a saved one does: the first release is
+  # made here, before the group has any devices to walk through it with. The
+  # API doesn't take one here, so its payload is unchanged.
+  defp put_workflow_definition(changeset, nil), do: changeset
+
+  defp put_workflow_definition(changeset, definition) do
+    changeset
+    |> put_change(:workflow_definition, definition)
+    |> validate_workflow_definition()
   end
 
   defp first_release_changeset(product, firmware, created_by) do

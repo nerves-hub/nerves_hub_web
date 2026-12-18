@@ -377,6 +377,14 @@ defmodule NervesHub.Integrations.Slack.Messages do
     end
   end
 
+  # A monitor step fails when devices it watches get worse, not when they
+  # can't take the update.
+  defp failed_devices(%{"step" => %{"type" => "monitor"}, "failed_devices" => 1}),
+    do: ": 1 device got worse after updating"
+
+  defp failed_devices(%{"step" => %{"type" => "monitor"}, "failed_devices" => count}) when is_integer(count),
+    do: ": #{count} devices got worse after updating"
+
   defp failed_devices(%{"failed_devices" => 1}), do: ": 1 device could not take the update"
 
   defp failed_devices(%{"failed_devices" => count}) when is_integer(count),
@@ -394,7 +402,8 @@ defmodule NervesHub.Integrations.Slack.Messages do
   end
 
   # Approve on a workflow waiting for approval, Retry and Skip on a step that
-  # failed. Like the device buttons, a button carries only the step's id, and
+  # failed (Watch again and Skip on a monitor step that stopped). Like the
+  # device buttons, a button carries only the step's id, and
   # `NervesHubWeb.Integrations.Slack.WorkflowSteps` works out the rest when it is clicked.
   defp step_actions(event, data, resolutions) when event in ["awaiting_approval", "failed"] do
     case Map.get(resolutions, to_string(get_in(data, ["step", "id"]))) do
@@ -420,8 +429,8 @@ defmodule NervesHub.Integrations.Slack.Messages do
       name = get_in(data, ["step", "name"]) || "this step"
 
       buttons =
-        case event do
-          "awaiting_approval" ->
+        case {event, get_in(data, ["step", "type"])} do
+          {"awaiting_approval", _type} ->
             [
               step_button("workflow_step.approve", "Approve", id, "primary", %{
                 title: "Approve #{name}?",
@@ -430,7 +439,21 @@ defmodule NervesHub.Integrations.Slack.Messages do
               })
             ]
 
-          "failed" ->
+          {"failed", "monitor"} ->
+            [
+              step_button("workflow_step.retry", "Watch again", id, "primary", %{
+                title: "Watch #{name} again?",
+                text: "It starts a new watch of the same devices, and the rollout waits until it ends.",
+                confirm: "Watch again"
+              }),
+              step_button("workflow_step.skip", "Skip", id, "danger", %{
+                title: "Skip #{name}?",
+                text: "The rollout carries on with the next step, even though devices got worse.",
+                confirm: "Skip"
+              })
+            ]
+
+          {"failed", _type} ->
             [
               step_button("workflow_step.retry", "Retry", id, "primary", %{
                 title: "Retry #{name}?",
