@@ -38,6 +38,7 @@ defmodule NervesHubWeb.Components.Detections do
   alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Components.DevicePage.HealthTimeline
   alias NervesHubWeb.Components.FlappingConnections
+  alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias Phoenix.LiveView.JS
 
   # Failing updates are drawn over two weeks, as their own list draws them,
@@ -1219,7 +1220,7 @@ defmodule NervesHubWeb.Components.Detections do
         />
       </div>
       <.device_cell device={@detection.device} others={@others} fill_line?={!@selection} current_scope={@current_scope} />
-      <.detection_cell detection={@detection} counting={@counting} labels={@labels} time_zone={@time_zone} now={@now} />
+      <.detection_cell detection={@detection} counting={@counting} labels={@labels} time_zone={@time_zone} now={@now} current_scope={@current_scope} />
       <div role="cell" class="flex w-35 shrink-0 flex-col gap-0.5 @max-3xl:min-w-0 @max-3xl:flex-1">
         <span class="flex items-center gap-1.5">
           <span class={["h-2 w-3.5 shrink-0 rounded-xs", @stage.mark]} aria-hidden="true"></span>
@@ -1295,14 +1296,19 @@ defmodule NervesHubWeb.Components.Detections do
   attr(:now, DateTime, required: true)
   attr(:time_zone, :string, required: true)
   attr(:toward, :string, default: nil, doc: "what it counts as, By device")
+  attr(:current_scope, :any, default: nil, doc: "for an outlier's link to the setting it was flagged by")
 
   defp detection_cell(assigns) do
     %{detection: detection, labels: labels} = assigns
+    detail = detail_line(detection, labels)
+    flags_at = flags_at(detection)
 
     assigns =
       assigns
       |> assign(:title, title(detection, labels))
-      |> assign(:detail, detail_line(detection, labels))
+      |> assign(:detail, detail)
+      |> assign(:flags_at, flags_at)
+      |> assign(:detail_title, Enum.join(Enum.reject([detail, flags_at && "flags at #{flags_at}"], &is_nil/1), " · "))
       |> assign(:effect, if(detection.ended_at, do: effect(detection, assigns.counting)))
 
     ~H"""
@@ -1313,8 +1319,16 @@ defmodule NervesHubWeb.Components.Detections do
           <span class={["truncate text-ui/4.5 font-medium text-content-strong", @detection.kind == :alarm && "font-mono"]} title={@title}>{@title}</span>
           <span :if={@toward} class="shrink-0 text-2xs text-content-muted">· {@toward}</span>
         </span>
-        <span class="truncate text-2xs text-content-muted" title={@detail}>
+        <span class="truncate text-2xs text-content-muted" title={@detail_title}>
           {row_kind(@detection.kind)}{if @detail, do: " · #{@detail}"}
+          <%= if @flags_at do %>
+            ·
+            <.link
+              :if={@current_scope}
+              patch={outlier_setting_path(@current_scope, @detection.key)}
+              class="underline decoration-line-strong underline-offset-2 hover:text-content-strong"
+            >flags at {@flags_at}</.link><span :if={!@current_scope}>flags at {@flags_at}</span>
+          <% end %>
           <%= if @effect do %>
             · <span class={effect_class(@effect)}>{effect_text(@effect)}</span>
           <% end %>
@@ -1540,6 +1554,7 @@ defmodule NervesHubWeb.Components.Detections do
             now={@now}
             time_zone={@time_zone}
             toward={toward_text(section)}
+            current_scope={@current_scope}
           />
           <div class="w-37.5 shrink-0 pt-0.5 @max-5xl:hidden">
             <HealthTimeline.strip detection={detection} counting={@counting} from={strip_from(detection, @now)} until={@now} now={@now} />
@@ -1670,7 +1685,7 @@ defmodule NervesHubWeb.Components.Detections do
       ]}
     >
       <.device_cell :if={@show_device?} device={@row.detection.device} current_scope={@current_scope} />
-      <.detection_cell detection={@row.detection} counting={@counting} labels={@labels} now={@now} time_zone={@time_zone} />
+      <.detection_cell detection={@row.detection} counting={@counting} labels={@labels} now={@now} time_zone={@time_zone} current_scope={@current_scope} />
       <div role="cell" class="flex w-40 shrink-0 flex-col gap-0.5 @max-3xl:min-w-0 @max-3xl:flex-1">
         <span class="flex items-center gap-1.5">
           <span class={["h-2 w-3.5 shrink-0 rounded-xs bg-surface-muted inset-ring", ended_mark(@row.detection)]} aria-hidden="true"></span>
@@ -1927,6 +1942,27 @@ defmodule NervesHubWeb.Components.Detections do
       # Open with the alarm cleared: it ends once the alarm stays clear.
       (is_nil(detection.ended_at) and not Detection.raised?(detection)) && "cleared"
     ])
+  end
+
+  # The setting an outlier was flagged by, as the peers detector kept it
+  # when it opened: "15 points either way". Nil for one kept before the
+  # setting was.
+  defp flags_at(%Detection{kind: :outlier, key: key, metadata: %{"setting" => %{"direction" => direction} = setting}})
+       when direction in ["higher", "lower", "either"] do
+    least = if is_number(setting["min_difference"]), do: setting["min_difference"]
+    OutliersView.setting(key, String.to_existing_atom(direction), least)
+  end
+
+  defp flags_at(_detection), do: nil
+
+  @doc """
+  A metric's row in the Outliers section of the Health signals page's
+  Settings tab, which a patch scrolls to.
+  """
+  @spec outlier_setting_path(map(), String.t()) :: String.t()
+  def outlier_setting_path(scope, key) do
+    ~p"/org/#{scope.org}/#{scope.product}/health?#{[tab: "settings", section: "outliers"]}" <>
+      "#outlier-metric-" <> URI.encode(key, &URI.char_unreserved?/1)
   end
 
   defp join(parts) do

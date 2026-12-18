@@ -61,6 +61,41 @@ defmodule NervesHubWeb.Components.Outliers do
   @spec unit(String.t()) :: String.t() | nil
   def unit(key), do: Map.get(@units, key)
 
+  @doc ~s(The unit a difference in a metric is given in: "points" for a percentage, else its unit, nil for none.)
+  @spec difference_unit(String.t()) :: String.t() | nil
+  def difference_unit(key), do: if(unit(key) == "%", do: "points", else: unit(key))
+
+  @doc ~s(A minimum difference in a metric's unit, as it was typed: "15 points", "100 MB", "15 °C", "0.5".)
+  @spec amount(String.t(), number()) :: String.t()
+  def amount(key, value) do
+    case difference_unit(key) do
+      nil -> plain(value)
+      unit -> "#{plain(value)} #{unit}"
+    end
+  end
+
+  @doc "A number as a person would type it: 15 rather than 15.0, 1,500 rather than 1500."
+  @spec plain(number()) :: String.t()
+  def plain(value) when value == trunc(value), do: number_to_delimited(trunc(value), precision: 0)
+  def plain(value), do: value |> Float.round(4) |> Float.to_string()
+
+  @doc """
+  The setting an outlier on `key` is flagged by, as its rows name it: "15
+  points either way", "100 MB above", or "4 spreads below" with no minimum
+  difference. `direction` is one of `NervesHub.Insights.OutlierMetric.directions/0`.
+  """
+  @spec setting(String.t(), atom(), number() | nil) :: String.t()
+  def setting(key, direction, least) do
+    way =
+      case direction do
+        :higher -> "above"
+        :lower -> "below"
+        _either -> "either way"
+      end
+
+    "#{if least, do: amount(key, least), else: "4 spreads"} #{way}"
+  end
+
   @doc "What the Outliers reason calls one of `Outliers.families/0`."
   @spec family_label(String.t()) :: String.t()
   def family_label(family), do: Map.fetch!(@family_labels, family)

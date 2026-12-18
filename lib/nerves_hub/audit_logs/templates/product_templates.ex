@@ -210,8 +210,8 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
         [
           was.outliers_enabled != product.outliers_enabled &&
             "turned outliers #{if product.outliers_enabled, do: "on", else: "off"}",
-          Enum.sort(Outliers.metrics(was)) != Enum.sort(Outliers.metrics(product)) &&
-            "changed the metrics outliers compare from #{outlier_rows(was)} to #{outlier_rows(product)}"
+          Enum.sort_by(Outliers.settings(was), & &1.key) != Enum.sort_by(Outliers.settings(product), & &1.key) &&
+            "changed the metrics outliers compare from #{outlier_metrics(was)} to #{outlier_metrics(product)}"
         ],
         &(&1 == false)
       )
@@ -227,14 +227,25 @@ defmodule NervesHub.AuditLogs.ProductTemplates do
     end
   end
 
-  # "cpu, memory, wifi_rssi": each family by its name, each metric of the
-  # product's own by its key, as the anomaly metrics are listed.
-  defp outlier_rows(product) do
+  # "cpu_usage_percent either way by at least 10, wifi_rssi lower": each
+  # metric by its key, which way it's flagged and its minimum difference.
+  defp outlier_metrics(product) do
     product
-    |> Outliers.metrics()
-    |> Outliers.rows()
-    |> Enum.map_join(", ", fn {_kind, name} -> name end)
+    |> Outliers.settings()
+    |> Enum.map_join(", ", fn %{key: key, direction: direction, min_difference: least} ->
+      way =
+        case direction do
+          :higher -> "higher"
+          :lower -> "lower"
+          :either -> "either way"
+        end
+
+      Enum.join([key, way] ++ if(least, do: ["by at least #{format_number(least)}"], else: []), " ")
+    end)
   end
+
+  defp format_number(number) when number == trunc(number), do: Integer.to_string(trunc(number))
+  defp format_number(number), do: Float.to_string(number)
 
   @doc """
   Records a change to a product's alarm settings.

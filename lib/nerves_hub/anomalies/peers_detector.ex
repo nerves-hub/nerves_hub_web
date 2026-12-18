@@ -19,7 +19,13 @@ defmodule NervesHub.Anomalies.PeersDetector do
       one is raised in its new group;
     * no longer found, it ends `:reset` when its readings are on other
       firmware, and `:recovered` otherwise;
-    * on a metric the product no longer compares, it ends `:switched_off`;
+    * on a metric the product no longer compares, or the other way from one
+      it now flags only higher or only lower, it ends `:switched_off`;
+    * no longer found only because the metric's minimum difference was
+      raised above what its episode last passed, it ends `:switched_off`
+      too: the device didn't move, the setting did. Still 4 spreads out
+      under a minimum that wasn't raised, it moved closer, and ends
+      `:recovered`;
     * found or not, it ends `:offline` once the device has sent no reading in
       2 hours, and nothing is raised for a device that quiet. `find/3` looks
       back a day, so it goes on finding a device for hours after it stops;
@@ -36,8 +42,10 @@ defmodule NervesHub.Anomalies.PeersDetector do
   `latest` is the device's median over the day, and `direction` says whether
   it's above (`:up`) or below (`:down`) its peers. The metadata keeps what
   the devices list shows of it: the metric's family, the group's memory size,
-  firmware and device count, and the score, share and hours from
-  `Outliers.find/3` (`as_outlier/1` puts them back together).
+  firmware and device count, the score, share and hours from
+  `Outliers.find/3` (`as_outlier/1` puts them back together), and the
+  metric's settings it last passed (`setting`: direction and minimum
+  difference), which its row names.
 
   It writes through `NervesHub.Anomalies`, as the basic detector does, so a
   product whose anomalies are off is never judged. Unlike the basic
@@ -51,6 +59,7 @@ defmodule NervesHub.Anomalies.PeersDetector do
   alias NervesHub.AnalyticsRepo
   alias NervesHub.Anomalies
   alias NervesHub.Devices.DeviceMetric
+  alias NervesHub.Insights.OutlierMetric
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products.Product
 
@@ -108,14 +117,14 @@ defmodule NervesHub.Anomalies.PeersDetector do
   # otherwise end as recovered.
   defp check_product(product, true = _outliers?, now) do
     with {:ok, switched_off} <- Anomalies.end_peers_not_compared(product),
-         {:ok, found} <- find(product, now),
+         {:ok, found, held_back} <- find(product, now),
          open = Anomalies.open_for_product(product.id, @detector),
-         {:ok, counts} <- judge(product, found, open, Anomalies.dismissed_outliers(product.id), now) do
+         {:ok, counts} <- judge(product, {found, held_back}, open, Anomalies.dismissed_outliers(product.id), now) do
       {:ok, Map.update!(counts, :ended, &(&1 + switched_off))}
     end
   end
 
-  defp judge(product, found, open, dismissed, now) do
+  defp judge(product, {found, held_back}, open, dismissed, now) do
     device_ids =
       Enum.uniq(
         Enum.map(open, & &1.device_id) ++ Enum.map(Map.keys(found), &elem(&1, 0)) ++ Enum.map(dismissed, & &1.device_id)
@@ -124,7 +133,7 @@ defmodule NervesHub.Anomalies.PeersDetector do
     with {:ok, last} <- last_readings(product, device_ids, now) do
       {back, still_dismissed} = Enum.split_with(dismissed, &back_with_peers?(&1, found, last, now))
       cleared = back |> Enum.map(& &1.id) |> Anomalies.clear_outliers(now)
-      counts = judge_all(product, found, open, still_dismissed, last, now)
+      counts = judge_all(product, {found, held_back}, open, still_dismissed, last, now)
       {:ok, Map.put(counts, :cleared, cleared)}
     end
   end
@@ -141,24 +150,31 @@ defmodule NervesHub.Anomalies.PeersDetector do
   end
 
   # Each device and metric `Outliers.find/3` finds, with what an episode
-  # keeps of it.
+  # keeps of it, and each it holds back by the metric's minimum difference
+  # alone, with the metric's settings.
   defp find(product, now) do
     found = Outliers.find(product, Outliers.default_period(), now)
     sizes = Map.new(found.groups, &{{&1.firmware_uuid, &1.ram_mb}, &1.devices})
+    settings = Map.new(Outliers.settings(product), &{&1.key, &1})
 
-    {:ok,
-     Map.new(
-       for device <- found.devices, metric <- device.metrics do
-         {{device.id, metric.key},
-          %{
-            metric: metric,
-            firmware_uuid: device.firmware_uuid,
-            firmware: device.firmware,
-            ram_mb: device.ram_mb,
-            group_devices: Map.get(sizes, {device.firmware_uuid, device.ram_mb}, 0)
-          }}
-       end
-     )}
+    entries =
+      Map.new(
+        for device <- found.devices, metric <- device.metrics do
+          {{device.id, metric.key},
+           %{
+             metric: metric,
+             setting: Map.fetch!(settings, metric.key),
+             firmware_uuid: device.firmware_uuid,
+             firmware: device.firmware,
+             ram_mb: device.ram_mb,
+             group_devices: Map.get(sizes, {device.firmware_uuid, device.ram_mb}, 0)
+           }}
+        end
+      )
+
+    held_back = Map.new(found.held_back, fn {_device_id, key} = series -> {series, Map.fetch!(settings, key)} end)
+
+    {:ok, entries, held_back}
   rescue
     error in [Ch.Error, DBConnection.ConnectionError] -> {:error, error}
   end
@@ -185,12 +201,19 @@ defmodule NervesHub.Anomalies.PeersDetector do
     error in [Ch.Error, DBConnection.ConnectionError] -> {:error, error}
   end
 
-  defp judge_all(product, found, open, dismissed, last, now) do
+  defp judge_all(product, {found, held_back}, open, dismissed, last, now) do
     outcomes =
       open
       |> Enum.map(fn anomaly ->
-        {anomaly,
-         judge_open(anomaly, Map.get(found, {anomaly.device_id, anomaly.key}), Map.get(last, anomaly.device_id), now)}
+        series = {anomaly.device_id, anomaly.key}
+
+        entry =
+          case Map.fetch(held_back, series) do
+            {:ok, setting} -> {:held_back, setting}
+            :error -> Map.get(found, series)
+          end
+
+        {anomaly, judge_open(anomaly, entry, Map.get(last, anomaly.device_id), now)}
       end)
       |> apply_all()
 
@@ -236,13 +259,22 @@ defmodule NervesHub.Anomalies.PeersDetector do
   What to do with an open episode: `{:finish, reason, attrs}`, `{:confirm, attrs}` or `{:check, attrs}`.
 
   `entry` is what `Outliers.find/3` found of its device and metric now, nil
-  if nothing, and `last` is when the device last reported and on what
-  firmware, nil if not in the last day. `:finish` ends the episode,
+  if nothing, or `{:held_back, setting}` when it's still 4 spreads from its
+  peers but not by the metric's minimum difference, `setting` being the
+  metric's settings now. `last` is when the device last reported and on
+  what firmware, nil if not in the last day. `:finish` ends the episode,
   `:confirm` confirms it, and `:check` records what was found. A device that
-  has stopped reporting ends `:offline`, found or not.
+  has stopped reporting ends `:offline`, found or not, and one held back by
+  a minimum raised since the episode last passed it ends `:switched_off`.
   """
-  @spec judge_open(map(), map() | nil, map() | nil, DateTime.t()) ::
-          {:finish, :offline | :reset | :recovered, map()} | {:confirm, map()} | {:check, map()}
+  @spec judge_open(map(), map() | {:held_back, OutlierMetric.t()} | nil, map() | nil, DateTime.t()) ::
+          {:finish, :offline | :reset | :recovered | :switched_off, map()} | {:confirm, map()} | {:check, map()}
+  def judge_open(anomaly, {:held_back, %OutlierMetric{} = setting}, last, now) do
+    if not silent?(last, now) and last.firmware_uuid == anomaly.firmware_uuid and raised?(anomaly, setting),
+      do: {:finish, :switched_off, %{ended_at: now}},
+      else: judge_open(anomaly, nil, last, now)
+  end
+
   def judge_open(anomaly, %{firmware_uuid: firmware_uuid} = entry, last, now) do
     cond do
       silent?(last, now) ->
@@ -270,6 +302,13 @@ defmodule NervesHub.Anomalies.PeersDetector do
       true ->
         {:finish, :recovered, %{ended_at: now}}
     end
+  end
+
+  # Whether the metric's minimum difference is now above the one the episode
+  # last passed. An episode raised before settings were kept passed none.
+  defp raised?(anomaly, %OutlierMetric{min_difference: least}) do
+    passed = get_in(Map.get(anomaly, :metadata) || %{}, ["setting", "min_difference"]) || 0.0
+    (least || 0.0) > passed
   end
 
   # Whether a device has sent no reading in `@offline_after_hours`: none in
@@ -370,7 +409,11 @@ defmodule NervesHub.Anomalies.PeersDetector do
       "ram_mb" => entry.ram_mb,
       "group_devices" => entry.group_devices,
       "version" => entry.firmware && entry.firmware.version,
-      "platform" => entry.firmware && entry.firmware.platform
+      "platform" => entry.firmware && entry.firmware.platform,
+      "setting" => %{
+        "direction" => Atom.to_string(entry.setting.direction),
+        "min_difference" => entry.setting.min_difference
+      }
     }
   end
 
