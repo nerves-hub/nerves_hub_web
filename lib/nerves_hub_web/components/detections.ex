@@ -1944,9 +1944,9 @@ defmodule NervesHubWeb.Components.Detections do
     ])
   end
 
-  # The setting an outlier was flagged by, as the peers detector kept it
-  # when it opened: "15 points either way". Nil for one kept before the
-  # setting was.
+  # The setting an outlier was last flagged by, as the peers detector keeps
+  # it at each hourly check: "15 points either way". Nil for one not
+  # checked since the setting was kept.
   defp flags_at(%Detection{kind: :outlier, key: key, metadata: %{"setting" => %{"direction" => direction} = setting}})
        when direction in ["higher", "lower", "either"] do
     least = if is_number(setting["min_difference"]), do: setting["min_difference"]

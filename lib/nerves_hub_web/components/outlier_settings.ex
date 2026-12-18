@@ -650,6 +650,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
       |> assign(:states, row_states(changes))
       |> assign(:saved_by_key, Map.new(assigns.saved.settings, &{&1.key, &1}))
       |> assign(:draft, draft_by_key(assigns.rows, assigns.saved.settings))
+      |> assign(:unparsed, for(row <- assigns.rows, parse_least(row.least) == :error, into: MapSet.new(), do: row.key))
 
     ~H"""
     <div id={@id} class="flex flex-col gap-4 px-6 pt-5 pb-8 max-sm:px-4 max-sm:pt-3">
@@ -800,7 +801,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
             />
           </div>
           <ul class="flex flex-col gap-1.5 text-ui/5 text-content-body">
-            <li :for={{key, text} <- if_you_save(@changes, @open, @weeks, @draft, @saved_by_key)}>
+            <li :for={{key, text} <- if_you_save(@changes, @open, @weeks, @draft, @saved_by_key, @unparsed)}>
               <span :if={key} class="font-mono">{key}</span>{text}
             </li>
           </ul>
@@ -1011,7 +1012,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
     ~H"""
     <span class="flex flex-col gap-0.5">
       <span>Can’t check last week</span>
-      <span class="text-content-muted">No device reported it</span>
+      <span class="text-content-muted">No group of {Outliers.min_group()} or more reported it</span>
     </span>
     """
   end
@@ -1212,7 +1213,7 @@ defmodule NervesHubWeb.Components.OutlierSettings do
 
   # What each change would do, as `{key, text}`: the key in mono, then the
   # rest of the sentence.
-  defp if_you_save(changes, open, weeks, draft, saved) do
+  defp if_you_save(changes, open, weeks, draft, saved, unparsed) do
     changes
     |> Enum.map(fn
       {:enabled, true} ->
@@ -1227,8 +1228,12 @@ defmodule NervesHubWeb.Components.OutlierSettings do
       {:removed, key} ->
         {key, ", removed, #{open |> Enum.filter(&(&1.key == key)) |> open_devices(:any) |> removed_clause()}."}
 
+      # Until its minimum is a number there's nothing to say it would do,
+      # and nothing can be saved.
       {:changed, key} ->
-        {key, ", #{changed_text(saved[key], draft[key], Enum.filter(open, &(&1.key == key)), weeks[key])}."}
+        if MapSet.member?(unparsed, key),
+          do: {key, ", its minimum isn’t a number yet, so nothing can be saved until it is."},
+          else: {key, ", #{changed_text(saved[key], draft[key], Enum.filter(open, &(&1.key == key)), weeks[key])}."}
     end)
   end
 

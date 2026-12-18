@@ -534,7 +534,7 @@ when adding or removing one.
   when it turns outliers off (the hourly check ends any left on such a
   metric, also as switched off). A raised minimum is left to the hourly
   check, which ends an episode found by a lower one as switched off rather
-  than recovered (each keeps the setting it was found by in its metadata).
+  than recovered (each keeps the setting it was last found by in its metadata).
   Only turning them off asks first. A metric is checked against last week's
   readings (`Outliers.last_week/3`, once per metric, in a task) before it can
   be added, and a row whose settings change says what they'd have flagged

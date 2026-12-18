@@ -463,9 +463,9 @@ turns what it finds into anomalies:
   raised in its new group.
 - No longer found, it ends `reset` when its readings are on other firmware, and
   `recovered` otherwise. One still 4 spreads out but under a minimum raised
-  since it was found (each episode keeps the setting it was found by, in
-  `metadata["setting"]`) ends `switched_off` instead: the device didn't go
-  back to its peers, the setting moved.
+  since it was last found (each episode keeps the setting it was last found
+  by, in `metadata["setting"]`) ends `switched_off` instead: the device
+  didn't go back to its peers, the setting moved.
 - Found or not, it ends `offline` once the device has sent no reading in two
   hours: `find/3` looks back a day, so it goes on finding a device for hours
   after it stops.

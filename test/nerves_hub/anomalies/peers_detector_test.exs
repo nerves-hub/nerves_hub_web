@@ -761,7 +761,7 @@ defmodule NervesHub.Anomalies.PeersDetectorJudgeOpenTest do
                PeersDetector.judge_open(open(%{direction: :down, peak: 30.0}), entry(%{value: 25.0}), last, @now)
     end
 
-    test "keeps the setting it was found by" do
+    test "keeps the setting it was last found by" do
       last = %{at: @now, firmware_uuid: "fw"}
 
       assert {:check, %{metadata: %{"setting" => %{"direction" => "higher", "min_difference" => 15.0}}}} =

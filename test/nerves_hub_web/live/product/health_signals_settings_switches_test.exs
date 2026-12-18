@@ -289,6 +289,25 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsSettingsSwitchesTest do
       |> unwrap(&(&1 |> form("#outlier-settings-form", least) |> render_change()))
       |> assert_has(row("cpu_usage_percent") <> " input[aria-invalid]")
       |> assert_has("#outliers-save[disabled]")
+      |> assert_has("#outliers-if-you-save",
+        text: ", its minimum isn’t a number yet, so nothing can be saved until it is."
+      )
+    end
+
+    test "a changed metric no group of ten reported says so, not that no device did", context do
+      %{conn: conn, org: org, product: product, user: user, weak: weak, now: now} = context
+      Fixtures.hourly_metrics_fixture(weak, "other-build", now, 8, %{"soil_moisture" => 40.0})
+      metrics = Outliers.default_settings() ++ [%OutlierMetric{key: "soil_moisture"}]
+      {:ok, product} = Anomalies.save_outliers(product, %{enabled: true, metrics: metrics}, user)
+      least = %{"metrics" => %{"4" => %{"key" => "soil_moisture", "direction" => "either", "least" => "5"}}}
+
+      conn
+      |> visit(outliers_path(org, product))
+      |> settled()
+      |> unwrap(&(&1 |> form("#outlier-settings-form", least) |> render_change()))
+      |> settled()
+      |> assert_has(row("soil_moisture"), text: "Can’t check last week")
+      |> assert_has(row("soil_moisture"), text: "No group of 10 or more reported it")
     end
 
     test "a product saved with more metrics than the limit compares them all, and saves once it's cut down", context do
