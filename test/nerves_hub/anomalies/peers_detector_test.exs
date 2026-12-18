@@ -10,6 +10,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
   alias NervesHub.Anomalies.PeersDetector
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.Fixtures
+  alias NervesHub.Insights.OutlierMetric
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.Product
@@ -34,7 +35,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
     context = %{owner: owner, org: org, product: product, firmware: firmware, other_firmware: other_firmware, now: now}
 
     for device <- devices(context, 12, %{tags: ["fleet"]}) do
-      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, %{"cpu_temp" => 46.0})
+      Fixtures.hourly_metrics_fixture(device, firmware.uuid, now, @hours, %{"mem_used_percent" => 46.0})
     end
 
     Map.put(context, :busy, hot_device(context))
@@ -48,7 +49,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
 
       assert %{
                device_id: busy_id,
-               key: "cpu_temp",
+               key: "mem_used_percent",
                direction: :up,
                detector: "peers",
                detector_version: "1",
@@ -64,15 +65,20 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       assert anomaly.usual_high < 73.0
       assert anomaly.firmware_uuid == context.firmware.uuid
 
-      assert %{"family" => "temperature", "group_devices" => 13, "hours" => @hours, "share" => 1.0} =
-               anomaly.metadata
+      assert %{
+               "family" => "memory",
+               "group_devices" => 13,
+               "hours" => @hours,
+               "share" => 1.0,
+               "setting" => %{"direction" => "either", "min_difference" => 10.0}
+             } = anomaly.metadata
 
       assert anomaly.metadata["version"] == context.firmware.version
     end
 
     test "a device below its peers goes down", %{product: product} = context do
       [cold] = devices(context, 1)
-      Fixtures.hourly_metrics_fixture(cold, context.firmware.uuid, context.now, @hours, %{"cpu_temp" => 20.0})
+      Fixtures.hourly_metrics_fixture(cold, context.firmware.uuid, context.now, @hours, %{"mem_used_percent" => 20.0})
 
       assert {:ok, %{raised: 2}} = PeersDetector.check(product.id, context.now)
 
@@ -125,7 +131,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
     test "ends an episode as recovered once the device is back with its peers", context do
       %{product: product, firmware: firmware, now: now} = context
       [settled] = devices(context, 1)
-      Fixtures.hourly_metrics_fixture(settled, firmware.uuid, now, @hours, %{"cpu_temp" => 46.0})
+      Fixtures.hourly_metrics_fixture(settled, firmware.uuid, now, @hours, %{"mem_used_percent" => 46.0})
       {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(settled, firmware, now))
 
       assert {:ok, %{ended: 1}} = PeersDetector.check(product.id, now)
@@ -147,7 +153,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
     test "clears a dismissed outlier once its device is back with its peers", context do
       %{owner: owner, org: org, product: product, firmware: firmware, now: now} = context
       [settled] = devices(context, 1, %{tags: ["fleet"]})
-      Fixtures.hourly_metrics_fixture(settled, firmware.uuid, now, @hours, %{"cpu_temp" => 46.0})
+      Fixtures.hourly_metrics_fixture(settled, firmware.uuid, now, @hours, %{"mem_used_percent" => 46.0})
       {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(settled, firmware, now))
       {:ok, _dismissed} = Anomalies.dismiss(scope(owner, org), id, :expected, nil)
 
@@ -205,7 +211,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
     test "ends an episode as reset when the device's readings are on other firmware", context do
       %{product: product, firmware: firmware, now: now} = context
       [moved] = devices(context, 1)
-      Fixtures.hourly_metrics_fixture(moved, context.other_firmware.uuid, now, 1, %{"cpu_temp" => 46.0})
+      Fixtures.hourly_metrics_fixture(moved, context.other_firmware.uuid, now, 1, %{"mem_used_percent" => 46.0})
       {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(moved, firmware, now))
 
       assert {:ok, _counts} = PeersDetector.check(product.id, now)
@@ -216,7 +222,9 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       %{product: product, firmware: firmware, now: now} = context
       [quiet] = devices(context, 1)
 
-      Fixtures.hourly_metrics_fixture(quiet, firmware.uuid, DateTime.add(now, -5, :hour), 2, %{"cpu_temp" => 46.0})
+      Fixtures.hourly_metrics_fixture(quiet, firmware.uuid, DateTime.add(now, -5, :hour), 2, %{
+        "mem_used_percent" => 46.0
+      })
 
       {:ok, %{id: id}} = Anomalies.suspect(product.id, open_attrs(quiet, firmware, now))
 
@@ -287,23 +295,30 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
     setup %{product: product, now: now} do
       {:ok, %{raised: 1}} = PeersDetector.check(product.id, now)
       [%{id: id}] = Anomalies.open_for_product(product.id, "peers")
-      %{temperature_id: id}
+      %{memory_id: id}
     end
 
-    defp without_temperature(), do: Outliers.default_metrics() -- Outliers.row_metrics({:family, "temperature"})
+    defp without_memory(), do: Enum.reject(Outliers.default_settings(), &(&1.key == "mem_used_percent"))
+
+    defp with_memory(attrs) do
+      Enum.map(Outliers.default_settings(), fn
+        %{key: "mem_used_percent"} = setting -> struct!(setting, attrs)
+        setting -> setting
+      end)
+    end
 
     test "taking a metric off ends its open outliers and compares the rest", context do
-      %{owner: owner, product: product, busy: busy, firmware: firmware, now: now, temperature_id: temperature_id} =
-        context
+      %{owner: owner, product: product, busy: busy, firmware: firmware, now: now, memory_id: memory_id} = context
 
       cpu = %{open_attrs(busy, firmware, now) | key: "cpu_usage_percent"}
       {:ok, %{id: cpu_id}} = Anomalies.suspect(product.id, cpu)
 
-      assert {:ok, %Product{outlier_metrics: metrics}} =
-               Anomalies.save_outliers(product, %{enabled: true, metrics: without_temperature()}, owner)
+      assert {:ok, %Product{outlier_metrics: metrics, outlier_metric_settings: settings}} =
+               Anomalies.save_outliers(product, %{enabled: true, metrics: without_memory()}, owner)
 
-      assert metrics == without_temperature()
-      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, temperature_id)
+      assert metrics == ~w(cpu_usage_percent load_5min disk_used_percentage)
+      assert settings == without_memory()
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, memory_id)
       assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, cpu_id)
       assert_enqueued(worker: RefreshHealthStatus, args: %{product_id: product.id})
 
@@ -311,21 +326,104 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
                Repo.all(from(a in AuditLog, where: a.resource_id == ^product.id and a.resource_type == ^Product))
 
       assert description =~
-               "#{owner.name} changed the metrics outliers compare from cpu, memory, load, disk, temperature " <>
-                 "to cpu, memory, load, disk in product #{product.name}"
+               "#{owner.name} changed the metrics outliers compare from cpu_usage_percent either way by at least 10, " <>
+                 "mem_used_percent either way by at least 10, load_5min either way by at least 0.5, " <>
+                 "disk_used_percentage higher by at least 10 to cpu_usage_percent either way by at least 10, " <>
+                 "load_5min either way by at least 0.5, disk_used_percentage higher by at least 10 " <>
+                 "in product #{product.name}"
 
-      # The hot device isn't raised again on a metric no longer compared.
+      # The busy device isn't raised again on a metric no longer compared.
       Repo.delete_all(from(a in Anomaly, where: a.id == ^cpu_id))
       assert {:ok, %{raised: 0}} = PeersDetector.check(product.id, now)
     end
 
+    test "flagging a metric only the other way ends its open outliers this way", context do
+      %{owner: owner, product: product, memory_id: memory_id} = context
+
+      assert {:ok, %Product{outlier_metrics: metrics}} =
+               Anomalies.save_outliers(product, %{enabled: true, metrics: with_memory(direction: :higher)}, owner)
+
+      assert "mem_used_percent" in metrics
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, memory_id)
+
+      {:ok, product} =
+        Anomalies.save_outliers(Repo.reload!(product), %{enabled: true, metrics: with_memory(direction: :lower)}, owner)
+
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, memory_id)
+
+      assert description =
+               Repo.one(
+                 from(a in AuditLog,
+                   where: a.resource_id == ^product.id and a.resource_type == ^Product,
+                   order_by: [desc: a.inserted_at],
+                   limit: 1,
+                   select: a.description
+                 )
+               )
+
+      assert description =~ "mem_used_percent lower by at least 10"
+
+      # It's above its peers, not below, so it isn't raised again.
+      assert {:ok, %{raised: 0}} = PeersDetector.check(product.id, context.now)
+    end
+
+    test "a raised minimum is left to the hourly check, which ends what falls under it as switched off", context do
+      %{owner: owner, product: product, now: now, memory_id: memory_id} = context
+
+      # 27 points above its peers: under 30.
+      {:ok, product} =
+        Anomalies.save_outliers(product, %{enabled: true, metrics: with_memory(min_difference: 30.0)}, owner)
+
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, memory_id)
+
+      assert {:ok, %{ended: 1, raised: 0}} = PeersDetector.check(product.id, now)
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, memory_id)
+
+      # Under the minimum it was raised at, it's back with its peers.
+      {:ok, _product} =
+        Anomalies.save_outliers(product, %{enabled: true, metrics: with_memory(min_difference: 20.0)}, owner)
+
+      assert {:ok, %{raised: 1}} = PeersDetector.check(product.id, now)
+      [%{id: id, metadata: metadata}] = Anomalies.open_for_product(product.id, "peers")
+      assert %{"setting" => %{"min_difference" => 20.0}} = metadata
+
+      # Back at 30 points, which it was never found by: switched off again.
+      {:ok, _product} =
+        Anomalies.save_outliers(
+          Repo.reload!(product),
+          %{enabled: true, metrics: with_memory(min_difference: 30.0)},
+          owner
+        )
+
+      assert {:ok, %{ended: 1}} = PeersDetector.check(product.id, now)
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, id)
+    end
+
+    test "one held back by the minimum it was found at went back to its peers", context do
+      %{owner: owner, product: product, now: now, memory_id: memory_id} = context
+
+      {:ok, _product} =
+        Anomalies.save_outliers(product, %{enabled: true, metrics: with_memory(min_difference: 30.0)}, owner)
+
+      # Found at 30 points, as if the device had been further out then.
+      metadata = Repo.get!(Anomaly, memory_id).metadata
+      setting = %{"direction" => "either", "min_difference" => 30.0}
+
+      Repo.update_all(from(a in Anomaly, where: a.id == ^memory_id),
+        set: [metadata: %{metadata | "setting" => setting}]
+      )
+
+      assert {:ok, %{ended: 1}} = PeersDetector.check(product.id, now)
+      assert %Anomaly{end_reason: :recovered} = Repo.get!(Anomaly, memory_id)
+    end
+
     test "turning outliers off ends every open outlier", context do
-      %{owner: owner, product: product, temperature_id: temperature_id} = context
+      %{owner: owner, product: product, memory_id: memory_id} = context
 
       assert {:ok, %Product{outliers_enabled: false}} =
-               Anomalies.save_outliers(product, %{enabled: false, metrics: Outliers.default_metrics()}, owner)
+               Anomalies.save_outliers(product, %{enabled: false, metrics: Outliers.default_settings()}, owner)
 
-      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, temperature_id)
+      assert %Anomaly{end_reason: :switched_off} = Repo.get!(Anomaly, memory_id)
       assert Anomalies.open_for_product(product.id, "peers") == []
       assert_enqueued(worker: RefreshHealthStatus, args: %{product_id: product.id})
 
@@ -337,11 +435,14 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
 
     test "logs only what changed when a save also moves a row", context do
       %{owner: owner, product: product} = context
-      {:ok, product} = Anomalies.save_outliers(product, %{enabled: true, metrics: ["wifi_rssi", "cpu_temp"]}, owner)
+      wifi = %OutlierMetric{key: "wifi_rssi"}
+      temperature = Outliers.default_setting("cpu_temp")
+
+      {:ok, product} = Anomalies.save_outliers(product, %{enabled: true, metrics: [wifi, temperature]}, owner)
       Repo.delete_all(from(a in AuditLog, where: a.resource_id == ^product.id and a.resource_type == ^Product))
 
       assert {:ok, %Product{outlier_metrics: ["cpu_temp", "wifi_rssi"]}} =
-               Anomalies.save_outliers(product, %{enabled: false, metrics: ["cpu_temp", "wifi_rssi"]}, owner)
+               Anomalies.save_outliers(product, %{enabled: false, metrics: [temperature, wifi]}, owner)
 
       assert [%AuditLog{description: description}] =
                Repo.all(from(a in AuditLog, where: a.resource_id == ^product.id and a.resource_type == ^Product))
@@ -351,46 +452,56 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
     end
 
     test "stores the defaults as none, in any order, and writes nothing when nothing changed", context do
-      %{owner: owner, product: product, temperature_id: temperature_id} = context
-      metrics = Enum.reverse(Outliers.default_metrics())
+      %{owner: owner, product: product, memory_id: memory_id} = context
+      metrics = Enum.reverse(Outliers.default_settings())
 
-      assert {:ok, %Product{outlier_metrics: []}} =
+      assert {:ok, %Product{outlier_metrics: [], outlier_metric_settings: []}} =
                Anomalies.save_outliers(product, %{enabled: true, metrics: metrics}, owner)
 
-      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, temperature_id)
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, memory_id)
       refute_enqueued(worker: RefreshHealthStatus)
       assert Repo.all(from(a in AuditLog, where: a.resource_id == ^product.id and a.resource_type == ^Product)) == []
     end
 
     test "refuses a save begun from settings someone else has since changed", context do
-      %{owner: owner, product: product, temperature_id: temperature_id} = context
-      defaults = Outliers.default_metrics()
-      {:ok, _saved} = Anomalies.save_outliers(product, %{enabled: true, metrics: defaults ++ ["wifi_rssi"]}, owner)
+      %{owner: owner, product: product, memory_id: memory_id} = context
+      defaults = Outliers.default_settings()
+      wifi = %OutlierMetric{key: "wifi_rssi"}
 
-      # Begun from the defaults, before wifi_rssi was added.
+      {:ok, saved} =
+        Anomalies.save_outliers(product, %{enabled: true, metrics: defaults ++ [wifi]}, owner,
+          from: product.outlier_metrics_version
+        )
+
+      # Begun from the version before wifi_rssi was added.
       assert {:error, :stale} =
-               Anomalies.save_outliers(product, %{enabled: true, metrics: defaults -- ["cpu_temp"]}, owner,
-                 from: %{enabled: true, metrics: defaults}
+               Anomalies.save_outliers(product, %{enabled: true, metrics: without_memory()}, owner,
+                 from: product.outlier_metrics_version
                )
 
       assert "wifi_rssi" in Outliers.metrics(Repo.reload!(product))
-      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, temperature_id)
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, memory_id)
 
-      # Begun from what's saved now, in another order.
+      # Begun from what's saved now.
       assert {:ok, _saved} =
-               Anomalies.save_outliers(product, %{enabled: true, metrics: defaults}, owner,
-                 from: %{enabled: true, metrics: Enum.reverse(defaults ++ ["wifi_rssi"])}
+               Anomalies.save_outliers(saved, %{enabled: true, metrics: defaults}, owner,
+                 from: saved.outlier_metrics_version
                )
     end
 
-    test "refuses part of a family, or a size", %{owner: owner, product: product, temperature_id: temperature_id} do
-      for metrics <- [["mem_used_percent"], ["cpu_usage_percent", "mem_size_mb"]] do
+    test "refuses a size, or a minimum difference that isn't more than 0", context do
+      %{owner: owner, product: product, memory_id: memory_id} = context
+
+      for metrics <- [
+            [%OutlierMetric{key: "cpu_usage_percent"}, %OutlierMetric{key: "mem_size_mb"}],
+            [%OutlierMetric{key: "wifi_rssi", min_difference: -1.0}]
+          ] do
         assert {:error, %Ecto.Changeset{errors: [outlier_metrics: _error]}} =
                  Anomalies.save_outliers(product, %{enabled: true, metrics: metrics}, owner)
       end
 
       assert Repo.reload!(product).outlier_metrics == []
-      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, temperature_id)
+      assert %Anomaly{ended_at: nil} = Repo.get!(Anomaly, memory_id)
     end
 
     test "the hourly check ends an outlier on a metric no longer compared as switched off", context do
@@ -412,8 +523,18 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       %{owner: owner, org: org, product: product, busy: busy} = context
       busy_id = busy.id
 
-      assert [%{device_id: ^busy_id, key: "cpu_temp", stage: :suspected}] =
-               Anomalies.open_outliers(scope(owner, org), product)
+      assert [
+               %{
+                 device_id: ^busy_id,
+                 key: "mem_used_percent",
+                 stage: :suspected,
+                 direction: :up,
+                 latest: 73.0,
+                 typical: typical
+               }
+             ] = Anomalies.open_outliers(scope(owner, org), product)
+
+      assert_in_delta typical, 46.0, 0.5
 
       member = Fixtures.user_fixture()
       role = Fixtures.org_role_fixture(org, %{device_tags: ["fleet"]})
@@ -438,7 +559,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
 
     test "give the devices list each device's open episodes", %{owner: owner, org: org, product: product, busy: busy} do
       assert %{} = by_device = Anomalies.open_for_devices(scope(owner, org), product, [busy.id])
-      assert [%Anomaly{detector: "peers", key: "cpu_temp"}] = by_device[busy.id]
+      assert [%Anomaly{detector: "peers", key: "mem_used_percent"}] = by_device[busy.id]
     end
 
     test "leave the peers detector's out for a member who sees only some devices", context do
@@ -498,7 +619,7 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
                firmware: %{version: version},
                group: %{devices: 13},
                confirmed?: false,
-               metrics: [%{key: "cpu_temp", direction: :high, value: 73.0, hours: @hours}]
+               metrics: [%{key: "mem_used_percent", direction: :high, value: 73.0, hours: @hours}]
              } = PeersDetector.as_outlier(anomalies)
 
       assert uuid == context.firmware.uuid
@@ -512,14 +633,14 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
 
   defp hot_device(context) do
     [busy] = devices(context, 1, %{tags: ["fleet"]})
-    Fixtures.hourly_metrics_fixture(busy, context.firmware.uuid, context.now, @hours, %{"cpu_temp" => 73.0})
+    Fixtures.hourly_metrics_fixture(busy, context.firmware.uuid, context.now, @hours, %{"mem_used_percent" => 73.0})
     busy
   end
 
   defp open_attrs(device, firmware, now) do
     %{
       device_id: device.id,
-      key: "cpu_temp",
+      key: "mem_used_percent",
       direction: :up,
       detector: "peers",
       detector_version: "1",
@@ -533,7 +654,11 @@ defmodule NervesHub.Anomalies.PeersDetectorTest do
       peak: 70.0,
       last_outside_at: DateTime.add(now, -1, :hour),
       firmware_uuid: firmware.uuid,
-      metadata: %{"family" => "temperature", "group_devices" => 13}
+      metadata: %{
+        "family" => "memory",
+        "group_devices" => 13,
+        "setting" => %{"direction" => "either", "min_difference" => 10.0}
+      }
     }
   end
 
@@ -553,6 +678,7 @@ defmodule NervesHub.Anomalies.PeersDetectorJudgeOpenTest do
   use ExUnit.Case, async: true
 
   alias NervesHub.Anomalies.PeersDetector
+  alias NervesHub.Insights.OutlierMetric
 
   @now ~U[2026-12-01 12:00:00Z]
 
@@ -634,6 +760,45 @@ defmodule NervesHub.Anomalies.PeersDetectorJudgeOpenTest do
       assert {:check, %{peak: 25.0}} =
                PeersDetector.judge_open(open(%{direction: :down, peak: 30.0}), entry(%{value: 25.0}), last, @now)
     end
+
+    test "keeps the setting it was last found by" do
+      last = %{at: @now, firmware_uuid: "fw"}
+
+      assert {:check, %{metadata: %{"setting" => %{"direction" => "higher", "min_difference" => 15.0}}}} =
+               PeersDetector.judge_open(open(), entry(), last, @now)
+    end
+
+    test "ends one held back by a minimum raised since it was found as switched off" do
+      last = %{at: @now, firmware_uuid: "fw"}
+      found_at = open(%{metadata: %{"setting" => %{"direction" => "higher", "min_difference" => 15.0}}})
+      raised = %OutlierMetric{key: "cpu_temp", direction: :higher, min_difference: 20.0}
+
+      assert {:finish, :switched_off, %{ended_at: @now}} =
+               PeersDetector.judge_open(found_at, {:held_back, raised}, last, @now)
+
+      # Found before settings were kept, it passed no minimum.
+      assert {:finish, :switched_off, %{ended_at: @now}} =
+               PeersDetector.judge_open(open(), {:held_back, raised}, last, @now)
+
+      # Held back by the minimum it was found at, or a lower one, it went
+      # back to its peers.
+      for least <- [15.0, 10.0] do
+        assert {:finish, :recovered, %{ended_at: @now}} =
+                 PeersDetector.judge_open(found_at, {:held_back, %{raised | min_difference: least}}, last, @now)
+      end
+
+      # Offline or moved, whatever the setting.
+      assert {:finish, :reset, _attrs} =
+               PeersDetector.judge_open(found_at, {:held_back, raised}, %{last | firmware_uuid: "other"}, @now)
+
+      assert {:finish, :offline, _attrs} =
+               PeersDetector.judge_open(
+                 found_at,
+                 {:held_back, raised},
+                 %{last | at: DateTime.add(@now, -3, :hour)},
+                 @now
+               )
+    end
   end
 
   defp open(attrs \\ %{}) do
@@ -658,7 +823,8 @@ defmodule NervesHub.Anomalies.PeersDetectorJudgeOpenTest do
       firmware: nil,
       ram_mb: 512,
       group_devices: 13,
-      metric: Map.merge(%{key: "cpu_temp", value: 70.0, score: 5.0, share: 1.0, hours: 8}, attrs)
+      metric: Map.merge(%{key: "cpu_temp", value: 70.0, score: 5.0, share: 1.0, hours: 8}, attrs),
+      setting: %OutlierMetric{key: "cpu_temp", direction: :higher, min_difference: 15.0}
     }
   end
 end

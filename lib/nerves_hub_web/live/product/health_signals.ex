@@ -479,7 +479,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
   def section_count(:outliers, product) do
     if Outliers.enabled?(product),
-      do: count_noun(length(Outliers.rows(Outliers.metrics(product))), "metric", "metrics"),
+      do: count_noun(length(Outliers.metrics(product)), "metric", "metrics"),
       else: "Off"
   end
 
@@ -1857,8 +1857,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignals do
 
     options =
       [{"all", "All", length(outliers)}] ++
-        for family <- Outliers.families(),
-            family != "other" or Map.has_key?(counts, family),
+        for family <- Outliers.compared_families(assigns.product),
             do: {family, OutliersView.family_label(family), Map.get(counts, family, 0)}
 
     filters = %{metric: assigns.outlier_metric, search: assigns.detection_filters.search || ""}

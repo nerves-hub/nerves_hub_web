@@ -7,6 +7,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
   alias NervesHub.Devices.DeviceMetric
   alias NervesHub.Devices.Metrics
   alias NervesHub.Fixtures
+  alias NervesHub.Insights.OutlierMetric
   alias NervesHub.Insights.Outliers
   alias NervesHub.Products
   alias NervesHub.Products.Product
@@ -49,6 +50,10 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     |> assert_has("#health-tile-cpu", text: "Peers 11% · 69 points above")
     |> assert_has("#health-tile-memory", text: "Peers 30%")
     |> assert_has("#health-peers", text: "CPU has run 69 points above its peers in every hour it reported")
+    |> assert_has(
+      "#health-peers a[href='/org/#{org.name}/#{product.name}/health?tab=settings&section=outliers#outlier-metric-cpu_usage_percent']",
+      text: "10 points either way"
+    )
     |> assert_has("#health-peers a[href='#{peers}']", text: "Others like it")
     |> assert_has("#health-chart-cpu_usage_percent", text: "Outlier")
     |> refute_has("#health-chart-mem_used_percent", text: "Outlier")
@@ -56,7 +61,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     |> assert_has("#health-chart-legend", text: "Peers, typical and spread")
   end
 
-  test "the 15 minute load chart is marked when the device is out on both load averages", %{
+  test "the 15 minute load chart is marked when the device is out on both load averages it compares", %{
     conn: conn,
     org: org,
     product: product,
@@ -65,6 +70,8 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     peers: peers
   } do
     now = DateTime.utc_now()
+    loads = Enum.map(~w(load_1min load_15min), &Outliers.default_setting/1)
+    product |> Product.outliers_changeset(true, Outliers.default_settings() ++ loads) |> Repo.update!()
 
     for {peer, i} <- Enum.with_index(peers) do
       load = 0.5 + i * 0.01
@@ -92,7 +99,9 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     now = DateTime.utc_now()
     {:ok, _label} = Products.set_custom_health_metrics_label(product, "fan_rpm", "Fan speed")
     # Only the metrics the product lists are compared, and the defaults leave it out.
-    product |> Product.outliers_changeset(true, Outliers.default_metrics() ++ ["fan_rpm"]) |> Repo.update!()
+    product
+    |> Product.outliers_changeset(true, Outliers.default_settings() ++ [%OutlierMetric{key: "fan_rpm"}])
+    |> Repo.update!()
 
     for {peer, i} <- Enum.with_index(peers) do
       Fixtures.hourly_metrics_fixture(peer, firmware.uuid, now, 8, %{"fan_rpm" => 1000.0 + i})
@@ -103,6 +112,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersTest do
     conn
     |> visit(health_path(org, product, busy))
     |> assert_has("#health-peers", text: "Fan speed has run", timeout: 2_000)
+    |> assert_has("#health-peers", text: "past the 4 spreads either way it flags at")
   end
 
   test "a device like its peers shows what they read, and nothing more", %{
