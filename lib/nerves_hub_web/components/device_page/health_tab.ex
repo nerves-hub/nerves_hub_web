@@ -22,6 +22,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   alias NervesHubWeb.Components.AnomalyDismissal
   alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Components.DetectionDismissal
+  alias NervesHubWeb.Components.Detections
   alias NervesHubWeb.Components.DeviceHealth.MetricLabels
   alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DevicePage.HealthTimeline
@@ -563,7 +564,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           <span class="font-medium text-content-strong">Outlier</span>
           <span class="min-w-0 flex-1 text-content-muted max-sm:basis-full">
             <span :for={{metric, index} <- Enum.with_index(outlying(@peers))}>{if index > 0, do: "; "}<span class="font-medium text-content-body">{OutliersView.label(metric.key, @custom_health_labels)}</span>
-            has run {OutliersView.how_far(metric, "its peers")} {OutliersView.how_long(metric)}</span>
+            has run {OutliersView.how_far(metric, "its peers")} {OutliersView.how_long(metric)}<span :if={setting = flags_at(@product, metric.key)}>, past the
+            <.link
+              navigate={Detections.outlier_setting_path(%{org: @org, product: @product}, metric.key)}
+              class="underline decoration-line-strong underline-offset-2 hover:text-content-strong"
+            >{setting}</.link>
+            it flags at</span></span>
           </span>
           <.link navigate={peers_path(@org, @product, peer_group(@peers))} class="text-xs font-medium text-primary hover:underline light:text-indigo-600">
             Others like it →
@@ -1438,6 +1444,14 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   # the devices list counts them.
   defp outlying(%AsyncResult{ok?: true, result: %{outlying: outlying}}), do: OutliersView.per_family(outlying)
   defp outlying(_peers), do: []
+
+  # The setting the product flags a metric at now: "15 points either way".
+  defp flags_at(product, key) do
+    case Enum.find(Outliers.settings(product), &(&1.key == key)) do
+      nil -> nil
+      setting -> OutliersView.setting(key, setting.direction, setting.min_difference)
+    end
+  end
 
   # Every metric it's out on, not one per family: a device reporting the 15
   # minute load average only has that chart drawn, though the 1 minute one

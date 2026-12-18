@@ -265,7 +265,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
       if Enum.any?(unusual_tabs, &(&1.reason == "peers")) do
         families =
           [%{family: "", label: "Any metric"}] ++
-            Enum.map(Outliers.families(), &%{family: &1, label: OutliersView.family_label(&1)})
+            Enum.map(Outliers.compared_families(scope.product), &%{family: &1, label: OutliersView.family_label(&1)})
 
         Enum.map(families, fn item ->
           Map.put(item, :path, self_path(socket, Map.merge(leave, %{"reason" => "peers", "family" => item.family})))
@@ -1346,7 +1346,11 @@ defmodule NervesHubWeb.Live.Devices.Index do
         socket.assigns
       )
 
-    families = if socket.assigns.peer_families == [], do: [], else: Outliers.families()
+    families =
+      if socket.assigns.peer_families == [],
+        do: [],
+        else: Outliers.compared_families(socket.assigns.current_scope.product)
+
     overview? = overview?(socket.assigns)
     anomalies? = socket.assigns.unusual_tabs != []
 

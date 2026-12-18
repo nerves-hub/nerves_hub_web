@@ -406,13 +406,20 @@ when adding or removing one.
   `insights/outliers.ex` finds the devices whose metrics stand out from the
   others on the same firmware and memory size (their group), from
   ClickHouse: each device's hourly median of each metric is scored against
-  its group's median and spread that hour, and a metric counts when it's far
-  off in at least half of the device's hours. A group under 10 devices isn't
+  its group's median and spread that hour. An hour counts when it's far off
+  the way the metric is flagged (higher, lower or either) and by at least
+  its minimum difference, in its own unit, and a metric counts when at least
+  half of the device's hours do. A group under 10 devices isn't
   compared (so `find/3` reads nothing for a product with fewer), and sizes
   (memory, disk) aren't judged. Only the metrics a product compares are read
-  (`Outliers.metrics/1`): the CPU, memory, load, disk and temperature
-  families until its members list their own (`products.outlier_metrics`,
-  empty meaning the defaults), at most ten rows, a family counting as one.
+  (`Outliers.settings/1`): CPU, memory used, 5-minute load and disk used
+  until its members list their own, at most ten, each on its own. The names
+  are `products.outlier_metrics` (empty meaning the defaults), which a node on
+  an earlier release still writes, and how each is judged is
+  `products.outlier_metric_settings`; a name with no settings goes by its
+  metric's defaults (`Outliers.default_setting/1`), whose minimums are
+  starting guesses. A product saved with more than ten, from when a family
+  counted as one, compares them all but can't save until it's down to ten.
   A metric a device names itself is compared only once it's listed. The
   only thing stored is what the peers
   detector keeps (`anomalies/` below), which runs `find/3` once an hour;
@@ -522,13 +529,23 @@ when adding or removing one.
   the product and the platform (`Outliers.enabled?/1`), ending its open
   episodes as switched off when they're turned off. The Settings tab's
   Outliers section (`Components.OutlierSettings`, only for a member who sees
-  every device) switches outliers and edits the metrics compared as a draft,
-  saved whole by `save_outliers/3` (`product:update`), which ends the open
-  episodes of a metric no longer compared, or every one when it turns
-  outliers off (the hourly check ends any left on such a metric, also as
-  switched off); only turning them off asks first. A metric is checked
-  against last week's readings (`Outliers.last_week/3`, in a task) before it
-  can be added. It announces nothing
+  every device) switches outliers and edits the metrics compared, each with
+  which way it's flagged and its minimum difference, as a draft, saved whole
+  by `save_outliers/3` (`product:update`) with the
+  `products.outlier_metrics_version` the draft began from, so a save made
+  meanwhile is refused (`:stale`). Saving ends at once the open episodes of a
+  metric no longer compared, or no longer flagged that way, or every one
+  when it turns outliers off (the hourly check ends any left on such a
+  metric, also as switched off). A raised minimum is left to the hourly
+  check, which ends an episode found by a lower one as switched off rather
+  than recovered (each keeps the setting it was last found by in its metadata).
+  Only turning them off asks first. A metric is checked against last week's
+  readings (`Outliers.last_week/3`, once per metric, in a task) before it can
+  be added, and a row whose settings change says what they'd have flagged
+  (`Outliers.flagged_last_week/2`, counted from that one read). An outlier's
+  row on the Detections tab and the Health tab's peers row name the setting
+  it's flagged at, linked to its row in the section
+  (`Detections.outlier_setting_path/2`). It announces nothing
   and writes no Activity entry, except when a person dismisses one
   (`anomaly:dismiss`, `outlier_dismissed`), which keeps that device and
   metric quiet until the device is back with its peers or on other
