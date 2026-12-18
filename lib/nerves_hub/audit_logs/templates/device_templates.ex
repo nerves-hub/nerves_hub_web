@@ -57,26 +57,42 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
   # anomalies on: in preview, the Activity tab would show its members what
   # preview hides from them.
 
+  # Each stage a detector moves an anomaly to has an `_entry` function, so
+  # a detector's run can write all of its entries in one insert
+  # (`AuditLogs.audit_all!/1`).
+
   @spec audit_anomaly_suspected(Device.t(), Anomaly.t()) :: :ok
-  def audit_anomaly_suspected(device, anomaly) do
+  def audit_anomaly_suspected(device, anomaly), do: AuditLogs.audit_all!([anomaly_suspected_entry(device, anomaly)])
+
+  @doc "The entry `audit_anomaly_suspected/2` writes."
+  @spec anomaly_suspected_entry(Device.t(), Anomaly.t()) :: AuditLogs.entry()
+  def anomaly_suspected_entry(device, anomaly) do
     description =
       "#{anomaly_name(anomaly)} anomaly suspected on device #{device.identifier}: #{anomaly_reading(anomaly)}"
 
-    AuditLogs.audit!(device, device, description, kind: :anomaly_suspected)
+    {device, device, description, [kind: :anomaly_suspected]}
   end
 
   @spec audit_anomaly_confirmed(Device.t(), Anomaly.t()) :: :ok
-  def audit_anomaly_confirmed(device, anomaly) do
+  def audit_anomaly_confirmed(device, anomaly), do: AuditLogs.audit_all!([anomaly_confirmed_entry(device, anomaly)])
+
+  @doc "The entry `audit_anomaly_confirmed/2` writes."
+  @spec anomaly_confirmed_entry(Device.t(), Anomaly.t()) :: AuditLogs.entry()
+  def anomaly_confirmed_entry(device, anomaly) do
     held = Anomalies.format_duration(DateTime.diff(anomaly.confirmed_at, anomaly.started_at))
 
     description =
       "#{anomaly_name(anomaly)} anomaly confirmed on device #{device.identifier}, after holding #{held}: #{anomaly_reading(anomaly)}"
 
-    AuditLogs.audit!(device, device, description, kind: :anomaly_confirmed)
+    {device, device, description, [kind: :anomaly_confirmed]}
   end
 
   @spec audit_anomaly_ended(Device.t(), Anomaly.t()) :: :ok
-  def audit_anomaly_ended(device, anomaly) do
+  def audit_anomaly_ended(device, anomaly), do: AuditLogs.audit_all!([anomaly_ended_entry(device, anomaly)])
+
+  @doc "The entry `audit_anomaly_ended/2` writes."
+  @spec anomaly_ended_entry(Device.t(), Anomaly.t()) :: AuditLogs.entry()
+  def anomaly_ended_entry(device, anomaly) do
     lasted = Anomalies.format_duration(DateTime.diff(anomaly.ended_at, anomaly.started_at))
 
     how =
@@ -89,7 +105,7 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
       end
 
     description = "#{anomaly_name(anomaly)} anomaly ended on device #{device.identifier}: #{how}"
-    AuditLogs.audit!(device, device, description, kind: :anomaly_ended)
+    {device, device, description, [kind: :anomaly_ended]}
   end
 
   @spec audit_anomaly_dismissed(AuditLogs.actor(), Device.t(), Anomaly.t()) :: :ok
