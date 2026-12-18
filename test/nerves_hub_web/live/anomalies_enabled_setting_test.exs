@@ -49,8 +49,6 @@ defmodule NervesHubWeb.Live.AnomaliesEnabledSettingTest do
       |> refute_has("#detection-kinds [aria-pressed=true]")
       |> refute_has("#detection-kind-anomaly")
       |> refute_has("#detection-kind-outlier")
-      |> visit("/org/#{org.name}/#{product.name}/devices")
-      |> refute_has("#nav-health-signals", text: "open")
     end
   end
 

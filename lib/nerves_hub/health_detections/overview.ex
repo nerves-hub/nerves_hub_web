@@ -100,6 +100,23 @@ defmodule NervesHub.HealthDetections.Overview do
     |> Map.put(:quiet, quiet_count(scope, product, kinds))
   end
 
+  @doc """
+  How many of `product`'s devices `scope` sees are Unhealthy and at Warning:
+  the devices the page's summary says aren't healthy, for the sidebar's link
+  to it. `counts/3` without the rest.
+  """
+  @spec not_healthy(Scope.t(), Product.t()) :: %{unhealthy: non_neg_integer(), warning: non_neg_integer()}
+  def not_healthy(%Scope{} = scope, %Product{} = product) do
+    scope
+    |> devices(product)
+    |> join(:inner, [d], h in assoc(d, :latest_health))
+    |> where([_d, h], h.status in [:unhealthy, :warning])
+    |> group_by([_d, h], h.status)
+    |> select([d, h], {h.status, count(d.id)})
+    |> Repo.all()
+    |> Enum.into(%{unhealthy: 0, warning: 0})
+  end
+
   # The devices of `product` that `scope` sees, with the device as the first
   # binding, as `where_visible/2` needs.
   defp devices(scope, %Product{id: product_id}) do

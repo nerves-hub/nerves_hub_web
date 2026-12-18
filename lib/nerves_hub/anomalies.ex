@@ -1168,32 +1168,13 @@ defmodule NervesHub.Anomalies do
   ## The product's Health signals page
 
   @doc """
-  How many anomalies are open in `product` that `scope` can see, for the sidebar's link to the Health signals page.
-
-  The peers detector's are left out (the devices list shows them), and so
-  are those of deleted devices. Zero where the scope can't see the
-  product's anomalies.
-  """
-  @spec open_count(Scope.t(), Product.t()) :: non_neg_integer()
-  def open_count(%Scope{} = scope, %Product{} = product) do
-    if visible?(scope, product) do
-      scope
-      |> page_query(product)
-      |> where([_d, a], is_nil(a.ended_at))
-      |> Repo.aggregate(:count)
-    else
-      0
-    end
-  end
-
-  @doc """
   When each device with an anomaly open in `product` that `scope` can see
   started its longest running one, by device ID.
 
-  Counts the ones `open_count/2` counts, one row per device, for the Health
-  signals page's count of devices and the lists that rank devices by how
-  long their anomaly has been open. Empty where the scope can't see the
-  product's anomalies.
+  Leaves out the peers detector's and those of deleted devices, one row per
+  device, for the Health signals page's count of devices and the lists that
+  rank devices by how long their anomaly has been open. Empty where the
+  scope can't see the product's anomalies.
   """
   @spec open_since_by_device(Scope.t(), Product.t()) :: %{pos_integer() => DateTime.t()}
   def open_since_by_device(%Scope{} = scope, %Product{} = product) do
@@ -1215,7 +1196,7 @@ defmodule NervesHub.Anomalies do
   The open anomalies of each of `device_ids` that `scope` can see, the
   longest running first, keyed by device ID.
 
-  The peers detector's are left out, as `open_count/2` leaves them out. A device
+  The peers detector's are left out, as `open_since_by_device/2` leaves them out. A device
   with none isn't a key, and the map is empty where the scope can't see the
   product's anomalies. Each comes with its device, with its latest
   connection.

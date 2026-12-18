@@ -96,7 +96,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices")
       |> assert_has("#nav-health-signals", text: "Health signals")
-      |> refute_has("#nav-health-signals", text: "open")
       |> visit(page_path(org, product))
       |> assert_has("h1", text: "Health signals")
       |> assert_has("#signal-tab-overview[aria-current=page]")
@@ -147,7 +146,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       |> refute_has("#detection-kind-anomaly")
       |> assert_has("#detections-none-open")
       |> refute_has("#anomalies-preview")
-      |> refute_has("#nav-health-signals", text: "open")
     end
 
     test "a server admin does, marked as a preview", %{conn: conn, user: user, org: org, product: product} do
@@ -156,7 +154,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       conn
       |> visit(anomalies_path(org, product))
       |> assert_has("#anomalies-preview", text: "only server admins see anomalies for this product")
-      |> assert_has("#nav-health-signals", text: "1 open")
       |> assert_has("#detection-list [role=row]", text: "Memory anomaly")
     end
   end
@@ -184,7 +181,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
 
       conn
       |> visit(page_path(org, product) <> "?tab=detections")
-      |> assert_has("#nav-health-signals", text: "1 open")
       |> click_link("#detection-kind-anomaly", "Anomalies")
       |> assert_has("#detection-kind-anomaly[aria-pressed=true]", text: "1")
       |> assert_has("#detection-#{open.id}", text: device.identifier)
@@ -331,7 +327,6 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsTest do
       limited
       |> signed_in_conn()
       |> visit(anomalies_path(org, product))
-      |> assert_has("#nav-health-signals", text: "1 open")
       |> assert_has("#detection-#{shown.id}")
       |> refute_has("#detection-#{hidden.id}")
     end

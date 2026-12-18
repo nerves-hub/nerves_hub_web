@@ -381,8 +381,6 @@ defmodule NervesHub.HealthDetectionsTest do
     test "is every device's for a member who sees them all", %{owner: owner, org: org, product: product} = context do
       scope = scope(owner, org)
 
-      assert HealthDetections.open_count(scope, product) == 2
-
       assert HealthDetections.open_device_ids(scope, product) ==
                MapSet.new([context.confirmed.device_id, context.suspected.device_id])
     end
@@ -393,7 +391,6 @@ defmodule NervesHub.HealthDetectionsTest do
       {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
       limited = scope(member, org)
 
-      assert HealthDetections.open_count(limited, product) == 1
       assert HealthDetections.open_device_ids(limited, product) == MapSet.new([context.suspected.device_id])
       assert HealthDetections.dismiss(limited, context.confirmed.id, :expected, nil) == {:error, :not_found}
     end
@@ -401,10 +398,10 @@ defmodule NervesHub.HealthDetectionsTest do
     test "leaves out deleted devices, and detections of other kinds",
          %{owner: owner, org: org, product: product} = context do
       {:ok, _deleted} = Devices.delete_device(context.tagged)
-      assert HealthDetections.open_count(scope(owner, org), product) == 1
+      assert HealthDetections.open_device_ids(scope(owner, org), product) == MapSet.new([context.confirmed.device_id])
 
       Repo.update_all(where(Detection, id: ^context.confirmed.id), set: [kind: "anomaly"])
-      assert HealthDetections.open_count(scope(owner, org), product) == 0
+      assert HealthDetections.open_device_ids(scope(owner, org), product) == MapSet.new()
     end
   end
 end

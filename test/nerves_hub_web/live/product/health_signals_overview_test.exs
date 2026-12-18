@@ -37,6 +37,20 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
   # A driver row's link to the Detections tab.
   defp driver_link(kind, key), do: "#health-driver-#{kind}-#{key} a[href*='tab=detections'][href*='kind=#{kind}']"
 
+  # The sidebar link's count, and its words on the collapsed rail.
+  @sidebar_count "#nav-health-signals [data-count]"
+  @sidebar_words "#nav-health-signals [role=tooltip]"
+
+  defp set_health(device, status) do
+    {:ok, _} =
+      Fixtures.device_health_fixture(%{
+        "device_id" => device.id,
+        "data" => %{},
+        "status" => status,
+        "status_reasons" => %{}
+      })
+  end
+
   test "is where the page opens: the devices by status, the longest not healthy and what drives them", context do
     %{conn: conn, org: org, product: product, device: device, other: other} = context
     devices = "/org/#{org.name}/#{product.name}/devices"
@@ -59,6 +73,31 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     |> assert_has("#health-longest-#{device.id}", text: "Unhealthy · CPU over 90%")
     |> assert_has("#health-longest-#{other.id}", text: "Warning · Flapping connections")
     |> assert_has("#health-longest a[href='#{devices}/#{device.identifier}/health']", text: device.identifier)
+  end
+
+  test "the sidebar counts the devices that aren't healthy, as the summary does", context do
+    %{conn: conn, org: org, product: product, device: device, other: other} = context
+
+    conn
+    |> visit(page_path(org, product))
+    |> assert_has("#health-signals-summary", text: "2 of 2 devices aren't healthy")
+    |> assert_has(@sidebar_count <> ".bg-alert-soft", text: "2", exact: true)
+    |> assert_has(@sidebar_words, text: "2 devices aren't healthy")
+
+    # Amber while every one is at Warning, and nothing once all are healthy.
+    set_health(device, :healthy)
+
+    conn
+    |> visit(page_path(org, product))
+    |> assert_has(@sidebar_count <> ".bg-warning-soft", text: "1", exact: true)
+    |> assert_has(@sidebar_words, text: "1 device isn't healthy")
+
+    set_health(other, :healthy)
+
+    conn
+    |> visit(page_path(org, product))
+    |> assert_has("#nav-health-signals", text: "Health signals")
+    |> refute_has(@sidebar_count)
   end
 
   test "lists each alarm that counts by name, and rolls up the rest", context do
@@ -190,6 +229,7 @@ defmodule NervesHubWeb.Live.Product.HealthSignalsOverviewTest do
     |> assert_has("#signal-tab-overview[aria-current=page]")
     |> refute_has("#signal-tab-history")
     |> assert_has("#health-signals-summary", text: "1 of 1 device isn't healthy")
+    |> assert_has(@sidebar_count, text: "1", exact: true)
     |> assert_has("#health-longest-#{device.id}")
     |> refute_has("#health-longest", text: "kiosk-flapping")
     |> refute_has("#health-driver-flapping-connection")

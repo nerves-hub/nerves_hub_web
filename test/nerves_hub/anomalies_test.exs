@@ -573,27 +573,25 @@ defmodule NervesHub.AnomaliesTest do
       }
     end
 
-    test "count the open ones for the sidebar, but not the peers detector's", context do
-      member = scope(context.owner, context.org)
-      assert Anomalies.open_count(member, context.product) == 2
-    end
-
     test "leave out deleted devices, and what the scope can't see", context do
-      %{owner: owner, org: org, product: product} = context
+      %{owner: owner, org: org, product: product, device: device} = context
 
       {:ok, _} = Devices.delete_device(context.second)
-      assert Anomalies.open_count(scope(owner, org), product) == 1
+      assert owner |> scope(org) |> Anomalies.open_since_by_device(product) |> Map.keys() == [device.id]
 
       member = Fixtures.user_fixture()
       role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
       {:ok, _} = Accounts.add_org_user(org, member, %{org_role_id: role.id})
       limited = scope(member, org)
 
-      assert Anomalies.open_count(limited, product) == 0
+      assert Anomalies.open_since_by_device(limited, product) == %{}
 
       product = set_mode(product, :preview)
-      assert Anomalies.open_count(scope(owner, org), product) == 0
-      assert owner |> server_admin() |> scope(org) |> Anomalies.open_count(product) == 1
+      assert Anomalies.open_since_by_device(scope(owner, org), product) == %{}
+
+      assert owner |> server_admin() |> scope(org) |> Anomalies.open_since_by_device(product) |> Map.keys() == [
+               device.id
+             ]
     end
 
     test "name the firmware each was raised on, and the update that reset one", context do
@@ -1182,7 +1180,6 @@ defmodule NervesHub.AnomaliesTest do
       assert Anomalies.open_counts(scope, product) == %{}
       assert Anomalies.open_since_by_device(scope, product) == %{}
       assert Anomalies.open_on_devices(scope, product, [device.id]) == %{}
-      assert Anomalies.open_count(scope, product) == 0
 
       assert Anomalies.list_for_product(product) == %{open: [], ended: []}
       assert Anomalies.counts_by_detector(product) == []
