@@ -53,7 +53,13 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StatsTabTest do
     now = DateTime.utc_now()
 
     stat!(device, deployment_group, firmware)
-    attempt!(device, deployment_group, firmware, :failed, reason: "fwup error", ended_at: DateTime.add(now, -600))
+
+    attempt!(device, deployment_group, firmware, :failed,
+      reason: "fwup error",
+      started_at: DateTime.add(now, -900),
+      ended_at: DateTime.add(now, -600)
+    )
+
     attempt!(device, deployment_group, firmware, :succeeded, started_at: DateTime.add(now, -250), ended_at: now)
 
     conn
@@ -63,6 +69,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StatsTabTest do
     |> assert_has("[data-figure='Succeeded']", text: "1 of 2 attempts")
     |> assert_has("[data-figure='Failed attempts']", text: "On 1 device. 1 got it on a later try.")
     |> assert_has("[data-figure='Typical update']", text: "4m 10s")
+    |> assert_has("#stats-durations p", text: "Total OTA duration 15m 00s")
     |> assert_has("[data-figure='Downloaded']", text: "1.0 MB")
     |> assert_has("#stats-reasons [data-reason]", text: "fwup error")
     |> assert_has("#stats-downloads li", text: "Full firmware")
@@ -120,6 +127,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StatsTabTest do
     |> visit(path)
     |> assert_has("[data-figure='Failed attempts']", text: "NervesCloud wasn’t keeping this yet", timeout: 2000)
     |> refute_has("#stats-attempts")
+    |> refute_has("#stats-durations")
     |> visit(path <> "?release=all")
     |> assert_has("#stats-releases", text: "A dash means NervesCloud wasn’t keeping that number yet", timeout: 2000)
   end
@@ -129,6 +137,7 @@ defmodule NervesHubWeb.Live.DeploymentGroups.Show.StatsTabTest do
     |> visit(path)
     |> assert_has("#stats-attempts-empty", text: "No update attempts have ended yet.", timeout: 2000)
     |> refute_has("#stats-attempts svg")
+    |> assert_has("#stats-durations p", text: "Total OTA duration —")
     |> assert_has("#stats-downloads-empty", text: "No devices have taken this release yet.")
     |> assert_has("#stats-reasons-empty", text: "No updates have failed.")
     |> assert_has("#stats-sources-empty", text: "No updates have ended yet.")

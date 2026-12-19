@@ -465,6 +465,11 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Stats do
             </ol>
           </div>
       <% end %>
+
+      <div :if={@detail} class="text-xs text-content-muted">
+        <p class="text-ui text-content-strong">Total OTA duration <span class="font-mono">{duration(@detail.total_duration)}</span></p>
+        From the first update sent to the latest successful completion.
+      </div>
     </section>
     """
   end
