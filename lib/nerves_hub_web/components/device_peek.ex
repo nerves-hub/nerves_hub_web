@@ -398,7 +398,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
       <dl class="mt-4 grid grid-cols-3 overflow-hidden rounded-card border border-anomaly-line">
         <div class="px-3 py-2.5">
           <dt class="text-label font-medium text-content-faint uppercase">Now</dt>
-          <dd class="mt-0.5 font-mono text-figure-sm font-normal text-anomaly-content">{Anomalies.format_value(@anomaly.key, @anomaly.latest)}</dd>
+          <dd class="mt-0.5 font-mono text-figure-sm font-normal text-anomaly-content">{Anomalies.format_value(@anomaly.key, @anomaly.latest, @anomaly.usual_low, @anomaly.usual_high)}</dd>
         </div>
         <div class="border-l border-line-subtle px-3 py-2.5">
           <dt class="text-label font-medium text-content-faint uppercase">Usual</dt>
@@ -408,7 +408,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
         </div>
         <div class="border-l border-line-subtle px-3 py-2.5">
           <dt class="text-label font-medium text-content-faint uppercase">Peak</dt>
-          <dd class="mt-0.5 font-mono text-figure-sm font-normal text-content-strong">{Anomalies.format_value(@anomaly.key, @anomaly.peak || @anomaly.latest)}</dd>
+          <dd class="mt-0.5 font-mono text-figure-sm font-normal text-content-strong">{Anomalies.format_value(@anomaly.key, @anomaly.peak || @anomaly.latest, @anomaly.usual_low, @anomaly.usual_high)}</dd>
         </div>
       </dl>
       <div :if={authorized?(:"anomaly:dismiss", @current_scope)} class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -476,7 +476,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
     </span>
     <span :if={!@peers?}>
       <span class="font-medium text-anomaly-content">{if @anomaly.stage == :suspected, do: "Suspected anomaly", else: "Anomaly"} for {@duration}</span>
-      · {Anomalies.metric_name(@anomaly.key)} {Anomalies.format_value(@anomaly.key, @anomaly.latest)}, usually {Anomalies.format_range(
+      · {Anomalies.metric_name(@anomaly.key)} {Anomalies.format_value(@anomaly.key, @anomaly.latest, @anomaly.usual_low, @anomaly.usual_high)}, usually {Anomalies.format_range(
         @anomaly.key,
         @anomaly.usual_low,
         @anomaly.usual_high

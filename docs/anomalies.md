@@ -334,6 +334,12 @@ those. It recovers after 4 reported means in a row back inside, resets on other
 firmware, goes offline after two hours with no reading, and is confirmed 12
 hours after it started.
 
+It recovers at the edge of its range, not part of the way back to where it was
+raised. Replaying two months of the same fleets in December 2026, recovering a
+quarter of the way back ended the anomalies that sat on a narrow range's edge
+for days. But it also ended 2 of the 14 known changes it caught while they were
+still there, and on one fleet raised 2.5 times as many anomalies.
+
 Both jobs run on the `anomalies` Oban queue, one at a time. A check is unique
 per product, and a ranges job per product and version of its metrics.
 A ClickHouse error cancels the run rather than retrying: the next one covers it.

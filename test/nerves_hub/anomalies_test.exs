@@ -1646,9 +1646,39 @@ defmodule NervesHub.AnomaliesTest do
     assert Anomalies.format_value("cpu_usage_percent", 76.6) == "77%"
     assert Anomalies.format_value("load_1min", 3.64) == "3.6"
     assert Anomalies.format_range("mem_used_mb", 1180.0, 1240.0) == "1,180–1,240 MB"
-    assert Anomalies.format_range("disk_used_percentage", 64.2, 64.4) == "64%"
+    assert Anomalies.format_range("disk_used_percentage", 64.2, 64.4) == "64.2–64.4%"
+    assert Anomalies.format_range("disk_used_percentage", 64.2, 64.2) == "64%"
     assert Anomalies.format_duration(45 * 60) == "45 min"
     assert Anomalies.format_duration(6 * 3600 + 30 * 60) == "6 h 30 min"
     assert Anomalies.format_duration(2 * 86_400 + 4 * 3600) == "2 days 4 h"
+  end
+
+  test "a narrow range, and a reading beside it, get the decimals that tell them apart" do
+    # A flat CPU reads 3% now and 3% usually, though it's well past its range.
+    assert Anomalies.format_range("cpu_usage_percent", 2.577, 2.608) == "2.58–2.61%"
+    assert Anomalies.format_value("cpu_usage_percent", 2.74, 2.577, 2.608) == "2.74%"
+    assert Anomalies.format_value("cpu_usage_percent", 2.74) == "3%"
+
+    # Whole numbers would read "2–3%", with a reading of 3% inside it.
+    assert Anomalies.format_range("cpu_usage_percent", 2.4, 2.6) == "2.4–2.6%"
+    assert Anomalies.format_value("cpu_usage_percent", 2.74, 2.4, 2.6) == "2.7%"
+
+    # Narrower than 2 more decimals show: as many as there are, as one number.
+    assert Anomalies.format_range("cpu_usage_percent", 2.5801, 2.5803) == "2.58%"
+    assert Anomalies.format_value("cpu_usage_percent", 2.74, 2.5801, 2.5803) == "2.74%"
+
+    assert Anomalies.format_range("mem_used_mb", 1180.2, 1180.4) == "1,180.2–1,180.4 MB"
+    assert Anomalies.format_value("mem_used_mb", 1302.44, 1180.2, 1180.4) == "1,302.4 MB"
+
+    assert Anomalies.format_range("load_5min", 0.31, 0.34) == "0.31–0.34"
+    assert Anomalies.format_value("load_5min", 0.62, 0.31, 0.34) == "0.62"
+
+    # A metric a product chose, already at two significant figures.
+    assert Anomalies.format_range("queue_depth", 6.31, 6.35) == "6.31–6.35"
+    assert Anomalies.format_range("queue_depth", 0.05, 0.07) == "0.05–0.07"
+
+    # A range wide enough to read apart keeps the metric's own decimals.
+    assert Anomalies.format_range("mem_used_mb", 1180.0, 1240.0) == "1,180–1,240 MB"
+    assert Anomalies.format_value("mem_used_mb", 1302.4, 1180.0, 1240.0) == "1,302 MB"
   end
 end

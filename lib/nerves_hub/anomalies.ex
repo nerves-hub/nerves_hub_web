@@ -177,8 +177,12 @@ defmodule NervesHub.Anomalies do
   # parameter per field it writes, so well under PostgreSQL's 65,535.
   @rows_per_write 1_000
 
-  # The metrics read in whole numbers, whatever their scale.
+  # The metrics read in whole numbers, whatever their scale, unless a narrow
+  # range beside them needs more (`format_range/3`).
   @whole_numbers ~w(cpu_usage_percent mem_used_mb disk_used_percentage mem_used_percent)
+
+  # The most decimals `format_range/3` adds to show a narrow range's width.
+  @range_decimals 2
 
   # How each metric a detector judges is named on a page and in the Activity
   # tab.
@@ -264,19 +268,46 @@ defmodule NervesHub.Anomalies do
   "3.6".
   """
   @spec format_value(String.t(), number()) :: String.t()
-  def format_value(key, value), do: number(key, value) <> unit(key)
+  def format_value(key, value), do: number(key, value, 0) <> unit(key)
+
+  @doc """
+  A reading shown beside its usual range (`format_range/3`), with as many
+  decimals as the range needs, so "2.74% now, usually 2.58–2.61%" doesn't
+  read as "3% now, usually 3%".
+  """
+  @spec format_value(String.t(), number(), number(), number()) :: String.t()
+  def format_value(key, value, low, high), do: number(key, value, range_decimals(key, low, high)) <> unit(key)
 
   @doc """
   A usual range as a person reads it: "1,180–1,240 MB", "64–68%" or "0.3–0.6".
 
-  A range whose ends read the same is one number.
+  A range narrower than its metric's own decimals show gets up to
+  #{@range_decimals} more, enough that a step of the last one is at most half
+  its width, so a narrow one reads as narrow: "2.58–2.61%", not "3%". A range
+  whose ends read the same is one number.
   """
   @spec format_range(String.t(), number(), number()) :: String.t()
   def format_range(key, low, high) do
-    case {number(key, low), number(key, high)} do
+    decimals = range_decimals(key, low, high)
+
+    case {number(key, low, decimals), number(key, high, decimals)} do
       {same, same} -> same <> unit(key)
       {low, high} -> low <> "–" <> high <> unit(key)
     end
+  end
+
+  # How many more decimals than its metric's own a range needs to show its
+  # width: enough that a step of the last one is at most half of it. A range
+  # with no width keeps the metric's own, which its resolution matches.
+  defp range_decimals(_key, same, same), do: 0
+
+  defp range_decimals(key, low, high) do
+    width = abs(high - low)
+    magnitude = max(abs(low), abs(high))
+
+    Enum.find(0..@range_decimals, @range_decimals, fn extra ->
+      2 * :math.pow(10, -decimals(key, magnitude, extra)) <= width * (1 + 1.0e-9)
+    end)
   end
 
   @doc """
@@ -306,33 +337,48 @@ defmodule NervesHub.Anomalies do
     end
   end
 
-  defp number("load_" <> _window, value), do: :erlang.float_to_binary(value / 1, decimals: 1)
-  defp number(key, value) when key in @whole_numbers, do: Number.Delimit.number_to_delimited(round(value), precision: 0)
-  defp number(_key, value), do: readable(value)
+  # A metric's reading with `extra` decimals past its own.
+  defp number("load_" <> _window = key, value, extra),
+    do: :erlang.float_to_binary(value / 1, decimals: decimals(key, value, extra))
+
+  defp number(key, value, extra) when key in @whole_numbers, do: delimited(value, decimals(key, value, extra))
+  defp number(_key, value, extra), do: readable(value, extra)
+
+  # How many decimals a metric's reading is written with, `extra` past its own.
+  defp decimals("load_" <> _window, _value, extra), do: 1 + extra
+  defp decimals(key, _value, extra) when key in @whole_numbers, do: extra
+  defp decimals(_key, value, extra), do: readable_decimals(value, extra)
 
   # A metric whose scale isn't known here, such as one a product chose to
   # watch: whole from 100 up, and two significant figures below, so 0.05 and
   # 6.3 don't read as 0 and 6. `Float.round/2` takes no more than 15
-  # decimals, so anything smaller than that reads as 0.
-  defp readable(value) do
-    magnitude = abs(value)
+  # decimals, so anything smaller than that reads as 0. `extra` adds decimals.
+  defp readable(value, extra \\ 0)
+  defp readable(value, _extra) when value == 0, do: "0"
 
-    cond do
-      magnitude == 0 ->
-        "0"
+  defp readable(value, extra) do
+    decimals = readable_decimals(value, extra)
 
-      magnitude >= 100 ->
-        Number.Delimit.number_to_delimited(round(value), precision: 0)
-
-      true ->
-        decimals = min(max(1 - floor(:math.log10(magnitude)), 0), 15)
-
-        (value / 1)
-        |> Float.round(decimals)
-        |> :erlang.float_to_binary([{:decimals, decimals}, :compact])
-        |> String.replace_suffix(".0", "")
+    if abs(value) >= 100 do
+      delimited(value, decimals)
+    else
+      (value / 1)
+      |> Float.round(decimals)
+      |> :erlang.float_to_binary([{:decimals, decimals}, :compact])
+      |> String.replace_suffix(".0", "")
     end
   end
+
+  defp readable_decimals(value, extra) do
+    magnitude = abs(value)
+
+    if magnitude == 0 or magnitude >= 100,
+      do: extra,
+      else: min(max(1 - floor(:math.log10(magnitude)), 0) + extra, 15)
+  end
+
+  defp delimited(value, 0), do: Number.Delimit.number_to_delimited(round(value), precision: 0)
+  defp delimited(value, decimals), do: Number.Delimit.number_to_delimited(value / 1, precision: decimals)
 
   defp unit("mem_used_mb"), do: " MB"
   defp unit(key) when key in ["cpu_usage_percent", "disk_used_percentage", "mem_used_percent"], do: "%"

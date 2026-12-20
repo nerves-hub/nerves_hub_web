@@ -1883,17 +1883,23 @@ defmodule NervesHubWeb.Components.Detections do
     do: if(is_number(detection.latest), do: "back to #{Names.value(detection.key, detection.latest)}")
 
   defp detail_line(%Detection{kind: :anomaly, key: key} = detection, _labels) do
-    usual =
-      if is_number(detection.usual_low) and is_number(detection.usual_high),
-        do: "usually #{Anomalies.format_range(key, detection.usual_low, detection.usual_high)}"
+    range? = is_number(detection.usual_low) and is_number(detection.usual_high)
+    usual = if range?, do: "usually #{Anomalies.format_range(key, detection.usual_low, detection.usual_high)}"
+
+    # Beside its range, a reading has as many decimals as the range.
+    value = fn value ->
+      if range?,
+        do: Anomalies.format_value(key, value, detection.usual_low, detection.usual_high),
+        else: Anomalies.format_value(key, value)
+    end
 
     reading =
       cond do
         is_nil(detection.ended_at) and is_number(detection.latest) ->
-          "#{Anomalies.format_value(key, detection.latest)} now"
+          "#{value.(detection.latest)} now"
 
         is_number(detection.peak) ->
-          "#{Anomalies.format_value(key, detection.peak)} at its #{if detection.direction == :down, do: "lowest", else: "peak"}"
+          "#{value.(detection.peak)} at its #{if detection.direction == :down, do: "lowest", else: "peak"}"
 
         true ->
           nil
