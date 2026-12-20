@@ -155,6 +155,34 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
       |> assert_has("#health-detection-dismiss h2", text: "Dismiss Memory anomaly?")
     end
 
+    test "a narrow range, and the reading beside it, get the decimals that tell them apart", context do
+      %{conn: conn, org: org, product: product, device: device} = context
+      product = set_mode(product, :on)
+      now = DateTime.truncate(DateTime.utc_now(), :second)
+
+      {:ok, %{id: id}} =
+        Anomalies.suspect(product.id, %{
+          device_id: device.id,
+          key: "cpu_usage_percent",
+          detector: "basic",
+          detector_version: "2",
+          started_at: DateTime.add(now, -2, :hour),
+          detected_at: now,
+          usual_low: 2.577,
+          typical: 2.59,
+          usual_high: 2.608,
+          latest: 2.74,
+          latest_at: now,
+          peak: 7.9,
+          last_outside_at: now,
+          firmware_uuid: nil
+        })
+
+      conn
+      |> visit(health_path(org, product, device))
+      |> assert_has("#anomaly-#{id}", text: "2.74% now, up from a usual 2.58–2.61%.")
+    end
+
     test "a metric watched for a fall is written as falling below its range", context do
       %{conn: conn, org: org, product: product, device: device, user: user} = context
       product = set_mode(product, :on)

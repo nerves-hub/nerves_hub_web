@@ -228,7 +228,7 @@ defmodule NervesHubWeb.Live.Status.Anomalies do
               <:col :let={anomaly} label="Stage">{stage(anomaly)}</:col>
               <:col :let={anomaly} label="Started">{datetime(anomaly.started_at, @time_zone)}</:col>
               <:col :let={anomaly} label="Latest">
-                {Anomalies.format_value(anomaly.key, anomaly.latest)}, usually {Anomalies.format_range(anomaly.key, anomaly.usual_low, anomaly.usual_high)}
+                {Anomalies.format_value(anomaly.key, anomaly.latest, anomaly.usual_low, anomaly.usual_high)}, usually {Anomalies.format_range(anomaly.key, anomaly.usual_low, anomaly.usual_high)}
               </:col>
               <:col :let={anomaly} label="Detector">{anomaly.detector} {anomaly.detector_version}</:col>
             </.table>

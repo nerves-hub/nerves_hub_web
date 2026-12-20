@@ -582,7 +582,7 @@ defmodule NervesHubWeb.Components.DeviceList do
     ~H"""
     <span class="truncate text-xs/4 text-anomaly-content max-sm:text-ui/4 max-sm:whitespace-normal">
       <span class="font-medium">{if @anomaly.stage == :suspected, do: "Suspected anomaly", else: "Anomaly"}</span>
-      · {Anomalies.metric_name(@anomaly.key)} {Anomalies.format_value(@anomaly.key, @anomaly.latest)} for {@duration}, usually {Anomalies.format_range(
+      · {Anomalies.metric_name(@anomaly.key)} {Anomalies.format_value(@anomaly.key, @anomaly.latest, @anomaly.usual_low, @anomaly.usual_high)} for {@duration}, usually {Anomalies.format_range(
         @anomaly.key,
         @anomaly.usual_low,
         @anomaly.usual_high

@@ -609,7 +609,7 @@ defmodule NervesHubWeb.Components.HealthSignals do
   defp anomaly_text(%Anomaly{key: key, latest: latest, usual_low: low, usual_high: high}) do
     now = if key in ["disk_used_percentage", "mem_used_percent"], do: "used", else: "now"
 
-    "#{Anomalies.metric_name(key)} #{Anomalies.format_value(key, latest)} #{now}, usually #{Anomalies.format_range(key, low, high)}"
+    "#{Anomalies.metric_name(key)} #{Anomalies.format_value(key, latest, low, high)} #{now}, usually #{Anomalies.format_range(key, low, high)}"
   end
 
   # "Memory 82% where others on 2.4.0 · 2 GB read 31%", without the name

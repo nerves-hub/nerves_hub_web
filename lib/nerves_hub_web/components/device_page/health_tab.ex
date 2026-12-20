@@ -1024,7 +1024,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           </span>
         </div>
         <p class="max-w-190 text-ui/5 text-content-body">
-          {Anomalies.format_value(@anomaly.key, @anomaly.latest)} now, {if @anomaly.direction == :down, do: "down", else: "up"} from a usual {Anomalies.format_range(
+          {Anomalies.format_value(@anomaly.key, @anomaly.latest, @anomaly.usual_low, @anomaly.usual_high)} now, {if @anomaly.direction == :down, do: "down", else: "up"} from a usual {Anomalies.format_range(
             @anomaly.key,
             @anomaly.usual_low,
             @anomaly.usual_high

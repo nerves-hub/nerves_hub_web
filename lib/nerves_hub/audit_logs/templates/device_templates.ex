@@ -190,7 +190,7 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
   end
 
   defp anomaly_reading(anomaly) do
-    "#{Anomalies.format_value(anomaly.key, anomaly.latest)}, usually #{Anomalies.format_range(anomaly.key, anomaly.usual_low, anomaly.usual_high)}"
+    "#{Anomalies.format_value(anomaly.key, anomaly.latest, anomaly.usual_low, anomaly.usual_high)}, usually #{Anomalies.format_range(anomaly.key, anomaly.usual_low, anomaly.usual_high)}"
   end
 
   ## Shared secrets
