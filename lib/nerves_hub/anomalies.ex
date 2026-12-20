@@ -177,7 +177,8 @@ defmodule NervesHub.Anomalies do
   # parameter per field it writes, so well under PostgreSQL's 65,535.
   @rows_per_write 1_000
 
-  # The metrics read in whole numbers, whatever their scale.
+  # The metrics read in whole numbers, whatever their scale, unless a narrow
+  # range beside them needs more (`format_range/3`).
   @whole_numbers ~w(cpu_usage_percent mem_used_mb disk_used_percentage mem_used_percent)
 
   # The most decimals `format_range/3` adds to show a narrow range's width.
