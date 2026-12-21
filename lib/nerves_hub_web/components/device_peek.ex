@@ -187,6 +187,11 @@ defmodule NervesHubWeb.Components.DevicePeek do
     doc: "beside the list on a wide screen, which makes room for it, rather than over it"
   )
 
+  attr(:list_query, :string,
+    default: "",
+    doc: "the list, for the device's page to step through (`NervesHubWeb.Helpers.DeviceListParams.to_query/1`)"
+  )
+
   @doc """
   The panel, fixed to the right of the page below the top bar. On a phone it
   is a sheet over the bottom of the list instead, with buttons for the
@@ -227,7 +232,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
             <h2 id="peek-title" class="min-w-0 truncate font-mono text-xl/6.5 font-medium text-content-strong max-sm:text-base/6">
               {@device.identifier}
             </h2>
-            <.button type="link" size="sm" navigate={@path} data-peek-open class="ml-auto shrink-0 max-sm:hidden">
+            <.button type="link" size="sm" navigate={@path <> @list_query} data-peek-open class="ml-auto shrink-0 max-sm:hidden">
               Open device <span class="lucide-arrow-right size-3.5" aria-hidden="true"></span>
             </.button>
             <div class="ml-auto flex shrink-0 gap-1.5 sm:hidden">
@@ -272,17 +277,17 @@ defmodule NervesHubWeb.Components.DevicePeek do
         <.also :if={@also != [] or @problem} anomalies={@also} problem={@problem} device={@device} />
 
         <div class="flex flex-wrap items-center gap-2 border-b border-line-default px-6 py-4">
-          <.button :if={@online? && authorized?(:"device:console", @current_scope)} type="link" size="sm" navigate={"#{@path}/console"}>
+          <.button :if={@online? && authorized?(:"device:console", @current_scope)} type="link" size="sm" navigate={"#{@path}/console#{@list_query}"}>
             <span class="lucide-terminal size-3.5" aria-hidden="true"></span> Console
           </.button>
-          <.button :if={match?({:failing, _}, @reason || @problem)} type="link" size="sm" navigate={"#{@path}/firmware_history"}>
+          <.button :if={match?({:failing, _}, @reason || @problem)} type="link" size="sm" navigate={"#{@path}/firmware_history#{@list_query}"}>
             <span class="lucide-list-restart size-3.5" aria-hidden="true"></span> Update attempts
           </.button>
           <.button
             :if={@also != [] or elem(@focus, 0) != :reason or match?({:health, _}, @reason || @problem)}
             type="link"
             size="sm"
-            navigate={"#{@path}/health"}
+            navigate={"#{@path}/health#{@list_query}"}
           >
             <span class="lucide-heart-pulse size-3.5" aria-hidden="true"></span> Health history
           </.button>
@@ -312,7 +317,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
               <span class="shrink-0 text-xs whitespace-nowrap text-content-faint">{ago(entry.inserted_at)}</span>
             </li>
           </ul>
-          <.link navigate={"#{@path}/activity"} class="mt-2 inline-flex items-center gap-1 text-ui/4 text-content-muted hover:text-content-strong">
+          <.link navigate={"#{@path}/activity#{@list_query}"} class="mt-2 inline-flex items-center gap-1 text-ui/4 text-content-muted hover:text-content-strong">
             All activity <span class="lucide-arrow-right size-3" aria-hidden="true"></span>
           </.link>
         </section>
@@ -351,7 +356,7 @@ defmodule NervesHubWeb.Components.DevicePeek do
       </div>
 
       <div class="shrink-0 border-t border-line-default px-4 pt-3 pb-[max(--spacing(3),env(safe-area-inset-bottom))] sm:hidden">
-        <.button type="link" style="primary" navigate={@path} class="h-11 w-full justify-center text-sm">
+        <.button type="link" style="primary" navigate={@path <> @list_query} class="h-11 w-full justify-center text-sm">
           Open device <span class="lucide-arrow-right size-3.5" aria-hidden="true"></span>
         </.button>
       </div>

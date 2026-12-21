@@ -1,6 +1,7 @@
 defmodule NervesHubWeb.Live.Devices.Index do
   use NervesHubWeb, :live_view
 
+  import NervesHubWeb.Helpers.DeviceListParams, only: [list_view_changes: 1, list_view_opts: 2]
   import Number.Delimit, only: [number_to_delimited: 2]
 
   alias NervesHub.Accounts
@@ -40,6 +41,7 @@ defmodule NervesHubWeb.Live.Devices.Index do
   alias NervesHubWeb.Components.ListSettingsSidebar
   alias NervesHubWeb.Components.Outliers, as: OutliersView
   alias NervesHubWeb.Components.Sorting
+  alias NervesHubWeb.Helpers.DeviceListParams
   alias Phoenix.LiveView.AsyncResult
   alias Phoenix.LiveView.JS
   alias Phoenix.Socket.Broadcast
@@ -308,18 +310,6 @@ defmodule NervesHubWeb.Live.Devices.Index do
   end
 
   defp without_unknown_reason(params), do: params
-
-  # What the Needs attention tab shows beside its filters: one section's
-  # list (`section`) in place of the first few of each, and the family of
-  # metrics Outliers is narrowed to (`family`). Anything else, from
-  # an old or edited link, is dropped, as the list drops any filter it
-  # can't use.
-  defp list_view_changes(params) do
-    section = if params["section"] in DeviceFiltering.lists(), do: params["section"]
-    family = if params["family"] in Outliers.families(), do: params["family"]
-
-    Map.reject(%{"section" => section, "family" => family}, fn {_key, value} -> is_nil(value) end)
-  end
 
   defp apply_filters(%{assigns: %{paginate_opts: paginate_opts}} = socket, filters) do
     page_params = %{"page_number" => @default_page, "page_size" => paginate_opts.page_size}
@@ -1460,11 +1450,17 @@ defmodule NervesHubWeb.Live.Devices.Index do
   defp overview?(%{current_filters: %{state: "attention", reason: ""}, section: ""}), do: true
   defp overview?(_assigns), do: false
 
-  # The section and family of metrics the Needs attention tab is narrowed
-  # to, for the list and anything that acts on it.
-  defp list_view_opts(opts, %{section: section, family: family}) do
-    Map.merge(opts, Map.reject(%{section: section, peers_family: family}, fn {_key, value} -> value == "" end))
-  end
+  # The query a link to a device carries, so that its page can step through
+  # this list. A device under one of the overview's sections steps through
+  # the whole of that section.
+  defp device_query(params, nil), do: DeviceListParams.to_query(params)
+  defp device_query(params, section), do: DeviceListParams.to_query(Map.put(params, "section", section))
+
+  # The overview's section the peeked device is under, if the list shows them.
+  defp peek_section(nil, _device), do: nil
+
+  defp peek_section(sections, device),
+    do: Enum.find(DeviceFiltering.lists(), fn section -> Enum.any?(sections[section], &(&1.id == device.id)) end)
 
   def handle_async(
         :update_device_list,

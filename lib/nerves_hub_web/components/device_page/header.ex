@@ -181,6 +181,53 @@ defmodule NervesHubWeb.Components.DevicePage.Header do
   end
 
   @doc """
+  The buttons beside the breadcrumb that step to the devices before and after
+  this one, up and down the list it was opened from. The list goes round, so
+  at either end the button that would leave it has another icon and name, and
+  a label beside the buttons says which end this is. Both are disabled when
+  there's no other device to step to. On a phone they leave the top bar to
+  `compact_bar/1` once the header has scrolled out of sight.
+  """
+  attr(:previous, :string, required: true, doc: "the path of the device before, or nil")
+  attr(:next, :string, required: true, doc: "the path of the device after, or nil")
+  attr(:edge, :atom, required: true, doc: "the end of the list the device is at, `:first` or `:last`, or nil")
+
+  def device_stepper(assigns) do
+    ~H"""
+    <div id="device-stepper" role="group" aria-label="Step through devices" class="ml-3 flex shrink-0 items-center gap-1.5 header-scrolled:max-sm:hidden">
+      <.step :if={@edge != :first} path={@previous} label="Previous device" icon="lucide-chevron-up" />
+      <.step :if={@edge == :first} path={@previous} label="Go to the last device" icon="lucide-arrow-down-to-line" />
+      <.step :if={@edge != :last} path={@next} label="Next device" icon="lucide-chevron-down" />
+      <.step :if={@edge == :last} path={@next} label="Back to the first device" icon="lucide-arrow-up-to-line" />
+      <span :if={@edge} id="device-stepper-edge" class="ml-1 text-ui whitespace-nowrap text-content-muted">
+        {if @edge == :first, do: "Start of list", else: "End of list"}
+      </span>
+    </div>
+    """
+  end
+
+  attr(:path, :string, required: true)
+  attr(:label, :string, required: true)
+  attr(:icon, :string, required: true)
+
+  defp step(assigns) do
+    ~H"""
+    <.button
+      type={if @path, do: "link", else: "button"}
+      square
+      size="sm"
+      navigate={@path}
+      disabled={is_nil(@path)}
+      aria-label={@label}
+      title={@label}
+      class="max-sm:size-9"
+    >
+      <span class={@icon} aria-hidden="true"></span>
+    </.button>
+    """
+  end
+
+  @doc """
   The device, in the top bar of a phone once the header has scrolled out of
   sight: back to the device list, whether it is online, its identifier and
   the version it runs, and the More sheet. Hidden otherwise, and from `sm` up;

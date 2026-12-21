@@ -4,6 +4,8 @@
       <:crumb mono class="hidden lg:flex">{@device.identifier}</:crumb>
     </.breadcrumb>
 
+    <Header.device_stepper previous={adjacent_path(assigns, @adjacent_devices.previous)} next={adjacent_path(assigns, @adjacent_devices.next)} edge={@adjacent_devices.edge} />
+
     <Header.compact_bar device={@device} device_connection={@device_connection} org={@org} product={@product} sleep_clock={@sleep_clock} />
 
     <%!-- On a phone the top bar's avatar is you; the others viewing the
