@@ -356,8 +356,7 @@ defmodule NervesHubWeb.Components.DevicePage.SettingsTab do
                     {description}
                     <span :if={!product_extension?(@device, key)}>
                       <span class="font-medium text-content-strong">Off for this product</span>
-                      — turn it on in <.link navigate={~p"/org/#{@org}/#{@product}/settings"} class="underline underline-offset-3 hover:text-content-strong">product settings</.link>
-                      first.
+                      — turn it on in <.link navigate={~p"/org/#{@org}/#{@product}/settings"} class="underline underline-offset-3 hover:text-content-strong">product settings</.link> first.
                     </span>
                   </p>
                 </div>
