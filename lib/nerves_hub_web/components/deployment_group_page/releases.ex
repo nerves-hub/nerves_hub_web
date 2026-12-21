@@ -702,8 +702,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
         <span class="font-medium">Skips the workflow</span>
         <span>
           Workflow steps wait for firmware, and this release doesn’t change it, so its components go to {if @running == 1, do: "the 1 device", else: "all #{delimited(@running)} devices"} in {@deployment_group.name} running
-          <span class="font-mono">{@deployment_group.current_release.firmware.version}</span>
-          at once.
+          <span class="font-mono">{@deployment_group.current_release.firmware.version}</span> at once.
           To try them on fewer devices first, release them to a smaller group.
         </span>
       </span>
@@ -726,8 +725,7 @@ defmodule NervesHubWeb.Components.DeploymentGroupPage.Releases do
       <p>
         Devices on <span class="font-mono text-content-strong">{@delta.source.version}</span>
         get the full <span :if={@delta.target.size}>{format_megabytes(@delta.target.size)} of </span><span class="font-mono text-content-strong">{@delta.target.version}</span>
-        instead. Every deployment group sending <span class="font-mono text-content-strong">{@delta.target.version}</span>
-        shares this delta, so that goes for all of them.
+        instead. Every deployment group sending <span class="font-mono text-content-strong">{@delta.target.version}</span> shares this delta, so that goes for all of them.
       </p>
       <:actions>
         <.button style="danger-solid" phx-click="delete-delta" phx-value-id={@delta.id} phx-target={@myself}>Delete delta</.button>

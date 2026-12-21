@@ -115,8 +115,7 @@ defmodule NervesHubWeb.Components.DeviceOnboarding do
               class="text-content-body underline decoration-line-strong underline-offset-3 hover:text-content-strong"
               href="https://hexdocs.pm/nerves_hub_link/NervesHubLink.Configurator.NervesKey.html"
               target="_blank"
-            >NervesKey</a>
-            configurator.
+            >NervesKey</a> configurator.
           </p>
         </div>
       </div>

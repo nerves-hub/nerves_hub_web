@@ -568,8 +568,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
             <.link
               navigate={Detections.outlier_setting_path(%{org: @org, product: @product}, metric.key)}
               class="underline decoration-line-strong underline-offset-2 hover:text-content-strong"
-            >{setting}</.link>
-            it flags at</span></span>
+            >{setting}</.link> it flags at</span></span>
           </span>
           <.link navigate={peers_path(@org, @product, peer_group(@peers))} class="text-xs font-medium text-primary hover:underline light:text-indigo-600">
             Others like it →
