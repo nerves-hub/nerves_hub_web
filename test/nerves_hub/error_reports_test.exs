@@ -16,6 +16,7 @@ defmodule NervesHub.ErrorReportsTest do
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.Fixtures
   alias NervesHub.Repo
+  alias NervesHub.Support.Utils
 
   # `device_error_reports` has a 30 day TTL, and ClickHouse can drop an expired
   # row as soon as it is inserted, so fixture times count back from the day the
@@ -652,18 +653,25 @@ defmodule NervesHub.ErrorReportsTest do
       other_device: other_device,
       product: product
     } do
-      {:ok, 2} = ErrorReports.record_batch(info, [report(%{"timestamp" => at(0)}), report(%{"timestamp" => at(2)})])
-      {:ok, 1} = ErrorReports.record_batch(device_info(other_device), [report(%{"timestamp" => at(0)})])
+      # The last day counted is today, so count days where today isn't about to
+      # end.
+      time_zone = Utils.midday_time_zone()
+      now = DateTime.utc_now()
+      today = report(%{"timestamp" => DateTime.to_iso8601(now)})
+      two_days_ago = report(%{"timestamp" => now |> DateTime.add(-2, :day) |> DateTime.to_iso8601()})
+
+      {:ok, 2} = ErrorReports.record_batch(info, [today, two_days_ago])
+      {:ok, 1} = ErrorReports.record_batch(device_info(other_device), [today])
       settle()
       [group] = groups(product)
 
-      stats = ErrorReports.list_stats(product, [group], 14, "Etc/UTC")
+      stats = ErrorReports.list_stats(product, [group], 14, time_zone)
       assert %{daily: daily, device_count: 2} = stats[group.fingerprint]
 
       assert length(daily) == 14
       assert List.last(daily) == 2
       assert Enum.at(daily, 11) == 1
-      assert ErrorReports.list_stats(product, [], 14, "Etc/UTC") == %{}
+      assert ErrorReports.list_stats(product, [], 14, time_zone) == %{}
     end
   end
 end
