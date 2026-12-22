@@ -1,8 +1,9 @@
 defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
   @moduledoc """
-  How a component's readings and state are drawn on the device page's
-  Components tab: the list's Reading column, the value on a card, and the
-  Readings and State sections of the side panel.
+  How a component's readings and state are drawn on the device page: on the
+  Components tab, the list's Reading column, the value on a card, and the
+  Readings and State sections of the side panel; and in a line on the Details
+  tab's Components card.
 
   Readings are named by the device, so names and units are a convention
   rather than a lookup (docs/components.md): `temperature` is degrees
@@ -231,6 +232,43 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentReadings do
         :if={!@named and !unit(@name)}
         class="ml-1 font-sans"
       >{label(@name)}</span>
+    </span>
+    """
+  end
+
+  ## A row of the Details tab's card
+
+  @doc "Whether the component has reported a state or a reading."
+  @spec any?(DeviceComponent.t()) :: boolean()
+  def any?(component), do: states(component) != [] or readings(component) != []
+
+  @doc """
+  What the component last reported, in a line: its first state and how long it
+  has held, or, with no state, its first reading. Nothing for one that has
+  reported neither (`any?/1`).
+  """
+  attr(:component, DeviceComponent, required: true)
+  attr(:stale, :boolean, default: false, doc: "the device isn't there to say a state still holds, so not for how long")
+
+  def brief(assigns) do
+    assigns =
+      assign(assigns,
+        missing?: DeviceComponent.status(assigns.component) == :missing,
+        states: states(assigns.component),
+        readings: readings(assigns.component)
+      )
+      |> assign_firsts()
+
+    ~H"""
+    <span :if={@first_state} class={["flex min-w-0 items-baseline gap-1.25", @missing? && "opacity-60"]}>
+      <span class="truncate text-ui/4 text-content-body">{state_value(@first_state.value)}</span>
+      <span :if={@missing?} class="shrink-0 text-xs text-content-faint">when last seen</span>
+      <span :if={!@missing? and !@stale} class="shrink-0 text-xs text-content-faint">{for_how_long(@first_state.since)}</span>
+    </span>
+
+    <span :if={!@first_state and @first_reading} class={["flex min-w-0 items-baseline gap-1", @missing? && "opacity-60"]}>
+      <span class="font-mono text-xs text-content-body">{value(@first_reading.value)}</span>
+      <span class="truncate text-xs text-content-faint">{unit(@first_reading.name) || label(@first_reading.name)}</span>
     </span>
     """
   end

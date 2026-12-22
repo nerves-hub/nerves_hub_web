@@ -48,6 +48,17 @@ defmodule NervesHub.Devices.ConnectionsTest do
       assert %DeviceConnection{ip_address: "198.51.100.2"} = Connections.get_latest_for_device(device.id)
     end
 
+    test "keeps when the device last sent its components", %{device: device} do
+      reported_at = ~U[2026-12-22 10:00:00.000000Z]
+      {:ok, _} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+      Repo.update_all(DeviceConnection, set: [components_reported_at: reported_at])
+
+      {:ok, connection} = Connections.device_connecting(device.org_id, device.product_id, device.id)
+
+      assert %{id: id, components_reported_at: ^reported_at} = Connections.get_latest_for_device(device.id)
+      assert id == connection.id
+    end
+
     test "records the client library the device connected with", %{device: device} do
       assert {:ok, %DeviceConnection{lib: "nerves_hub_link", lib_version: "2.13.0"}} =
                Connections.device_connecting(device.org_id, device.product_id, device.id, nil, %{

@@ -10,6 +10,12 @@ defmodule NervesHub.ComponentUpdates do
   the retries, and reports how each one is going (`record_status/2`). An
   `installed` component is settled by the next snapshot that lists it
   (`settle/2`).
+
+  The device's page reads how they're going from `for_device/1`. Whatever may
+  change that (a status, a settled install, a list being sent, a retry)
+  sends the page `components:update_status`, on the topic its other component
+  reports take. A device can send five statuses a second, so the page holds its
+  reads rather than making one for each.
   """
 
   import Ecto.Query
@@ -67,6 +73,10 @@ defmodule NervesHub.ComponentUpdates do
 
         update_ids = update_ids(device_id, release_id, artifacts, now)
         expires_at = DateTime.add(now, @url_lifetime_seconds, :second)
+
+        # The list may be a new release's, whose updates replace the ones an
+        # open page shows.
+        :ok = announce(device_id)
 
         {:ok, Enum.map(artifacts, &artifact_payload(&1, Map.fetch!(update_ids, &1.id), expires_at))}
     end
@@ -197,6 +207,8 @@ defmodule NervesHub.ComponentUpdates do
         detail: report.detail,
         outcome: if(report.status == :failed, do: :failed),
         reported_version: nil,
+        started_at: if(report.status not in [:queued, :waiting], do: now),
+        status_since: now,
         inserted_at: now,
         updated_at: now
       }
@@ -207,14 +219,17 @@ defmodule NervesHub.ComponentUpdates do
           conflict_target: [:device_component_update_id, :device_component_id]
         )
 
-      :ok
+      announce(device_id)
     end
   end
 
   def record_status(_device_info, _payload), do: {:error, :malformed}
 
-  # The latest report replaces the one before it. An `installed` sent again,
-  # as a device does when it rejoins, keeps what a snapshot settled it as.
+  # The latest report replaces the one before it. A status sent again, as a
+  # device does with its latest whenever it's sent its list, isn't a new one:
+  # it keeps when the component got to it, and an `installed` keeps what a
+  # snapshot settled it as. An update that had ended and is going again, on a
+  # device that forgot it had, starts afresh.
   defp status_conflict_update() do
     from(s in ComponentStatus,
       update: [
@@ -235,6 +250,19 @@ defmodule NervesHub.ComponentUpdates do
               "CASE WHEN EXCLUDED.status = 'installed' AND ? = 'installed' THEN ? ELSE EXCLUDED.reported_version END",
               s.status,
               s.reported_version
+            ),
+          started_at:
+            fragment(
+              "CASE WHEN ? IS NULL OR EXCLUDED.status = ? THEN coalesce(?, EXCLUDED.started_at) ELSE EXCLUDED.started_at END",
+              s.outcome,
+              s.status,
+              s.started_at
+            ),
+          status_since:
+            fragment(
+              "CASE WHEN EXCLUDED.status = ? THEN ? ELSE EXCLUDED.status_since END",
+              s.status,
+              s.status_since
             ),
           updated_at: fragment("EXCLUDED.updated_at")
         ]
@@ -358,36 +386,39 @@ defmodule NervesHub.ComponentUpdates do
   """
   @spec settle(DeviceInfo.t(), [Components.entry()]) :: :ok
   def settle(%DeviceInfo{device_id: device_id}, entries) when is_list(entries) do
-    ComponentStatus
-    |> where(device_id: ^device_id, status: :installed)
-    |> where([s], is_nil(s.outcome))
-    |> join(:inner, [s], c in assoc(s, :device_component))
-    |> join(:inner, [s], u in assoc(s, :device_component_update))
-    |> join(:inner, [_s, _c, u], a in assoc(u, :component_artifact))
-    |> select([s, c, _u, a], {s.id, c.namespace, c.serial, a.key, a.version, a.alternate_versions})
-    |> Repo.all()
-    |> settle_each(Map.new(entries, &{{&1.namespace, &1.serial}, &1}))
+    entries = Map.new(entries, &{{&1.namespace, &1.serial}, &1})
+
+    settled =
+      ComponentStatus
+      |> where(device_id: ^device_id, status: :installed)
+      |> where([s], is_nil(s.outcome))
+      |> join(:inner, [s], c in assoc(s, :device_component))
+      |> join(:inner, [s], u in assoc(s, :device_component_update))
+      |> join(:inner, [_s, _c, u], a in assoc(u, :component_artifact))
+      |> select([s, c, _u, a], {s.id, c.namespace, c.serial, a.key, a.version, a.alternate_versions})
+      |> Repo.all()
+      |> Enum.count(&settle_one(&1, entries, DateTime.utc_now()))
+
+    if settled > 0, do: announce(device_id), else: :ok
   end
 
-  defp settle_each([], _entries), do: :ok
+  # Whether the snapshot listed the component as reachable, which settles it.
+  defp settle_one({id, namespace, serial, key, version, alternates}, entries, now) do
+    case Map.get(entries, {namespace, serial}) do
+      %{reachable: true, versions: versions} ->
+        {outcome, reported} = outcome(Map.get(versions, key), [version | alternates])
 
-  defp settle_each(undecided, entries) do
-    now = DateTime.utc_now()
-
-    Enum.each(undecided, fn {id, namespace, serial, key, version, alternates} ->
-      case Map.get(entries, {namespace, serial}) do
-        %{reachable: true, versions: versions} ->
-          {outcome, reported} = outcome(Map.get(versions, key), [version | alternates])
-
+        {_count, _} =
           ComponentStatus
           |> where(id: ^id, status: :installed)
           |> where([s], is_nil(s.outcome))
-          |> Repo.update_all(set: [outcome: outcome, reported_version: reported, updated_at: now])
+          |> Repo.update_all(set: [outcome: outcome, reported_version: reported, status_since: now, updated_at: now])
 
-        _missing ->
-          :ok
-      end
-    end)
+        true
+
+      _missing ->
+        false
+    end
   end
 
   defp outcome(nil, _versions), do: {:unconfirmed, nil}
@@ -395,6 +426,95 @@ defmodule NervesHub.ComponentUpdates do
   defp outcome(reported, versions) do
     if reported in versions, do: {:done, nil}, else: {:failed, reported}
   end
+
+  @typedoc """
+  An update on one of a device's components, as the device's page shows it.
+
+  `state` is how it's going, or what it came to: `:failed`, whether the device
+  said so or the component still reports another version, and `:unconfirmed`
+  when it was installed on a component that has never reported the key.
+  `release` is the version of the release that sent it.
+  """
+  @type component_update() :: %{
+          state: ComponentStatus.status() | :unconfirmed,
+          status: ComponentStatus.t(),
+          artifact: ComponentArtifact.t(),
+          deployment_group: String.t(),
+          release: String.t()
+        }
+
+  # Which of a component's updates its page shows where it has room for one:
+  # one that needs a person, then what the device is doing now, then what it
+  # has yet to do.
+  @shown_order [:failed, :retrying, :installing, :downloading, :installed, :waiting, :queued, :unconfirmed]
+
+  @doc """
+  The updates on each of the device's components, by component id, for its
+  page. A component with none has no entry.
+
+  Only the ones its deployment group's current release sent, and the newest
+  retry of each. One that's done isn't here: the component reports the
+  artifact's version, whatever its update last said. Nor is one that was done
+  on a component that has reported another version since, which the rollout
+  counts as pending again.
+
+  A component can have an update for each of its `versions` keys. The one to
+  show where there's room for one is first.
+  """
+  @spec for_device(Device.t()) :: %{pos_integer() => [component_update(), ...]}
+  def for_device(%Device{id: device_id}) do
+    standing_query()
+    |> where([status: s], s.device_id == ^device_id)
+    |> where([status: s], is_nil(s.outcome) or s.outcome != :done)
+    |> join(:inner, [update: u], r in DeploymentRelease, on: r.id == u.deployment_release_id, as: :release)
+    |> join(:inner, [release: r], f in Firmware, on: f.id == r.firmware_id, as: :firmware)
+    |> select([status: s, artifact: a, group: dg, firmware: f], %{
+      status: s,
+      artifact: a,
+      deployment_group: dg.name,
+      release: f.version
+    })
+    |> Repo.all()
+    |> Enum.map(&Map.put(&1, :state, state(&1.status)))
+    |> Enum.sort_by(&{Enum.find_index(@shown_order, fn state -> state == &1.state end), &1.artifact.key})
+    |> Enum.group_by(& &1.status.device_component_id)
+  end
+
+  defp state(%ComponentStatus{outcome: nil, status: status}), do: status
+  defp state(%ComponentStatus{outcome: outcome}), do: outcome
+
+  @doc """
+  What the device's page shows of its components: each one, the updates on
+  each (`for_device/1`), and when the device last said anything about either,
+  or `nil` when nothing says.
+  """
+  @spec device_components(Device.t()) :: %{
+          components: [DeviceComponent.t()],
+          updates: %{pos_integer() => [component_update(), ...]},
+          reported_at: DateTime.t() | nil
+        }
+  def device_components(%Device{} = device) do
+    case Components.list_for_device(device) do
+      [] ->
+        %{components: [], updates: %{}, reported_at: nil}
+
+      components ->
+        updates = for_device(device)
+        %{components: components, updates: updates, reported_at: reported_at(device, components, updates)}
+    end
+  end
+
+  defp reported_at(device, components, updates) do
+    statuses = for {_component_id, updates} <- updates, update <- updates, do: update.status.updated_at
+
+    [Components.reported_at(device, components) | statuses]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(DateTime, fn -> nil end)
+  end
+
+  @doc "Whether an update `for_device/1` gave is still going, rather than failed or one nothing can confirm."
+  @spec going?(component_update()) :: boolean()
+  def going?(%{state: state}), do: state not in [:failed, :unconfirmed]
 
   @type failure() :: %{
           device: %{id: pos_integer(), identifier: String.t()},
@@ -418,7 +538,7 @@ defmodule NervesHub.ComponentUpdates do
 
     rows =
       query
-      |> order_by([status: s], desc: s.updated_at, desc: s.id)
+      |> order_by([status: s], desc: coalesce(s.status_since, s.updated_at), desc: s.id)
       |> limit(^limit)
       |> select([status: s, component: c, artifact: a, device: d, group: dg], %{
         device: %{id: d.id, identifier: d.identifier},
@@ -476,7 +596,13 @@ defmodule NervesHub.ComponentUpdates do
     audit_retries(actor, model, updates)
 
     device_ids = updates |> Enum.map(& &1.device_id) |> Enum.uniq()
-    Enum.each(device_ids, &ExtensionsPubSub.send_to_extension(&1, :components, :send_target_versions))
+
+    Enum.each(device_ids, fn device_id ->
+      ExtensionsPubSub.send_to_extension(device_id, :components, :send_target_versions)
+      # The failure is behind it now, whether or not the device is there to be
+      # sent the list.
+      announce(device_id)
+    end)
 
     {:ok, length(device_ids)}
   end
@@ -501,11 +627,21 @@ defmodule NervesHub.ComponentUpdates do
     end)
   end
 
-  # Failed statuses on `model`'s components whose update is the latest retry
-  # of its artifact on the device, from the current release of the device's
-  # group, and whose component doesn't report the artifact's version, or one
-  # of its alternate versions, now.
+  # The failed updates that still stand on `model`'s components.
   defp failures_query(%Product{id: product_id}, %{namespace: namespace, vendor: vendor, model: model}) do
+    standing_query()
+    |> where(
+      [artifact: a],
+      a.product_id == ^product_id and a.namespace == ^namespace and a.vendor == ^vendor and a.model == ^model
+    )
+    |> where([status: s], s.outcome == :failed)
+  end
+
+  # The statuses that still say something about a component: from the latest
+  # retry of an artifact on the device, sent by the current release of the
+  # device's group, on a component that doesn't report the artifact's version,
+  # or one of its alternate versions, now.
+  defp standing_query() do
     newer =
       DeviceUpdate
       |> where([n], n.device_id == parent_as(:update).device_id)
@@ -513,18 +649,11 @@ defmodule NervesHub.ComponentUpdates do
       |> where([n], n.component_artifact_id == parent_as(:update).component_artifact_id)
       |> where([n], n.retry > parent_as(:update).retry)
 
-    ComponentArtifact
-    |> from(as: :artifact)
-    |> where(
-      [a],
-      a.product_id == ^product_id and a.namespace == ^namespace and a.vendor == ^vendor and a.model == ^model
-    )
-    |> join(:inner, [artifact: a], u in DeviceUpdate, on: u.component_artifact_id == a.id, as: :update)
+    ComponentStatus
+    |> from(as: :status)
+    |> join(:inner, [status: s], u in DeviceUpdate, on: u.id == s.device_component_update_id, as: :update)
     |> where(not exists(newer))
-    |> join(:inner, [update: u], s in ComponentStatus,
-      on: s.device_component_update_id == u.id and s.outcome == :failed,
-      as: :status
-    )
+    |> join(:inner, [update: u], a in ComponentArtifact, on: a.id == u.component_artifact_id, as: :artifact)
     |> join(:inner, [update: u], d in Device, on: d.id == u.device_id and is_nil(d.deleted_at), as: :device)
     |> join(:inner, [update: u, device: d], dg in DeploymentGroup,
       on: dg.id == d.deployment_id and dg.current_deployment_release_id == u.deployment_release_id,
@@ -542,4 +671,9 @@ defmodule NervesHub.ComponentUpdates do
       )
     )
   end
+
+  # Tells an open page of the device that how its updates are going may have
+  # changed. An event of its own, since the others have the page read more
+  # than this changes.
+  defp announce(device_id), do: ExtensionsPubSub.broadcast_report(device_id, "components:update_status", %{})
 end

@@ -6,7 +6,6 @@ defmodule NervesHubWeb.Live.Devices.Show do
   alias NervesHub.Consoles
   alias NervesHub.DeviceEvents
   alias NervesHub.Devices
-  alias NervesHub.Devices.Components
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.Pinning
@@ -19,6 +18,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
   alias NervesHub.Products
   alias NervesHubWeb.Components.DevicePage.ActivityTab
   alias NervesHubWeb.Components.DevicePage.ComponentsTab
+  alias NervesHubWeb.Components.DevicePage.ComponentStatuses
   alias NervesHubWeb.Components.DevicePage.ConsoleTab
   alias NervesHubWeb.Components.DevicePage.DataHistoryTab
   alias NervesHubWeb.Components.DevicePage.DetailsTab
@@ -76,7 +76,6 @@ defmodule NervesHubWeb.Live.Devices.Show do
     |> load_inprogress_firmware_update()
     |> assign(:pinned?, Pinning.device_pinned?(user.id, device.id))
     |> load_error_issue_count(product, device)
-    |> load_component_missing_count(product, device)
     |> assign(:sleep_clock, DateTime.utc_now())
     |> setup_presence_tracking()
     |> setup_tab_components(@tab_components)
@@ -86,6 +85,9 @@ defmodule NervesHubWeb.Live.Devices.Show do
   @decorate requires_membership()
   def handle_params(_params, _uri, socket) do
     socket
+    # The Components and Details tabs, whose hooks have run by now, set it from
+    # what they read. This reads it for a page opened on any other tab.
+    |> assign_new(:component_dot, &ComponentStatuses.load_dot(&1.product, &1.device))
     |> update_tab_component_hooks()
     |> noreply()
   end
@@ -213,16 +215,28 @@ defmodule NervesHubWeb.Live.Devices.Show do
     {:noreply, assign(socket, :device, device)}
   end
 
-  # A components snapshot or a forget changed the set or a status. The
-  # Components tab handles this itself while it is open; on any other tab only
-  # its dot needs recounting. Readings and state send `components:reported`
-  # instead, which never changes the dot, so this page ignores it.
-  def handle_info(%Broadcast{event: "components:updated"}, socket) do
-    %{product: product, device: device} = socket.assigns
+  # Something about the device's components changed: the set or a status
+  # (`components:updated`), how an update of one is going
+  # (`components:update_status`), or only what they report
+  # (`components:reported`), which no tab but these two shows.
+  #
+  # A busy device sends these several times a second, and each could otherwise
+  # have every open page read the whole list. So the first re-reads straight
+  # away, and any more in the second after are one re-read at the end of it.
+  def handle_info(%Broadcast{event: event}, socket)
+      when event in ["components:updated", "components:update_status", "components:reported"] do
+    cond do
+      event == "components:reported" and socket.assigns.tab not in [:components, :details] -> noreply(socket)
+      socket.private[:component_rereads] -> socket |> put_private(:component_rereads, :pending) |> noreply()
+      true -> socket |> reread_components() |> hold_component_rereads() |> noreply()
+    end
+  end
 
-    socket
-    |> load_component_missing_count(product, device)
-    |> noreply()
+  def handle_info(:component_rereads_due, socket) do
+    case socket.private[:component_rereads] do
+      :pending -> socket |> reread_components() |> hold_component_rereads() |> noreply()
+      _none -> socket |> put_private(:component_rereads, nil) |> noreply()
+    end
   end
 
   def handle_info(%Broadcast{event: "firmware:validated"}, socket) do
@@ -456,7 +470,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
 
     [
       {:details, "Details", base, []},
-      {:health, "Health", base <> "/health", [dot: health_engaged?(device)]}
+      {:health, "Health", base <> "/health", [dot: if(health_engaged?(device), do: :warning)]}
     ] ++
       components_tab(assigns, base) ++
       [
@@ -469,10 +483,10 @@ defmodule NervesHubWeb.Live.Devices.Show do
       ]
   end
 
-  # Only for a product with components on. Its dot means a component the
-  # device can't reach or stopped listing.
+  # Only for a product with components on. Its dot is red when a component is
+  # missing or its update failed, and violet while one is updating.
   defp components_tab(%{product: %{extensions: %{components: true}}} = assigns, base) do
-    [{:components, "Components", base <> "/components", [dot: (assigns[:component_missing_count] || 0) > 0]}]
+    [{:components, "Components", base <> "/components", [dot: assigns[:component_dot]]}]
   end
 
   defp components_tab(_assigns, _base), do: []
@@ -511,13 +525,19 @@ defmodule NervesHubWeb.Live.Devices.Show do
   defp error_issue_count?(%{extensions: %{error_reports: true}}, _device), do: analytics_enabled?() == true
   defp error_issue_count?(_product, _device), do: false
 
-  # The Components tab's count, from Postgres: cheap enough to read on mount.
-  # The tab keeps it current while open, and `components:updated` otherwise.
-  defp load_component_missing_count(socket, %{extensions: %{components: true}}, device) do
-    assign(socket, :component_missing_count, Components.missing_count(device))
-  end
+  # A tab that shows components reads them again, and the dot with them. Any
+  # other has only the dot.
+  defp reread_components(%{assigns: %{tab: :components}} = socket), do: ComponentsTab.reread(socket)
+  defp reread_components(%{assigns: %{tab: :details}} = socket), do: DetailsTab.reread_components(socket)
 
-  defp load_component_missing_count(socket, _product, _device), do: assign(socket, :component_missing_count, nil)
+  defp reread_components(%{assigns: %{product: product, device: device}} = socket),
+    do: assign(socket, :component_dot, ComponentStatuses.load_dot(product, device))
+
+  # Kept out of the assigns, so an event that's only noted renders nothing.
+  defp hold_component_rereads(socket) do
+    _ = Process.send_after(self(), :component_rereads_due, 1000)
+    put_private(socket, :component_rereads, :held)
+  end
 
   defp nonzero(count) when is_integer(count) and count > 0, do: count
   defp nonzero(_count), do: nil

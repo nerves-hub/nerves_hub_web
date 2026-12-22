@@ -1,28 +1,29 @@
 defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   @moduledoc """
   What the device is connected to, from its `components` snapshots: a
-  microcontroller on a UART, Zigbee and Z-Wave nodes, a USB peripheral.
+  microcontroller on a UART, Zigbee and Z-Wave nodes, a USB peripheral, the
+  containers it runs.
 
   Components are grouped by namespace, missing ones first in each group, and
   shown as rows or as cards by the user's `component_view` preference. A row
-  or card opens a side panel (`?component=<id>`) with why it is missing, what
-  it is, what has happened to it, and the two things a person can do about a
-  missing one: ask the device to look again, or forget it.
+  or card opens a side panel (`?component=<id>`) with why it needs attention,
+  how its update is going, what it is, what has happened to it, and the two
+  things a person can do about a missing one: ask the device to look again, or
+  forget it.
 
-  The list is read when the tab opens. It re-reads on `components:updated`,
-  which a snapshot that changes something sends, and on
-  `components:reported`, which every readings message and state change sends,
-  so it can come several times a second. The first re-reads straight away; any
-  more in the next second are one re-read at the end of it. Moving between
-  components (↑ ↓, or a click) only changes `?component=`, so it reads the
-  list from memory, and a panel being left cancels its ClickHouse read.
+  The list is read when the tab opens, and again as the device says anything
+  about its components or their updates (`reread/1`), which the page holds to
+  about once a second. Moving between components (↑ ↓, or a click) only
+  changes `?component=`, so it reads the list from memory, and a panel being
+  left cancels its ClickHouse read.
 
   Asking before Forget goes through `Dialog.confirm/1`, driven by
   `:forgetting_component`.
 
-  A component is Working or Missing. Its readings and state show in the
-  Reading column, the cards and the panel (`ComponentReadings`), but don't
-  change its status. Error and Warning wait for thresholds and faults.
+  A component is Working, Missing, or somewhere in an update its deployment
+  group's release sent it (`ComponentStatuses`). Its readings and state show
+  in the Reading column, the cards and the panel (`ComponentReadings`), but
+  don't change its status. Error and Warning wait for thresholds and faults.
 
   A component's panel loads its history, its readings over the last few hours
   and its state over the last day from ClickHouse in one task. When a new
@@ -33,15 +34,20 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
 
   use NervesHubWeb, tab_component: :components
 
+  import NervesHubWeb.Components.ComponentPages, only: [model_path: 2]
+
   alias NervesHub.Accounts
+  alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User.DisplayPreferences
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceComponent
   alias NervesHubWeb.Components.DateTimes
   alias NervesHubWeb.Components.DevicePage.ComponentReadings
+  alias NervesHubWeb.Components.DevicePage.ComponentStatuses
   alias NervesHubWeb.Components.DevicePage.TabNotice
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.Fleet
+  alias Phoenix.LiveView.Socket
 
   # How long after asking the device to look again another ask is refused.
   @refresh_interval_seconds 10
@@ -55,28 +61,30 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     |> cont()
   end
 
-  # Only assigns this tab alone owns. `:component_missing_count` is the page's,
-  # since the tab's dot reads it on every tab.
+  # Only assigns this tab alone owns. `:component_dot` is the page's, since the
+  # tab's dot shows on every tab.
   def cleanup() do
     [
       :components,
+      :components_reported_at,
       :component_filter,
       :selected_component,
       :component_history,
       :component_series,
       :component_reload,
-      :component_reread,
       :forgetting_component,
       :components_refreshed_at
     ]
   end
 
   defp load_components(socket) do
-    components = Components.list_for_device(socket.assigns.device)
+    %{rows: rows, reported_at: reported_at, dot: dot} =
+      ComponentStatuses.load(socket.assigns.product, socket.assigns.device)
 
     socket
-    |> assign(:components, components)
-    |> assign(:component_missing_count, Enum.count(components, &(DeviceComponent.status(&1) == :missing)))
+    |> assign(:components, rows)
+    |> assign(:components_reported_at, reported_at)
+    |> assign(:component_dot, dot)
   end
 
   defp select_component(socket, nil) do
@@ -88,16 +96,16 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   end
 
   defp select_component(socket, id) do
-    case Enum.find(socket.assigns.components, &(to_string(&1.id) == id)) do
+    case Enum.find(socket.assigns.components, &(to_string(&1.component.id) == id)) do
       nil ->
         select_component(socket, nil)
 
-      component ->
+      row ->
         socket
-        |> assign(:selected_component, component)
+        |> assign(:selected_component, row)
         |> assign(:component_history, nil)
         |> assign(:component_series, nil)
-        |> load_detail(component)
+        |> load_detail(row.component)
     end
   end
 
@@ -159,7 +167,8 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   end
 
   @decorate requires_membership()
-  def hooked_event("set-component-filter", %{"filter" => filter}, socket) when filter in ["all", "attention"] do
+  def hooked_event("set-component-filter", %{"filter" => filter}, socket)
+      when filter in ["all", "attention", "updating"] do
     socket
     |> assign(:component_filter, String.to_existing_atom(filter))
     |> halt()
@@ -178,7 +187,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     %{components: components, component_filter: filter, selected_component: selected} = socket.assigns
     shown = components |> groups(filter) |> Enum.flat_map(&elem(&1, 1))
 
-    case selected && Enum.find_index(shown, &(&1.id == selected.id)) do
+    case selected && Enum.find_index(shown, &(&1.component.id == selected.component.id)) do
       nil ->
         halt(socket)
 
@@ -186,7 +195,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
         next = Enum.at(shown, max(index + String.to_integer(by), 0)) || Enum.at(shown, index)
 
         socket
-        |> push_patch(to: tab_path(socket) <> "?component=#{next.id}", replace: true)
+        |> push_patch(to: tab_path(socket) <> "?component=#{next.component.id}", replace: true)
         |> halt()
     end
   end
@@ -249,60 +258,40 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   @decorate requires_no_permission()
   def hooked_event(_event, _params, socket), do: {:cont, socket}
 
-  # Halts: the page's own clause only recounts the tab's dot, which
-  # `load_components/1` does when the list is re-read.
-  def hooked_info(%Broadcast{event: event}, socket) when event in ["components:updated", "components:reported"] do
-    case socket.assigns[:component_reread] do
-      nil -> socket |> reread() |> hold_rereads()
-      _held -> assign(socket, :component_reread, :pending)
-    end
-    |> halt()
-  end
-
-  def hooked_info(:reread_components, socket) do
-    case socket.assigns[:component_reread] do
-      :pending -> socket |> reread() |> hold_rereads()
-      _ -> assign(socket, :component_reread, nil)
-    end
-    |> halt()
-  end
-
   def hooked_info(:reload_component_detail, socket) do
     socket = assign(socket, :component_reload, false)
 
     case socket.assigns[:selected_component] do
       nil -> socket
-      component -> load_detail(socket, component)
+      row -> load_detail(socket, row.component)
     end
     |> halt()
   end
 
   def hooked_info(_message, socket), do: {:cont, socket}
 
-  # Every accepted readings message and state change broadcasts, so a busy
-  # device could otherwise have each open tab read its whole list from
-  # Postgres several times a second. Holding re-reads for a second keeps that
-  # to one a second, and the first change still shows straight away.
-  defp hold_rereads(socket) do
-    _ = Process.send_after(self(), :reread_components, 1000)
-    assign(socket, :component_reread, :held)
-  end
+  @doc """
+  Reads the list again, for the page to call when something about the
+  device's components changed, and keeps the panel on the same component if
+  it's still there.
 
-  # Re-read, and keep the panel on the same component if it is still there.
-  # Its charts reload only when something of its own changed, so readings
-  # from the device's other components don't cost a ClickHouse read each.
-  defp reread(socket) do
+  The panel's charts reload only when something of its own changed, so
+  readings from the device's other components don't cost a ClickHouse read
+  each.
+  """
+  @spec reread(Socket.t()) :: Socket.t()
+  def reread(socket) do
     selected = socket.assigns[:selected_component]
     socket = load_components(socket)
 
-    case selected && Enum.find(socket.assigns.components, &(&1.id == selected.id)) do
+    case selected && Enum.find(socket.assigns.components, &(&1.component.id == selected.component.id)) do
       nil ->
         select_component(socket, nil)
 
-      component ->
+      row ->
         socket
-        |> assign(:selected_component, component)
-        |> then(&if(moved?(selected, component), do: schedule_reload(&1), else: &1))
+        |> assign(:selected_component, row)
+        |> then(&if(moved?(selected.component, row.component), do: schedule_reload(&1), else: &1))
     end
   end
 
@@ -357,15 +346,24 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
       assigns
       |> assign(:view, DisplayPreferences.component_view(assigns.current_scope.user.display_preferences))
       |> assign(:groups, groups(assigns.components, assigns.component_filter))
+      |> assign(:attention, Enum.count(assigns.components, &ComponentStatuses.attention?/1))
+      |> assign(:updating, Enum.count(assigns.components, &ComponentStatuses.updating?/1))
       |> assign(:base, ~p"/org/#{assigns.org}/#{assigns.product}/devices/#{assigns.device}/components")
       |> assign(:device_seen, device_seen(assigns[:device_connection]))
+      |> assign(:away, ComponentStatuses.away(assigns[:device_connection], assigns.sleep_clock))
 
     ~H"""
     <div id="components-tab" class="tab-content flex w-full flex-col gap-4 p-4 sm:p-6">
       <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div class="flex items-center gap-1.5">
           <button
-            :for={{filter, label, count} <- [{:all, "All", length(@components)}, {:attention, "Needs attention", @component_missing_count}]}
+            :for={
+              {filter, label, count} <- [
+                {:all, "All", length(@components)},
+                {:attention, "Needs attention", @attention},
+                {:updating, "Updating", @updating}
+              ]
+            }
             type="button"
             phx-click="set-component-filter"
             phx-value-filter={filter}
@@ -376,21 +374,26 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
             {label} <span class="text-content-faint">{count}</span>
           </button>
         </div>
-        <div role="group" aria-label="View" class="flex h-7 shrink-0 overflow-hidden rounded border border-line-control bg-surface-raised max-sm:hidden">
-          <button
-            :for={{value, icon, label} <- [{:list, "lucide-list", "List"}, {:grid, "lucide-layout-grid", "Grid"}]}
-            type="button"
-            phx-click="set-component-view"
-            phx-value-view={value}
-            aria-pressed={to_string(@view == value)}
-            aria-label={label}
-            title={label}
-            class="flex w-7 cursor-pointer items-center justify-center text-content-faint not-last:border-r not-last:border-line-control hover:text-content-strong aria-pressed:bg-line-subtle aria-pressed:text-content-strong"
-          >
-            <span class={[icon, "size-3.5"]} aria-hidden="true"></span>
-          </button>
+        <div class="flex items-center gap-2.5">
+          <ComponentStatuses.reported id="components-reported" at={@components_reported_at}>Reported by the device</ComponentStatuses.reported>
+          <div role="group" aria-label="View" class="flex h-7 shrink-0 overflow-hidden rounded border border-line-control bg-surface-raised max-sm:hidden">
+            <button
+              :for={{value, icon, label} <- [{:list, "lucide-list", "List"}, {:grid, "lucide-layout-grid", "Grid"}]}
+              type="button"
+              phx-click="set-component-view"
+              phx-value-view={value}
+              aria-pressed={to_string(@view == value)}
+              aria-label={label}
+              title={label}
+              class="flex w-7 cursor-pointer items-center justify-center text-content-faint not-last:border-r not-last:border-line-control hover:text-content-strong aria-pressed:bg-line-subtle aria-pressed:text-content-strong"
+            >
+              <span class={[icon, "size-3.5"]} aria-hidden="true"></span>
+            </button>
+          </div>
         </div>
       </div>
+
+      <p :if={@components != [] and @away} id="components-away" class="text-xs text-content-body">{ComponentStatuses.away_note(@away)}</p>
 
       <div
         :if={@components == []}
@@ -401,11 +404,11 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
       </div>
 
       <div :if={@components != [] and @groups == []} class="flex items-center justify-center rounded-card border border-line-default bg-surface-raised p-14">
-        <span class="text-ui text-content-faint">Nothing needs attention.</span>
+        <span class="text-ui text-content-faint">{if @component_filter == :updating, do: "Nothing is updating.", else: "Nothing needs attention."}</span>
       </div>
 
-      <div :if={@groups != [] and @view == :list} class="overflow-clip rounded-card border border-line-default bg-surface-raised shadow-card">
-        <.list_view groups={@groups} base={@base} selected={@selected_component} device_seen={@device_seen} time_zone={@time_zone} />
+      <div :if={@groups != [] and @view == :list} class="@container overflow-clip rounded-card border border-line-default bg-surface-raised shadow-card">
+        <.list_view groups={@groups} base={@base} selected={@selected_component} device_seen={@device_seen} away={@away} time_zone={@time_zone} />
       </div>
       <.grid_view
         :if={@groups != [] and @view == :grid}
@@ -413,15 +416,16 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
         base={@base}
         selected={@selected_component}
         device_seen={@device_seen}
+        away={@away}
         time_zone={@time_zone}
       />
 
       <.panel
         :if={@selected_component}
-        component={@selected_component}
+        row={@selected_component}
         history={@component_history}
         series={@component_series}
-        device={@device}
+        away={@away}
         current_scope={@current_scope}
         time_zone={@time_zone}
       />
@@ -451,18 +455,23 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   attr(:base, :string, required: true)
   attr(:selected, :any, required: true)
   attr(:device_seen, :any, required: true)
+  attr(:away, :atom, required: true)
   attr(:time_zone, :string, required: true)
 
   defp list_view(assigns) do
     ~H"""
-    <div class="overflow-x-auto max-sm:overflow-visible">
+    <%!-- Positioned, so the screen reader labels past its edge are clipped with
+          the rest, rather than widening the page. --%>
+    <div class="relative overflow-x-auto max-sm:overflow-visible">
       <table id="components-list" class="w-full min-w-5xl table-fixed text-left max-sm:block max-sm:min-w-0">
+        <%!-- Component has the room the rest leave, and says why an update
+              failed, so on a narrower page the others give way first. --%>
         <colgroup class="max-sm:hidden">
-          <col class="w-36" />
+          <col class="w-40 @max-6xl:w-36" />
           <col />
-          <col class="w-56" />
-          <col class="w-32" />
-          <col class="w-52" />
+          <col class="w-54 @max-6xl:w-36" />
+          <col class="w-41.5 @max-6xl:w-36" />
+          <col class="w-46.5" />
           <col class="w-28" />
           <col class="w-10" />
         </colgroup>
@@ -477,42 +486,55 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
             <th class="h-8"><span class="sr-only">Details</span></th>
           </tr>
         </thead>
-        <tbody :for={{namespace, components} <- @groups} class="max-sm:block">
+        <tbody :for={{namespace, rows} <- @groups} class="max-sm:block">
           <tr class="border-t border-line-subtle bg-surface-muted max-sm:block">
             <td colspan="7" class="h-8 px-4 text-xs text-content-muted max-sm:flex max-sm:items-center">
-              <.group_heading namespace={namespace} components={components} />
+              <.group_heading namespace={namespace} count={length(rows)} />
             </td>
           </tr>
           <tr
-            :for={component <- components}
+            :for={%{component: component} = row <- rows}
             id={"component-#{component.id}"}
             phx-click={JS.patch("#{@base}?component=#{component.id}")}
             class={[
               "h-15 cursor-pointer border-t border-line-subtle hover:bg-surface-muted",
               "max-sm:grid max-sm:h-auto max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-1.5 max-sm:px-4 max-sm:py-3",
-              @selected && @selected.id == component.id && "bg-surface-muted shadow-[inset_2px_0_0_var(--color-content-muted)]"
+              selected?(@selected, component) && "bg-surface-muted shadow-[inset_2px_0_0_var(--color-content-muted)]"
             ]}
           >
-            <td class="px-4 max-sm:p-0"><.status_badge component={component} /></td>
+            <td class="px-4 max-sm:p-0">
+              <div class="flex flex-col items-start gap-1.5 max-sm:flex-row max-sm:items-center max-sm:gap-2.5">
+                <ComponentStatuses.pill status={row.status} away={@away} />
+                <ComponentStatuses.progress_line update={row.update} away={@away} class="w-19 bg-line-subtle" />
+              </div>
+            </td>
             <td class="py-2.5 pr-4 max-sm:col-span-2 max-sm:p-0">
-              <div class={["truncate text-ui/4 font-medium", if(missing?(component), do: "text-content-muted", else: "text-content-strong")]}>
+              <div class={["truncate text-ui/4 font-medium", if(missing?(row), do: "text-content-muted", else: "text-content-strong")]}>
                 {DeviceComponent.display_name(component)}
               </div>
               <div class="truncate pt-0.75 text-xs text-content-muted">{subtitle(component)}</div>
-              <div :if={missing?(component)} class="truncate pt-0.75 text-xs text-content-body">
-                {missing_line(component, @time_zone)}
-              </div>
+              <ComponentStatuses.note row={row} away={@away} time_zone={@time_zone} class="pt-0.75" />
             </td>
             <td
-              class={["truncate pr-4 font-mono text-xs max-sm:hidden", if(missing?(component), do: "text-content-faint", else: "text-content-body")]}
+              class={["truncate pr-4 font-mono text-xs max-sm:hidden", if(missing?(row), do: "text-content-faint", else: "text-content-body")]}
               title={component.serial}
             >
               {component.serial}
             </td>
-            <td class={["truncate pr-4 font-mono text-xs max-sm:hidden", if(missing?(component), do: "text-content-faint", else: "text-content-strong")]}>
-              {DeviceComponent.version(component) || "—"}
+            <%!-- A phone has no room for every version, only for one an update is
+                  changing or failed to. --%>
+            <td class={[
+              "pr-4 font-mono text-xs max-sm:col-span-2 max-sm:p-0",
+              if(missing?(row), do: "text-content-faint", else: "text-content-strong"),
+              if(ComponentStatuses.change(row) || ComponentStatuses.not_installed(row), do: "max-sm:flex max-sm:gap-2", else: "max-sm:hidden")
+            ]}>
+              <ComponentStatuses.versions row={row} />
+              <div :if={ComponentStatuses.not_installed(row)} class="truncate font-sans text-content-faint sm:pt-0.5">{ComponentStatuses.not_installed(row)}</div>
             </td>
-            <td class="pr-4 max-sm:col-span-2 max-sm:p-0"><ComponentReadings.reading_cell component={component} /></td>
+            <%!-- Its dash marks the column, which a phone doesn't have. --%>
+            <td class={["pr-4 max-sm:col-span-2 max-sm:p-0", !ComponentReadings.any?(component) && "max-sm:hidden"]}>
+              <ComponentReadings.reading_cell component={component} />
+            </td>
             <td class="pr-4 text-xs text-content-muted max-sm:hidden">{last_seen(component, @device_seen)}</td>
             <td class="max-sm:col-start-2 max-sm:row-start-1">
               <.link patch={"#{@base}?component=#{component.id}"} class="flex text-content-faint hover:text-content-body">
@@ -531,43 +553,43 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   attr(:base, :string, required: true)
   attr(:selected, :any, required: true)
   attr(:device_seen, :any, required: true)
+  attr(:away, :atom, required: true)
   attr(:time_zone, :string, required: true)
 
   defp grid_view(assigns) do
     ~H"""
     <div id="components-grid" class="flex flex-col gap-5">
-      <section :for={{namespace, components} <- @groups} class="flex flex-col gap-2.5">
-        <div class="text-ui text-content-muted"><.group_heading namespace={namespace} components={components} /></div>
+      <section :for={{namespace, rows} <- @groups} class="flex flex-col gap-2.5">
+        <div class="text-ui text-content-muted"><.group_heading namespace={namespace} count={length(rows)} /></div>
         <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
           <.link
-            :for={component <- components}
+            :for={%{component: component} = row <- rows}
             id={"component-card-#{component.id}"}
             patch={"#{@base}?component=#{component.id}"}
-            class={[
-              "flex min-w-0 flex-col gap-3.5 rounded-card border px-4 py-3.5 hover:border-line-strong",
-              if(missing?(component), do: "border-dashed border-line-strong", else: "border-line-default bg-surface-raised shadow-card"),
-              @selected && @selected.id == component.id && "ring-2 ring-focus-ring"
-            ]}
+            class={["flex min-w-0 flex-col gap-3.5 rounded-card border px-4 py-3.5", card_color(row), selected?(@selected, component) && "ring-2 ring-focus-ring"]}
           >
             <div class="flex items-center justify-between gap-2">
-              <.status_badge component={component} />
+              <%!-- A failed card is tinted red, which the pill's own tint would be lost in. --%>
+              <ComponentStatuses.pill status={row.status} away={@away} class={row.status == :failed && "light:bg-red-100"} />
               <span class="text-xs text-content-faint">{last_seen(component, @device_seen)}</span>
             </div>
             <div class="flex min-w-0 flex-col gap-0.75">
-              <span class={["truncate text-sm/5 font-medium", if(missing?(component), do: "text-content-muted", else: "text-content-strong")]}>
+              <span class={["truncate text-sm/5 font-medium", if(missing?(row), do: "text-content-muted", else: "text-content-strong")]}>
                 {DeviceComponent.display_name(component)}
               </span>
               <span class="truncate text-xs text-content-muted">{subtitle(component)}</span>
-              <span :if={missing?(component)} class="truncate pt-2 text-xs text-content-body">{missing_line(component, @time_zone)}</span>
+              <ComponentStatuses.note :if={missing?(row)} row={row} away={@away} time_zone={@time_zone} class="pt-2" />
             </div>
             <ComponentReadings.card_value :if={component.readings != %{} or component.state != %{}} component={component} />
+            <ComponentStatuses.card_update :if={row.update} row={row} away={@away} time_zone={@time_zone} />
             <div class={[
-              "flex min-w-0 items-center gap-2 border-t border-line-subtle pt-2.5 font-mono text-xs",
-              if(missing?(component), do: "text-content-faint", else: "text-content-body")
+              "mt-auto flex min-w-0 items-center gap-2 border-t pt-2.5 font-mono text-xs",
+              if(row.status == :failed, do: "border-alert-soft", else: "border-line-subtle"),
+              if(missing?(row), do: "text-content-faint", else: "text-content-body")
             ]}>
-              <span>{DeviceComponent.version(component) || "—"}</span>
+              <ComponentStatuses.versions row={row} />
               <span class="text-content-faint" aria-hidden="true">·</span>
-              <span class={["truncate", !missing?(component) && "text-content-muted"]}>{component.serial}</span>
+              <span class={["truncate", !missing?(row) && "text-content-muted"]}>{component.serial}</span>
             </div>
           </.link>
         </div>
@@ -576,44 +598,39 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     """
   end
 
+  defp card_color(%{status: :missing}), do: "border-dashed border-line-strong"
+
+  defp card_color(%{status: :failed}),
+    do:
+      "border-alert/30 bg-[color-mix(in_oklab,var(--color-alert)_3%,var(--color-surface-raised))] shadow-[inset_3px_0_0_var(--color-alert)] hover:border-alert/60"
+
+  defp card_color(_row), do: "border-line-default bg-surface-raised shadow-card hover:border-line-strong"
+
+  defp selected?(nil, _component), do: false
+  defp selected?(%{component: %{id: id}}, component), do: component.id == id
+
   attr(:namespace, :string, required: true)
-  attr(:components, :list, required: true)
+  attr(:count, :integer, required: true)
 
   defp group_heading(assigns) do
     ~H"""
     <span class="font-semibold text-content-strong">{DeviceComponent.namespace_label(@namespace)}</span>
     <span class="ml-1.5 font-mono text-2xs text-content-faint">{@namespace}</span>
-    <span class="ml-1.5">· {length(@components)}</span>
+    <span class="ml-1.5">· {@count}</span>
     """
   end
 
-  attr(:component, DeviceComponent, required: true)
-
-  defp status_badge(assigns) do
-    ~H"""
-    <span
-      :if={missing?(@component)}
-      class="inline-flex h-5 items-center gap-1.25 rounded-full border border-line-default px-1.75 text-xs font-medium whitespace-nowrap text-content-muted"
-    >
-      <span class="size-1.5 rounded-full border border-content-faint"></span>Missing
-    </span>
-    <span
-      :if={!missing?(@component)}
-      class="inline-flex h-5 items-center gap-1.25 rounded-full bg-success-soft px-1.75 text-xs font-medium whitespace-nowrap text-success-content"
-    >
-      <span class="size-1.5 rounded-full bg-current"></span>Working
-    </span>
-    """
-  end
-
-  attr(:component, DeviceComponent, required: true)
+  attr(:row, :map, required: true, doc: "from `ComponentStatuses.rows/2`")
   attr(:history, :any, required: true)
   attr(:series, :any, required: true, doc: "readings and state history, `nil` while it loads")
-  attr(:device, :any, required: true)
+  attr(:away, :atom, required: true)
   attr(:current_scope, :any, required: true)
   attr(:time_zone, :string, required: true)
 
   defp panel(assigns) do
+    component = assigns.row.component
+    assigns = assign(assigns, component: component, retry_path: retry_path(assigns.current_scope, component))
+
     ~H"""
     <div class="fixed inset-0 z-50 bg-backdrop sm:hidden" phx-click="close-component" aria-hidden="true"></div>
     <div phx-window-keydown="step-component" phx-key="ArrowUp" phx-value-by="-1" phx-throttle="150" class="hidden"></div>
@@ -631,10 +648,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
       <div class="min-h-0 flex-1 overflow-y-auto">
         <header class="border-b border-line-default px-6 pt-5 pb-4.5 max-sm:px-4">
           <div class="flex items-center gap-3">
-            <span class={[
-              "size-2 shrink-0 rounded-full",
-              if(missing?(@component), do: "border border-content-faint", else: "bg-status-online")
-            ]}></span>
+            <ComponentStatuses.headline_dot row={@row} away={@away} />
             <h2 id="component-panel-title" class="min-w-0 truncate text-xl/6.5 font-semibold text-content-strong">
               {DeviceComponent.display_name(@component)}
             </h2>
@@ -643,10 +657,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
             </.button>
           </div>
           <p class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-ui/4 text-content-muted">
-            <span :if={missing?(@component)}>
-              <span class="font-medium text-content-body">Missing</span> for {since(@component.missing_since)}
-            </span>
-            <span :if={!missing?(@component)} class="font-medium text-success-content">Working</span>
+            <ComponentStatuses.headline row={@row} away={@away} />
             <span class="text-content-faint" aria-hidden="true">·</span>
             <span>{DeviceComponent.model_label(@component)}</span>
             <span class="text-content-faint" aria-hidden="true">·</span>
@@ -658,13 +669,15 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
           </p>
         </header>
 
-        <section :if={missing?(@component)} id="component-why" class="border-b border-line-default px-6 py-5 max-sm:px-4">
+        <section :if={missing?(@row)} id="component-why" class="border-b border-line-default px-6 py-5 max-sm:px-4">
           <p class="text-label font-medium text-content-muted uppercase">Why it needs attention</p>
           <p class="mt-1.5 text-base/5.5 font-semibold text-content-strong">{why(@component, @time_zone)}</p>
           <p class="mt-3 text-xs text-content-muted">
             A component the device can't reach, or stops listing, stays here as missing until it comes back or you forget it.
           </p>
         </section>
+
+        <ComponentStatuses.update_sections row={@row} away={@away} time_zone={@time_zone} retry_path={@retry_path} />
 
         <ComponentReadings.state_section
           component={@component}
@@ -718,11 +731,17 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
             </div>
             <div>
               <dt class="w-36 shrink-0 text-content-muted">{DeviceComponent.version_label(DeviceComponent.version_key(@component.namespace))}</dt>
-              <dd class="font-mono text-xs text-content-strong">{DeviceComponent.version(@component) || "—"}</dd>
+              <dd class="min-w-0 text-xs text-content-faint">
+                <span class="font-mono text-content-strong">{DeviceComponent.version(@component) || "—"}</span>
+                <.sends row={@row} key={DeviceComponent.version_key(@component.namespace)} />
+              </dd>
             </div>
             <div :for={{key, version} <- DeviceComponent.other_versions(@component)} id={"component-version-#{key}"}>
               <dt class="w-36 shrink-0 truncate font-mono text-xs text-content-muted" title={key}>{key}</dt>
-              <dd class="min-w-0 font-mono text-xs break-all text-content-strong">{version}</dd>
+              <dd class="min-w-0 text-xs text-content-faint">
+                <span class="font-mono break-all text-content-strong">{version}</span>
+                <.sends row={@row} key={key} />
+              </dd>
             </div>
             <div>
               <dt class="w-36 shrink-0 text-content-muted">First seen</dt>
@@ -759,6 +778,25 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     """
   end
 
+  attr(:row, :map, required: true)
+  attr(:key, :string, required: true)
+
+  # What the group's release has for a version the component reports.
+  defp sends(assigns) do
+    assigns = assign(assigns, :sends, ComponentStatuses.sends(assigns.row, assigns.key))
+
+    ~H"""
+    <span :if={@sends}>· release {elem(@sends, 0)} sends {elem(@sends, 1)}</span>
+    """
+  end
+
+  # A model's page is where its failed updates are retried, for a member who
+  # can and who sees every device, as that page does.
+  defp retry_path(scope, component) do
+    if authorized?(:"deployment_group:release:manage", scope) and not Scope.devices_limited?(scope),
+      do: model_path(scope, component) <> "#model-failures"
+  end
+
   slot(:inner_block, required: true)
 
   defp kbd(assigns) do
@@ -771,44 +809,37 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
 
   # Grouped by namespace, in the order the list query gave, with the filter
   # applied. A namespace the filter empties isn't shown.
-  defp groups(components, filter) do
-    components
-    |> Enum.filter(&(filter == :all or missing?(&1)))
-    |> Enum.chunk_by(& &1.namespace)
-    |> Enum.map(fn [first | _] = group -> {first.namespace, group} end)
+  defp groups(rows, filter) do
+    rows
+    |> Enum.filter(&shown?(&1, filter))
+    |> Enum.chunk_by(& &1.component.namespace)
+    |> Enum.map(fn [first | _] = group -> {first.component.namespace, group} end)
   end
 
-  defp missing?(component), do: DeviceComponent.status(component) == :missing
+  defp shown?(_row, :all), do: true
+  defp shown?(row, :attention), do: ComponentStatuses.attention?(row)
+  defp shown?(row, :updating), do: ComponentStatuses.updating?(row)
+
+  defp missing?(row), do: row.status == :missing
 
   # The model, and where it is on its bus when the device said.
   defp subtitle(%DeviceComponent{address: nil} = component), do: DeviceComponent.model_label(component)
   defp subtitle(component), do: "#{DeviceComponent.model_label(component)} · #{component.address}"
 
-  defp missing_line(component, time_zone) do
-    at = time(component.missing_since, time_zone)
-
-    case DeviceComponent.missing_reason(component) do
-      :unreachable -> "Can't reach it since #{at}"
-      :unlisted -> "Stopped listing it at #{at}"
-    end
-  end
-
   defp why(component, time_zone) do
     heard =
-      if component.last_seen_at, do: " It last heard from it at #{time(component.last_seen_at, time_zone)}.", else: ""
+      if component.last_seen_at,
+        do: " It last heard from it at #{ComponentStatuses.time(component.last_seen_at, time_zone)}.",
+        else: ""
 
     case DeviceComponent.missing_reason(component) do
-      :unreachable -> "The device can't reach this component." <> heard
-      :unlisted -> "The device stopped listing this component at #{time(component.missing_since, time_zone)}." <> heard
+      :unreachable ->
+        "The device can't reach this component." <> heard
+
+      :unlisted ->
+        "The device stopped listing this component at #{ComponentStatuses.time(component.missing_since, time_zone)}." <>
+          heard
     end
-  end
-
-  # "7:12 AM" today, "Nov 21, 7:12 AM" before.
-  defp time(nil, _time_zone), do: "an unknown time"
-
-  defp time(at, time_zone) do
-    format = if DateTimes.day_label(at, time_zone) == "Today", do: :time, else: :short_datetime
-    DateTimes.to_local_string(at, time_zone, format, false)
   end
 
   # When the device was last seen, or `:now` while it's connected. A
@@ -833,9 +864,6 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
       _unknown -> "—"
     end
   end
-
-  defp since(nil), do: "a while"
-  defp since(at), do: Fleet.duration(max(DateTime.diff(DateTime.utc_now(), at), 60))
 
   defp ago(at) do
     case DateTime.diff(DateTime.utc_now(), at) do

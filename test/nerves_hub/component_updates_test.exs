@@ -9,10 +9,12 @@ defmodule NervesHub.ComponentUpdatesTest do
   alias NervesHub.ComponentUpdates.ComponentStatus
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
+  alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
   alias NervesHub.Repo
   alias NervesHub.Support.ComponentArtifactFiles, as: Files
+  alias Phoenix.Socket.Broadcast
 
   @lock %{namespace: "zwave", vendor: "0129", model: "lock"}
   @web %{namespace: "container", vendor: "ghcr.io", model: "nerves-hub/nerves-hub"}
@@ -73,6 +75,20 @@ defmodule NervesHub.ComponentUpdatesTest do
     update_id
   end
 
+  defp report(device_info, update_id, serial, status, extra \\ %{}) do
+    report = Map.merge(%{"update_id" => update_id, "serial" => serial, "status" => status}, extra)
+    assert ComponentUpdates.record_status(device_info, report) == :ok
+  end
+
+  # The updates `for_device/1` gives for each component, by serial.
+  defp shown(device) do
+    updates = ComponentUpdates.for_device(device)
+
+    for component <- Components.list_for_device(device), into: %{} do
+      {component.serial, Map.get(updates, component.id, [])}
+    end
+  end
+
   defp snapshot(device_info, components) do
     {:ok, entries} = Components.parse(components)
     :ok = Components.sync_snapshot(device_info, entries)
@@ -115,6 +131,14 @@ defmodule NervesHub.ComponentUpdatesTest do
 
     test "names the same update however often it's sent", %{device: device} do
       assert update_id(device) == update_id(device)
+    end
+
+    test "tells an open page of the device, whose updates may be new ones now", %{device: device} do
+      :ok = ExtensionsPubSub.subscribe_reports(device.id)
+
+      update_id(device)
+
+      assert_receive %Broadcast{event: "components:update_status"}
     end
 
     test "a new release names new updates", context do
@@ -200,6 +224,65 @@ defmodule NervesHub.ComponentUpdatesTest do
 
       assert ComponentUpdates.record_status(device_info, report) == :ok
       assert %{status: :retrying, progress: nil, attempt: 2, reason: :download_failed} = status!("a")
+    end
+
+    test "keeps when the update started and when it got to its status", %{device: device, device_info: device_info} do
+      update_id = update_id(device)
+
+      report(device_info, update_id, "a", "waiting", %{"detail" => "Asleep"})
+      assert %{started_at: nil, status_since: %DateTime{} = waiting} = status!("a")
+
+      report(device_info, update_id, "a", "downloading", %{"progress" => 0})
+      assert %{started_at: started, status_since: started} = status!("a")
+      assert DateTime.after?(started, waiting)
+
+      report(device_info, update_id, "a", "downloading", %{"progress" => 40})
+      assert %{started_at: ^started, status_since: ^started, progress: 40} = status!("a")
+
+      report(device_info, update_id, "a", "installing")
+      assert %{started_at: ^started, status_since: installing} = status!("a")
+      assert DateTime.after?(installing, started)
+    end
+
+    test "a status the device sends again isn't a new one", %{device: device, device_info: device_info} do
+      update_id = update_id(device)
+      failure = %{"reason" => "rejected"}
+
+      report(device_info, update_id, "a", "failed", failure)
+      before = status!("a")
+
+      report(device_info, update_id, "a", "failed", failure)
+      again = status!("a")
+
+      assert DateTime.after?(again.updated_at, before.updated_at)
+      assert again.status_since == before.status_since
+      assert again.started_at == before.started_at
+    end
+
+    test "an update that goes again after it ended started then", %{device: device, device_info: device_info} do
+      update_id = update_id(device)
+
+      report(device_info, update_id, "a", "failed", %{"reason" => "interrupted"})
+      %{started_at: before} = status!("a")
+
+      report(device_info, update_id, "a", "queued")
+      assert %{started_at: nil} = status!("a")
+
+      report(device_info, update_id, "a", "downloading")
+      assert %{started_at: again} = status!("a")
+      assert DateTime.after?(again, before)
+    end
+
+    test "tells an open page of the device", %{device: device, device_info: device_info} do
+      update_id = update_id(device)
+      :ok = ExtensionsPubSub.subscribe_reports(device.id)
+
+      report(device_info, update_id, "a", "downloading")
+      assert_receive %Broadcast{event: "components:update_status"}
+
+      report = %{"update_id" => Ecto.UUID.generate(), "serial" => "a", "status" => "queued"}
+      assert ComponentUpdates.record_status(device_info, report) == :ignored
+      refute_receive %Broadcast{event: "components:update_status"}, 50
     end
 
     test "a failure is failed at once", %{device: device, device_info: device_info} do
@@ -327,6 +410,22 @@ defmodule NervesHub.ComponentUpdatesTest do
       assert %{outcome: :failed, reported_version: "2.2.1"} = status!("b")
     end
 
+    test "keeps when it was settled, and tells an open page of the device", context do
+      %{device: device, device_info: device_info} = context
+      %{status_since: installed} = status!("b")
+      :ok = ExtensionsPubSub.subscribe_reports(device.id)
+
+      # Neither is listed as reachable, so nothing is settled.
+      snapshot(device_info, [Map.put(door_lock("a", %{}), "reachable", false)])
+      refute_receive %Broadcast{event: "components:update_status"}, 50
+
+      snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.2"}), door_lock("b", %{"firmware" => "2.2.1"})])
+      assert_receive %Broadcast{event: "components:update_status"}
+
+      assert %{outcome: :failed, status_since: settled} = status!("b")
+      assert DateTime.after?(settled, installed)
+    end
+
     test "one that has never reported the key can't be confirmed", %{device_info: device_info} do
       snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.2"}), door_lock("b", %{"keypad_config" => "7"})])
 
@@ -363,6 +462,156 @@ defmodule NervesHub.ComponentUpdatesTest do
 
       assert %{outcome: nil} = status!("a")
     end
+  end
+
+  describe "for_device/1" do
+    test "gives how each component's update is going, and what sent it", context do
+      %{device: device, device_info: device_info, artifact: artifact} = context
+      update_id = update_id(device)
+
+      assert shown(device) == %{"a" => [], "b" => []}
+
+      report(device_info, update_id, "a", "downloading", %{"progress" => 40})
+
+      assert %{"a" => [update], "b" => []} = shown(device)
+      assert %{state: :downloading, status: %{progress: 40}} = update
+      assert update.artifact.id == artifact.id
+      assert update.deployment_group == context.deployment_group.name
+      assert update.release == context.firmware.version
+    end
+
+    test "a failed one stays, whether the device said so or the component still reports another version", context do
+      %{device: device, device_info: device_info} = context
+      update_id = update_id(device)
+
+      report(device_info, update_id, "a", "failed", %{"reason" => "rejected"})
+      report(device_info, update_id, "b", "installed")
+      assert %{"a" => [%{state: :failed}], "b" => [%{state: :installed}]} = shown(device)
+
+      snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.1"}), door_lock("b", %{"firmware" => "2.2.1"})])
+
+      assert %{"a" => [%{state: :failed}], "b" => [%{state: :failed, status: %{reported_version: "2.2.1"}}]} =
+               shown(device)
+    end
+
+    test "one nothing can confirm stays, and one that's done doesn't", %{device: device, device_info: device_info} do
+      update_id = update_id(device)
+      for serial <- ["a", "b"], do: report(device_info, update_id, serial, "installed")
+
+      snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.2"}), door_lock("b", %{"keypad_config" => "7"})])
+      assert %{"a" => [], "b" => [%{state: :unconfirmed}]} = shown(device)
+
+      # Done, then something else put another version on it.
+      snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.0"}), door_lock("b", %{"keypad_config" => "7"})])
+      assert %{"a" => []} = shown(device)
+    end
+
+    test "leaves out one whose component reports the version, whatever its update last said", context do
+      %{device: device, device_info: device_info} = context
+
+      report(device_info, update_id(device), "a", "failed", %{"reason" => "interrupted"})
+      snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.2"}), door_lock("b", %{})])
+
+      assert %{"a" => []} = shown(device)
+    end
+
+    test "only the newest retry counts", %{device: device, device_info: device_info, product: product, user: user} do
+      report(device_info, update_id(device), "a", "failed", %{"reason" => "rejected"})
+      {:ok, 1} = ComponentUpdates.retry_failures(product, @lock, user)
+
+      assert %{"a" => []} = shown(device)
+
+      report(device_info, update_id(device), "a", "installing")
+      assert %{"a" => [%{state: :installing}]} = shown(device)
+    end
+
+    test "only the current release of the device's group counts", context do
+      %{device: device, device_info: device_info, firmware: firmware, user: user} = context
+      report(device_info, update_id(device), "a", "failed", %{"reason" => "rejected"})
+      assert %{"a" => [_]} = shown(device)
+
+      newer = Fixtures.component_artifact_fixture(context.product, user, @lock, %{"version" => "2.2.3"})
+
+      {:ok, _} =
+        ManagedDeployments.create_deployment_release(context.deployment_group, firmware, nil, user, %{},
+          component_artifacts: [newer]
+        )
+
+      assert %{"a" => []} = shown(device)
+    end
+
+    test "gives an update for each key, one that failed first", context do
+      %{device: device, device_info: device_info, firmware: firmware, user: user} = context
+
+      keypad =
+        Fixtures.component_artifact_fixture(context.product, user, @lock, %{"key" => "keypad_config", "version" => "8"})
+
+      {:ok, _} =
+        ManagedDeployments.create_deployment_release(context.deployment_group, firmware, nil, user, %{},
+          component_artifacts: [context.artifact, keypad]
+        )
+
+      {:ok, sent} = ComponentUpdates.target_versions(device.id)
+      ids = Map.new(sent, &{&1["key"], &1["update_id"]})
+
+      report(device_info, ids["firmware"], "a", "queued")
+      report(device_info, ids["keypad_config"], "a", "downloading")
+      assert %{"a" => [%{state: :downloading}, %{state: :queued}]} = shown(device)
+
+      report(device_info, ids["firmware"], "a", "failed", %{"reason" => "rejected"})
+
+      assert %{"a" => [%{state: :failed, artifact: %{key: "firmware"}}, %{artifact: %{key: "keypad_config"}}]} =
+               shown(device)
+    end
+  end
+
+  describe "device_components/1" do
+    test "gives the components, the updates on each and when the device last said anything", context do
+      %{device: device, device_info: device_info} = context
+      report(device_info, update_id(device), "a", "downloading", %{"progress" => 5})
+
+      assert %{components: [a, b], updates: updates, reported_at: reported_at} =
+               ComponentUpdates.device_components(device)
+
+      assert [a.serial, b.serial] == ["a", "b"]
+      assert [%{state: :downloading, status: status}] = updates[a.id]
+      refute Map.has_key?(updates, b.id)
+
+      # The status came after the components did.
+      assert reported_at == status.updated_at
+      assert DateTime.after?(reported_at, Components.reported_at(device, [a, b]))
+    end
+
+    test "goes by the components when no update says anything later", %{device: device, device_info: device_info} do
+      Fixtures.device_connection_fixture(device)
+      report(device_info, update_id(device), "a", "downloading")
+      snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.1"}), door_lock("b", %{})])
+
+      assert %{components: components, reported_at: reported_at} = ComponentUpdates.device_components(device)
+      assert reported_at == Components.reported_at(device, components)
+      assert DateTime.after?(reported_at, status!("a").updated_at)
+    end
+
+    test "is empty for a device that has reported none", context do
+      device = Fixtures.device_fixture(context.org, context.product, context.firmware)
+
+      assert ComponentUpdates.device_components(device) == %{components: [], updates: %{}, reported_at: nil}
+    end
+  end
+
+  test "going?/1 is an update that hasn't ended" do
+    for state <- ComponentStatus.statuses(), state != :failed, do: assert(ComponentUpdates.going?(%{state: state}))
+
+    refute ComponentUpdates.going?(%{state: :failed})
+    refute ComponentUpdates.going?(%{state: :unconfirmed})
+  end
+
+  test "a status is from when the component got to it, or from its last report on an older row" do
+    updated_at = ~U[2026-12-22 10:05:00.000000Z]
+    since = ~U[2026-12-22 10:00:00.000000Z]
+
+    assert ComponentStatus.since(%ComponentStatus{status_since: since, updated_at: updated_at}) == since
+    assert ComponentStatus.since(%ComponentStatus{status_since: nil, updated_at: updated_at}) == updated_at
   end
 
   describe "failures/3 and retry_failures/3" do
@@ -412,10 +661,12 @@ defmodule NervesHub.ComponentUpdatesTest do
     test "retrying sends the artifact under a new update_id and tells the device", context do
       %{device: device, product: product, user: user, update_id: before} = context
       :ok = Phoenix.PubSub.subscribe(NervesHub.PubSub, "device:#{device.id}:extensions")
+      :ok = ExtensionsPubSub.subscribe_reports(device.id)
 
       assert {:ok, 1} = ComponentUpdates.retry_failures(product, Map.put(@lock, :model_name, "Lock"), user)
 
       assert_receive {NervesHub.Extensions.Components, :send_target_versions}
+      assert_receive %Broadcast{event: "components:update_status"}
       refute update_id(device) == before
       assert {[], 0} = ComponentUpdates.failures(product, @lock, 10)
 

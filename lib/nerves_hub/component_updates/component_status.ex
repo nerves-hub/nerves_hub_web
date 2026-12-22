@@ -12,6 +12,13 @@ defmodule NervesHub.ComponentUpdates.ComponentStatus do
       otherwise, keeping what it reported in `reported_version`.
 
   Any other status leaves it `nil`: the update is still going.
+
+  A device sends its latest status again whenever it is sent its list, so
+  `updated_at` doesn't say when anything happened. `started_at` is when it
+  first reported more than being queued or waiting, and `status_since` when the
+  component got to where it is now: to `status`, or to its outcome where a
+  snapshot settled it. Both are `nil` on rows from before they were kept, or
+  written by a node on an earlier release.
   """
 
   use Ecto.Schema
@@ -57,12 +64,23 @@ defmodule NervesHub.ComponentUpdates.ComponentStatus do
     field(:outcome, Ecto.Enum, values: @outcomes)
     field(:reported_version, :string)
 
+    field(:started_at, :utc_datetime_usec)
+    field(:status_since, :utc_datetime_usec)
+
     timestamps(type: :utc_datetime_usec)
   end
 
   @doc "Every status a device may report."
   @spec statuses() :: [status(), ...]
   def statuses(), do: @statuses
+
+  @doc """
+  When the component got to its status, or, on a row a node on an earlier
+  release wrote, when it was last reported.
+  """
+  @spec since(t()) :: DateTime.t()
+  def since(%__MODULE__{status_since: nil, updated_at: at}), do: at
+  def since(%__MODULE__{status_since: at}), do: at
 
   @doc "Every reason a device may give for `retrying` or `failed`."
   @spec reasons() :: [reason(), ...]

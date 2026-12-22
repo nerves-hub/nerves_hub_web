@@ -6,6 +6,23 @@ defmodule NervesHub.Support.Utils do
   alias NervesHub.Utils.Base62
   alias Plug.Crypto.KeyGenerator
 
+  @doc """
+  A time zone where it's midday now, for a test of something that counts days
+  back from today.
+
+  Around midnight, such a test can write its rows on one day and read them on
+  the next. In this zone the day is about twelve hours old and has eleven or
+  more to go, whatever time the tests run.
+  """
+  @spec midday_time_zone() :: String.t()
+  def midday_time_zone() do
+    behind_utc = DateTime.utc_now().hour - 12
+
+    # These names have their sign the other way round: Etc/GMT+3 is three hours
+    # behind UTC.
+    if behind_utc < 0, do: "Etc/GMT#{behind_utc}", else: "Etc/GMT+#{behind_utc}"
+  end
+
   def create_v1_user_token!(user) do
     secret =
       <<user.name::binary, user.email::binary, DateTime.to_unix(DateTime.utc_now())::32>>

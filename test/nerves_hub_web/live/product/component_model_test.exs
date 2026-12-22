@@ -331,7 +331,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       %{deployment_group: deployment_group, in_group: device, artifact: artifact}
     end
 
-    defp fail!(device, detail) do
+    defp fail!(device, detail, serial \\ "f00d") do
       {:ok, [%{"update_id" => update_id}]} = ComponentUpdates.target_versions(device.id)
 
       info = %DeviceInfo{device_id: device.id, org_id: device.org_id, product_id: device.product_id}
@@ -339,7 +339,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       :ok =
         ComponentUpdates.record_status(info, %{
           "update_id" => update_id,
-          "serial" => "f00d",
+          "serial" => serial,
           "status" => "failed",
           "reason" => "checksum_mismatch",
           "detail" => detail
@@ -868,6 +868,33 @@ defmodule NervesHubWeb.Live.Product.ComponentModelTest do
       |> assert_has("#artifact-#{artifact.uuid}", text: "2.6.1")
       |> assert_has("#artifact-#{artifact.uuid}", text: "100%")
       |> refute_has("#model-versions", text: "Not added")
+    end
+
+    test "lists a container that didn't update by its tags, not its digests", context do
+      %{conn: conn, org: org, product: product, user: user, firmware: firmware} = context
+      {archive, _digests} = Files.image_archive()
+      path = Files.write!("web.tar.gz", archive)
+      {:ok, info} = ComponentArtifacts.inspect_file(path, "web.tar.gz")
+      {:ok, artifact} = ComponentArtifacts.create(product, user, @web, info, path, %{"label" => "2.6.1"})
+
+      deployment_group = context.deployment_group |> Ecto.Changeset.change(is_active: true) |> Repo.update!()
+      device = Fixtures.device_fixture(org, product, firmware, %{deployment_id: deployment_group.id})
+      sync(device, [web(%{"image" => "2.6.0", "image_id" => digest("2.6.0")})])
+
+      {:ok, _} =
+        deployment_group
+        |> ManagedDeployments.load_current_release()
+        |> ManagedDeployments.create_deployment_release(firmware, nil, user, %{}, component_artifacts: [artifact])
+
+      fail!(device, "health check failed after 90 s", "web")
+
+      conn
+      |> visit(container_path(org, product))
+      |> assert_has("#model-failures", text: device.identifier)
+      |> assert_has("#model-failures", text: "#{deployment_group.name} · 2.6.0 → 2.6.1")
+      |> assert_has("#model-failures", text: "Checksum mismatch: health check failed after 90 s")
+      |> refute_has("#model-failures", text: "image_id")
+      |> refute_has("#model-failures", text: "sha256")
     end
   end
 end

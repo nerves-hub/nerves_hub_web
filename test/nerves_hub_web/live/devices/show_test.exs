@@ -1865,7 +1865,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       |> assert_has("h1", text: device.identifier)
       |> refute_has("span", text: "Update available")
       |> refute_has("button", text: "Skip the queue")
-      |> refute_has("#firmware-updates-card span", text: "Device is up to date")
+      |> refute_has("#firmware-updates-card span", text: "Firmware is up to date")
       |> assert_has("#firmware-updates-card span", text: "Group is paused")
 
       assert Repo.aggregate(DeviceUpdateAttempt, :count) == 0
@@ -1899,7 +1899,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> assert_has("#firmware-updates-card span", text: "Updates blocked for")
-      |> refute_has("#firmware-updates-card span", text: "Device is up to date")
+      |> refute_has("#firmware-updates-card span", text: "Firmware is up to date")
       |> refute_has("button", text: "Skip the queue")
     end
 
@@ -1928,7 +1928,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> assert_has("#firmware-updates-card span", text: "Firmware updates are off")
-      |> refute_has("#firmware-updates-card span", text: "Device is up to date")
+      |> refute_has("#firmware-updates-card span", text: "Firmware is up to date")
       |> refute_has("button", text: "Skip the queue")
     end
 
@@ -1945,7 +1945,7 @@ defmodule NervesHubWeb.Live.Devices.ShowTest do
 
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
-      |> assert_has("#firmware-updates-card span", text: "Device is up to date")
+      |> assert_has("#firmware-updates-card span", text: "Firmware is up to date")
     end
   end
 

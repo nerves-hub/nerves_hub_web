@@ -30,7 +30,7 @@ defmodule NervesHub.Accounts.User.DisplayPreferences do
   # in until the user moves it. The order here is the default top-to-bottom
   # order within each column.
   @default_device_details_layout [
-    left: [:health, :alarms, :general_info, :deployment],
+    left: [:health, :alarms, :general_info, :deployment, :components],
     right: [:location, :network_identities, :support_scripts]
   ]
 
@@ -139,11 +139,16 @@ defmodule NervesHub.Accounts.User.DisplayPreferences do
 
   The default layout when the user hasn't arranged the boxes. A box added
   after they saved theirs goes at the bottom of its default column, so a new
-  box shows up without anyone having to reset their layout.
+  box shows up without anyone having to reset their layout. Components goes
+  under Firmware updates instead, wherever they have that, until they place it
+  themselves (`placed_device_details_box?/2`).
   """
   @spec device_details_layout(t() | nil) :: {[atom()], [atom()]}
-  def device_details_layout(%DisplayPreferences{device_details_left: left, device_details_right: right})
+  def device_details_layout(%DisplayPreferences{device_details_left: left, device_details_right: right} = preferences)
       when is_list(left) and is_list(right) do
+    placed? = placed_device_details_box?(preferences, :components)
+    left = if placed?, do: left, else: components_under_deployment(left)
+    right = if placed?, do: right, else: components_under_deployment(right)
     placed = left ++ right
 
     unplaced = fn column ->
@@ -156,6 +161,16 @@ defmodule NervesHub.Accounts.User.DisplayPreferences do
   def device_details_layout(_preferences) do
     {@default_device_details_layout[:left], @default_device_details_layout[:right]}
   end
+
+  defp components_under_deployment(column),
+    do: Enum.flat_map(column, &if(&1 == :deployment, do: [:deployment, :components], else: [&1]))
+
+  @doc "Whether `box` is in the layout the user saved, rather than where it goes by default."
+  @spec placed_device_details_box?(t() | nil, atom()) :: boolean()
+  def placed_device_details_box?(%DisplayPreferences{device_details_left: left, device_details_right: right}, box),
+    do: box in (left || []) or box in (right || [])
+
+  def placed_device_details_box?(_preferences, _box), do: false
 
   @doc """
   Whether the user has arranged the details tab's boxes themselves.

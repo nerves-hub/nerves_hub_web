@@ -42,21 +42,57 @@ defmodule NervesHub.Accounts.User.DisplayPreferencesTest do
   describe "device details layout" do
     test "is the default until the user arranges the boxes" do
       assert DisplayPreferences.device_details_layout(%DisplayPreferences{}) ==
-               {[:health, :alarms, :general_info, :deployment], [:location, :network_identities, :support_scripts]}
+               {[:health, :alarms, :general_info, :deployment, :components],
+                [:location, :network_identities, :support_scripts]}
 
       refute DisplayPreferences.custom_device_details_layout?(%DisplayPreferences{})
     end
 
     test "is the user's arrangement once saved" do
       preferences = %DisplayPreferences{
-        device_details_left: [:location, :general_info, :health, :alarms],
+        device_details_left: [:components, :location, :general_info, :health, :alarms],
         device_details_right: [:support_scripts, :deployment, :network_identities]
       }
 
       assert DisplayPreferences.device_details_layout(preferences) ==
-               {[:location, :general_info, :health, :alarms], [:support_scripts, :deployment, :network_identities]}
+               {[:components, :location, :general_info, :health, :alarms],
+                [:support_scripts, :deployment, :network_identities]}
 
       assert DisplayPreferences.custom_device_details_layout?(preferences)
+    end
+
+    test "puts Components under Firmware updates, wherever that is, until the user places it" do
+      right = %DisplayPreferences{
+        device_details_left: [:location, :general_info, :health, :alarms],
+        device_details_right: [:support_scripts, :deployment, :network_identities]
+      }
+
+      assert DisplayPreferences.device_details_layout(right) ==
+               {[:location, :general_info, :health, :alarms],
+                [:support_scripts, :deployment, :components, :network_identities]}
+
+      left = %DisplayPreferences{
+        device_details_left: [:deployment, :general_info, :health, :alarms],
+        device_details_right: [:location, :network_identities, :support_scripts]
+      }
+
+      assert DisplayPreferences.device_details_layout(left) ==
+               {[:deployment, :components, :general_info, :health, :alarms],
+                [:location, :network_identities, :support_scripts]}
+    end
+
+    test "says whether the user has placed a box" do
+      saved = %DisplayPreferences{
+        device_details_left: [:deployment, :general_info],
+        device_details_right: [:components]
+      }
+
+      assert DisplayPreferences.placed_device_details_box?(saved, :deployment)
+      assert DisplayPreferences.placed_device_details_box?(saved, :components)
+      refute DisplayPreferences.placed_device_details_box?(saved, :location)
+
+      refute DisplayPreferences.placed_device_details_box?(%DisplayPreferences{}, :deployment)
+      refute DisplayPreferences.placed_device_details_box?(nil, :deployment)
     end
 
     test "puts boxes missing from a saved layout at the bottom of their default column" do
@@ -66,7 +102,8 @@ defmodule NervesHub.Accounts.User.DisplayPreferencesTest do
       }
 
       assert DisplayPreferences.device_details_layout(preferences) ==
-               {[:general_info, :health, :alarms, :deployment], [:location, :network_identities, :support_scripts]}
+               {[:general_info, :health, :alarms, :deployment, :components],
+                [:location, :network_identities, :support_scripts]}
     end
 
     test "changeset/2 rejects a box listed twice" do

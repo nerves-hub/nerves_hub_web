@@ -34,6 +34,7 @@ defmodule NervesHub.Devices.Components do
   alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Devices.DeviceComponentHistory
   alias NervesHub.Devices.DeviceComponentReading
+  alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Products.Product
   alias NervesHub.Repo
@@ -303,6 +304,10 @@ defmodule NervesHub.Devices.Components do
   PostgreSQL write. An open device page is told whenever a row was written,
   which is more often than history is: a new name or a later `last_seen_at`
   changes what the page shows without being a change worth recording.
+
+  A snapshot that changes nothing writes no component. It still says the
+  device has just looked, so when it came is kept on the device's connection
+  (`reported_at/2`) and an open page hears `components:reported`.
   """
   @spec sync_snapshot(DeviceInfo.t(), [entry()], DateTime.t()) :: :ok
   def sync_snapshot(%DeviceInfo{} = device_info, entries, %DateTime{} = now \\ DateTime.utc_now())
@@ -322,13 +327,14 @@ defmodule NervesHub.Devices.Components do
       :ok = upsert(rows)
       :ok = mark_unlisted(unlisted, now)
       pruned_events = prune(device_info.device_id, entries, stored, now)
+      :ok = mark_reported(device_info.device_id, now)
 
       written? = rows != [] or unlisted != [] or pruned_events != []
       {:ok, {written?, events ++ unlisted_events ++ pruned_events}}
     end)
     |> case do
       {:ok, {false, []}} ->
-        :ok
+        broadcast(device_info.device_id, "components:reported")
 
       {:ok, {_written?, events}} ->
         :ok = write_history(device_info, events)
@@ -340,9 +346,18 @@ defmodule NervesHub.Devices.Components do
     end
   end
 
+  defp mark_reported(device_id, now) do
+    {_count, _} =
+      DeviceConnection
+      |> where(device_id: ^device_id)
+      |> Repo.update_all(set: [components_reported_at: now])
+
+    :ok
+  end
+
   # The rows to write and the history to record. A row only goes out when
   # something in it differs from what is stored: an unchanged snapshot writes
-  # nothing.
+  # none.
   defp plan(device_info, entries, stored, now) do
     Enum.reduce(entries, {[], []}, fn entry, {rows, events} ->
       previous = Map.get(stored, {entry.namespace, entry.serial})
@@ -409,7 +424,7 @@ defmodule NervesHub.Devices.Components do
 
   # The device's time where it gave a believable one, and otherwise the last
   # one it gave. Never the arrival time: that would change every row on every
-  # snapshot, and an unchanged snapshot is meant to write nothing. The web UI
+  # snapshot, and an unchanged snapshot is meant to write none. The web UI
   # falls back to when the device itself was last seen for a working
   # component, and to when it went missing for a missing one.
   defp last_seen_at(%{last_seen_at: %DateTime{} = at}, _previous), do: usec(at)
@@ -954,6 +969,31 @@ defmodule NervesHub.Devices.Components do
   end
 
   @doc """
+  When the device last said anything about its components, or `nil` when
+  nothing says.
+
+  That's when it last sent the whole set, changed or not, or the last change or
+  reading of one of `components`, the device's own, if that's later. A reading
+  goes by the device's clock, so one from ahead of ours counts as now.
+  """
+  @spec reported_at(Device.t(), [DeviceComponent.t()], DateTime.t()) :: DateTime.t() | nil
+  def reported_at(%Device{id: device_id}, components, now \\ DateTime.utc_now()) do
+    snapshot =
+      DeviceConnection
+      |> where(device_id: ^device_id)
+      |> select([c], c.components_reported_at)
+      |> Repo.one()
+
+    [snapshot | Enum.flat_map(components, &[&1.updated_at, &1.readings_at])]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(DateTime, fn -> nil end)
+    |> case do
+      nil -> nil
+      at -> Enum.min([at, now], DateTime)
+    end
+  end
+
+  @doc """
   The component's recent changes, newest first, from ClickHouse. Empty where
   analytics are off.
 
@@ -1336,8 +1376,9 @@ defmodule NervesHub.Devices.Components do
 
   # Tells an open device page to re-read the device's components:
   # `components:updated` when the set or a status may have changed, so the
-  # Components tab's missing count needs recounting, and
-  # `components:reported` for readings and state, which never change it.
+  # Components tab's dot needs working out again, and `components:reported`
+  # for readings, state and a snapshot that changed nothing, which never move
+  # it. How an update is going is announced by `NervesHub.ComponentUpdates`.
   defp broadcast(device_id, event \\ "components:updated") do
     ExtensionsPubSub.broadcast_report(device_id, event, %{})
   end

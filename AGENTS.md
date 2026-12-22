@@ -279,7 +279,10 @@ when adding or removing one.
   `device_component_history` in ClickHouse. A component the device stops
   listing or can't reach is kept as missing until it returns, someone
   forgets it, or the device passes 1,000 stored and it is among those missing
-  longest. A component can also report readings (numbers, the latest
+  longest. A snapshot that changes nothing still keeps when it came
+  (`components_reported_at` on the device's connection row), which is part of
+  the "Reported 2 minutes ago" the device page shows (`reported_at/3`). A
+  component can also report readings (numbers, the latest
   merged into `readings` on its row at most every ten seconds, every one in
   `device_component_readings` in ClickHouse) and state (named values, the
   current set in `state` on its row, each change a `state_changed` row of
@@ -334,7 +337,15 @@ when adding or removing one.
   confirm, waiting, updating or not yet. Only the newest `retry` of an update
   counts. A model's page lists the components whose update failed
   (`failures/3`) and sends them all again (`retry_failures/3`), each as the
-  next `retry` with a new `update_id`.
+  next `retry` with a new `update_id`. A device's page reads its components,
+  the updates that still stand on each and when the device last said anything
+  about them from `device_components/1`; an update that's done isn't among
+  them, since the component reports its version. A status keeps when its
+  download or install began (`started_at`) and when the component got to it
+  (`status_since`), which the same status sent again doesn't move, and both
+  are null on a row a node on an earlier release wrote (`ComponentStatus.since/1`).
+  Whatever may change what that page shows sends `components:update_status`
+  on the device's topic.
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).
@@ -931,7 +942,24 @@ when adding or removing one.
   shown only for a product with components on) lists them by namespace as
   rows or cards (the user's `component_view` preference) and opens one in a
   side panel at `?component=`, where a member with `device:update` can ask
-  the device to look again or forget it. Readings and state are drawn by
+  the device to look again or forget it. A component has one status there and
+  on the Details tab's Components card (`components/device_page/components_card.ex`),
+  worked out and drawn by `components/device_page/component_statuses.ex`:
+  Missing, else how the update its group's current release sent it is going,
+  else Working. Missing and Update failed need attention, and an update that
+  hasn't ended is updating: those are the tab's filters, the card's counts and
+  the tab's dot (red, or violet while one is updating). An update to a
+  `versions` key other than the one shown as the component's version is named
+  in its note ("keypad_config 7 → 8"). While the device is offline or asleep,
+  all but what failed is grey, under a line saying it's what the device last
+  reported. The card lists every component up to eight, and past that gives
+  the rows to those that need attention, then those updating. There's no card
+  for a device that has reported none. The card sits under Firmware updates
+  until the user drags it somewhere (`DisplayPreferences.device_details_layout/1`).
+  The page takes every component event itself (`live/devices/show.ex`) and has
+  the open tab re-read at once, then at most once a second, since a device can
+  send several a second; a new event about components joins that clause.
+  Readings and state are drawn by
   `components/device_page/component_readings.ex`: a Reading column and card
   value from Postgres, and in the panel a sparkline per reading and a 24-hour
   timeline per state, loaded from ClickHouse in one task with the Recent

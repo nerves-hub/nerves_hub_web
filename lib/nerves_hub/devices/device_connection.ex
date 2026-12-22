@@ -29,6 +29,10 @@ defmodule NervesHub.Devices.DeviceConnection do
     field(:expected_wake_at, :utc_datetime_usec)
     field(:wake_missed_at, :utc_datetime_usec)
 
+    # When the device last sent its components, whether or not anything in
+    # them had changed. Kept when the device connects again.
+    field(:components_reported_at, :utc_datetime_usec)
+
     field(:metadata, :map, default: %{})
 
     field(:status, Ecto.Enum,
