@@ -1265,6 +1265,13 @@ moment a consumer changed.
   thing PhoenixTest doesn't cover, `unwrap(fn view -> … end)` drops down to
   `Phoenix.LiveViewTest` (both are imported by `ConnCase.Browser`) — reach for it
   only for the gaps.
+- **Tests don't depend on the date they run.** ClickHouse can drop a row older
+  than its table keeps (the `ttl:` in its migration) as it's written, so date a
+  row a test writes there back from now, never on a fixed date. A test of
+  something that counts days back from today gives it the time zone
+  `NervesHub.Support.Utils.midday_time_zone/0`, so midnight can't pass in the
+  middle. Where the code reads the UTC date itself, the test calls
+  `NervesHub.DataCase.wait_out_midnight/0` first.
 - **Tracing tests** capture spans by pointing the SDK's own batch processor at
   the test process (`:otel_batch_processor.set_exporter(:otel_exporter_pid,
   self())`), then in `on_exit` at an exporter that declines to start. Every

@@ -430,8 +430,10 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
 
   describe "error events" do
     test "a new error, and a resolved one happening again", %{device_info: device_info, user: user} do
+      hours_ago = fn hours -> DateTime.utc_now() |> DateTime.add(-hours, :hour) |> DateTime.to_iso8601() end
+
       report = %{
-        "timestamp" => "2026-10-14T09:00:00.000000Z",
+        "timestamp" => hours_ago.(2),
         "kind" => "error",
         "reason" => "** (RuntimeError) boom",
         "frames" => [
@@ -457,7 +459,7 @@ defmodule NervesHub.Webhooks.RaisedEventsTest do
         |> ErrorGroup.resolve_changeset(user)
         |> Repo.update()
 
-      {:ok, _} = NervesHub.ErrorReports.record(device_info, %{report | "timestamp" => "2026-10-14T10:00:00.000000Z"})
+      {:ok, _} = NervesHub.ErrorReports.record(device_info, %{report | "timestamp" => hours_ago.(1)})
       :ok = GroupBuffer.flush()
 
       assert [%{"error" => %{"id" => id, "occurrence_count" => 2}}] = raised("error_group.reopened")

@@ -5,6 +5,7 @@ defmodule NervesHubWeb.Components.DeviceHealth.AlarmsRowTest do
 
   alias NervesHub.HealthDetections.AlarmRule
   alias NervesHub.HealthDetections.AlarmSettings
+  alias NervesHub.Support.Utils
   alias NervesHubWeb.Components.DeviceHealth.AlarmsRow
 
   defp row(alarms, time_zone \\ "UTC") do
@@ -13,9 +14,10 @@ defmodule NervesHubWeb.Components.DeviceHealth.AlarmsRowTest do
 
   test "says when an alarm raised today started, as a time" do
     raised_at = DateTime.utc_now()
-    time = Calendar.strftime(raised_at, "%-I:%M %p")
+    time_zone = Utils.midday_time_zone()
+    time = raised_at |> DateTime.shift_zone!(time_zone) |> Calendar.strftime("%-I:%M %p")
 
-    assert row([{"DiskAlmostFull", nil, raised_at}]) =~ ~r/since\s+<time[^>]*>#{time}<\/time>/
+    assert row([{"DiskAlmostFull", nil, raised_at}], time_zone) =~ ~r/since\s+<time[^>]*>#{time}<\/time>/
   end
 
   test "gives the date as well for an alarm raised before today" do

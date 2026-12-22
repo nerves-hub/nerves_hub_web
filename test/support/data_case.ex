@@ -75,6 +75,24 @@ defmodule NervesHub.DataCase do
   end
 
   @doc """
+  Waits for midnight UTC to pass if it's seconds away.
+
+  For a test of code that reads today's date itself. Without it, midnight can
+  pass between the test reading the date and the code doing the same. Code that
+  takes a time zone needs no wait: give it
+  `NervesHub.Support.Utils.midday_time_zone/0`.
+  """
+  def wait_out_midnight() do
+    now = DateTime.utc_now()
+    midnight = now |> DateTime.to_date() |> Date.add(1) |> DateTime.new!(~T[00:00:00])
+    milliseconds_left = DateTime.diff(midnight, now, :millisecond)
+
+    if milliseconds_left < 10_000, do: Process.sleep(milliseconds_left + 1)
+
+    :ok
+  end
+
+  @doc """
   A helper that transform changeset errors to a map of messages.
 
       assert {:error, changeset} = Accounts.create_user(%{password: "short"})

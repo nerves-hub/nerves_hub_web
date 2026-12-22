@@ -116,10 +116,11 @@ defmodule NervesHub.Extensions.HealthReportTest do
   end
 
   test "metadata can't replace keys other messages write", %{device: device, state: state} do
-    # Recorded long ago: the trigger dates what it records by its transaction's
-    # start, which in the test sandbox is before now, and it skips a report
-    # older than the row's.
-    {:ok, _} = Locations.record(state.device_info, %{"latitude" => 1.0, "longitude" => 2.0}, ~U[2000-01-01 00:00:00Z])
+    # Recorded an hour ago: the trigger dates what it records by its
+    # transaction's start, which in the test sandbox is before now, and it skips
+    # a report older than the row's.
+    an_hour_ago = DateTime.add(DateTime.utc_now(), -1, :hour)
+    {:ok, _} = Locations.record(state.device_info, %{"latitude" => 1.0, "longitude" => 2.0}, an_hour_ago)
 
     :ok =
       report(state, %{

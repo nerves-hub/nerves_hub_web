@@ -11,6 +11,7 @@ defmodule NervesHubWeb.Live.Product.NotificationsTest do
   alias NervesHub.ProductNotifications
   alias NervesHub.Products.Notification
   alias NervesHub.Repo
+  alias NervesHub.Support.Utils
   alias NervesHubWeb.Components.DateTimes
 
   defp page_path(org, product, query \\ ""), do: "/org/#{org.name}/#{product.name}/notifications#{query}"
@@ -51,17 +52,14 @@ defmodule NervesHubWeb.Live.Product.NotificationsTest do
   end
 
   # `count` cards, the first the most recent, a minute apart going back from
-  # `from`, about devices "abc-01", "abc-02" and so on.
-  defp many!(product, count, from \\ DateTime.utc_now()) do
+  # now, about devices "abc-01", "abc-02" and so on.
+  defp many!(product, count) do
+    now = DateTime.utc_now()
+
     for n <- 1..count do
-      product |> code_failure!(identifier(n)) |> last_occurred!(n * 60, from)
+      product |> code_failure!(identifier(n)) |> last_occurred!(n * 60, now)
     end
   end
-
-  # Noon today in UTC, the zone the page uses when the browser sends none.
-  # Cards a minute apart back from it stay in today whatever the time, where
-  # cards back from now cross midnight for the first minutes of the day.
-  defp noon_today(), do: DateTime.new!(Date.utc_today(), ~T[12:00:00])
 
   defp identifier(n), do: "abc-#{String.pad_leading(Integer.to_string(n), 2, "0")}"
 
@@ -73,8 +71,11 @@ defmodule NervesHubWeb.Live.Product.NotificationsTest do
     } do
       _today = product |> code_failure!("today") |> last_occurred!(60)
       old = product |> code_failure!("long-ago") |> last_occurred!(60 * 60 * 24 * 40)
+      # Where it's midday, a minute ago is today whenever the test runs.
+      time_zone = Utils.midday_time_zone()
 
       conn
+      |> put_connect_params(%{"time_zone" => time_zone})
       |> visit(page_path(org, product))
       |> assert_has("h1", text: "Notifications")
       |> assert_has("#level-all", text: "2")
@@ -86,7 +87,9 @@ defmodule NervesHubWeb.Live.Product.NotificationsTest do
       |> assert_has("article[data-level=warning]", text: "long-ago")
       # In the formats other pages use: how long ago today, then a 12-hour time.
       |> assert_has("#day-today article time", text: "1 minute ago")
-      |> assert_has("article time", text: DateTimes.to_local_string(old.last_occurred_at, nil, :short_datetime, false))
+      |> assert_has("article time",
+        text: DateTimes.to_local_string(old.last_occurred_at, time_zone, :short_datetime, false)
+      )
     end
 
     test "says when nothing needs attention", %{conn: conn, org: org, product: product} do
@@ -445,9 +448,11 @@ defmodule NervesHubWeb.Live.Product.NotificationsTest do
 
   describe "pages" do
     test "a page that starts partway through a day says it continues", %{conn: conn, org: org, product: product} do
-      _ = many!(product, 30, noon_today())
+      _ = many!(product, 30)
 
+      # Where it's midday, 30 minutes ago is today whenever the test runs.
       conn
+      |> put_connect_params(%{"time_zone" => Utils.midday_time_zone()})
       |> visit(page_path(org, product))
       |> assert_has("#notifications-pager", text: "1–25 of 30")
       |> refute_has("article", text: "abc-26")

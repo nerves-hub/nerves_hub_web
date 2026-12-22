@@ -503,6 +503,7 @@ defmodule NervesHub.DeviceMetricsTest do
       device_info: device_info,
       product: product
     } do
+      :ok = wait_out_midnight()
       today = Date.utc_today()
       retention = MetricKeys.retention_days()
 
@@ -520,6 +521,7 @@ defmodule NervesHub.DeviceMetricsTest do
       sibling_info: sibling_info,
       product: product
     } do
+      :ok = wait_out_midnight()
       today = Date.utc_today()
       hold(product, "fps", Date.add(today, -3))
 
