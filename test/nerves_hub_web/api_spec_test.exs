@@ -17,6 +17,7 @@ defmodule NervesHubWeb.ApiSpecTest do
   alias NervesHub.Products.Notification
   alias NervesHub.Repo
   alias NervesHub.Scripts.ScriptFiltering
+  alias NervesHub.Support.ComponentArtifactFiles
   alias NervesHub.Support.RaucBundle
   alias NervesHubWeb.APISpecAssertions
   alias NervesHubWeb.Router
@@ -544,6 +545,17 @@ defmodule NervesHubWeb.ApiSpecTest do
                |> get(~p"/api/orgs/#{org.name}/products/#{product.name}/component_artifacts")
                |> assert_documented_response()
                |> json_response(200)
+
+      # Uploaded, then uploaded already, keyed by field; and with no file.
+      uploads = ~p"/api/orgs/#{org.name}/products/#{product.name}/component_artifacts"
+      path = ComponentArtifactFiles.write!("lock.bin", "lock 2.2.3")
+      upload = Map.merge(model, %{version: "2.2.3", file: %Plug.Upload{path: path, filename: "lock.bin"}})
+
+      assert %{"data" => %{"filename" => "lock.bin"}} =
+               conn |> post(uploads, upload) |> assert_documented_response() |> json_response(201)
+
+      conn |> post(uploads, upload) |> assert_documented_response() |> json_response(422)
+      conn |> post(uploads, Map.delete(upload, :file)) |> assert_documented_response() |> json_response(422)
 
       releases = ~p"/api/orgs/#{org.name}/products/#{product.name}/deployments/#{deployment_group.name}/releases"
 

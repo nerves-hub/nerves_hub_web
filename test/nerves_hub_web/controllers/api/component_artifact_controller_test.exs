@@ -1,6 +1,8 @@
 defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
   use NervesHubWeb.APIConnCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias NervesHub.Accounts
   alias NervesHub.AnalyticsRepo
   alias NervesHub.AuditLogs
@@ -9,6 +11,7 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
   alias NervesHub.Fixtures
   alias NervesHub.Products.ApiKey
   alias NervesHub.Products.ApiKeys
+  alias NervesHub.Support.ComponentArtifactFiles, as: Files
 
   @lock %{namespace: "zwave", vendor: "0129", model: "lock"}
 
@@ -74,6 +77,194 @@ defmodule NervesHubWeb.API.ComponentArtifactControllerTest do
       {:ok, _} = Accounts.add_org_user(org, user2, %{role: :view})
 
       assert [_, _] = json_response(get(conn2, artifacts_path(context)), 200)["data"]
+    end
+  end
+
+  describe "create, from a file" do
+    setup %{product: product, org: org, user: user, tmp_dir: tmp_dir} do
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{version: "1.0.2", dir: tmp_dir})
+      device = Fixtures.device_fixture(org, product, firmware)
+
+      Fixtures.device_components_fixture(device, [
+        %{"namespace" => "mcu", "vendor" => "raspberrypi", "model" => "rp2350", "serial" => "a"},
+        %{"namespace" => "zigbee", "vendor" => "1286", "model" => "SNZB-02D", "serial" => "b"},
+        %{"namespace" => "container", "vendor" => "ghcr.io", "model" => "nerves-hub/nerves-hub", "serial" => "c"}
+      ])
+
+      :ok
+    end
+
+    @mcu %{"namespace" => "mcu", "vendor" => "raspberrypi", "model" => "rp2350"}
+    @probe %{"namespace" => "zigbee", "vendor" => "1286", "model" => "SNZB-02D"}
+    @web %{"namespace" => "container", "vendor" => "ghcr.io", "model" => "nerves-hub/nerves-hub"}
+
+    defp upload(name, contents), do: %Plug.Upload{path: Files.write!(name, contents), filename: name}
+
+    defp body(model, name, contents, params \\ %{}),
+      do: model |> Map.merge(params) |> Map.put("file", upload(name, contents))
+
+    test "stores a UF2 file as the version given", %{conn: conn, user: user} = context do
+      contents = Files.uf2(family: 0xE48BFF59)
+      params = %{"version" => " 1.5.0 ", "key" => "bootloader", "label" => "Spring", "notes" => "why"}
+
+      assert %{
+               "uuid" => uuid,
+               "namespace" => "mcu",
+               "model" => "rp2350",
+               "key" => "bootloader",
+               "version" => "1.5.0",
+               "label" => "Spring",
+               "notes" => "why",
+               "format" => "uf2",
+               "filename" => "power.uf2",
+               "reference" => nil,
+               "size" => size,
+               "sha256" => sha256
+             } =
+               json_response(post(conn, artifacts_path(context), body(@mcu, "power.uf2", contents, params)), 201)[
+                 "data"
+               ]
+
+      assert size == byte_size(contents)
+      assert sha256 == Base.encode16(:crypto.hash(:sha256, contents), case: :lower)
+
+      artifact = NervesHub.Repo.get_by!(ComponentArtifact, uuid: uuid)
+      assert artifact.uploaded_by_id == user.id
+      assert File.read!(Path.join(System.tmp_dir(), artifact.storage_key)) == contents
+
+      assert %{"errors" => %{"version" => ["is already uploaded"]}} =
+               json_response(post(conn, artifacts_path(context), body(@mcu, "power.uf2", contents, params)), 422)
+    end
+
+    test "reads a Zigbee OTA file's version from its header, unless one is given", %{conn: conn} = context do
+      ota = Files.zigbee_ota()
+
+      assert %{"key" => "firmware", "version" => "0x00001006", "format" => "zigbee_ota", "label" => nil} =
+               json_response(post(conn, artifacts_path(context), body(@probe, "a.ota", ota)), 201)["data"]
+
+      params = %{"version" => "1.0.6", "key" => "ignored"}
+
+      assert %{"key" => "firmware", "version" => "1.0.6"} =
+               json_response(post(conn, artifacts_path(context), body(@probe, "a.ota", ota, params)), 201)["data"]
+    end
+
+    test "always uses an image archive's own digest", %{conn: conn} = context do
+      {archive, %{config_digest: digest}} = Files.image_archive()
+
+      assert %{"key" => "image_id", "version" => ^digest, "label" => "2.6.1", "format" => "docker_archive"} =
+               json_response(
+                 post(conn, artifacts_path(context), body(@web, "web.tar.gz", archive, %{"version" => "9"})),
+                 201
+               )["data"]
+    end
+
+    test "needs a version for any other file, rather than guess it from its name", %{conn: conn} = context do
+      for name <- ["power-1.5.1.bin", "power-1.5.1.uf2"] do
+        contents = if String.ends_with?(name, "uf2"), do: Files.uf2(), else: "firmware"
+
+        assert %{"errors" => %{"version" => ["can't be blank"]}} =
+                 json_response(post(conn, artifacts_path(context), body(@mcu, name, contents)), 422)
+      end
+
+      assert %{"key" => "firmware", "version" => "1.5.1", "format" => "binary"} =
+               json_response(
+                 post(conn, artifacts_path(context), body(@mcu, "power.bin", "firmware", %{"version" => "1.5.1"})),
+                 201
+               )["data"]
+    end
+
+    test "refuses what it can't store", %{conn: conn} = context do
+      refused = fn body -> json_response(post(conn, artifacts_path(context), body), 422)["errors"]["detail"] end
+      versioned = %{"version" => "1"}
+
+      assert refused.(@mcu) =~ "Send the file"
+      assert refused.(Map.put(@mcu, "file", "text")) =~ "Send the file"
+      assert refused.(body(Map.delete(@mcu, "model"), "a.bin", "x", versioned)) =~ "Send the file"
+      assert refused.(body(%{@mcu | "vendor" => ["raspberrypi"]}, "a.bin", "x", versioned)) =~ "Send the file"
+
+      assert refused.(body(@mcu, "a.bin", "", versioned)) =~ "is empty"
+      assert refused.(body(@mcu, "a.uf2", binary_part(Files.uf2(), 0, 600), versioned)) =~ "cut short"
+      assert refused.(body(@probe, "a.ota", Files.zigbee_ota(total_size: 9))) =~ "different size"
+      {archive, _digests} = Files.image_archive(compressed: false)
+      assert refused.(body(@web, "a.tar", archive)) =~ "isn't gzipped"
+
+      assert refused.(body(@mcu, "a.ota", Files.zigbee_ota())) =~ "for a Zigbee model"
+      assert refused.(body(@probe, "a.ota", Files.zigbee_ota(manufacturer_code: 0x1234))) =~ "manufacturer 1234"
+      assert refused.(body(@probe, "a.bin", "x", versioned)) =~ "Zigbee OTA files"
+      assert refused.(body(@web, "a.bin", "x", versioned)) =~ "updated with an image"
+      assert refused.(body(@mcu, "a.uf2", Files.uf2(family: 0xE48BFF56), versioned)) =~ "which the model isn't"
+
+      assert refused.(body(%{@mcu | "model" => "nobody"}, "a.bin", "x", versioned)) =~ "No device"
+      assert refused.(body(%{@mcu | "model" => "rp\0"}, "a.bin", "x", versioned)) =~ "No device"
+    end
+
+    test "says no more than that it failed when the file can't be stored", %{conn: conn} = context do
+      uploads = Application.fetch_env!(:nerves_hub, NervesHub.Uploads.File)
+      on_exit(fn -> Application.put_env(:nerves_hub, NervesHub.Uploads.File, uploads) end)
+      # A file where the store expects a directory.
+      blocked = Files.write!("blocked", "")
+      Application.put_env(:nerves_hub, NervesHub.Uploads.File, Keyword.put(uploads, :local_path, blocked))
+
+      log =
+        capture_log(fn ->
+          conn = post(conn, artifacts_path(context), body(@mcu, "a.bin", "x", %{"version" => "1"}))
+          assert json_response(conn, 500)["errors"]["detail"] =~ "unexpected error"
+        end)
+
+      assert log =~ "could not store an uploaded component artifact"
+      refute NervesHub.Repo.get_by(ComponentArtifact, model: "rp2350")
+    end
+
+    # The parser limits every route it isn't told about to 1 MB.
+    test "takes a file as large as an archive may be", %{conn: conn} = context do
+      uploads = Application.get_env(:nerves_hub, NervesHub.Uploads)
+      on_exit(fn -> Application.put_env(:nerves_hub, NervesHub.Uploads, uploads) end)
+      Application.put_env(:nerves_hub, NervesHub.Uploads, Keyword.put(uploads, :max_size, 3_000_000))
+
+      multipart = fn bytes ->
+        fields =
+          for {name, value} <- Map.put(@mcu, "version", "#{bytes}"),
+              do: "--b\r\ncontent-disposition: form-data; name=\"#{name}\"\r\n\r\n#{value}\r\n"
+
+        file = ~s(--b\r\ncontent-disposition: form-data; name="file"; filename="a.bin"\r\n\r\n)
+        body = IO.iodata_to_binary([fields, file, String.duplicate("x", bytes), "\r\n--b--\r\n"])
+
+        conn
+        |> put_req_header("content-type", "multipart/form-data; boundary=b")
+        |> post(artifacts_path(context), body)
+      end
+
+      assert json_response(multipart.(2_000_000), 201)["data"]["size"] == 2_000_000
+      assert_error_sent(413, fn -> multipart.(3_100_000) end)
+    end
+
+    test "records no uploader when a product API key uploads it", %{user: user, product: product} = context do
+      {:ok, _api_key, token} = ApiKeys.create(product, user, %{"name" => "ci", "role" => "manage"})
+
+      conn =
+        build_conn()
+        |> put_req_header("accept", "application/json")
+        |> put_req_header("authorization", "Bearer #{token}")
+
+      assert %{"uuid" => uuid} =
+               json_response(post(conn, artifacts_path(context), body(@probe, "a.ota", Files.zigbee_ota())), 201)[
+                 "data"
+               ]
+
+      assert %ComponentArtifact{uploaded_by_id: nil} = NervesHub.Repo.get_by!(ComponentArtifact, uuid: uuid)
+      assert [%AuditLog{actor_type: ApiKey, description: description} | _] = AuditLogs.logs_for(product)
+      assert description =~ "API key ci uploaded"
+    end
+
+    test "is refused to a member who can only view", %{conn2: conn2, user2: user2, org: org} = context do
+      {:ok, _} = Accounts.add_org_user(org, user2, %{role: :view})
+
+      assert_error_sent(401, fn ->
+        post(conn2, artifacts_path(context), body(@probe, "a.ota", Files.zigbee_ota()))
+      end)
+
+      refute NervesHub.Repo.get_by(ComponentArtifact, model: "SNZB-02D")
     end
   end
 

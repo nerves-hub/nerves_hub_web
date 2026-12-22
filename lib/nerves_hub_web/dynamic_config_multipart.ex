@@ -3,7 +3,7 @@ defmodule NervesHubWeb.DynamicConfigMultipart do
   A wrapper around `Plug.Parsers.MULTIPART` which allows for the `:length` opt (max file size)
   to be set during runtime.
 
-  This also restricts large file uploads to the firmware and archive upload api routes.
+  This also restricts large file uploads to the firmware, archive and component artifact upload api routes.
 
   This can later be expanded to allow for different file size limits based on the organization.
 
@@ -45,7 +45,8 @@ defmodule NervesHubWeb.DynamicConfigMultipart do
         ["api", "orgs", _org_name, "products", _product_name, "firmwares"] ->
           Application.get_env(:nerves_hub, Upload)[:max_size]
 
-        ["api", "orgs", _org_name, "products", _product_name, "archives"] ->
+        ["api", "orgs", _org_name, "products", _product_name, resource]
+        when resource in ["archives", "component_artifacts"] ->
           Application.get_env(:nerves_hub, NervesHub.Uploads)[:max_size]
 
         _ ->
