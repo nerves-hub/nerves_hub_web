@@ -1,14 +1,19 @@
 defmodule NervesHubWeb.Components.ComponentPages do
   @moduledoc """
-  What the product's Components page, a component model's page and the
-  upload dialog share: the path to a model's page, a container image's
-  digest written short, and, to show how many components are which, a thin
-  bar split into segments and a share written as a percentage.
+  What the product's Components page, a component model's page, the upload
+  dialog and a device's page share: the path to a model's page, the versions an
+  update takes a component from and to as a person reads them, why one failed,
+  and, to show how many components are which, a thin bar split into segments and
+  a share written as a percentage.
   """
   use Phoenix.Component
   use NervesHubWeb, :verified_routes
 
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
+
+  alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.ComponentUpdates.ComponentStatus
+  alias NervesHub.Devices.DeviceComponent
 
   @doc """
   A digest cut to its first eight and last four characters,
@@ -16,11 +21,64 @@ defmodule NervesHubWeb.Components.ComponentPages do
 
   Anything that isn't a digest is left as it is.
   """
-  @spec short_digest(String.t() | nil) :: String.t() | nil
+  @spec short_digest(String.t()) :: String.t()
+  @spec short_digest(nil) :: nil
   def short_digest(<<"sha256:", hex::binary-size(64)>>),
     do: "sha256:" <> binary_part(hex, 0, 8) <> "…" <> binary_part(hex, 60, 4)
 
   def short_digest(digest), do: digest
+
+  @doc """
+  Whether `artifact` updates the version a person reads as `component`'s: its
+  `firmware`, or a container's `image`. An image fills one of a container's
+  digests, and its tag goes with them.
+  """
+  @spec main_version?(DeviceComponent.t(), ComponentArtifact.t()) :: boolean()
+  def main_version?(component, artifact),
+    do: ComponentArtifact.image?(artifact) or artifact.key == DeviceComponent.version_key(component.namespace)
+
+  @doc """
+  The version `component` reports of what `artifact` updates, as a person
+  reads it, or `nil` when it reports none: "2.6.0" for a container an image is
+  sent to, not its digest.
+  """
+  @spec current_version(DeviceComponent.t(), ComponentArtifact.t()) :: String.t() | nil
+  def current_version(component, artifact) do
+    if main_version?(component, artifact),
+      do: component |> DeviceComponent.version() |> short_digest(),
+      else: component.versions |> Map.get(artifact.key) |> short_digest()
+  end
+
+  @doc "The version `artifact` brings, as a person reads it: its label, else its version."
+  @spec new_version(ComponentArtifact.t()) :: String.t()
+  def new_version(artifact), do: artifact |> ComponentArtifact.display_version() |> short_digest()
+
+  @doc """
+  What went wrong with an update, as the device said or as the next snapshot
+  showed: "Rolled back: health check failed after 90 s", or "Installed, then
+  still reported 1.4.2".
+  """
+  @spec failure_text(ComponentStatus.t()) :: String.t()
+  def failure_text(%ComponentStatus{reported_version: reported}) when is_binary(reported),
+    do: "Installed, then still reported #{short_digest(reported)}"
+
+  def failure_text(%ComponentStatus{reason: reason, detail: detail}) when is_binary(detail),
+    do: "#{reason_label(reason)}: #{detail}"
+
+  def failure_text(%ComponentStatus{reason: reason}), do: reason_label(reason)
+
+  @doc "A reason a device gives for `retrying` or `failed`, as a person reads it."
+  @spec reason_label(ComponentStatus.reason() | nil) :: String.t()
+  def reason_label(:not_applicable), do: "Can't take this file"
+  def reason_label(:download_failed), do: "Couldn't download it"
+  def reason_label(:checksum_mismatch), do: "Checksum mismatch"
+  def reason_label(:rejected), do: "The component refused it"
+  def reason_label(:install_failed), do: "Install failed"
+  def reason_label(:rolled_back), do: "Rolled back"
+  def reason_label(:unreachable), do: "Stopped answering"
+  def reason_label(:cancelled), do: "Cancelled"
+  def reason_label(:interrupted), do: "Interrupted"
+  def reason_label(_reason), do: "Failed"
 
   @doc "The path to `model`'s page in `scope`'s product."
   @spec model_path(map(), NervesHub.ComponentArtifacts.model()) :: String.t()

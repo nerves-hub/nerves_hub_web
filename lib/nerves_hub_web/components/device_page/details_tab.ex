@@ -33,9 +33,12 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
   alias NervesHubWeb.Components.DeviceHealth.StatusBadge
   alias NervesHubWeb.Components.DeviceLocation
   alias NervesHubWeb.Components.DeviceNetworkIdentities
+  alias NervesHubWeb.Components.DevicePage.ComponentsCard
+  alias NervesHubWeb.Components.DevicePage.ComponentStatuses
   alias NervesHubWeb.Components.DeviceUpdateStatus
   alias NervesHubWeb.Components.UpdateProgress
   alias NervesHubWeb.Components.Utils
+  alias Phoenix.LiveView.Socket
   alias Phoenix.Socket.Broadcast
 
   require Logger
@@ -50,7 +53,8 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
     :alarms,
     :extension_overrides,
     :deployment_groups,
-    :addable_tags
+    :addable_tags,
+    :components_card
   ]
 
   def tab_params(_params, _uri, %{assigns: %{device: device}} = socket) do
@@ -65,10 +69,24 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
     |> assign_addable_tags()
     |> assign_metadata()
     |> assign_deployment_groups()
+    |> reread_components()
     |> cont()
   end
 
   def cleanup(), do: @keys_to_cleanup
+
+  @doc """
+  Reads the Components card again, and the Components tab's dot with it, for
+  the page to call when something about the device's components changed.
+  """
+  @spec reread_components(Socket.t()) :: Socket.t()
+  def reread_components(%{assigns: %{product: product, device: device}} = socket) do
+    {dot, card} = product |> ComponentStatuses.load(device) |> Map.pop!(:dot)
+
+    socket
+    |> assign(:components_card, card)
+    |> assign(:component_dot, dot)
+  end
 
   # The health card only renders when the extension is enabled for both the
   # product and the device, so nothing health-shaped is read otherwise — no
@@ -149,7 +167,7 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
       class="tab-content flex flex-col gap-4 p-4 opacity-0 transition-all duration-500 sm:p-6 md:flex-row md:items-start md:justify-between phx-click-loading:opacity-50"
     >
       <div
-        :for={{column, boxes} <- details_columns(@user, @product, @device)}
+        :for={{column, boxes} <- details_columns(@user, @product, @device, @components_card.rows != [])}
         id={"device-details-#{column}"}
         phx-hook="DeviceDetailsLayout"
         data-column={column}
@@ -198,6 +216,15 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
             inflight_version={@inflight_version}
             inflight_started_at={@inflight_started_at}
             inflight_firmware_uuid={@inflight_firmware_uuid}
+          />
+          <.components_box
+            :if={box == :components}
+            org={@org}
+            product={@product}
+            device={@device}
+            card={@components_card}
+            away={ComponentStatuses.away(@device_connection, @sleep_clock)}
+            time_zone={@time_zone}
           />
           <.location_box
             :if={box == :location}
@@ -555,10 +582,19 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
   @decorate requires_membership()
   def hooked_event("arrange-device-details", %{"left" => left, "right" => right}, socket)
       when is_list(left) and is_list(right) do
-    %{user: user, product: product, device: device, current_scope: scope} = socket.assigns
+    %{user: user, product: product, device: device, current_scope: scope, components_card: card} = socket.assigns
+    preferences = user.display_preferences
 
-    hidden = Enum.reject(DisplayPreferences.device_details_boxes(), &box_visible?(&1, product, device))
-    current = DisplayPreferences.device_details_layout(user.display_preferences)
+    hidden = Enum.reject(DisplayPreferences.device_details_boxes(), &box_visible?(&1, product, device, card.rows != []))
+
+    # Left out of the layout until they've placed it, so that arranging a device
+    # with no components doesn't stop the box following Firmware updates.
+    hidden =
+      if DisplayPreferences.placed_device_details_box?(preferences, :components),
+        do: hidden,
+        else: List.delete(hidden, :components)
+
+    current = DisplayPreferences.device_details_layout(preferences)
     {left, right} = restore_hidden_boxes({to_boxes(left), to_boxes(right)}, current, hidden)
 
     case Accounts.update_user_device_details_layout(user, left, right) do
@@ -633,6 +669,11 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
     |> halt()
   end
 
+  # The device joined or left a deployment group here. Its components' updates
+  # are the ones its group's release sent, so they change with it. The page
+  # reloads the device.
+  def hooked_info(:reload_device, socket), do: {:cont, reread_components(socket)}
+
   def hooked_info(_event, socket), do: {:cont, socket}
 
   def hooked_async(:run_script, result, socket) do
@@ -673,11 +714,12 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
   end
 
   # The boxes in each column, top to bottom, as the user arranged them. Boxes
-  # with nothing to show are left out: the map when geo is off, and the alarms
-  # box, whose alarms are drawn as a row in the Health card.
-  defp details_columns(user, product, device) do
+  # with nothing to show are left out: the map when geo is off, the components
+  # of a device that has reported none, and the alarms box, whose alarms are
+  # drawn as a row in the Health card.
+  defp details_columns(user, product, device, components?) do
     preferences = user.display_preferences
-    visible? = &box_visible?(&1, product, device)
+    visible? = &box_visible?(&1, product, device, components?)
 
     {left, right} = DisplayPreferences.device_details_layout(preferences)
     left = Enum.filter(left, visible?)
@@ -693,11 +735,12 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
     end
   end
 
-  defp box_visible?(:location, product, device), do: show_location?(product, device)
+  defp box_visible?(:location, product, device, _components?), do: show_location?(product, device)
+  defp box_visible?(:components, _product, _device, components?), do: components?
   # Alarms are drawn as a row in the Health card. A layout saved with an
   # alarms box keeps its place for it, but nothing is drawn there.
-  defp box_visible?(:alarms, _product, _device), do: false
-  defp box_visible?(_box, _product, _device), do: true
+  defp box_visible?(:alarms, _product, _device, _components?), do: false
+  defp box_visible?(_box, _product, _device, _components?), do: true
 
   # Box names come from the page, so only known ones are turned into atoms.
   defp to_boxes(names) do
@@ -1045,9 +1088,11 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
           <span class="font-mono text-xs font-semibold text-content-strong">{@device.deployment_group.current_release.firmware.version}</span>
           <span :if={@installing_release?} class="text-xs font-medium text-notice-content">Installing on this device now</span>
           <%!-- Why the device isn't taking the release, when it isn't: a device
-                held back from it is not up to date. --%>
+                held back from it is not up to date. A release can carry
+                component artifacts too, whose updates are in the Components
+                card, so this only speaks for the firmware. --%>
           <span :if={!@installing_release? && @update_status == :up_to_date} class="flex items-center gap-1 text-xs font-medium text-success-content">
-            <span class="lucide-check--bold size-3.25" aria-hidden="true"></span>Device is up to date
+            <span class="lucide-check--bold size-3.25" aria-hidden="true"></span>Firmware is up to date
           </span>
           <span :if={!@installing_release? && @update_status == :updates_blocked} class="flex items-center gap-1 text-xs font-medium text-warning-content">
             <span class="lucide-shield-exclamation-point--bold size-3.25" aria-hidden="true"></span>Updates blocked {DeviceUpdateStatus.friendly_blocked_until(
@@ -1188,6 +1233,27 @@ defmodule NervesHubWeb.Components.DevicePage.DetailsTab do
       </select>
       <span class="pointer-events-none col-start-1 row-start-1 mr-2.5 lucide-chevron-down size-3.5 self-center justify-self-end text-content-faint" aria-hidden="true"></span>
     </div>
+    """
+  end
+
+  attr(:org, Org, required: true)
+  attr(:product, Product, required: true)
+  attr(:device, Device, required: true)
+  attr(:card, :map, required: true, doc: "from `ComponentStatuses.load/2`")
+  attr(:away, :atom, required: true)
+  attr(:time_zone, :string, required: true)
+
+  defp components_box(assigns) do
+    ~H"""
+    <.card id="components-card" class="@container">
+      <ComponentsCard.render
+        rows={@card.rows}
+        reported_at={@card.reported_at}
+        away={@away}
+        path={~p"/org/#{@org}/#{@product}/devices/#{@device}/components"}
+        time_zone={@time_zone}
+      />
+    </.card>
     """
   end
 

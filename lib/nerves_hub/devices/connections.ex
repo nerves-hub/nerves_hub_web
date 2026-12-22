@@ -46,9 +46,11 @@ defmodule NervesHub.Devices.Connections do
   @doc """
   Creates a device connection, reported from device socket
 
-  Replaces the device's previous connection row. Nothing carries over from it:
-  `ip_address` and the client library (`lib` / `lib_version`, from
-  `client_library`) are recorded as unknown when left out.
+  Replaces the device's previous connection row. Nothing about the connection
+  carries over from it: `ip_address` and the client library (`lib` /
+  `lib_version`, from `client_library`) are recorded as unknown when left out.
+  When the device last sent its components (`components_reported_at`) does, since
+  the ones it sent are still what's known of them.
 
   A device often reconnects before the server has noticed its old socket is
   gone. If the previous connection is still open, it is closed as of its

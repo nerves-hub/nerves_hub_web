@@ -38,7 +38,7 @@ The inventory has no per-component events. A device's components change rarely, 
 is easy to send whole, and a set can't drift the way a stream of events can: a
 missed "removed" event would leave a component listed for ever. The platform
 compares each snapshot with what it has stored and writes only what changed,
-so sending the same set again costs a comparison and nothing more.
+so sending the same set again costs a comparison, and a note of when it came.
 
 ### `components:sync`
 
@@ -315,13 +315,19 @@ dropped one would have said. However many are dropped, only one sync is sent.
 
 Each device's components are stored in PostgreSQL: identity, names, versions,
 status, when each was first seen, when the device last heard from
-it, and when it went missing. The device page's Components tab and the product's Components page read them. When
-a snapshot changes something, an open device page updates straight away.
+it, and when it went missing. The device page's Components tab, the Components
+card on its Details tab and the product's Components page read them. An open
+device page updates as snapshots come.
+
+When the latest snapshot came is kept with them, whether or not it changed
+anything. The device page says how long ago the device last reported its
+components, which is the latest of that, a reading, a state change and an
+update's status.
 
 Each change is also recorded as **history** in ClickHouse: a component
 appearing, going missing, coming back, changing the version of something it
 holds, or being forgotten.
-A snapshot that changes nothing records nothing. A NervesHub deployment without
+A snapshot that changes nothing adds no history. A NervesHub deployment without
 ClickHouse keeps the current components and skips the history.
 
 Deleting a device deletes its components. A device that is restored lists them
@@ -484,9 +490,11 @@ snapshot has no time from the device, so any change replaces it.
 
 ## Updates
 
-NervesHub sends and records everything below. A deployment group's Overview
-shows how each artifact its release carries is going, and a component
-model's page lists the updates that failed, for a person to retry.
+NervesHub sends and records everything below. A device's page shows how the
+update on each of its components is going, as the device reports it. A
+deployment group's Overview shows how each artifact its release carries is
+going, and a component model's page lists the updates that failed, for a person
+to retry.
 
 A deployment release can update what a component holds. A release carries the
 device's firmware plus at most one **artifact** per component model and
@@ -732,6 +740,30 @@ that sends each once never reaches it.
 A device that restarts is sent the list again when it joins. It reports where
 each update it hadn't finished stands, and retries one that can't carry on or
 reports it `failed` with `interrupted`.
+
+### What a person sees
+
+The device page shows the latest status of each component in place of
+Working, within about a second of it arriving:
+
+- `progress` is drawn as a bar while a component is `downloading` or
+  `installing`. Without it, the page shows only when that began.
+- `detail` is what a `waiting` component says it's waiting for: "Asleep,
+  starts when it next wakes". Without one, the page says it starts once the
+  device can reach the component.
+- `reason`, `attempt` and `detail` say why a try failed.
+
+A component the device has said nothing about shows as Working, as if nothing
+had been sent for it. So report `queued` or `waiting` for the ones that won't
+start straight away.
+
+A component the device can't reach shows as Missing, whatever its update last
+said. When the device itself is offline or asleep, the page says so and shows
+what it last reported.
+
+Only the latest status of each update is kept, with when the component got to
+it and when its download or install began. The same status sent again, such as
+after the device rejoins, keeps both times.
 
 ### When an update is done
 

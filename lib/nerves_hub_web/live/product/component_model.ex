@@ -27,7 +27,19 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
 
   use NervesHubWeb, :live_view
 
-  import NervesHubWeb.Components.ComponentPages, only: [bar: 1, model_path: 2, percent: 2, short_digest: 1, spread: 1]
+  import NervesHubWeb.Components.ComponentPages,
+    only: [
+      bar: 1,
+      current_version: 2,
+      failure_text: 1,
+      main_version?: 2,
+      model_path: 2,
+      new_version: 1,
+      percent: 2,
+      short_digest: 1,
+      spread: 1
+    ]
+
   import NervesHubWeb.Components.Fleet, only: [delimited: 1, count_noun: 3]
   import NervesHubWeb.Components.ProductList, only: [format_megabytes: 1, short_uuid: 1, uploaded_label: 2]
 
@@ -615,7 +627,7 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     assigns = assign(assigns, rows: rows, total: total)
 
     ~H"""
-    <section id="model-failures" aria-labelledby="model-failures-title" class="flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised">
+    <section id="model-failures" aria-labelledby="model-failures-title" class="flex scroll-mt-6 flex-col overflow-clip rounded-card border border-line-default bg-surface-raised">
       <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line-subtle px-4 py-3.5">
         <div class="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
           <h2 id="model-failures-title" class="text-card-title text-content-strong">Didn’t update</h2>
@@ -646,20 +658,18 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
           </.link>
           <span class="truncate font-mono text-2xs text-content-muted">{failure.component.serial}</span>
         </span>
-        <%!-- A long group name gives way before the versions do. --%>
-        <span class="flex w-62.5 min-w-0 shrink-0 items-baseline gap-1 pr-4 text-ui/4.5 text-content-body @max-6xl:w-60 @max-[62.5rem]:order-2 @max-[62.5rem]:w-auto @max-[62.5rem]:grow @max-[62.5rem]:pr-0">
-          <span class="min-w-0 truncate" title={failure.deployment_group.name}>{failure.deployment_group.name}</span>
+        <%!-- Short of room, a long group name gives way first, then the version
+              it has, then the one it was sent. --%>
+        <span class="flex w-62.5 min-w-0 shrink-0 items-baseline gap-1 pr-4 text-ui/4.5 text-content-body @max-6xl:w-60 @max-[62.5rem]:order-2 @max-[62.5rem]:w-auto @max-[62.5rem]:shrink @max-[62.5rem]:grow @max-[62.5rem]:pr-0">
+          <span class="min-w-10 shrink-99 truncate" title={failure.deployment_group.name}>{failure.deployment_group.name}</span>
           <span class="shrink-0 text-content-faint">·</span>
-          <span class="shrink-0 font-mono text-xs whitespace-nowrap">
-            <span :if={failure.artifact.key != "firmware"} class="text-content-muted">{failure.artifact.key}</span>
-            <.version_change failure={failure} />
-          </span>
+          <.version_change component={failure.component} artifact={failure.artifact} />
         </span>
-        <span class="min-w-0 grow basis-0 pr-4 text-ui/4.5 text-alert-content @max-[62.5rem]:order-4 @max-[62.5rem]:basis-full @max-[62.5rem]:pr-0">
+        <span class="min-w-0 grow basis-0 pr-4 text-ui/4.5 wrap-anywhere text-alert-content @max-[62.5rem]:order-4 @max-[62.5rem]:basis-full @max-[62.5rem]:pr-0">
           {failure_text(failure.status)}
         </span>
         <span class="w-30 shrink-0 text-right text-ui/4.5 text-content-muted @max-[62.5rem]:order-3 @max-[62.5rem]:w-auto">
-          {from_now(failure.status.updated_at)}
+          {from_now(ComponentStatus.since(failure.status))}
         </span>
       </div>
 
@@ -670,35 +680,27 @@ defmodule NervesHubWeb.Live.Product.ComponentModel do
     """
   end
 
-  attr(:failure, :map, required: true)
+  attr(:component, DeviceComponent, required: true)
+  attr(:artifact, ComponentArtifact, required: true)
 
-  defp version_change(assigns) do
-    assigns = assign(assigns, :from, Map.get(assigns.failure.component.versions, assigns.failure.artifact.key))
+  # "1.4.2 → 1.5.0", or "power_profile 3 → 4" for a key that needs naming.
+  defp version_change(%{component: component, artifact: artifact} = assigns) do
+    assigns =
+      assign(assigns,
+        key: if(!main_version?(component, artifact), do: artifact.key),
+        from: current_version(component, artifact),
+        to: new_version(artifact)
+      )
 
     ~H"""
-    <span :if={@from}>{@from} →</span> {ComponentArtifact.display_version(@failure.artifact)}
+    <span class="flex min-w-0 gap-1.5 font-mono text-xs" title={if @from, do: "#{@from} → #{@to}", else: @to}>
+      <span :if={@key} class="shrink-0 text-content-muted">{@key}</span>
+      <span :if={@from} class="min-w-3 shrink-99 truncate">{@from}</span>
+      <span :if={@from} class="shrink-0">→</span>
+      <span class="min-w-0 truncate">{@to}</span>
+    </span>
     """
   end
-
-  # What went wrong, as the device said or as the next snapshot showed.
-  defp failure_text(%ComponentStatus{reported_version: reported}) when is_binary(reported),
-    do: "Installed, then still reported #{reported}"
-
-  defp failure_text(%ComponentStatus{reason: reason, detail: detail}) when is_binary(detail),
-    do: "#{reason_label(reason)}: #{detail}"
-
-  defp failure_text(%ComponentStatus{reason: reason}), do: reason_label(reason)
-
-  defp reason_label(:not_applicable), do: "Can’t take this file"
-  defp reason_label(:download_failed), do: "Couldn’t download it"
-  defp reason_label(:checksum_mismatch), do: "Checksum mismatch"
-  defp reason_label(:rejected), do: "The component refused it"
-  defp reason_label(:install_failed), do: "Install failed"
-  defp reason_label(:rolled_back), do: "Rolled back"
-  defp reason_label(:unreachable), do: "Stopped answering"
-  defp reason_label(:cancelled), do: "Cancelled"
-  defp reason_label(:interrupted), do: "Interrupted"
-  defp reason_label(_reason), do: "Failed"
 
   attr(:count, :integer, required: true)
   attr(:total, :integer, required: true)

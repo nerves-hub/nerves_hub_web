@@ -328,6 +328,20 @@ defmodule NervesHub.Devices.ComponentsTest do
       refute_receive %Broadcast{event: "components:updated"}, 100
     end
 
+    test "keeps when an unchanged snapshot came, and tells an open device page", %{device: device, device_info: info} do
+      Fixtures.device_connection_fixture(device)
+      sync(info, [probe()])
+      [component] = Components.list_for_device(device)
+      later = DateTime.add(component.updated_at, 60)
+      :ok = PubSub.subscribe_reports(device.id)
+
+      sync(info, [probe()], later)
+
+      assert_receive %Broadcast{event: "components:reported"}
+      assert [^component] = Components.list_for_device(device)
+      assert Components.reported_at(device, [component], DateTime.add(later, 5)) == later
+    end
+
     test "tells an open device page about a change history doesn't record", %{device: device, device_info: info} do
       sync(info, [probe()])
       :ok = PubSub.subscribe_reports(device.id)
@@ -336,6 +350,34 @@ defmodule NervesHub.Devices.ComponentsTest do
 
       assert_receive %Broadcast{event: "components:updated"}
       assert [%{name: "Freezer probe B"}] = Components.list_for_device(device)
+    end
+  end
+
+  describe "reported_at/3" do
+    test "is the latest of the last snapshot, change and reading", %{device: device, device_info: info} do
+      Fixtures.device_connection_fixture(device)
+      assert Components.reported_at(device, []) == nil
+
+      sync(info, [probe()])
+      [component] = Components.list_for_device(device)
+      now = DateTime.add(component.updated_at, 3600)
+      assert Components.reported_at(device, [component], now) == component.updated_at
+
+      reading = DateTime.add(component.updated_at, 60)
+      assert Components.reported_at(device, [%{component | readings_at: reading}], now) == reading
+
+      sync(info, [probe()], DateTime.add(component.updated_at, 120))
+
+      assert Components.reported_at(device, [%{component | readings_at: reading}], now) ==
+               DateTime.add(component.updated_at, 120)
+    end
+
+    test "is never ahead of now, whatever the device's clock says", %{device: device, device_info: info} do
+      sync(info, [probe()])
+      [component] = Components.list_for_device(device)
+      now = DateTime.add(component.updated_at, 60)
+
+      assert Components.reported_at(device, [%{component | readings_at: DateTime.add(now, 300)}], now) == now
     end
   end
 

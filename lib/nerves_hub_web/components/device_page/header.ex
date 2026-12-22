@@ -625,7 +625,8 @@ defmodule NervesHubWeb.Components.DevicePage.Header do
   """
   attr(:tabs, :list,
     required: true,
-    doc: "`{key, label, path, opts}` for each tab, opts holding `:dimmed`, `:dot` and `:count`"
+    doc:
+      "`{key, label, path, opts}` for each tab, opts holding `:dimmed`, `:count` and `:dot`, which is `:warning`, `:attention` or `:updating`"
   )
 
   attr(:end_tabs, :list, required: true)
@@ -683,11 +684,28 @@ defmodule NervesHubWeb.Components.DevicePage.Header do
       ]}
     >
       {@label}
-      <span :if={@opts[:dot]} class="size-1.5 rounded-full bg-warning" aria-label="Needs attention"></span>
+      <.tab_dot :if={@opts[:dot]} kind={@opts[:dot]} />
       <.badge :if={@opts[:count]} count>{@opts[:count]}</.badge>
       <%!-- The selected tab's bar, which a hovered tab previews in grey. --%>
       <span class="absolute inset-x-3 -bottom-px hidden h-0.5 rounded-full bg-line-strong group-hover:block group-aria-[current=page]:block group-aria-[current=page]:bg-primary"></span>
     </.link>
+    """
+  end
+
+  attr(:kind, :atom, required: true)
+
+  defp tab_dot(assigns) do
+    {color, label} =
+      case assigns.kind do
+        :warning -> {"bg-warning", "Needs attention"}
+        :attention -> {"bg-alert", "Needs attention"}
+        :updating -> {"bg-notice", "Updating"}
+      end
+
+    assigns = assign(assigns, color: color, label: label)
+
+    ~H"""
+    <span class={["size-1.5 rounded-full", @color]} aria-label={@label}></span>
     """
   end
 
