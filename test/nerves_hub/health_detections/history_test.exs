@@ -10,8 +10,10 @@ defmodule NervesHub.HealthDetections.HistoryTest do
 
   @moduletag :tmp_dir
 
-  # Midday, so each day's bounds are well clear of the rows below.
-  @now ~U[2026-11-17 12:00:00.000000Z]
+  # Midday, so each day's bounds are well clear of the rows below. Yesterday's
+  # rather than a fixed day's: ClickHouse keeps health history for 90 days, and
+  # can drop an older row as it's written.
+  @now Date.utc_today() |> Date.add(-1) |> DateTime.new!(~T[12:00:00.000000])
 
   setup %{tmp_dir: tmp_dir} do
     user = Fixtures.user_fixture()
@@ -26,35 +28,37 @@ defmodule NervesHub.HealthDetections.HistoryTest do
     %{user: user, org: org, org_key: org_key, product: product, firmware: firmware, devices: devices}
   end
 
-  defp at(day, hour), do: DateTime.new!(Date.new!(2026, 11, day), Time.new!(hour, 0, 0, {0, 6}), "Etc/UTC")
+  # Counting back from the day of `@now`.
+  defp day(days_ago), do: @now |> DateTime.to_date() |> Date.add(-days_ago)
+  defp at(days_ago, hour), do: DateTime.new!(day(days_ago), Time.new!(hour, 0, 0, {0, 6}))
 
   describe "statuses/4" do
     test "counts each device at its worst each day, and over the period", %{product: product, devices: [a, b, _c]} do
       Fixtures.health_history_fixture([
         # Warning from before the period, Unhealthy for a day, then healthy again.
-        {a, "warning", at(10, 12)},
-        {a, "unhealthy", at(12, 6)},
-        {a, "healthy", at(13, 6)},
+        {a, "warning", at(7, 12)},
+        {a, "unhealthy", at(5, 6)},
+        {a, "healthy", at(4, 6)},
         # Warning since yesterday morning.
-        {b, "warning", at(16, 10)}
+        {b, "warning", at(1, 10)}
       ])
 
       assert {:ok, statuses} = History.statuses(product, 7, "Etc/UTC", @now)
 
-      assert Enum.map(statuses.days, &{&1.date.day, &1.unhealthy, &1.warning}) == [
-               {11, 0, 1},
-               {12, 1, 0},
-               {13, 1, 0},
-               {14, 0, 0},
-               {15, 0, 0},
-               {16, 0, 1},
-               {17, 0, 1}
+      assert Enum.map(statuses.days, &{&1.date, &1.unhealthy, &1.warning}) == [
+               {day(6), 0, 1},
+               {day(5), 1, 0},
+               {day(4), 1, 0},
+               {day(3), 0, 0},
+               {day(2), 0, 0},
+               {day(1), 0, 1},
+               {day(0), 0, 1}
              ]
 
       assert %{unhealthy: 1, warning: 1} = statuses
 
-      # From leaving healthy on the 10th to healthy again on the 13th.
-      assert statuses.median_seconds == DateTime.diff(at(13, 6), at(10, 12))
+      # From leaving healthy seven days ago to healthy again four days ago.
+      assert statuses.median_seconds == DateTime.diff(at(4, 6), at(7, 12))
     end
 
     test "counts a device held Unhealthy or Warning since before the history's 90 days", context do
@@ -71,23 +75,23 @@ defmodule NervesHub.HealthDetections.HistoryTest do
 
     test "goes by the history for a device that has any", %{product: product, devices: [a | _devices]} do
       {:ok, _} = Fixtures.device_health_fixture(%{"device_id" => a.id, "status" => :unhealthy, "status_reasons" => %{}})
-      Fixtures.health_history_fixture([{a, "unhealthy", at(16, 10)}])
+      Fixtures.health_history_fixture([{a, "unhealthy", at(1, 10)}])
 
       assert {:ok, statuses} = History.statuses(product, 7, "Etc/UTC", @now)
       assert Enum.map(statuses.days, & &1.unhealthy) == [0, 0, 0, 0, 0, 1, 1]
     end
 
     test "puts a day in the member's time zone", %{product: product, devices: [a | _devices]} do
-      # 11pm on the 14th in UTC is 11am on the 15th in Auckland.
-      Fixtures.health_history_fixture([{a, "unhealthy", at(14, 23)}, {a, "healthy", at(15, 1)}])
+      # 11pm three days ago in UTC is around midday two days ago in Auckland.
+      Fixtures.health_history_fixture([{a, "unhealthy", at(3, 23)}, {a, "healthy", at(2, 1)}])
 
       assert {:ok, %{days: days}} = History.statuses(product, 7, "Pacific/Auckland", @now)
 
-      assert [{15, 1}] = for(%{unhealthy: 1} = day <- days, do: {day.date.day, day.unhealthy})
+      assert for(%{unhealthy: 1} = day <- days, do: {day.date, day.unhealthy}) == [{day(2), 1}]
     end
 
     test "has no median without a device back to healthy", %{product: product, devices: [a | _devices]} do
-      Fixtures.health_history_fixture([{a, "warning", at(16, 10)}])
+      Fixtures.health_history_fixture([{a, "warning", at(1, 10)}])
 
       assert {:ok, %{median_seconds: nil}} = History.statuses(product, 7, "Etc/UTC", @now)
     end
@@ -104,11 +108,11 @@ defmodule NervesHub.HealthDetections.HistoryTest do
   describe "changes/3" do
     test "is how many became each status, less those that stopped", %{product: product, devices: [a, b, c]} do
       Fixtures.health_history_fixture([
-        {a, "unhealthy", at(17, 8)},
-        {b, "warning", at(15, 0)},
-        {b, "healthy", at(17, 9)},
+        {a, "unhealthy", at(0, 8)},
+        {b, "warning", at(2, 0)},
+        {b, "healthy", at(0, 9)},
         # Before the day began, so no change within it.
-        {c, "warning", at(16, 10)}
+        {c, "warning", at(1, 10)}
       ])
 
       assert History.changes(product, DateTime.add(@now, -1, :day), @now) == {:ok, %{unhealthy: 1, warning: -1}}
@@ -216,11 +220,11 @@ defmodule NervesHub.HealthDetections.HistoryTest do
         )
       end
 
-      released.(firmware, at(5, 12))
-      assert History.release(product, at(11, 0)) == nil
+      released.(firmware, at(12, 12))
+      assert History.release(product, at(6, 0)) == nil
 
-      released.(newer, at(15, 12))
-      assert History.release(product, at(11, 0)) == %{version: newer.version, at: ~U[2026-11-15 12:00:00Z]}
+      released.(newer, at(2, 12))
+      assert History.release(product, at(6, 0)) == %{version: newer.version, at: DateTime.truncate(at(2, 12), :second)}
     end
   end
 end

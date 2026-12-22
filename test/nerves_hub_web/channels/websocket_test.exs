@@ -1347,7 +1347,7 @@ defmodule NervesHubWeb.WebsocketTest do
       %DeviceConnection{last_seen_at: last_seen_at} =
         Connections.get_latest_for_device(updated_device.id)
 
-      assert Time.diff(DateTime.utc_now(), last_seen_at) < 2
+      assert DateTime.diff(DateTime.utc_now(), last_seen_at) < 2
 
       close_socket_cleanly(socket)
     end

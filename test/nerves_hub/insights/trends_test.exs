@@ -21,7 +21,9 @@ defmodule NervesHub.Insights.TrendsTest do
   @moduletag :tmp_dir
 
   # Midday, so a day's bucket boundaries are well clear of the rows below.
-  @now ~U[2026-11-17 12:00:00.000000Z]
+  # Yesterday's rather than a fixed day's: ClickHouse keeps health history for 90
+  # days, and can drop an older row as it's written.
+  @now Date.utc_today() |> Date.add(-1) |> DateTime.new!(~T[12:00:00.000000])
 
   setup %{tmp_dir: tmp_dir} do
     user = Fixtures.user_fixture()
@@ -128,7 +130,7 @@ defmodule NervesHub.Insights.TrendsTest do
       trends = trends(product, "14d", "Mars/Olympus_Mons")
 
       assert trends.time_zone == "Etc/UTC"
-      assert hd(trends.buckets).from == ~U[2026-11-04 00:00:00Z]
+      assert hd(trends.buckets).from == @now |> DateTime.to_date() |> Date.add(-13) |> DateTime.new!(~T[00:00:00])
     end
   end
 

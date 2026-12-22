@@ -19,7 +19,9 @@ defmodule NervesHub.Devices.ComponentsTest do
   alias NervesHub.Fixtures
   alias Phoenix.Socket.Broadcast
 
-  @now ~U[2026-11-24 12:00:00.000000Z]
+  # Midday yesterday rather than a fixed date: ClickHouse keeps readings for 30
+  # days and history for 90, and can drop an older row as it's written.
+  @now Date.utc_today() |> Date.add(-1) |> DateTime.new!(~T[12:00:00.000000])
 
   setup %{tmp_dir: tmp_dir} do
     user = Fixtures.user_fixture()
@@ -61,6 +63,9 @@ defmodule NervesHub.Devices.ComponentsTest do
       overrides
     )
   end
+
+  # A time on the day of `@now`.
+  defp same_day(time), do: @now |> DateTime.to_date() |> DateTime.new!(time)
 
   defp sync(device_info, components, at \\ @now) do
     {:ok, entries} = Components.parse(components, at)
@@ -171,9 +176,12 @@ defmodule NervesHub.Devices.ComponentsTest do
         entry.last_seen_at
       end
 
-      assert seen.("2026-11-24T10:42:11Z") == ~U[2026-11-24 10:42:11Z]
+      earlier = same_day(~T[10:42:11])
+      later = same_day(~T[14:00:00])
+
+      assert seen.(DateTime.to_iso8601(earlier)) == earlier
       assert seen.("1970-01-01T00:00:00Z") == nil
-      assert seen.("2026-11-24T14:00:00Z") == nil
+      assert seen.(DateTime.to_iso8601(later)) == nil
       assert seen.("yesterday") == nil
     end
   end
@@ -303,10 +311,11 @@ defmodule NervesHub.Devices.ComponentsTest do
     end
 
     test "keeps the last believable last_seen_at", %{device: device, device_info: info} do
-      sync(info, [probe(%{"last_seen_at" => "2026-11-24T11:59:00Z"})])
+      sync(info, [probe(%{"last_seen_at" => DateTime.to_iso8601(same_day(~T[11:59:00]))})])
       sync(info, [probe(%{"reachable" => false})], DateTime.add(@now, 60))
 
-      assert [%{last_seen_at: ~U[2026-11-24 11:59:00.000000Z]}] = Components.list_for_device(device)
+      assert [%{last_seen_at: last_seen_at}] = Components.list_for_device(device)
+      assert last_seen_at == same_day(~T[11:59:00.000000])
     end
 
     test "tells an open device page only when something changed", %{device: device, device_info: info} do
@@ -783,7 +792,7 @@ defmodule NervesHub.Devices.ComponentsTest do
       :ok =
         Components.record_state(
           info,
-          state_change(%{"value" => "locked", "changed_at" => "2026-11-24T11:00:00Z"}),
+          state_change(%{"value" => "locked", "changed_at" => DateTime.to_iso8601(same_day(~T[11:00:00]))}),
           @now
         )
 
