@@ -298,7 +298,8 @@ when adding or removing one.
   [docs/containers.md](docs/containers.md).
 - `component_artifacts.ex` / `component_artifacts/`: the files a product's
   components can be updated to: one version of one `versions` key of one
-  model (`ComponentArtifact`), stored like archives. A file is read before
+  model (`ComponentArtifact`), stored like archives, and uploaded in the web
+  UI or with `POST .../component_artifacts`. A file is read before
   it's stored (`inspect_file/2`): a Zigbee OTA file's header gives the
   manufacturer and version (`ZigbeeOTA`), a UF2 file's blocks give the chip
   family (`UF2`), a gzipped OCI image layout gives a container image's
