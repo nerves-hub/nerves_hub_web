@@ -1322,8 +1322,10 @@ moment a consumer changed.
 - **Compile & Test** — the static gate (compile `--warnings-as-errors`, format,
   `deps.unlock --check-unused`, spellweaver, `credo --min-priority low`,
   dialyzer) plus the full suite, with Postgres + ClickHouse service containers.
-- **Build & Publish Docker image** — builds and pushes the container image
-  (on push, not PRs).
+- **Build & Publish Docker image** — builds the container image, and pushes it
+  (on push, not PRs). It is the only check `main` requires, so it has to fail,
+  not be skipped, when a job it needs fails: GitHub counts a skipped check as
+  passed. A new job that should block a merge goes in its `needs`.
 - **Submit Mix Dependencies** — submits the dependency graph; non-PR events only,
   because submission needs `contents: write`, which pull requests from forks
   don't get.
