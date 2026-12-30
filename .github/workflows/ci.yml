@@ -235,11 +235,25 @@ jobs:
 
     needs: [lint, dialyzer, test, js-test]
 
+    # This is the check `main` requires, and GitHub counts a skipped check as
+    # passed. Without `always()` a failure in any job above skips this one, and
+    # the pull request can be merged. So it always runs, and fails first thing
+    # unless they all passed, which skips every step after.
+    if: ${{ always() }}
+
     permissions:
       contents: read
       packages: write
 
     steps:
+      - name: Check that every other job passed
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        env:
+          RESULTS: ${{ join(needs.*.result, ', ') }}
+        run: |
+          echo "::error::Not every job this one needs passed: $RESULTS"
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@v7
 
