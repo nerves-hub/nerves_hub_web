@@ -134,14 +134,14 @@ The device is only told that it was refused. The node that checked it logs
 | `:signature_mismatch` | It holds the wrong secret for the key, or signed other headers than it sent. |
 | `:malformed_token` | `x-nh-signature` isn't a signed token. |
 | `:invalid_payload` | Signed correctly, but it doesn't hold a string identifier and two integers. |
-| `:key_not_found` | The key doesn't exist or is deactivated, or its product or device is deleted. |
+| `:key_not_found` | The key doesn't exist or is deactivated, its device is deleted, or it is a product key whose product is deleted. A device key whose product is deleted is logged as `:deleted`. |
 | `:bad_identifier` | A device key was used by another device, named in `identifier`. |
 | `:duplicate_device_identifier` | A product key was used by a new device whose identifier is already taken. |
 | `{:missing_header, name}` | It didn't send that header. |
 | `:unsupported_algorithm` | `x-nh-alg` isn't `NH1-HMAC-<digest>-<iterations>-<key length>` with a SHA-1 or SHA-2 digest. |
-| `:key_derivation_out_of_range` | `x-nh-alg` asks for more than 10,000 iterations or a 64 byte key. |
+| `:key_derivation_out_of_range` | `x-nh-alg` asks for no iterations or more than 10,000, or for a key that is empty or longer than 64 bytes. |
 | `:invalid_time_header` | `x-nh-time` isn't a whole number of seconds. |
-| `:shared_secrets_not_enabled` | `DEVICE_SHARED_SECRETS_ENABLED` isn't set. |
+| `:shared_secrets_not_enabled` | `DEVICE_SHARED_SECRETS_ENABLED` isn't `true`. |
 
 An identifier is only logged once the signature has been checked, so it was
 signed by something holding the secret.
