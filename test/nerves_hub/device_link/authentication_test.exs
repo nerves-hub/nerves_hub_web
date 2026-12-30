@@ -225,6 +225,25 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
       assert :ets.match_object(Keys, {{auth.secret, :_, :_, :_, :_}, :_}) == []
     end
 
+    # A device with an RTC and no NTP drifts, and can't be sent a fix until it
+    # connects.
+    test "admits a device whose clock is up to an hour ahead", %{auth: auth} do
+      identifier = Ecto.UUID.generate()
+      headers = Utils.nh1_key_secret_headers(auth, identifier, signed_at: System.os_time(:second) + 3500)
+
+      assert {:ok, %{device_identifier: ^identifier}} =
+               Authentication.authenticate({:shared_secret, Map.new(headers)})
+    end
+
+    test "refuses a device whose clock is further ahead, and says why", %{auth: auth} do
+      ref = :telemetry_test.attach_event_handlers(self(), [[:nerves_hub, :devices, :invalid_auth]])
+      headers = Utils.nh1_key_secret_headers(auth, Ecto.UUID.generate(), signed_at: System.os_time(:second) + 3700)
+
+      assert {:error, :invalid_auth} = Authentication.authenticate({:shared_secret, Map.new(headers)})
+
+      assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _, %{reason: {:error, :signed_in_future}}}
+    end
+
     test "admits a key derivation up to the limits", %{auth: auth} do
       identifier = Ecto.UUID.generate()
 

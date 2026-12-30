@@ -68,7 +68,23 @@ defmodule NervesHub.DeviceLink.SharedSecretTokenTest do
 
       assert SharedSecretToken.verify(@secret, @salt, old, @opts) == {:error, :expired}
       assert SharedSecretToken.verify(@secret, @salt, old, max_age: 180) == {:ok, "a-device"}
-      assert SharedSecretToken.verify(@secret, @salt, ahead, @opts) == {:error, :invalid}
+      assert SharedSecretToken.verify(@secret, @salt, ahead, @opts) == {:error, :signed_in_future}
+    end
+
+    test "allows a token from the future up to the max ahead" do
+      ahead = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil, signed_at: System.os_time(:second) + 120)
+
+      assert SharedSecretToken.verify(@secret, @salt, ahead, @opts ++ [max_ahead: 180]) == {:ok, "a-device"}
+      assert SharedSecretToken.verify(@secret, @salt, ahead, @opts ++ [max_ahead: 60]) == {:error, :signed_in_future}
+    end
+
+    test "expires a token no sooner or later for the max ahead" do
+      now = System.os_time(:second)
+      recent = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil, signed_at: now - 60)
+      old = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil, signed_at: now - 120)
+
+      assert SharedSecretToken.verify(@secret, @salt, recent, @opts ++ [max_ahead: 3600]) == {:ok, "a-device"}
+      assert SharedSecretToken.verify(@secret, @salt, old, @opts ++ [max_ahead: 3600]) == {:error, :expired}
     end
 
     test "refuses a correctly signed identifier that isn't a string" do
