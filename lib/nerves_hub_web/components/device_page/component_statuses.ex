@@ -5,8 +5,8 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentStatuses do
 
   A component has one status (`rows/2`). It's Missing when the device can't
   reach it or stopped listing it, whatever its update says, since the update
-  can't get anywhere until it's back. Otherwise it's how the update its
-  deployment group's current release sent it is going
+  can't get anywhere until it's back. Otherwise it's how its update is going,
+  whether its deployment group's current release or a person sent it
   (`NervesHub.ComponentUpdates.for_device/1`), and Working when there's none,
   or when one was installed on a component that reports no version to check.
   Missing and Update failed need attention, and an update still going is
@@ -203,10 +203,11 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentStatuses do
   end
 
   @doc """
-  What the group's release sends for a key of the component's `versions`, for
-  the panel to say beside the version it reports, as `{release, version}`.
+  What was sent for a key of the component's `versions`, for the panel to say
+  beside the version it reports, as `{release, version}`. The release is `nil`
+  for a version sent by hand.
   """
-  @spec sends(row(), String.t()) :: {String.t(), String.t()} | nil
+  @spec sends(row(), String.t()) :: {String.t() | nil, String.t()} | nil
   def sends(%{component: component, updates: updates}, key) do
     main_key = DeviceComponent.version_key(component.namespace)
 
@@ -548,7 +549,9 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentStatuses do
     ~H"""
     <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
       <p class={["text-label font-medium uppercase", @class]}>{@title}</p>
-      <p class="min-w-0 truncate text-xs text-content-faint">Sent by release {@update.release} of {@update.deployment_group}</p>
+      <p class="min-w-0 truncate text-xs text-content-faint">
+        {if @update.release, do: "Sent by release #{@update.release} of #{@update.deployment_group}", else: "Sent by hand"}
+      </p>
     </div>
     """
   end
@@ -581,7 +584,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentStatuses do
       <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
         <span class="text-content-faint">The device won't try {brings(@component, @update)} again by itself.</span>
         <.link
-          :if={@retry_path}
+          :if={@retry_path && @update.release}
           navigate={@retry_path}
           class="font-medium text-content-strong underline decoration-line-control underline-offset-3 hover:decoration-content-muted"
         >

@@ -146,6 +146,8 @@ defmodule NervesHubWeb.Router do
       post("/reboot", DeviceController, :reboot)
       post("/reconnect", DeviceController, :reconnect)
       post("/upgrade", DeviceController, :upgrade)
+      get("/components", DeviceController, :components)
+      post("/component_version", DeviceController, :send_component_version)
       delete("/penalty", DeviceController, :penalty)
 
       get("/scripts", ScriptController, :index)
@@ -180,6 +182,8 @@ defmodule NervesHubWeb.Router do
           post("/reconnect", DeviceController, :reconnect)
           post("/code", DeviceController, :code)
           post("/upgrade", DeviceController, :upgrade)
+          get("/components", DeviceController, :components)
+          post("/component_version", DeviceController, :send_component_version)
           post("/move", DeviceController, :move)
           delete("/penalty", DeviceController, :penalty)
 

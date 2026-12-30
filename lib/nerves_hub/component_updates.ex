@@ -11,6 +11,9 @@ defmodule NervesHub.ComponentUpdates do
   `installed` component is settled by the next snapshot that lists it
   (`settle/2`).
 
+  A person can also send one device a version by hand (`send_version/3`), which
+  turns its updates Off. While they stay Off, that is all the device is sent.
+
   The device's page reads how they're going from `for_device/1`. Whatever may
   change that (a status, a settled install, a list being sent, a retry)
   sends the page `components:update_status`, on the topic its other component
@@ -22,13 +25,16 @@ defmodule NervesHub.ComponentUpdates do
 
   alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.DeploymentGroupTemplates
+  alias NervesHub.AuditLogs.DeviceTemplates
   alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.ComponentUpdates.ComponentStatus
   alias NervesHub.ComponentUpdates.DeviceUpdate
+  alias NervesHub.DeviceEvents
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.DeviceComponent
+  alias NervesHub.Devices.Updates
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Firmwares.Firmware
   alias NervesHub.ManagedDeployments.DeploymentGroup
@@ -52,34 +58,61 @@ defmodule NervesHub.ComponentUpdates do
   Each has the `update_id` it has on this device, made the first time it is
   sent and kept, so sending the list again names the same updates. A release
   that carries none gives an empty list, so the device drops what an earlier
-  release asked for. `:none` when the device is to be sent nothing: it isn't in
-  an active group, its updates are Off, or it doesn't run its release's
-  firmware yet.
+  release asked for.
+
+  A device whose updates are Off is sent what was sent to it by hand
+  (`send_version/3`) instead. `:none` when the device is to be sent nothing:
+  its updates are Off and nothing was sent by hand, it isn't in an active
+  group, or it doesn't run its release's firmware yet.
   """
   @spec target_versions(pos_integer(), DateTime.t()) :: {:ok, [artifact_payload()]} | :none
   def target_versions(device_id, %DateTime{} = now \\ DateTime.utc_now()) do
-    case current_release_id(device_id) do
-      nil ->
-        :none
+    release_id = current_release_id(device_id)
 
-      release_id ->
-        artifacts =
-          ReleaseComponentArtifact
-          |> where(deployment_release_id: ^release_id)
-          |> join(:inner, [rca], a in assoc(rca, :component_artifact))
-          |> order_by([rca], asc: rca.namespace, asc: rca.vendor, asc: rca.model, asc: rca.key)
-          |> select([_rca, a], a)
-          |> Repo.all()
-
+    sent =
+      if release_id do
+        artifacts = release_artifacts(release_id)
         update_ids = update_ids(device_id, release_id, artifacts, now)
-        expires_at = DateTime.add(now, @url_lifetime_seconds, :second)
+        Enum.map(artifacts, &{&1, Map.fetch!(update_ids, &1.id)})
+      else
+        manual_updates(device_id)
+      end
 
-        # The list may be a new release's, whose updates replace the ones an
-        # open page shows.
-        :ok = announce(device_id)
+    if release_id || sent != [] do
+      expires_at = DateTime.add(now, @url_lifetime_seconds, :second)
 
-        {:ok, Enum.map(artifacts, &artifact_payload(&1, Map.fetch!(update_ids, &1.id), expires_at))}
+      # The list may be a new release's, whose updates replace the ones an
+      # open page shows.
+      :ok = announce(device_id)
+
+      {:ok, Enum.map(sent, fn {artifact, update_id} -> artifact_payload(artifact, update_id, expires_at) end)}
+    else
+      :none
     end
+  end
+
+  defp release_artifacts(release_id) do
+    ReleaseComponentArtifact
+    |> where(deployment_release_id: ^release_id)
+    |> join(:inner, [rca], a in assoc(rca, :component_artifact))
+    |> order_by([rca], asc: rca.namespace, asc: rca.vendor, asc: rca.model, asc: rca.key)
+    |> select([_rca, a], a)
+    |> Repo.all()
+  end
+
+  # Each artifact sent to the device by hand, with its `update_id`. A node on an
+  # earlier release changes the mode without deleting these, so only a device
+  # whose updates are Off is sent them. An artifact of a product the device has
+  # since left isn't sent.
+  defp manual_updates(device_id) do
+    DeviceUpdate
+    |> where([u], u.device_id == ^device_id and is_nil(u.deployment_release_id))
+    |> join(:inner, [u], d in assoc(u, :device))
+    |> join(:inner, [u, d], a in assoc(u, :component_artifact), on: a.product_id == d.product_id)
+    |> where([_u, d], d.update_mode == ^:off and is_nil(d.deleted_at))
+    |> order_by([_u, _d, a], asc: a.namespace, asc: a.vendor, asc: a.model, asc: a.key)
+    |> select([u, _d, a], {a, u.uuid})
+    |> Repo.all()
   end
 
   # The release a device is sent the components of: its group's current one,
@@ -128,6 +161,102 @@ defmodule NervesHub.ComponentUpdates do
     |> select([u], {u.component_artifact_id, u.uuid})
     |> Repo.all()
     |> Map.new()
+  end
+
+  @doc """
+  Sends `artifact` to one device by hand.
+
+  The device's updates are turned Off, and while they stay Off it is sent only
+  what was sent by hand, one artifact per model (`target_versions/2`). That
+  includes a device that manages its own updates, since it would be sent its
+  release's list too.
+
+  The updates its releases sent are deleted: the device cancels them and never
+  tries their `update_id`s again, so the release has to go out under new ones.
+
+  `{:error, :no_component}` when the device has no component of the artifact's
+  model.
+  """
+  @spec send_version(Device.t(), ComponentArtifact.t(), AuditLogs.actor()) ::
+          {:ok, Device.t()} | {:error, :no_component}
+  def send_version(
+        %Device{product_id: product_id, deleted_at: nil} = device,
+        %ComponentArtifact{product_id: product_id} = artifact,
+        actor
+      ) do
+    model = artifact |> Map.take([:namespace, :vendor, :model]) |> Map.to_list()
+
+    if DeviceComponent |> where(device_id: ^device.id) |> where(^model) |> Repo.exists?() do
+      {:ok, device} =
+        Repo.transact(fn ->
+          # Two sends at once would otherwise each miss the other's update, and
+          # `device` may have been read before its mode last changed.
+          mode =
+            Device
+            |> where(id: ^device.id)
+            |> select([d], d.update_mode)
+            |> lock("FOR NO KEY UPDATE")
+            |> Repo.one!()
+
+          device = %{device | update_mode: mode}
+
+          {:ok, device} =
+            if device.update_mode == :off, do: {:ok, device}, else: Updates.save_update_mode(device, :off, actor)
+
+          _ =
+            DeviceUpdate
+            |> where(device_id: ^device.id)
+            |> where(
+              [u],
+              not is_nil(u.deployment_release_id) or
+                u.component_artifact_id in subquery(ComponentArtifact |> where(^model) |> select([a], a.id))
+            )
+            |> Repo.delete_all()
+
+          DeviceTemplates.audit_component_version_sent(actor, device, artifact)
+          _ = Repo.insert!(%DeviceUpdate{device_id: device.id, component_artifact_id: artifact.id})
+          {:ok, device}
+        end)
+
+      # `save_update_mode/3` announced the device before the commit, when a
+      # listener could still read the old mode.
+      _ = DeviceEvents.updated(device)
+      :ok = ExtensionsPubSub.send_to_extension(device.id, :components, :push_target_versions)
+      :ok = announce(device.id)
+      {:ok, device}
+    else
+      {:error, :no_component}
+    end
+  end
+
+  @doc """
+  Deletes what was sent to a device by hand (`send_version/3`).
+
+  Called in the transaction that changes the device's update mode, whichever way
+  it changes, so nothing sent before is sent again when updates next go Off.
+  Any update its release has goes with them: a list made as the version was sent
+  can have added one after `send_version/3` deleted them, and the device
+  cancelled it.
+  """
+  @spec delete_manual_updates(pos_integer()) :: :ok
+  def delete_manual_updates(device_id) do
+    updates = where(DeviceUpdate, device_id: ^device_id)
+    _ = if updates |> where([u], is_nil(u.deployment_release_id)) |> Repo.exists?(), do: Repo.delete_all(updates)
+
+    :ok
+  end
+
+  @doc """
+  Called once a device's new update mode is committed.
+
+  A device whose updates are on is sent its release's list. Either way the
+  updates its page shows may have changed, which is announced.
+  """
+  @spec update_mode_changed(Device.t()) :: :ok
+  def update_mode_changed(%Device{id: device_id, update_mode: mode}) do
+    if mode != :off, do: :ok = ExtensionsPubSub.send_to_extension(device_id, :components, :send_target_versions)
+
+    announce(device_id)
   end
 
   defp artifact_payload(%ComponentArtifact{} = artifact, update_id, expires_at) do
@@ -433,14 +562,15 @@ defmodule NervesHub.ComponentUpdates do
   `state` is how it's going, or what it came to: `:failed`, whether the device
   said so or the component still reports another version, and `:unconfirmed`
   when it was installed on a component that has never reported the key.
-  `release` is the version of the release that sent it.
+  `release` is the version of the release that sent it, and
+  `deployment_group` its group's name, both `nil` for one sent by hand.
   """
   @type component_update() :: %{
           state: ComponentStatus.status() | :unconfirmed,
           status: ComponentStatus.t(),
           artifact: ComponentArtifact.t(),
-          deployment_group: String.t(),
-          release: String.t()
+          deployment_group: String.t() | nil,
+          release: String.t() | nil
         }
 
   # Which of a component's updates its page shows where it has room for one:
@@ -452,11 +582,11 @@ defmodule NervesHub.ComponentUpdates do
   The updates on each of the device's components, by component id, for its
   page. A component with none has no entry.
 
-  Only the ones its deployment group's current release sent, and the newest
-  retry of each. One that's done isn't here: the component reports the
-  artifact's version, whatever its update last said. Nor is one that was done
-  on a component that has reported another version since, which the rollout
-  counts as pending again.
+  Only the ones its deployment group's current release sent, or a person sent
+  by hand, and the newest retry of each. One that's done isn't here: the
+  component reports the artifact's version, whatever its update last said. Nor
+  is one that was done on a component that has reported another version since,
+  which the rollout counts as pending again.
 
   A component can have an update for each of its `versions` keys. The one to
   show where there's room for one is first.
@@ -466,8 +596,9 @@ defmodule NervesHub.ComponentUpdates do
     standing_query()
     |> where([status: s], s.device_id == ^device_id)
     |> where([status: s], is_nil(s.outcome) or s.outcome != :done)
-    |> join(:inner, [update: u], r in DeploymentRelease, on: r.id == u.deployment_release_id, as: :release)
-    |> join(:inner, [release: r], f in Firmware, on: f.id == r.firmware_id, as: :firmware)
+    |> where([update: u, device: d, artifact: a], not is_nil(u.deployment_release_id) or a.product_id == d.product_id)
+    |> join(:left, [update: u], r in DeploymentRelease, on: r.id == u.deployment_release_id, as: :release)
+    |> join(:left, [release: r], f in Firmware, on: f.id == r.firmware_id, as: :firmware)
     |> select([status: s, artifact: a, group: dg, firmware: f], %{
       status: s,
       artifact: a,
@@ -502,6 +633,40 @@ defmodule NervesHub.ComponentUpdates do
         updates = for_device(device)
         %{components: components, updates: updates, reported_at: reported_at(device, components, updates)}
     end
+  end
+
+  @doc """
+  The device's components and the updates each is due.
+
+  For whatever outside NervesHub waits on them. Unlike `device_components/1`,
+  that includes the updates the device hasn't said anything about yet, as
+  `:pending`.
+  """
+  @spec progress(Device.t()) :: %{
+          components: [DeviceComponent.t()],
+          updates: %{pos_integer() => [%{artifact: ComponentArtifact.t(), state: atom(), status: ComponentStatus.t()}]}
+        }
+  def progress(%Device{id: device_id} = device) do
+    components = Components.list_for_device(device)
+    updates = for_device(device)
+
+    due =
+      case current_release_id(device_id) do
+        nil -> for {artifact, _update_id} <- manual_updates(device_id), do: artifact
+        release_id -> release_artifacts(release_id)
+      end
+
+    pending =
+      for component <- components,
+          artifact <- due,
+          Map.take(component, [:namespace, :vendor, :model]) == Map.take(artifact, [:namespace, :vendor, :model]),
+          component.versions[artifact.key] not in ComponentArtifact.versions(artifact),
+          not Enum.any?(Map.get(updates, component.id, []), &(&1.artifact.id == artifact.id)) do
+        {component.id, %{artifact: artifact, state: :pending, status: %ComponentStatus{}}}
+      end
+
+    pending = Enum.group_by(pending, &elem(&1, 0), &elem(&1, 1))
+    %{components: components, updates: Map.merge(updates, pending, fn _id, going, due -> going ++ due end)}
   end
 
   defp reported_at(device, components, updates) do
@@ -634,13 +799,13 @@ defmodule NervesHub.ComponentUpdates do
       [artifact: a],
       a.product_id == ^product_id and a.namespace == ^namespace and a.vendor == ^vendor and a.model == ^model
     )
-    |> where([status: s], s.outcome == :failed)
+    |> where([status: s, update: u], s.outcome == :failed and not is_nil(u.deployment_release_id))
   end
 
   # The statuses that still say something about a component: from the latest
   # retry of an artifact on the device, sent by the current release of the
-  # device's group, on a component that doesn't report the artifact's version,
-  # or one of its alternate versions, now.
+  # device's group or by hand, on a component that doesn't report the
+  # artifact's version, or one of its alternate versions, now.
   defp standing_query() do
     newer =
       DeviceUpdate
@@ -655,9 +820,13 @@ defmodule NervesHub.ComponentUpdates do
     |> where(not exists(newer))
     |> join(:inner, [update: u], a in ComponentArtifact, on: a.id == u.component_artifact_id, as: :artifact)
     |> join(:inner, [update: u], d in Device, on: d.id == u.device_id and is_nil(d.deleted_at), as: :device)
-    |> join(:inner, [update: u, device: d], dg in DeploymentGroup,
+    |> join(:left, [update: u, device: d], dg in DeploymentGroup,
       on: dg.id == d.deployment_id and dg.current_deployment_release_id == u.deployment_release_id,
       as: :group
+    )
+    |> where(
+      [update: u, device: d, group: dg],
+      not is_nil(dg.id) or (is_nil(u.deployment_release_id) and d.update_mode == ^:off)
     )
     |> join(:inner, [status: s], c in DeviceComponent, on: c.id == s.device_component_id, as: :component)
     |> where(

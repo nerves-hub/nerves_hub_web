@@ -13,6 +13,7 @@ defmodule NervesHub.Devices do
   alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.AuditLogs.DeviceTemplates
+  alias NervesHub.ComponentUpdates
   alias NervesHub.DeviceEvents
   alias NervesHub.DeviceLink
   alias NervesHub.Devices.AdvancedQuery
@@ -1683,6 +1684,9 @@ defmodule NervesHub.Devices do
 
   `kind` says what sort of change it is, for the icon the device's Activity
   tab draws (see `NervesHub.AuditLogs.AuditLog.kinds/0`).
+
+  A change of update mode also drops the component versions sent to the device
+  by hand (`ComponentUpdates.delete_manual_updates/1`).
   """
   @spec update_device_with_audit(Device.t(), map(), AuditLogs.actor() | Device.t(), String.t(), AuditLog.kind()) ::
           {:ok, Device.t()} | {:error, any(), any(), any()}
@@ -1690,6 +1694,10 @@ defmodule NervesHub.Devices do
     Multi.new()
     |> Multi.run(:update_with_audit, fn _, _ ->
       update_device(device, params, broadcast: false)
+    end)
+    |> Multi.run(:manual_updates, fn _, %{update_with_audit: updated} ->
+      if updated.update_mode != device.update_mode, do: :ok = ComponentUpdates.delete_manual_updates(device.id)
+      {:ok, nil}
     end)
     |> Multi.run(:audit_device, fn _, _ ->
       AuditLogs.audit(actor, device, description, kind: kind)

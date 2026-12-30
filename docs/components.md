@@ -527,13 +527,17 @@ NervesHub sends `components:target_versions` only:
   updates the door locks, or its paused group is resumed. A release with new
   firmware is sent when the device joins again on that firmware.
 - **When a person retries** one of its components from the web UI.
+- **When a person sends it a version by hand** (see
+  [Sending a version by hand](#sending-a-version-by-hand)), or its updates are
+  turned back on.
 
 A device can also ask for it with
 [`components:request_target_versions`](#componentsrequest_target_versions).
 
 A device in a paused group, or whose firmware updates are Off, is sent
-nothing, and keeps what it had. Automatic and Device managed devices are sent the same list, since the
-update mode only decides how a firmware update starts.
+nothing, and keeps what it had, unless a person sent it a version by hand.
+Automatic and Device managed devices are sent the same list, since the update
+mode only decides how a firmware update starts.
 
 Each message is the whole list, never a change, for the reason snapshots are:
 a missed change would leave a device installing something nobody wants any
@@ -545,6 +549,35 @@ firmware update stops its component updates itself (see
 [What the device does with it](#what-the-device-does-with-it)). A device that
 leaves its group, or has its updates turned Off, is sent nothing and finishes
 what it has until it next joins.
+
+### Sending a version by hand
+
+A person with `device:push-update` can send one device one of its product's
+artifacts, to test a build on it: Send a version in a component's panel on the
+device page, or `POST .../devices/:identifier/component_version` with the
+artifact's `uuid`. The device must have a component of the artifact's
+model.
+
+- The device's updates are turned Off, so it gets nothing from its release,
+  firmware included. That includes a Device managed device, which has to be made
+  Device managed again afterwards.
+- While they stay Off, its list holds only what was sent by hand, one artifact
+  per model. As with any list, the device cancels what it hasn't started that
+  the list leaves out. Deleting the artifact only keeps it from being sent
+  again: a device that already has it on its list isn't told.
+- Turning its updates back on sends the release's list again, all of it under
+  new `update_id`s, since the device never tries one it cancelled again. A
+  device that has no release to follow is sent nothing, and keeps what it has.
+  Components already reporting the release's version are left alone, as ever.
+
+### Following an update from outside
+
+`GET .../devices/:identifier/components` says how the updates a device is due are
+going, whether its release or a person sent them. An update is `pending` until
+the device says something about it, and one that is done isn't listed: the
+component reports the version instead, which for a container image can be any of
+the artifact's `alternate_versions`. So a component has settled once every update
+left on it is `failed` or `unconfirmed`, or none is left.
 
 ### Workflow steps
 
@@ -587,7 +620,7 @@ towards a step's failure tolerance, are left for later.
 
 | Field | Notes |
 | --- | --- |
-| `update_id` | A UUID for this artifact on this device. Every status about it carries it. It changes only when the release changes or a person retries it. |
+| `update_id` | A UUID for this artifact on this device. Every status about it carries it. It changes only when the release changes, a person retries it, or a person sends the device a version by hand. |
 | `namespace`, `vendor`, `model` | The model the artifact is for. |
 | `key` | The `versions` key the artifact fills. |
 | `version` | What a component should report under `key` once it runs the artifact, compared exactly as written. |
@@ -630,8 +663,8 @@ its platform's manifest digest rather than the index's. Any of them counts as
 `version`.
 
 Artifacts aren't signed, unlike firmware. `sha256` and a pinned digest only
-prove the device got what NervesHub named, so anybody who can make a release
-can send any artifact. A device that needs more checks it against a key of
+prove the device got what NervesHub named, so anybody who can make a release,
+or send one device a version by hand, can send any artifact. A device that needs more checks it against a key of
 its own, as a bootloader that only takes signed images does. See
 [containers.md](containers.md#on-the-device).
 
@@ -675,8 +708,8 @@ its own has expired.
 The device retries, not NervesHub. It decides how many times and how long to
 wait in between, and reports each failure it will try again as `retrying`.
 Once it gives up, it reports `failed` and never tries that `update_id` on that
-component again. A person can retry it from the web UI, which sends the
-artifact again with a new `update_id`.
+component again. A person can retry it from the web UI, or send it
+again if it was sent by hand, which sends the artifact with a new `update_id`.
 
 Wait longer between each try, so a fleet doesn't hammer a download that is
 failing for all of it, and don't retry `not_applicable`, which will fail the

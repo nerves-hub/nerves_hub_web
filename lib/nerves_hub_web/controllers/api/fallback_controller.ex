@@ -298,6 +298,13 @@ defmodule NervesHubWeb.API.FallbackController do
     })
   end
 
+  def call(conn, {:error, :no_component}) do
+    conn
+    |> put_status(:unprocessable_entity)
+    |> put_view(ErrorJSON)
+    |> render(:"422", %{reason: "The device has no component of this artifact's model."})
+  end
+
   def call(conn, {:error, :invalid_member}) do
     conn
     |> put_status(422)

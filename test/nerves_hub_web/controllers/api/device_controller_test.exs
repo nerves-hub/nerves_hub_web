@@ -2731,6 +2731,49 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
     end
   end
 
+  describe "send a component version" do
+    setup %{user: user, org: org, tmp_dir: tmp_dir} do
+      product = Fixtures.product_fixture(user, org)
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      device = Fixtures.device_fixture(org, product, firmware)
+
+      Fixtures.device_components_fixture(device, [
+        %{"namespace" => "zwave", "vendor" => "0129", "model" => "lock", "serial" => "a", "versions" => %{}}
+      ])
+
+      model = %{namespace: "zwave", vendor: "0129", model: "lock"}
+      artifact = Fixtures.component_artifact_fixture(product, user, model, %{"version" => "2.3.0-rc.1"})
+
+      %{product: product, device: device, artifact: artifact}
+    end
+
+    test "sends it and turns the device's updates off", %{conn: conn, org: org, product: product} = context do
+      path = ~p"/api/orgs/#{org.name}/products/#{product.name}/devices/#{context.device.identifier}/component_version"
+
+      assert response(post(conn, path, %{uuid: context.artifact.uuid}), 204)
+      assert Repo.reload!(context.device).update_mode == :off
+
+      assert {:ok, [%{"version" => "2.3.0-rc.1"}]} = NervesHub.ComponentUpdates.target_versions(context.device.id)
+    end
+
+    test "another product's artifact isn't found", %{conn: conn, user: user, org: org, device: device} = context do
+      other = Fixtures.product_fixture(user, org, %{name: "other"})
+      context.artifact |> Ecto.Changeset.change(product_id: other.id) |> Repo.update!()
+      path = ~p"/api/devices/#{device.identifier}/component_version"
+
+      assert json_response(post(conn, path, %{uuid: context.artifact.uuid}), 404)
+      assert Repo.reload!(device).update_mode == :automatic
+    end
+
+    test "needs the permission to send firmware", %{conn2: conn, device: device, artifact: artifact} do
+      assert_error_sent(404, fn ->
+        post(conn, ~p"/api/devices/#{device.identifier}/component_version", %{uuid: artifact.uuid})
+      end)
+      |> assert_authorization_error(404)
+    end
+  end
+
   describe "move device to a new product" do
     test "success, with nested url", %{conn: conn, user: user, org: org, tmp_dir: tmp_dir} do
       product = Fixtures.product_fixture(user, org)
@@ -3179,6 +3222,8 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
         {:post, ~p"/api/devices/#{device.identifier}/reboot", %{}},
         {:post, ~p"/api/devices/#{device.identifier}/reconnect", %{}},
         {:post, ~p"/api/devices/#{device.identifier}/upgrade", %{uuid: firmware.uuid}},
+        {:get, ~p"/api/devices/#{device.identifier}/components", %{}},
+        {:post, ~p"/api/devices/#{device.identifier}/component_version", %{uuid: Ecto.UUID.generate()}},
         {:delete, ~p"/api/devices/#{device.identifier}/penalty", %{}},
         {:get, ~p"/api/devices/#{device.identifier}/scripts", %{}},
         {:post, ~p"/api/devices/#{device.identifier}/scripts/#{script.id}", %{}},
@@ -3241,6 +3286,7 @@ defmodule NervesHubWeb.API.DeviceControllerTest do
         {:post, "/reconnect", %{}},
         {:post, "/code", %{body: "boop"}},
         {:post, "/upgrade", %{uuid: firmware.uuid}},
+        {:post, "/component_version", %{uuid: Ecto.UUID.generate()}},
         {:delete, "/penalty", %{}},
         {:post, "/scripts/#{script.id}", %{}}
       ]

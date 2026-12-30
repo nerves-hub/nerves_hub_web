@@ -7,8 +7,10 @@ defmodule NervesHub.ComponentUpdatesTest do
   alias NervesHub.ComponentArtifacts
   alias NervesHub.ComponentUpdates
   alias NervesHub.ComponentUpdates.ComponentStatus
+  alias NervesHub.ComponentUpdates.DeviceUpdate
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Components
+  alias NervesHub.Devices.Updates
   alias NervesHub.Extensions.PubSub, as: ExtensionsPubSub
   alias NervesHub.Fixtures
   alias NervesHub.ManagedDeployments
@@ -612,6 +614,218 @@ defmodule NervesHub.ComponentUpdatesTest do
 
     assert ComponentStatus.since(%ComponentStatus{status_since: since, updated_at: updated_at}) == since
     assert ComponentStatus.since(%ComponentStatus{status_since: nil, updated_at: updated_at}) == updated_at
+  end
+
+  describe "send_version/3" do
+    setup %{product: product, user: user} do
+      %{test_build: Fixtures.component_artifact_fixture(product, user, @lock, %{"version" => "2.3.0-rc.1"})}
+    end
+
+    test "sends the device only the artifact, at once, with its updates turned off", context do
+      %{device: device, user: user, test_build: test_build} = context
+      :ok = Phoenix.PubSub.subscribe(NervesHub.PubSub, "device:#{device.id}:extensions")
+      release_update_id = update_id(device)
+
+      assert {:ok, %{update_mode: :off}} = ComponentUpdates.send_version(device, test_build, user)
+
+      assert_receive {NervesHub.Extensions.Components, :push_target_versions}
+      assert {:ok, [%{"version" => "2.3.0-rc.1", "update_id" => sent_id}]} = ComponentUpdates.target_versions(device.id)
+      refute sent_id == release_update_id
+
+      assert device |> AuditLogs.logs_for() |> Enum.take(2) |> Enum.map(& &1.description) == [
+               "User #{user.name} pushed 0129/lock firmware 2.3.0-rc.1 to device #{device.identifier}",
+               "User #{user.name} set the update mode for device #{device.identifier} to off"
+             ]
+    end
+
+    test "what was sent stays behind when the device moves to another product", context do
+      %{device: device, user: user, org: org} = context
+      {:ok, device} = ComponentUpdates.send_version(device, context.test_build, user)
+      other = Fixtures.product_fixture(user, org, %{name: "other"})
+      {:ok, device} = device |> Ecto.Changeset.change(product_id: other.id) |> Repo.update()
+
+      assert ComponentUpdates.target_versions(device.id) == :none
+      assert ComponentUpdates.for_device(device) == %{}
+    end
+
+    test "leaves updates on when it can't be sent", %{device: device, user: user, test_build: test_build} do
+      Repo.delete!(test_build)
+
+      assert_raise Ecto.ConstraintError, fn -> ComponentUpdates.send_version(device, test_build, user) end
+      assert Repo.reload!(device).update_mode == :automatic
+    end
+
+    test "turns off a device that manages its own updates too", context do
+      {:ok, device} = context.device |> Ecto.Changeset.change(update_mode: :device_managed) |> Repo.update()
+
+      assert {:ok, %{update_mode: :off}} = ComponentUpdates.send_version(device, context.test_build, context.user)
+    end
+
+    test "turns updates off when they came back on after the device was read", context do
+      stale = %{context.device | update_mode: :off}
+
+      assert {:ok, %{update_mode: :off}} = ComponentUpdates.send_version(stale, context.test_build, context.user)
+      assert Repo.reload!(stale).update_mode == :off
+    end
+
+    test "sending the same version again gives it a new update_id", context do
+      {:ok, device} = ComponentUpdates.send_version(context.device, context.test_build, context.user)
+      first = update_id(device)
+      {:ok, device} = ComponentUpdates.send_version(device, context.test_build, context.user)
+
+      refute update_id(device) == first
+    end
+
+    test "replaces what was sent for the same model, and shows as sent by hand", context do
+      %{device: device, device_info: device_info, user: user, product: product} = context
+      report(device_info, update_id(device), "a", "failed", %{"reason" => "rejected"})
+      {:ok, device} = ComponentUpdates.send_version(device, context.artifact, user)
+      {:ok, device} = ComponentUpdates.send_version(device, context.test_build, user)
+      assert {:ok, [%{"version" => "2.3.0-rc.1"}]} = ComponentUpdates.target_versions(device.id)
+
+      report(device_info, update_id(device), "a", "failed", %{"reason" => "rejected"})
+      assert %{"a" => [%{state: :failed, release: nil, deployment_group: nil}]} = shown(device)
+      assert {[], 0} = ComponentUpdates.failures(product, @lock, 10)
+    end
+
+    test "turning updates back on sends the release again, under a new update_id", context do
+      %{device: device, device_info: device_info, user: user} = context
+      release_update_id = update_id(device)
+      {:ok, device} = ComponentUpdates.send_version(device, context.test_build, user)
+      report(device_info, update_id(device), "a", "installing")
+      :ok = Phoenix.PubSub.subscribe(NervesHub.PubSub, "device:#{device.id}:extensions")
+
+      {:ok, device} = Updates.enable_updates(device, user)
+
+      assert_receive {NervesHub.Extensions.Components, :send_target_versions}
+      assert {:ok, [%{"version" => "2.2.2", "update_id" => again}]} = ComponentUpdates.target_versions(device.id)
+      refute again == release_update_id
+      assert shown(device) == %{"a" => [], "b" => []}
+    end
+
+    test "the release's updates of other models go out again under new update_ids too", context do
+      %{device: device, device_info: device_info, user: user, product: product} = context
+      sensor = %{namespace: "zwave", vendor: "0129", model: "sensor"}
+      sensor_component = %{"namespace" => "zwave", "vendor" => "0129", "model" => "sensor", "serial" => "s"}
+      Fixtures.device_components_fixture(device, [door_lock("a", %{"firmware" => "2.2.1"}), sensor_component])
+
+      test_build =
+        Fixtures.component_artifact_fixture(product, user, sensor, %{"version" => "1.1.0-rc.1"})
+
+      release_update_id = update_id(device)
+
+      {:ok, device} = ComponentUpdates.send_version(device, test_build, user)
+      cancelled = %{"update_id" => release_update_id, "serial" => "a", "status" => "failed", "reason" => "cancelled"}
+      assert ComponentUpdates.record_status(device_info, cancelled) == :ignored
+      {:ok, device} = Updates.enable_updates(device, user)
+
+      refute update_id(device) == release_update_id
+      assert %{"a" => []} = shown(device)
+    end
+
+    test "an update its release's list added as the version was sent isn't used again", context do
+      %{device: device, user: user} = context
+      release_update = Repo.get_by!(DeviceUpdate, uuid: update_id(device))
+      {:ok, device} = ComponentUpdates.send_version(device, context.test_build, user)
+      %{uuid: cancelled} = Repo.insert!(%{release_update | id: nil, uuid: Ecto.UUID.generate()})
+      {:ok, device} = Updates.enable_updates(device, user)
+
+      refute update_id(device) == cancelled
+    end
+
+    test "a device turned off again later isn't sent what was sent by hand before", context do
+      %{device: device, user: user} = context
+      {:ok, device} = ComponentUpdates.send_version(device, context.test_build, user)
+      {:ok, device} = Updates.set_update_mode(device, :device_managed, user)
+      {:ok, device} = Updates.disable_updates(device, user)
+
+      assert ComponentUpdates.target_versions(device.id) == :none
+    end
+
+    test "what a node on an earlier release left behind isn't shown or sent again", context do
+      %{device: device, device_info: device_info, user: user} = context
+      {:ok, device} = ComponentUpdates.send_version(device, context.test_build, user)
+      report(device_info, update_id(device), "a", "failed", %{"reason" => "rejected"})
+
+      # It turns updates on without deleting what was sent by hand.
+      device = device |> Ecto.Changeset.change(update_mode: :automatic) |> Repo.update!()
+      assert shown(device) == %{"a" => [], "b" => []}
+
+      {:ok, device} = Updates.disable_updates(device, user)
+      assert ComponentUpdates.target_versions(device.id) == :none
+    end
+
+    test "tells the device's connection its updates are off once that is saved", context do
+      :ok = Phoenix.PubSub.subscribe(NervesHub.PubSub, "device:#{context.device.id}")
+      {:ok, _device} = ComponentUpdates.send_version(context.device, context.test_build, context.user)
+
+      # Once inside the transaction, and again after it.
+      assert_receive %Broadcast{event: "updated"}
+      assert_receive %Broadcast{event: "updated"}
+    end
+
+    test "turning on a device nothing was sent to by hand keeps its updates", %{device: device, user: user} do
+      before = update_id(device)
+      {:ok, device} = Updates.disable_updates(device, user)
+      {:ok, device} = Updates.enable_updates(device, user)
+
+      assert update_id(device) == before
+    end
+  end
+
+  describe "progress/1" do
+    test "an update the device hasn't mentioned is pending, until it does", context do
+      %{device: device, device_info: device_info} = context
+      assert %{"a" => [{"2.2.2", :pending}], "b" => [{"2.2.2", :pending}]} = progress(device)
+
+      report(device_info, update_id(device), "a", "installing")
+      assert %{"a" => [{"2.2.2", :installing}], "b" => [{"2.2.2", :pending}]} = progress(device)
+
+      snapshot(device_info, [door_lock("a", %{"firmware" => "2.2.2"}), door_lock("b", %{"firmware" => "2.2.2"})])
+      assert progress(device) == %{"a" => [], "b" => []}
+    end
+
+    test "is what was sent by hand while updates are off, and nothing when nothing was", context do
+      %{device: device, user: user, product: product} = context
+      test_build = Fixtures.component_artifact_fixture(product, user, @lock, %{"version" => "2.3.0-rc.1"})
+
+      {:ok, off} = Updates.disable_updates(device, user)
+      assert progress(off) == %{"a" => [], "b" => []}
+
+      {:ok, sent} = ComponentUpdates.send_version(off, test_build, user)
+      assert progress(sent) == %{"a" => [{"2.3.0-rc.1", :pending}], "b" => [{"2.3.0-rc.1", :pending}]}
+
+      {:ok, on} = Updates.enable_updates(sent, user)
+      assert progress(on) == %{"a" => [{"2.2.2", :pending}], "b" => [{"2.2.2", :pending}]}
+    end
+
+    test "keeps a failed update beside one that is pending", %{device: device, device_info: device_info} do
+      report(device_info, update_id(device), "a", "failed", %{"reason" => "rejected"})
+      assert progress(device) == %{"a" => [{"2.2.2", :failed}], "b" => [{"2.2.2", :pending}]}
+    end
+
+    test "is nothing in a paused group", %{device: device, deployment_group: deployment_group, user: user} do
+      {:ok, _} = ManagedDeployments.update_deployment_group(deployment_group, %{is_active: false}, user)
+      assert progress(device) == %{"a" => [], "b" => []}
+    end
+
+    test "is nothing until the device runs its release's firmware", context do
+      %{device: device, deployment_group: deployment_group, user: user, artifact: artifact} = context
+      firmware = Fixtures.firmware_fixture(context.org_key, context.product, %{dir: context.tmp_dir})
+      opts = [component_artifacts: [artifact]]
+
+      {:ok, _} = ManagedDeployments.create_deployment_release(deployment_group, firmware, nil, user, %{}, opts)
+      assert progress(device) == %{"a" => [], "b" => []}
+    end
+
+    defp progress(device) do
+      %{components: components, updates: updates} = ComponentUpdates.progress(device)
+
+      Map.new(components, fn component ->
+        {component.serial,
+         for(update <- Map.get(updates, component.id, []), do: {update.artifact.version, update.state})}
+      end)
+    end
   end
 
   describe "failures/3 and retry_failures/3" do

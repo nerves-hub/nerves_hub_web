@@ -1,4 +1,5 @@
 defmodule NervesHubWeb.API.Schemas.DeviceSchemas do
+  alias NervesHub.ComponentUpdates.ComponentStatus
   alias NervesHubWeb.API.OpenAPI.SchemaHelpers
   alias NervesHubWeb.API.Schemas.DeviceSharedSecretSchemas.DeviceSharedSecretWithSecret
   alias OpenApiSpex.Schema
@@ -89,7 +90,7 @@ defmodule NervesHubWeb.API.Schemas.DeviceSchemas do
         update_mode: %Schema{
           type: :string,
           description:
-            "How the device receives firmware. automatic: pushed by its deployment group. device_managed: the device asks for updates itself. off: neither, only a manual push.",
+            "How the device receives firmware. automatic: pushed by its deployment group. device_managed: the device asks for updates itself. off: neither, only a manual push of firmware or a component version.",
           enum: ["off", "automatic", "device_managed"]
         },
         managed_updates_allowed: %Schema{
@@ -273,7 +274,7 @@ defmodule NervesHubWeb.API.Schemas.DeviceSchemas do
         update_mode: %Schema{
           type: :string,
           description:
-            "How the device receives firmware. automatic: pushed by its deployment group. device_managed: the device asks for updates itself. off: neither, only a manual push.",
+            "How the device receives firmware. automatic: pushed by its deployment group. device_managed: the device asks for updates itself. off: neither, only a manual push of firmware or a component version.",
           enum: ["off", "automatic", "device_managed"]
         },
         connecting_code: %Schema{
@@ -379,6 +380,115 @@ defmodule NervesHubWeb.API.Schemas.DeviceSchemas do
       required: [:uuid],
       example: %{
         "uuid" => "d9f8c63a-1234-5678-abcd-ef0123456789"
+      }
+    })
+  end
+
+  defmodule DeviceComponentUpdate do
+    OpenApiSpex.schema(%{
+      title: "DeviceComponentUpdate",
+      description: "How one update to a Device's component is going",
+      type: :object,
+      properties: %{
+        key: %Schema{type: :string, description: "What it updates, a key of versions"},
+        version: %Schema{type: :string},
+        label: %Schema{
+          type: :string,
+          nullable: true,
+          description: "The artifact's label: for a container image, usually its tag"
+        },
+        state: %Schema{
+          type: :string,
+          enum: Enum.map([:pending] ++ ComponentStatus.statuses() ++ [:unconfirmed], &Atom.to_string/1),
+          description: "pending: the Device hasn't said anything about it yet"
+        },
+        progress: %Schema{type: :integer, nullable: true, description: "Percent of the current state"},
+        reason: %Schema{
+          type: :string,
+          nullable: true,
+          enum: Enum.map(ComponentStatus.reasons(), &Atom.to_string/1) ++ [nil],
+          description: "Why it is retrying or failed"
+        },
+        detail: %Schema{type: :string, nullable: true, description: "The Device's own words on the state"}
+      },
+      required: [:key, :version, :label, :state, :progress, :reason, :detail],
+      example: %{
+        "key" => "firmware",
+        "version" => "2.3.0",
+        "label" => nil,
+        "state" => "failed",
+        "progress" => nil,
+        "reason" => "rolled_back",
+        "detail" => "didn't start"
+      }
+    })
+  end
+
+  defmodule DeviceComponent do
+    OpenApiSpex.schema(%{
+      title: "DeviceComponent",
+      description: "One thing a Device is connected to, as it last reported it",
+      type: :object,
+      properties: %{
+        namespace: %Schema{type: :string, description: "The kind of component, such as zigbee or container"},
+        vendor: %Schema{type: :string},
+        model: %Schema{type: :string},
+        serial: %Schema{type: :string, description: "Identifies it on the Device, within its namespace"},
+        name: %Schema{type: :string, nullable: true},
+        status: %Schema{type: :string, enum: ["working", "missing"]},
+        versions: %Schema{
+          type: :object,
+          additionalProperties: %Schema{type: :string},
+          description: "The version of each thing it holds"
+        },
+        state: %Schema{
+          type: :object,
+          additionalProperties: %Schema{type: :string},
+          description: "The named values it last reported"
+        },
+        updates: %Schema{
+          type: :array,
+          description:
+            "The updates it is due that aren't done, from its deployment group's current release or sent by hand. An update that is done isn't listed: versions holds its version.",
+          items: DeviceComponentUpdate
+        }
+      },
+      required: [:namespace, :vendor, :model, :serial, :name, :status, :versions, :state, :updates],
+      example: %{
+        "namespace" => "zwave",
+        "vendor" => "0129",
+        "model" => "lock",
+        "serial" => "0x1a",
+        "name" => "Dock door",
+        "status" => "working",
+        "versions" => %{"firmware" => "2.2.1"},
+        "state" => %{"door" => "closed"},
+        "updates" => [DeviceComponentUpdate.schema().example]
+      }
+    })
+  end
+
+  defmodule DeviceComponentsResponse do
+    OpenApiSpex.schema(%{
+      title: "DeviceComponentsResponse",
+      description: "A Device's components",
+      type: :object,
+      properties: %{data: %Schema{type: :array, items: DeviceComponent}},
+      required: [:data],
+      example: %{"data" => [DeviceComponent.schema().example]}
+    })
+  end
+
+  defmodule DeviceComponentVersionRequest do
+    OpenApiSpex.schema(%{
+      description: "POST body for sending a Device one component artifact by hand",
+      type: :object,
+      properties: %{
+        uuid: %Schema{type: :string, description: "Component artifact UUID", format: :uuid}
+      },
+      required: [:uuid],
+      example: %{
+        "uuid" => "5b1c8a52-6f0d-4a8e-9c3e-2f7d1e4b9a60"
       }
     })
   end

@@ -3,6 +3,9 @@ defmodule NervesHubWeb.API.DeviceController do
 
   alias NervesHub.Accounts
   alias NervesHub.Accounts.Scope
+  alias NervesHub.ComponentArtifacts
+  alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.ComponentUpdates
   alias NervesHub.Consoles
   alias NervesHub.DeviceEvents
   alias NervesHub.Devices
@@ -25,19 +28,19 @@ defmodule NervesHubWeb.API.DeviceController do
 
   require Logger
 
-  plug(:require_membership when action in [:index, :show, :auth, :export])
+  plug(:require_membership when action in [:index, :show, :components, :auth, :export])
   plug(:require_permission, :"device:create" when action in [:create, :bulk_import])
   plug(:require_permission, :"device:update" when action in [:update, :move])
   plug(:require_tags_permission when action in [:update])
   plug(:require_permission, :"device:delete" when action in [:delete])
   plug(:require_permission, :"device:reboot" when action in [:reboot])
   plug(:require_permission, :"device:reconnect" when action in [:reconnect])
-  plug(:require_permission, :"device:push-update" when action in [:upgrade])
+  plug(:require_permission, :"device:push-update" when action in [:upgrade, :send_component_version])
   plug(:require_permission, :"device:clear-penalty-box" when action in [:penalty])
   # Sends keystrokes to the device's console, as someone at the console would.
   plug(:require_permission, :"device:console" when action in [:code])
 
-  plug(RefuseDeletedDevice when action in [:reboot, :reconnect, :upgrade, :penalty, :code])
+  plug(RefuseDeletedDevice when action in [:reboot, :reconnect, :upgrade, :send_component_version, :penalty, :code])
 
   def index(%{assigns: %{current_scope: %{org: org}, product: product}} = conn, params) do
     with {:ok, filters} <- cast_filters(params["filters"]),
@@ -398,6 +401,20 @@ defmodule NervesHubWeb.API.DeviceController do
       with {:ok, _device} <- DeviceEvents.manual_update(device, firmware, Scope.actor(scope), opts) do
         send_resp(conn, :no_content, "")
       end
+    end
+  end
+
+  def components(%{assigns: %{device: device}} = conn, _params) do
+    render(conn, :components, ComponentUpdates.progress(device))
+  end
+
+  def send_component_version(%{assigns: %{device: device, current_scope: scope}} = conn, %{"uuid" => uuid}) do
+    with %ComponentArtifact{} = artifact <- ComponentArtifacts.get(device.product, uuid),
+         {:ok, _device} <- ComponentUpdates.send_version(device, artifact, Scope.actor(scope)) do
+      send_resp(conn, :no_content, "")
+    else
+      nil -> {:error, :not_found}
+      error -> error
     end
   end
 
