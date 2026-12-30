@@ -380,7 +380,7 @@ environment.
 | --- | --- | --- |
 | `FIRMWARE_UPLOAD_BACKEND` | `local` | `local` or `S3`. Any other value raises at boot. |
 | `FIRMWARE_UPLOAD_MAX_SIZE` | `200000000` | Maximum firmware upload size in bytes (200MB). |
-| `ARCHIVE_UPLOAD_MAX_SIZE` | `200000000` | Maximum archive upload size in bytes (200MB). |
+| `ARCHIVE_UPLOAD_MAX_SIZE` | `200000000` | Maximum archive and component artifact upload size in bytes (200MB). |
 
 ### Local backend
 

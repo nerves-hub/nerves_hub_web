@@ -513,6 +513,24 @@ device -> server   components:update_status            {"update_id": "..", "seri
 device -> server   components:request_target_versions  {}
 ```
 
+### Uploading artifacts
+
+A file is uploaded on its model's page in the web UI, or by CI:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" \
+  -F file=@power-controller.uf2 \
+  -F namespace=mcu -F vendor=raspberrypi -F model=rp2350 \
+  -F version=1.5.0 \
+  https://<host>/api/orgs/<org>/products/<product>/component_artifacts
+```
+
+`key` defaults to `firmware`. `version` has to be exactly what a component
+reports under that key once it runs the file. It can be left out for a Zigbee
+OTA file, whose header gives it, and an image archive always uses its own
+digest. `label` and `notes` are optional. A device in the product must already
+report the model. Files are limited to `ARCHIVE_UPLOAD_MAX_SIZE`.
+
 ### When updates are sent
 
 A device is sent the list its deployment group's current release carries, and

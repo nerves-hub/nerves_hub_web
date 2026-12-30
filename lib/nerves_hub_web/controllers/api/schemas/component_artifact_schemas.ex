@@ -94,6 +94,49 @@ defmodule NervesHubWeb.API.Schemas.ComponentArtifactSchemas do
     })
   end
 
+  defmodule ComponentArtifactUploadRequest do
+    OpenApiSpex.schema(%{
+      title: "ComponentArtifactUploadRequest",
+      description: "A component artifact's file and the model it's for, sent as a multipart form",
+      type: :object,
+      required: [:file, :namespace, :vendor, :model],
+      properties: %{
+        file: %Schema{type: :string, format: :binary},
+        namespace: %Schema{type: :string, description: "The model's namespace, as its components report it"},
+        vendor: %Schema{type: :string, description: "The model's vendor, as its components report it"},
+        model: %Schema{type: :string, description: "The model, as its components report it"},
+        key: %Schema{
+          type: :string,
+          default: "firmware",
+          description: "The `versions` key it fills. A Zigbee OTA file and an image archive decide their own"
+        },
+        version: %Schema{
+          type: :string,
+          description:
+            "What a component reports under `key` once it runs the file. Required unless the file is a Zigbee OTA file, which defaults to its header's file version, or an image archive, which always uses its digest"
+        },
+        label: %Schema{
+          type: :string,
+          description: "Shown in place of the version. Defaults to an image archive's tag"
+        },
+        notes: %Schema{type: :string}
+      }
+    })
+  end
+
+  defmodule ComponentArtifactUploadErrorResponse do
+    OpenApiSpex.schema(%{
+      description: """
+      Not stored. Validation failures (no version, or one already uploaded) are
+      keyed by field. A file that can't be read, or isn't for the model,
+      carries a single `detail` message instead.
+      """,
+      type: :object,
+      anyOf: [ChangesetErrorResponse, ErrorResponse],
+      example: %{"errors" => %{"version" => ["is already uploaded"]}}
+    })
+  end
+
   defmodule ImageFromIndexRequest do
     OpenApiSpex.schema(%{
       title: "ImageFromIndexRequest",

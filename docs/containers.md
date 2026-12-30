@@ -172,7 +172,8 @@ which is refused.
 What the index lists is taken on trust, including each platform's manifest
 digest, which counts as done just as a looked-up one does.
 
-**From an uploaded archive.** An OCI image layout, gzipped and uploaded: the
+**From an uploaded archive.** An OCI image layout, gzipped and uploaded, on
+the model's page or [through the API](components.md#uploading-artifacts): the
 output of `docker save` or `podman save --format oci-archive`. NervesHub
 hosts it as it does firmware, and the device downloads it and loads it
 (`docker load`). This is for devices that can't reach the registry, or images
