@@ -630,7 +630,8 @@ defmodule NervesHub.ManagedDeployments do
   The deltas that count are the ones its own devices need: from the firmware each
   device headed for this release is running, to the release's firmware. A release
   no device is headed for needs none, which counts as ready, and so does a group
-  with deltas turned off.
+  with delta updates off, whose devices are sent the whole firmware whatever
+  its deltas say.
   """
   @spec recalculate_release_delta_status(DeploymentRelease.t()) ::
           {:ok, DeploymentRelease.t()} | {:error, Changeset.t()}
@@ -640,7 +641,11 @@ defmodule NervesHub.ManagedDeployments do
   end
 
   # The statuses of the deltas each release's devices need, keyed by release ID.
-  # A release with none has no key.
+  # A release with none has no key, and neither has one in a group with delta
+  # updates off, whose devices are sent the whole firmware whatever its deltas
+  # say. That is read with the devices rather than off a preloaded group, so a
+  # release recalculated just after delta updates were turned on or off sees
+  # the change.
   #
   # A delta event recalculates every release headed for its firmware, which can
   # be a dozen or more across a product's groups, so this asks for all of them
@@ -660,7 +665,7 @@ defmodule NervesHub.ManagedDeployments do
     |> Enum.reject(fn {ids, _join_target} -> ids == [] end)
     |> Enum.flat_map(fn {ids, join_target} ->
       device_firmware_query()
-      |> where([deployment_group: dg], dg.id in ^ids)
+      |> where([deployment_group: dg], dg.id in ^ids and dg.delta_updatable)
       |> join_target.()
       |> where([target_release: tr], tr.id in ^release_ids)
       |> join_release_deltas()
