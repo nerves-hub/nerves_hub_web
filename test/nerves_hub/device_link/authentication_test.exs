@@ -237,11 +237,65 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
 
     test "refuses a device whose clock is further ahead, and says why", %{auth: auth} do
       ref = :telemetry_test.attach_event_handlers(self(), [[:nerves_hub, :devices, :invalid_auth]])
-      headers = Utils.nh1_key_secret_headers(auth, Ecto.UUID.generate(), signed_at: System.os_time(:second) + 3700)
+      identifier = Ecto.UUID.generate()
+      headers = Utils.nh1_key_secret_headers(auth, identifier, signed_at: System.os_time(:second) + 3700)
 
       assert {:error, :invalid_auth} = Authentication.authenticate({:shared_secret, Map.new(headers)})
 
-      assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _, %{reason: {:error, :signed_in_future}}}
+      assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _,
+                       %{reason: :signed_in_future, identifier: ^identifier, clock_offset_seconds: offset}}
+
+      assert offset in 3690..3700
+    end
+
+    test "says how old an expired signature was, and whose", %{auth: auth} do
+      ref = :telemetry_test.attach_event_handlers(self(), [[:nerves_hub, :devices, :invalid_auth]])
+      identifier = Ecto.UUID.generate()
+      headers = Utils.nh1_key_secret_headers(auth, identifier, signed_at: System.os_time(:second) - 180)
+
+      assert {:error, :invalid_auth} = Authentication.authenticate({:shared_secret, Map.new(headers)})
+
+      assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _,
+                       %{reason: :signature_expired, identifier: ^identifier, clock_offset_seconds: offset}}
+
+      assert offset in -190..-180
+    end
+
+    test "says what was wrong with the headers, the key or the signature", %{auth: auth} do
+      ref = :telemetry_test.attach_event_handlers(self(), [[:nerves_hub, :devices, :invalid_auth]])
+      headers = Map.new(Utils.nh1_key_secret_headers(auth, Ecto.UUID.generate()))
+
+      for {headers, reason} <- [
+            {Map.delete(headers, "x-nh-alg"), {:missing_header, "x-nh-alg"}},
+            {Map.delete(headers, "x-nh-key"), {:missing_header, "x-nh-key"}},
+            {Map.delete(headers, "x-nh-time"), {:missing_header, "x-nh-time"}},
+            {Map.delete(headers, "x-nh-signature"), {:missing_header, "x-nh-signature"}},
+            {Map.put(headers, "x-nh-alg", "NH2-HMAC-sha256-1000-32"), :unsupported_algorithm},
+            {Map.put(headers, "x-nh-alg", "NH1-HMAC-md5-1000-32"), :unsupported_algorithm},
+            {Map.put(headers, "x-nh-alg", "NH1-HMAC-sha256-many-32"), :unsupported_algorithm},
+            {Map.put(headers, "x-nh-time", "yesterday"), :invalid_time_header},
+            {Map.put(headers, "x-nh-key", "nhp_unknown"), :key_not_found},
+            {Map.put(headers, "x-nh-key", "nhd_unknown"), :key_not_found},
+            {Map.put(headers, "x-nh-signature", "not a token"), :malformed_token},
+            {Map.put(headers, "x-nh-time", "1000000"), :signature_mismatch}
+          ] do
+        assert {:error, :invalid_auth} = Authentication.authenticate({:shared_secret, headers})
+        assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _, %{reason: ^reason}}
+      end
+    end
+
+    test "names the device that used another device's key", %{auth: auth} do
+      {:ok, %{device_id: device_id}} =
+        Authentication.authenticate({:shared_secret, Map.new(Utils.nh1_key_secret_headers(auth, "its-device"))})
+
+      {:ok, device_key} = Devices.create_shared_secret_auth(Repo.get!(Device, device_id))
+      ref = :telemetry_test.attach_event_handlers(self(), [[:nerves_hub, :devices, :invalid_auth]])
+      headers = Map.new(Utils.nh1_key_secret_headers(device_key, "another-device"))
+
+      assert {:error, :invalid_auth} = Authentication.authenticate({:shared_secret, headers})
+
+      assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _,
+                       %{reason: :bad_identifier, identifier: "another-device"}}
     end
 
     test "admits a key derivation up to the limits", %{auth: auth} do
@@ -280,7 +334,7 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
         headers = Map.new(Utils.nh1_key_secret_headers(auth, identifier))
 
         assert {:error, :invalid_auth} = Authentication.authenticate({:shared_secret, headers})
-        assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _, %{reason: {:error, :invalid}}}
+        assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _, %{reason: :invalid_payload}}
       end
 
       assert Repo.aggregate(Device, :count) == devices
@@ -298,8 +352,7 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
 
         assert {:error, :invalid_auth} = Authentication.authenticate({:shared_secret, headers})
 
-        assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _,
-                         %{reason: {:error, :key_derivation_out_of_range}}}
+        assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _, %{reason: :key_derivation_out_of_range}}
       end
     end
   end

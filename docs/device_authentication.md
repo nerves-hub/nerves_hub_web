@@ -120,8 +120,31 @@ connected until they reconnect.
 The signature carries the time the device signed it, so the device's clock
 matters. It can be up to 90 seconds behind the server's, or up to an hour ahead,
 which leaves room for a device that keeps time with an RTC and no NTP to drift.
-Outside that the device is refused, and logged as `:signature_expired` or
-`:signed_in_future`.
+Outside that the device is refused.
+
+### Why a device was refused
+
+The device is only told that it was refused. The node that checked it logs
+`Device auth failed` with the reason and the key it used (`shared_key`):
+
+| `reason` | What happened |
+|---|---|
+| `:signed_in_future` | Its clock is more than an hour ahead. `identifier` says which device, and `clock_offset_seconds` how far ahead. |
+| `:signature_expired` | It was signed more than 90 seconds ago, usually because its clock is behind. Logged with `identifier` and a negative `clock_offset_seconds`. |
+| `:signature_mismatch` | It holds the wrong secret for the key, or signed other headers than it sent. |
+| `:malformed_token` | `x-nh-signature` isn't a signed token. |
+| `:invalid_payload` | Signed correctly, but it doesn't hold a string identifier and two integers. |
+| `:key_not_found` | The key doesn't exist or is deactivated, or its product or device is deleted. |
+| `:bad_identifier` | A device key was used by another device, named in `identifier`. |
+| `:duplicate_device_identifier` | A product key was used by a new device whose identifier is already taken. |
+| `{:missing_header, name}` | It didn't send that header. |
+| `:unsupported_algorithm` | `x-nh-alg` isn't `NH1-HMAC-<digest>-<iterations>-<key length>` with a SHA-1 or SHA-2 digest. |
+| `:key_derivation_out_of_range` | `x-nh-alg` asks for more than 10,000 iterations or a 64 byte key. |
+| `:invalid_time_header` | `x-nh-time` isn't a whole number of seconds. |
+| `:shared_secrets_not_enabled` | `DEVICE_SHARED_SECRETS_ENABLED` isn't set. |
+
+An identifier is only logged once the signature has been checked, so it was
+signed by something holding the secret.
 
 ## Deleted devices
 

@@ -173,6 +173,24 @@ defmodule NervesHub.LoggerTest do
       assert log =~ "reason=:duplicate_device_identifier"
       assert log =~ "identifier=dev-taken"
     end
+
+    test "says how far off a device's clock is" do
+      metadata = %{
+        auth: :shared_secrets,
+        reason: :signed_in_future,
+        identifier: "dev-fast",
+        clock_offset_seconds: 4000
+      }
+
+      log =
+        capture_log([metadata: [:reason, :identifier, :clock_offset_seconds]], fn ->
+          NHLogger.log_event([:nerves_hub, :devices, :invalid_auth], %{count: 1}, metadata, :ok)
+        end)
+
+      assert log =~ "reason=:signed_in_future"
+      assert log =~ "identifier=dev-fast"
+      assert log =~ "clock_offset_seconds=4000"
+    end
   end
 
   describe "log_event [:nerves_hub, :devices, :connect]" do

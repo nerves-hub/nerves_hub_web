@@ -15,6 +15,11 @@ defmodule NervesHub.DeviceLink.SharedSecretTokenTest do
 
   defp now_ms(), do: System.os_time(:millisecond)
 
+  # Why a token was refused for its age, and whose it was. Its offset is to the
+  # nearest 10 seconds, as time passes between signing and verifying.
+  defp refused_for({:error, {reason, %{identifier: identifier, clock_offset_seconds: offset}}}),
+    do: {reason, identifier, round(offset / 10) * 10}
+
   describe "verify/4 with a token from a device" do
     test "returns the identifier Plug.Crypto signed" do
       token = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil)
@@ -27,7 +32,7 @@ defmodule NervesHub.DeviceLink.SharedSecretTokenTest do
       token = Plug.Crypto.sign(@secret, @salt, "a-device", [cache: nil] ++ opts)
 
       assert SharedSecretToken.verify(@secret, @salt, token, @opts ++ opts) == {:ok, "a-device"}
-      assert SharedSecretToken.verify(@secret, @salt, token, @opts) == {:error, :invalid}
+      assert SharedSecretToken.verify(@secret, @salt, token, @opts) == {:error, :signature_mismatch}
     end
 
     # The payload in the test vector that nerves-hub-link-agent and
@@ -56,26 +61,48 @@ defmodule NervesHub.DeviceLink.SharedSecretTokenTest do
     test "refuses a signature made with another secret or salt" do
       token = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil)
 
-      assert SharedSecretToken.verify("another secret", @salt, token, @opts) == {:error, :invalid}
-      assert SharedSecretToken.verify(@secret, "another salt", token, @opts) == {:error, :invalid}
-      assert SharedSecretToken.verify(@secret, @salt, "not a token", @opts) == {:error, :invalid}
-      assert SharedSecretToken.verify(@secret, @salt, nil, @opts) == {:error, :invalid}
+      assert SharedSecretToken.verify("another secret", @salt, token, @opts) == {:error, :signature_mismatch}
+      assert SharedSecretToken.verify(@secret, "another salt", token, @opts) == {:error, :signature_mismatch}
+      assert SharedSecretToken.verify(@secret, @salt, "not a token", @opts) == {:error, :malformed_token}
+      assert SharedSecretToken.verify(@secret, @salt, nil, @opts) == {:error, :malformed_token}
+    end
+
+    test "tells a token that was never one from a signature that doesn't match" do
+      [algorithm, payload, signature] = String.split(Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil), ".")
+
+      for token <- [
+            "",
+            "#{algorithm}.#{payload}",
+            "#{algorithm}.#{payload}.#{signature}.more",
+            "another.#{payload}.#{signature}",
+            "#{algorithm}.not base64.#{signature}",
+            "#{algorithm}.#{payload}.not base64"
+          ] do
+        assert SharedSecretToken.verify(@secret, @salt, token, @opts) == {:error, :malformed_token}
+      end
+
+      changed = "#{algorithm}.#{Base.url_encode64("changed", padding: false)}.#{signature}"
+      assert SharedSecretToken.verify(@secret, @salt, changed, @opts) == {:error, :signature_mismatch}
     end
 
     test "refuses a token older than the max age, and one from the future" do
       old = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil, signed_at: System.os_time(:second) - 120)
       ahead = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil, signed_at: System.os_time(:second) + 120)
 
-      assert SharedSecretToken.verify(@secret, @salt, old, @opts) == {:error, :expired}
+      assert SharedSecretToken.verify(@secret, @salt, old, @opts) |> refused_for() == {:expired, "a-device", -120}
       assert SharedSecretToken.verify(@secret, @salt, old, max_age: 180) == {:ok, "a-device"}
-      assert SharedSecretToken.verify(@secret, @salt, ahead, @opts) == {:error, :signed_in_future}
+
+      assert SharedSecretToken.verify(@secret, @salt, ahead, @opts) |> refused_for() ==
+               {:signed_in_future, "a-device", 120}
     end
 
     test "allows a token from the future up to the max ahead" do
       ahead = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil, signed_at: System.os_time(:second) + 120)
 
       assert SharedSecretToken.verify(@secret, @salt, ahead, @opts ++ [max_ahead: 180]) == {:ok, "a-device"}
-      assert SharedSecretToken.verify(@secret, @salt, ahead, @opts ++ [max_ahead: 60]) == {:error, :signed_in_future}
+
+      assert SharedSecretToken.verify(@secret, @salt, ahead, @opts ++ [max_ahead: 60]) |> refused_for() ==
+               {:signed_in_future, "a-device", 120}
     end
 
     test "expires a token no sooner or later for the max ahead" do
@@ -84,7 +111,9 @@ defmodule NervesHub.DeviceLink.SharedSecretTokenTest do
       old = Plug.Crypto.sign(@secret, @salt, "a-device", cache: nil, signed_at: now - 120)
 
       assert SharedSecretToken.verify(@secret, @salt, recent, @opts ++ [max_ahead: 3600]) == {:ok, "a-device"}
-      assert SharedSecretToken.verify(@secret, @salt, old, @opts ++ [max_ahead: 3600]) == {:error, :expired}
+
+      assert SharedSecretToken.verify(@secret, @salt, old, @opts ++ [max_ahead: 3600]) |> refused_for() ==
+               {:expired, "a-device", -120}
     end
 
     test "refuses a correctly signed identifier that isn't a string" do
@@ -106,7 +135,7 @@ defmodule NervesHub.DeviceLink.SharedSecretTokenTest do
           ] do
         payload = :erlang.term_to_binary({identifier, now_ms(), 86_400})
 
-        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid}
+        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid_payload}
       end
     end
 
@@ -128,7 +157,7 @@ defmodule NervesHub.DeviceLink.SharedSecretTokenTest do
           ] do
         payload = :erlang.term_to_binary(term)
 
-        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid}
+        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid_payload}
       end
     end
 
@@ -144,7 +173,7 @@ defmodule NervesHub.DeviceLink.SharedSecretTokenTest do
       short_integer = <<131, 104, 3, 109, 8::32, "a-device", 110, 8, 0, 1, 2, 3>>
 
       for payload <- [good <> <<0>>, compressed, overlong, short_integer | truncated] do
-        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid}
+        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid_payload}
       end
     end
 
@@ -160,7 +189,7 @@ defmodule NervesHub.DeviceLink.SharedSecretTokenTest do
             <<131, 104, 3, 109, 8::32, "a-device", atom::binary, 98, 86_400::32>>,
             <<131, 104, 3, 109, 8::32, "a-device", 110, 6, 0, now_ms()::little-48, atom::binary>>
           ] do
-        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid}
+        assert SharedSecretToken.verify(@secret, @salt, token(payload), @opts) == {:error, :invalid_payload}
       end
 
       assert_raise ArgumentError, fn -> String.to_existing_atom(name) end

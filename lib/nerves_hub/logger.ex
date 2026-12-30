@@ -91,6 +91,7 @@ defmodule NervesHub.Logger do
         product_id: metadata[:product_id],
         shared_key: metadata[:shared_key],
         identifier: metadata[:identifier],
+        clock_offset_seconds: metadata[:clock_offset_seconds],
         server_name: metadata[:server_name]
       }
       |> Map.reject(fn {_key, val} -> is_nil(val) end)

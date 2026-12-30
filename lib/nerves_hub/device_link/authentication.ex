@@ -35,6 +35,9 @@ defmodule NervesHub.DeviceLink.Authentication do
   @max_key_iterations 10_000
   @max_key_length 64
 
+  # The digests `:crypto.pbkdf2_hmac/5` takes, as `x-nh-alg` names them.
+  @key_digests %{"sha" => :sha, "sha224" => :sha224, "sha256" => :sha256, "sha384" => :sha384, "sha512" => :sha512}
+
   # This config key predates the move out of NervesHubWeb.DeviceSocket. It is a
   # deployment contract (DEVICE_SHARED_SECRETS_ENABLED maps onto it in
   # runtime.exs), so it stays put rather than being renamed to match this module.
@@ -87,9 +90,8 @@ defmodule NervesHub.DeviceLink.Authentication do
 
   defp identify({:shared_secret, headers}) do
     with :ok <- check_shared_secret_enabled(),
-         {:ok, key, salt, verification_opts} <- decode_from_headers(headers),
+         {:ok, key, salt, signature, verification_opts} <- decode_from_headers(headers),
          {:ok, auth} <- get_shared_secret_auth(key),
-         {:ok, signature} <- Map.fetch(headers, "x-nh-signature"),
          {:ok, identifier} <- SharedSecretToken.verify(auth.secret, salt, signature, verification_opts),
          {:ok, device} <- get_or_maybe_create_device(auth, identifier) do
       _ = mark_last_used(auth)
@@ -109,43 +111,38 @@ defmodule NervesHub.DeviceLink.Authentication do
             :shared_secret
           )
 
-        :telemetry.execute([:nerves_hub, :devices, :invalid_auth], %{count: 1}, %{
-          auth: :shared_secrets,
-          reason: :duplicate_device_identifier,
+        refuse_shared_secret(headers, :duplicate_device_identifier, %{
           org_id: org_id,
           product_id: product_id,
           identifier: identifier
         })
 
-        {:error, :invalid_auth}
+      {:error, {:expired, details}} ->
+        refuse_shared_secret(headers, :signature_expired, details)
 
-      {:error, :expired} ->
-        :telemetry.execute([:nerves_hub, :devices, :invalid_auth], %{count: 1}, %{
-          auth: :shared_secrets,
-          reason: :signature_expired,
-          shared_key: Map.get(headers, "x-nh-key", "*empty*")
-        })
+      {:error, {reason, details}} when is_map(details) ->
+        refuse_shared_secret(headers, reason, details)
 
-        {:error, :invalid_auth}
-
-      error ->
-        :telemetry.execute([:nerves_hub, :devices, :invalid_auth], %{count: 1}, %{
-          auth: :shared_secrets,
-          reason: error,
-          shared_key: Map.get(headers, "x-nh-key", "*empty*")
-        })
-
-        {:error, :invalid_auth}
+      {:error, reason} ->
+        refuse_shared_secret(headers, reason)
     end
   rescue
-    e in ArgumentError ->
-      :telemetry.execute([:nerves_hub, :devices, :invalid_auth], %{count: 1}, %{
+    e in ArgumentError -> refuse_shared_secret(headers, e)
+  end
+
+  # Why a shared secret was refused is only ever recorded here. The device is
+  # told no more than that it was, since it may be somebody guessing.
+  defp refuse_shared_secret(headers, reason, details \\ %{}) do
+    metadata =
+      Map.merge(details, %{
         auth: :shared_secrets,
-        reason: e,
+        reason: reason,
         shared_key: Map.get(headers, "x-nh-key", "*empty*")
       })
 
-      {:error, :invalid_auth}
+    :telemetry.execute([:nerves_hub, :devices, :invalid_auth], %{count: 1}, metadata)
+
+    {:error, :invalid_auth}
   end
 
   @doc "Whether devices may authenticate with an HMAC shared secret."
@@ -244,18 +241,18 @@ defmodule NervesHub.DeviceLink.Authentication do
     end
   end
 
-  defp decode_from_headers(%{"x-nh-alg" => "NH1-HMAC-" <> alg} = headers) do
-    with [digest_str, iter_str, key_len_str] <- String.split(alg, "-"),
-         digest = String.to_existing_atom(String.downcase(digest_str)),
-         {iterations, ""} <- Integer.parse(iter_str),
-         {key_length, ""} <- Integer.parse(key_len_str),
+  defp decode_from_headers(headers) do
+    with {:ok, alg} <- fetch_header(headers, "x-nh-alg"),
+         {:ok, key} <- fetch_header(headers, "x-nh-key"),
+         {:ok, time} <- fetch_header(headers, "x-nh-time"),
+         {:ok, signature} <- fetch_header(headers, "x-nh-signature"),
+         {:ok, digest, iterations, key_length} <- parse_algorithm(alg),
          :ok <- check_key_derivation(iterations, key_length),
-         {signed_at, ""} <- Integer.parse(headers["x-nh-time"]),
-         {:ok, key} <- Map.fetch(headers, "x-nh-key") do
+         {:ok, signed_at} <- parse_time(time) do
       expected_salt = """
       NH1:device-socket:shared-secret:connect
 
-      x-nh-alg=NH1-HMAC-#{alg}
+      x-nh-alg=#{alg}
       x-nh-key=#{key}
       x-nh-time=#{signed_at}
       """
@@ -269,11 +266,35 @@ defmodule NervesHub.DeviceLink.Authentication do
         max_ahead: max_hmac_ahead()
       ]
 
-      {:ok, key, expected_salt, opts}
+      {:ok, key, expected_salt, signature, opts}
     end
   end
 
-  defp decode_from_headers(_headers), do: {:error, :headers_decode_failed}
+  defp fetch_header(headers, name) do
+    case headers do
+      %{^name => value} when is_binary(value) and value != "" -> {:ok, value}
+      _ -> {:error, {:missing_header, name}}
+    end
+  end
+
+  defp parse_algorithm(alg) do
+    with "NH1-HMAC-" <> rest <- alg,
+         [digest, iterations, key_length] <- String.split(rest, "-"),
+         {:ok, digest} <- Map.fetch(@key_digests, String.downcase(digest)),
+         {iterations, ""} <- Integer.parse(iterations),
+         {key_length, ""} <- Integer.parse(key_length) do
+      {:ok, digest, iterations, key_length}
+    else
+      _ -> {:error, :unsupported_algorithm}
+    end
+  end
+
+  defp parse_time(time) do
+    case Integer.parse(time) do
+      {signed_at, ""} -> {:ok, signed_at}
+      _ -> {:error, :invalid_time_header}
+    end
+  end
 
   # The device names its own key derivation in `x-nh-alg`, and the key is
   # derived before the signature can be checked, so a request naming a real key
@@ -292,8 +313,14 @@ defmodule NervesHub.DeviceLink.Authentication do
 
   defp check_key_derivation(_iterations, _key_length), do: {:error, :key_derivation_out_of_range}
 
-  defp get_shared_secret_auth("nhp_" <> _ = key), do: Products.get_shared_secret_auth(key)
-  defp get_shared_secret_auth(key), do: Devices.get_shared_secret_auth(key)
+  # A key that was never issued, one that was deactivated, and one whose product
+  # or device is deleted all look the same here.
+  defp get_shared_secret_auth(key) do
+    with {:error, :not_found} <- fetch_shared_secret_auth(key), do: {:error, :key_not_found}
+  end
+
+  defp fetch_shared_secret_auth("nhp_" <> _ = key), do: Products.get_shared_secret_auth(key)
+  defp fetch_shared_secret_auth(key), do: Devices.get_shared_secret_auth(key)
 
   defp mark_last_used(%Devices.SharedSecretAuth{} = auth), do: Devices.mark_last_used(auth)
   defp mark_last_used(_product_auth), do: :ok
@@ -305,7 +332,8 @@ defmodule NervesHub.DeviceLink.Authentication do
 
   defp get_or_maybe_create_device(%{device: %{identifier: identifier} = device}, identifier), do: {:ok, device}
 
-  defp get_or_maybe_create_device(_auth, _identifier), do: {:error, :bad_identifier}
+  # A device's own key, used by another device.
+  defp get_or_maybe_create_device(_auth, identifier), do: {:error, {:bad_identifier, %{identifier: identifier}}}
 
   defp max_hmac_age() do
     Application.get_env(:nerves_hub, @config_key, [])
