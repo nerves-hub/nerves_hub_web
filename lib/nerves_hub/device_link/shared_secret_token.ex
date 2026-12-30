@@ -33,11 +33,16 @@ defmodule NervesHub.DeviceLink.SharedSecretToken do
   `:key_length`, `:key_digest` and `:max_age`, in seconds. The age the token
   asks for itself is ignored. No derived key is cached.
 
+  Also takes `:max_ahead`, how many seconds in the future a token may be
+  signed, 0 unless given. One signed further ahead is refused as
+  `:signed_in_future`. A token signed ahead stays valid until `:max_age` after
+  the time it was signed for, so for up to `:max_ahead` longer than others.
+
   Raises `ArgumentError` for a key derivation `Plug.Crypto` does not support,
   as `Plug.Crypto.verify/4` did.
   """
   @spec verify(binary(), binary(), binary(), keyword()) ::
-          {:ok, String.t()} | {:error, :invalid | :expired}
+          {:ok, String.t()} | {:error, :invalid | :expired | :signed_in_future}
   def verify(secret, salt, token, opts) when is_binary(secret) and is_binary(salt) and is_binary(token) do
     # Not cached. `Plug.Crypto` keeps derived keys in an ETS table keyed on the
     # salt and never evicts, and this salt carries the signing time, so no two
@@ -54,7 +59,7 @@ defmodule NervesHub.DeviceLink.SharedSecretToken do
 
     with {:ok, payload} <- MessageVerifier.verify(token, key),
          {:ok, identifier, signed_at_ms} <- parse(payload) do
-      case check_age(signed_at_ms, Keyword.fetch!(opts, :max_age)) do
+      case check_age(signed_at_ms, Keyword.fetch!(opts, :max_age), Keyword.get(opts, :max_ahead, 0)) do
         :ok -> {:ok, identifier}
         error -> error
       end
@@ -97,14 +102,16 @@ defmodule NervesHub.DeviceLink.SharedSecretToken do
 
   defp integer(_bytes), do: :error
 
-  # What `Plug.Crypto` does with a token's age.
-  defp check_age(_signed_at_ms, max_age) when max_age <= 0, do: {:error, :expired}
+  # What `Plug.Crypto` does with a token's age, but for `max_ahead`. That only
+  # moves the check for a token from the future: added to `now` it would also
+  # expire every token that much sooner.
+  defp check_age(_signed_at_ms, max_age, _max_ahead) when max_age <= 0, do: {:error, :expired}
 
-  defp check_age(signed_at_ms, max_age) do
+  defp check_age(signed_at_ms, max_age, max_ahead) do
     now = System.os_time(:millisecond)
 
     cond do
-      signed_at_ms > now -> {:error, :invalid}
+      signed_at_ms > now + trunc(max_ahead * 1000) -> {:error, :signed_in_future}
       signed_at_ms + trunc(max_age * 1000) < now -> {:error, :expired}
       true -> :ok
     end

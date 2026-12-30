@@ -25,6 +25,11 @@ defmodule NervesHub.DeviceLink.Authentication do
   # Default 90 seconds max age for the signature
   @default_max_hmac_age 90
 
+  # Default 1 hour a device's clock may be ahead of ours. A device with an RTC
+  # and no NTP drifts, and one running fast has no way back: it can't be sent
+  # an update until it connects. `Plug.Crypto` before 2.2 had no limit.
+  @default_max_hmac_ahead 3600
+
   # The most PBKDF2 work a connecting device may ask for. See
   # `check_key_derivation/2`.
   @max_key_iterations 10_000
@@ -260,7 +265,8 @@ defmodule NervesHub.DeviceLink.Authentication do
         key_iterations: iterations,
         key_digest: digest,
         signed_at: signed_at,
-        max_age: max_hmac_age()
+        max_age: max_hmac_age(),
+        max_ahead: max_hmac_ahead()
       ]
 
       {:ok, key, expected_salt, opts}
@@ -304,5 +310,10 @@ defmodule NervesHub.DeviceLink.Authentication do
   defp max_hmac_age() do
     Application.get_env(:nerves_hub, @config_key, [])
     |> Keyword.get(:max_age, @default_max_hmac_age)
+  end
+
+  defp max_hmac_ahead() do
+    Application.get_env(:nerves_hub, @config_key, [])
+    |> Keyword.get(:max_ahead, @default_max_hmac_ahead)
   end
 end

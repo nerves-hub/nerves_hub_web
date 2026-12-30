@@ -117,6 +117,12 @@ settings page to members with the `manage` or `admin` role. Deactivating one
 refuses new connections with it, but devices already connected with it stay
 connected until they reconnect.
 
+The signature carries the time the device signed it, so the device's clock
+matters. It can be up to 90 seconds behind the server's, or up to an hour ahead,
+which leaves room for a device that keeps time with an RTC and no NTP to drift.
+Outside that the device is refused, and logged as `:signature_expired` or
+`:signed_in_future`.
+
 ## Deleted devices
 
 Deleting a device closes the connection it has open and takes it out of its
