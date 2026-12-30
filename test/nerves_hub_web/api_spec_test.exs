@@ -576,6 +576,42 @@ defmodule NervesHubWeb.ApiSpecTest do
       conn |> post(artifacts, body) |> assert_documented_response() |> json_response(422)
       conn |> post(artifacts, %{body | index: "{}"}) |> assert_documented_response() |> json_response(422)
     end
+
+    test "a device's components, and a version sent to one", %{conn: conn, org: org, product: product} = context do
+      firmware = Fixtures.firmware_fixture(context.org_key, product, %{dir: context.tmp_dir})
+      device = Fixtures.device_fixture(org, product, firmware)
+      lock = %{namespace: "zwave", vendor: "0129", model: "lock"}
+
+      Fixtures.device_components_fixture(device, [
+        %{"namespace" => "zwave", "vendor" => "0129", "model" => "lock", "serial" => "a", "versions" => %{}}
+      ])
+
+      artifact = Fixtures.component_artifact_fixture(product, context.user, lock, %{"version" => "2.3.0"})
+      # A model of the product's that this device has none of.
+      other = Fixtures.device_fixture(org, product, firmware)
+
+      Fixtures.device_components_fixture(other, [
+        %{"namespace" => "zwave", "vendor" => "0129", "model" => "sensor", "serial" => "b", "versions" => %{}}
+      ])
+
+      sensor = %{lock | model: "sensor"}
+      no_component = Fixtures.component_artifact_fixture(product, context.user, sensor, %{"version" => "1.0.0"})
+
+      for path <- [
+            ~p"/api/orgs/#{org.name}/products/#{product.name}/devices/#{device.identifier}",
+            ~p"/api/devices/#{device.identifier}"
+          ] do
+        send = path <> "/component_version"
+        conn |> post(send, %{uuid: artifact.uuid}) |> assert_documented_response() |> response(204)
+        conn |> post(send, %{uuid: Ecto.UUID.generate()}) |> assert_documented_response() |> json_response(404)
+
+        assert %{"errors" => %{"detail" => "The device has no component of this artifact's model."}} =
+                 conn |> post(send, %{uuid: no_component.uuid}) |> assert_documented_response() |> json_response(422)
+
+        assert %{"data" => [%{"updates" => [%{"version" => "2.3.0", "state" => "pending"}]}]} =
+                 conn |> get(path <> "/components") |> assert_documented_response() |> json_response(200)
+      end
+    end
   end
 
   describe "signing keys" do

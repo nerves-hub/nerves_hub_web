@@ -13,6 +13,7 @@ defmodule NervesHub.Devices.Updates do
   alias Ecto.Multi
   alias NervesHub.AuditLogs
   alias NervesHub.AuditLogs.DeviceTemplates
+  alias NervesHub.ComponentUpdates
   alias NervesHub.DeploymentOrchestratorEvents
   alias NervesHub.DeviceEvents
   alias NervesHub.DeviceLink.DeviceInfo
@@ -666,20 +667,22 @@ defmodule NervesHub.Devices.Updates do
   end
 
   @doc """
-  Have the deployment orchestrator consider a device whose new update mode has
-  been committed.
+  Act on a device's new update mode once it has been committed.
 
-  Only a device moved to `:automatic` in a deployment group needs this. It is
-  how a device that opts back in is considered straight away rather than at its
-  next reconnect.
+  The orchestrator considers a device moved to `:automatic` in a deployment
+  group straight away, rather than at its next reconnect. A device whose
+  updates are on is sent its release's components
+  (`ComponentUpdates.update_mode_changed/1`).
   """
   @spec update_mode_committed(Device.t()) :: :ok
-  def update_mode_committed(%Device{update_mode: :automatic, deployment_id: deployment_id} = device)
-      when not is_nil(deployment_id) do
-    DeploymentOrchestratorEvents.device_updated(device)
-  end
+  def update_mode_committed(%Device{} = device) do
+    _ =
+      if device.update_mode == :automatic and device.deployment_id do
+        DeploymentOrchestratorEvents.device_updated(device)
+      end
 
-  def update_mode_committed(%Device{}), do: :ok
+    ComponentUpdates.update_mode_changed(device)
+  end
 
   @doc """
   Return a device to automatic updates because its firmware cannot ask for them.
@@ -700,17 +703,9 @@ defmodule NervesHub.Devices.Updates do
 
     params = %{update_mode: :automatic}
 
-    case Devices.update_device_with_audit(device, params, device, description, :update_mode_changed) do
-      {:ok, device} = result ->
-        _ =
-          if device.deployment_id do
-            DeploymentOrchestratorEvents.device_updated(device)
-          end
-
-        result
-
-      {:error, _, _, _} = result ->
-        result
+    with {:ok, device} <- Devices.update_device_with_audit(device, params, device, description, :update_mode_changed) do
+      _ = update_mode_committed(device)
+      {:ok, device}
     end
   end
 
@@ -762,11 +757,7 @@ defmodule NervesHub.Devices.Updates do
 
     case Devices.update_device_with_audit(device, params, actor, description, :updates_enabled) do
       {:ok, device} = result ->
-        _ =
-          if device.deployment_id do
-            DeploymentOrchestratorEvents.device_updated(device)
-          end
-
+        :ok = update_mode_committed(device)
         result
 
       {:error, _, _, _} = result ->
@@ -779,7 +770,11 @@ defmodule NervesHub.Devices.Updates do
   def disable_updates(%Device{} = device, actor) do
     description = "#{AuditLogs.actor_name(actor)} disabled updates for device #{device.identifier}"
     params = %{update_mode: :off}
-    Devices.update_device_with_audit(device, params, actor, description, :updates_disabled)
+
+    with {:ok, device} <- Devices.update_device_with_audit(device, params, actor, description, :updates_disabled) do
+      :ok = update_mode_committed(device)
+      {:ok, device}
+    end
   end
 
   @doc """

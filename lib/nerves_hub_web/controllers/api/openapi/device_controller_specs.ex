@@ -176,6 +176,8 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
     |> reboot_action(:short)
     |> reconnect_action(:short)
     |> upgrade_action(:short)
+    |> components_action(:short)
+    |> component_version_action(:short)
     |> penalty_action(:short)
     |> send_script_action(:short)
 
@@ -190,6 +192,8 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
     |> reboot_action(:long)
     |> reconnect_action(:long)
     |> upgrade_action(:long)
+    |> components_action(:long)
+    |> component_version_action(:long)
     |> penalty_action(:long)
     |> send_script_action(:long)
   end
@@ -483,6 +487,73 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
     })
   end
 
+  def components_action(openapi, path_structure) do
+    opts = @path_structures[path_structure]
+
+    operation =
+      device_operation(
+        "List a Device's components",
+        :components,
+        opts.parameters,
+        opts.tags,
+        path_structure: path_structure,
+        description: "What the Device last reported it is connected to, and how the updates each is due are going.",
+        response:
+          Map.merge(
+            %{
+              200 => response("Device components response", "application/json", DeviceSchemas.DeviceComponentsResponse)
+            },
+            @not_found_error
+          )
+      )
+
+    add_to_paths(openapi, "#{opts.path_prefix}/components", %OpenApiSpex.PathItem{
+      get: operation
+    })
+  end
+
+  def component_version_action(openapi, path_structure) do
+    opts = @path_structures[path_structure]
+
+    request_body =
+      request_body(
+        "Component version request body",
+        "application/json",
+        DeviceSchemas.DeviceComponentVersionRequest,
+        required: true
+      )
+
+    operation =
+      device_operation(
+        "Send a Device one component artifact by hand",
+        :send_component_version,
+        opts.parameters,
+        opts.tags,
+        path_structure: path_structure,
+        request_body: request_body,
+        description: """
+        Sends the Device one of its product's component artifacts and turns its updates off. Until
+        they are turned on again, the Device is sent only artifacts sent this way, one per model.
+        Refused when the Device has no component of the artifact's model.
+        """,
+        response:
+          @no_content_response
+          |> Map.merge(@not_found_error)
+          |> Map.put(
+            422,
+            response(
+              "Device is deleted, or has no component of the artifact's model",
+              "application/json",
+              ErrorSchemas.ErrorResponse
+            )
+          )
+      )
+
+    add_to_paths(openapi, "#{opts.path_prefix}/component_version", %OpenApiSpex.PathItem{
+      post: operation
+    })
+  end
+
   def penalty_action(openapi, path_structure) do
     opts = @path_structures[path_structure]
 
@@ -753,6 +824,7 @@ defmodule NervesHubWeb.API.OpenAPI.DeviceControllerSpecs do
     %OpenApiSpex.Operation{
       tags: tags,
       summary: summary,
+      description: opts[:description],
       operationId: operation_id("NervesHubWeb.API.DevicesController", operation_id, opts[:path_structure]),
       parameters: parameters,
       requestBody: opts[:request_body],

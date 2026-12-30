@@ -511,6 +511,79 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
     end
   end
 
+  test "sends a version by hand once asked", %{conn: conn, org: org, product: product, device: device} = context do
+    sync(device, [@mcu])
+    [mcu] = Components.list_for_device(device)
+    model = %{namespace: "mcu", vendor: "raspberrypi", model: "rp2350"}
+    Fixtures.component_artifact_fixture(product, context.user, model, %{"version" => "1.5.0-rc.1"})
+
+    conn
+    |> visit(components_path(org, product, device) <> "?component=#{mcu.id}")
+    |> click_button("#component-actions button", "Send a version")
+    |> assert_has("#send-version-dialog", text: "Send a version to Sensor board")
+    |> assert_has("#send-version-dialog option", text: "firmware 1.5.0-rc.1")
+    |> click_button("#send-version-dialog button", "Send version")
+    |> assert_has("#flash-info",
+      text: "Sent 1.5.0-rc.1 to Sensor board. This device's updates are off until you turn them back on."
+    )
+    |> refute_has("#send-version-dialog")
+
+    assert Repo.reload!(device).update_mode == :off
+    assert {:ok, [%{"version" => "1.5.0-rc.1"}]} = NervesHub.ComponentUpdates.target_versions(device.id)
+  end
+
+  test "says when the component has gone since the dialog opened",
+       %{conn: conn, org: org, product: product} = context do
+    sync(context.device, [@mcu])
+    [mcu] = Components.list_for_device(context.device)
+    model = %{namespace: "mcu", vendor: "raspberrypi", model: "rp2350"}
+    Fixtures.component_artifact_fixture(product, context.user, model, %{"version" => "1.5.0-rc.1"})
+
+    session =
+      conn
+      |> visit(components_path(org, product, context.device) <> "?component=#{mcu.id}")
+      |> click_button("#component-actions button", "Send a version")
+
+    Repo.delete!(mcu)
+
+    session
+    |> click_button("#send-version-dialog button", "Send version")
+    |> assert_has("#flash-error", text: "That component has already gone.")
+  end
+
+  test "can't send a version to a deleted device",
+       %{conn: conn, org: org, product: product, device: device} = context do
+    sync(device, [@mcu])
+    [mcu] = Components.list_for_device(device)
+    model = %{namespace: "mcu", vendor: "raspberrypi", model: "rp2350"}
+    artifact = Fixtures.component_artifact_fixture(product, context.user, model, %{"version" => "1.5.0-rc.1"})
+
+    session =
+      conn
+      |> visit(components_path(org, product, device) <> "?component=#{mcu.id}")
+      |> click_button("#component-actions button", "Send a version")
+      |> unwrap(&render_click(&1, "delete", %{}))
+      |> refute_has("#component-actions button", text: "Send a version")
+
+    Process.flag(:trap_exit, true)
+
+    assert {{:function_clause, _}, _} =
+             catch_exit(unwrap(session, &render_click(&1, "send-version", %{"uuid" => artifact.uuid})))
+
+    assert Repo.reload!(device).update_mode == :automatic
+  end
+
+  test "says when no version of the model has been uploaded", %{conn: conn, org: org, product: product, device: device} do
+    sync(device, [@mcu])
+    [mcu] = Components.list_for_device(device)
+
+    conn
+    |> visit(components_path(org, product, device) <> "?component=#{mcu.id}")
+    |> click_button("#component-actions button", "Send a version")
+    |> assert_has("#send-version-dialog", text: "No version of this model has been uploaded.")
+    |> refute_has("#send-version-dialog button", text: "Send version")
+  end
+
   describe "a member with the view role" do
     setup do
       Repo.update_all(OrgUser, set: [role: :view])
@@ -528,6 +601,7 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
         |> assert_has("#component-panel h2", text: "Dock door")
         |> refute_has("button", text: "Forget component")
         |> refute_has("button", text: "look again")
+        |> refute_has("button", text: "Send a version")
 
       Process.flag(:trap_exit, true)
 
@@ -535,6 +609,14 @@ defmodule NervesHubWeb.Live.Devices.Show.ComponentsTabTest do
                catch_exit(unwrap(session, fn view -> render_click(view, "forget-component", %{"id" => door.id}) end))
 
       assert [_] = Components.list_for_device(device)
+    end
+
+    test "can't send a version", %{conn: conn, org: org, product: product, device: device} do
+      session = visit(conn, components_path(org, product, device))
+      Process.flag(:trap_exit, true)
+
+      assert {{%NervesHubWeb.UnauthorizedError{}, _}, _} =
+               catch_exit(unwrap(session, &render_click(&1, "send-version", %{"uuid" => Ecto.UUID.generate()})))
     end
 
     test "can't ask the device to look again", %{conn: conn, org: org, product: product, device: device} do

@@ -26,6 +26,7 @@ defmodule NervesHub.AuditLogs.AuditLog do
     :anomaly_suspected,
     :anomaly_useful,
     :archive_sent,
+    :component_version_sent,
     :deployment_group_mismatch,
     :deployment_group_set,
     :deployment_update_sent,

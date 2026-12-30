@@ -18,10 +18,11 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   left cancels its ClickHouse read.
 
   Asking before Forget goes through `Dialog.confirm/1`, driven by
-  `:forgetting_component`.
+  `:forgetting_component`. Send a version asks the same way, driven by
+  `:sending_version`.
 
   A component is Working, Missing, or somewhere in an update its deployment
-  group's release sent it (`ComponentStatuses`). Its readings and state show
+  group's release or a person sent it (`ComponentStatuses`). Its readings and state show
   in the Reading column, the cards and the panel (`ComponentReadings`), but
   don't change its status. Error and Warning wait for thresholds and faults.
 
@@ -34,14 +35,18 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
 
   use NervesHubWeb, tab_component: :components
 
-  import NervesHubWeb.Components.ComponentPages, only: [model_path: 2]
+  import NervesHubWeb.Components.ComponentPages, only: [model_path: 2, new_version: 1]
 
   alias NervesHub.Accounts
   alias NervesHub.Accounts.Scope
   alias NervesHub.Accounts.User.DisplayPreferences
+  alias NervesHub.ComponentArtifacts
+  alias NervesHub.ComponentArtifacts.ComponentArtifact
+  alias NervesHub.ComponentUpdates
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceComponent
   alias NervesHubWeb.Components.DateTimes
+  alias NervesHubWeb.Components.DeploymentGroups
   alias NervesHubWeb.Components.DevicePage.ComponentReadings
   alias NervesHubWeb.Components.DevicePage.ComponentStatuses
   alias NervesHubWeb.Components.DevicePage.TabNotice
@@ -56,6 +61,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     socket
     |> assign_new(:component_filter, fn -> :all end)
     |> assign_new(:forgetting_component, fn -> nil end)
+    |> assign_new(:sending_version, fn -> nil end)
     |> then(&if(Map.has_key?(&1.assigns, :components), do: &1, else: load_components(&1)))
     |> select_component(params["component"])
     |> cont()
@@ -73,6 +79,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
       :component_series,
       :component_reload,
       :forgetting_component,
+      :sending_version,
       :components_refreshed_at
     ]
   end
@@ -255,6 +262,48 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
     end
   end
 
+  @decorate requires_permission(:"device:push-update")
+  def hooked_event(
+        "confirm-send-version",
+        %{"id" => id},
+        %{assigns: %{device: %{deleted_at: nil} = device, product: product}} = socket
+      ) do
+    component = Components.get_for_device(device, id)
+    sending = component && %{component: component, artifacts: ComponentArtifacts.list_for_model(product, component)}
+
+    socket
+    |> assign(:sending_version, sending)
+    |> halt()
+  end
+
+  @decorate requires_membership()
+  def hooked_event("cancel-send-version", _params, socket) do
+    socket
+    |> assign(:sending_version, nil)
+    |> halt()
+  end
+
+  @decorate requires_permission(:"device:push-update")
+  def hooked_event("send-version", %{"uuid" => uuid}, %{assigns: %{device: %{deleted_at: nil} = device}} = socket) do
+    %{product: product, current_scope: scope, sending_version: sending} = socket.assigns
+    socket = assign(socket, :sending_version, nil)
+
+    with %{component: component} <- sending,
+         %ComponentArtifact{} = artifact <- ComponentArtifacts.get(product, uuid),
+         {:ok, device} <- ComponentUpdates.send_version(device, artifact, scope.user) do
+      socket
+      |> assign(:device, device)
+      |> put_flash(
+        :info,
+        "Sent #{new_version(artifact)} to #{DeviceComponent.display_name(component)}. This device's updates are off until you turn them back on."
+      )
+      |> halt()
+    else
+      nil -> socket |> put_flash(:error, "Pick a version to send.") |> halt()
+      {:error, :no_component} -> socket |> put_flash(:error, "That component has already gone.") |> halt()
+    end
+  end
+
   @decorate requires_no_permission()
   def hooked_event(_event, _params, socket), do: {:cont, socket}
 
@@ -423,6 +472,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
       <.panel
         :if={@selected_component}
         row={@selected_component}
+        deleted?={!!@device.deleted_at}
         history={@component_history}
         series={@component_series}
         away={@away}
@@ -431,6 +481,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
       />
 
       <.forget_dialog :if={@forgetting_component} component={@forgetting_component} />
+      <.send_version_dialog :if={@sending_version} sending={@sending_version} model_path={model_path(@current_scope, @sending_version.component)} />
     </div>
     """
   end
@@ -446,6 +497,32 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
       </p>
       <:actions>
         <.button style="danger-solid" phx-click="forget-component" phx-value-id={@component.id}>Forget component</.button>
+      </:actions>
+    </Dialog.confirm>
+    """
+  end
+
+  attr(:sending, :map, required: true)
+  attr(:model_path, :string, required: true)
+
+  defp send_version_dialog(assigns) do
+    ~H"""
+    <Dialog.confirm id="send-version-dialog" title={"Send a version to #{DeviceComponent.display_name(@sending.component)}"} on_cancel={JS.push("cancel-send-version")}>
+      <:subtitle><span class="font-mono">{DeviceComponent.model_label(@sending.component)}</span></:subtitle>
+      <form :if={@sending.artifacts != []} id="send-version-form" phx-submit="send-version" class="flex flex-col gap-3">
+        <label for="send-version-uuid" class="text-ui/4 font-medium text-content-strong">Version</label>
+        <DeploymentGroups.select_control id="send-version-uuid" name="uuid">
+          <option :for={artifact <- @sending.artifacts} value={artifact.uuid}>{artifact.key} {new_version(artifact)}</option>
+        </DeploymentGroups.select_control>
+        <p>
+          This turns the device's updates off, so it gets nothing from its release, firmware included, until you turn them back on.
+        </p>
+      </form>
+      <p :if={@sending.artifacts == []}>
+        No version of this model has been uploaded. Upload one on <.link navigate={@model_path} class="font-medium text-content-strong underline">its page</.link> first.
+      </p>
+      <:actions>
+        <.button :if={@sending.artifacts != []} style="primary" type="submit" form="send-version-form">Send version</.button>
       </:actions>
     </Dialog.confirm>
     """
@@ -621,6 +698,7 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   end
 
   attr(:row, :map, required: true, doc: "from `ComponentStatuses.rows/2`")
+  attr(:deleted?, :boolean, required: true)
   attr(:history, :any, required: true)
   attr(:series, :any, required: true, doc: "readings and state history, `nil` while it loads")
   attr(:away, :atom, required: true)
@@ -628,8 +706,15 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   attr(:time_zone, :string, required: true)
 
   defp panel(assigns) do
-    component = assigns.row.component
-    assigns = assign(assigns, component: component, retry_path: retry_path(assigns.current_scope, component))
+    %{row: %{component: component}, current_scope: scope} = assigns
+
+    assigns =
+      assign(assigns,
+        component: component,
+        retry_path: retry_path(scope, component),
+        can_send?: not assigns.deleted? and authorized?(:"device:push-update", scope),
+        can_update?: authorized?(:"device:update", scope)
+      )
 
     ~H"""
     <div class="fixed inset-0 z-50 bg-backdrop sm:hidden" phx-click="close-component" aria-hidden="true"></div>
@@ -688,17 +773,20 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
         />
         <ComponentReadings.readings_section component={@component} history={@series && @series.readings} />
 
-        <section :if={authorized?(:"device:update", @current_scope)} class="border-b border-line-default px-6 py-5 max-sm:px-4">
+        <section :if={@can_send? or @can_update?} id="component-actions" class="border-b border-line-default px-6 py-5 max-sm:px-4">
           <p class="text-label font-medium text-content-muted uppercase">Actions</p>
           <div class="mt-3 flex flex-wrap gap-2">
-            <.button type="button" size="sm" phx-click="refresh-components">
+            <.button :if={@can_send?} type="button" size="sm" phx-click="confirm-send-version" phx-value-id={@component.id}>
+              <span class="lucide-send size-3.5" aria-hidden="true"></span> Send a version
+            </.button>
+            <.button :if={@can_update?} type="button" size="sm" phx-click="refresh-components">
               <span class="lucide-refresh-cw size-3.5" aria-hidden="true"></span> Ask the device to look again
             </.button>
-            <.button type="button" size="sm" style="danger" phx-click="confirm-forget-component" phx-value-id={@component.id}>
+            <.button :if={@can_update?} type="button" size="sm" style="danger" phx-click="confirm-forget-component" phx-value-id={@component.id}>
               <span class="lucide-trash size-3.5" aria-hidden="true"></span> Forget component
             </.button>
           </div>
-          <p class="mt-3 text-xs text-content-muted">
+          <p :if={@can_update?} class="mt-3 text-xs text-content-muted">
             Forgetting removes it from this list and from the product's counts. Its history stays, and it comes back if the device lists it again.
           </p>
         </section>
@@ -781,14 +869,17 @@ defmodule NervesHubWeb.Components.DevicePage.ComponentsTab do
   attr(:row, :map, required: true)
   attr(:key, :string, required: true)
 
-  # What the group's release has for a version the component reports.
+  # What the group's release or a person sent for a version the component reports.
   defp sends(assigns) do
     assigns = assign(assigns, :sends, ComponentStatuses.sends(assigns.row, assigns.key))
 
     ~H"""
-    <span :if={@sends}>· release {elem(@sends, 0)} sends {elem(@sends, 1)}</span>
+    <span :if={@sends}>· {sends_text(@sends)}</span>
     """
   end
+
+  defp sends_text({nil, version}), do: "#{version} sent by hand"
+  defp sends_text({release, version}), do: "release #{release} sends #{version}"
 
   # A model's page is where its failed updates are retried, for a member who
   # can and who sees every device, as that page does.

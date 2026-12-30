@@ -337,10 +337,18 @@ when adding or removing one.
   confirm, waiting, updating or not yet. Only the newest `retry` of an update
   counts. A model's page lists the components whose update failed
   (`failures/3`) and sends them all again (`retry_failures/3`), each as the
-  next `retry` with a new `update_id`. A device's page reads its components,
-  the updates that still stand on each and when the device last said anything
-  about them from `device_components/1`; an update that's done isn't among
-  them, since the component reports its version. A status keeps when its
+  next `retry` with a new `update_id`. A person can also send one device an
+  artifact by hand (`send_version/3`, `device:push-update`): it turns the
+  device's updates Off, and while they stay Off that is all the device is sent.
+  Every change of update mode goes through `Devices.update_device_with_audit/5`,
+  which deletes what was sent by hand, and turning them on also through
+  `Updates.update_mode_committed/1`, which sends the release again, under new
+  `update_id`s if anything was sent by hand meanwhile. A device's page reads its
+  components, the updates that still stand on each and when the device last said
+  anything about them from `device_components/1`; an update that's done isn't
+  among them, since the component reports its version. The API's components
+  endpoint reads `progress/1`, which adds the updates the device is due and
+  hasn't mentioned yet, as `pending`. A status keeps when its
   download or install began (`started_at`) and when the component got to it
   (`status_since`), which the same status sent again doesn't move, and both
   are null on a row a node on an earlier release wrote (`ComponentStatus.since/1`).
@@ -942,11 +950,12 @@ when adding or removing one.
   shown only for a product with components on) lists them by namespace as
   rows or cards (the user's `component_view` preference) and opens one in a
   side panel at `?component=`, where a member with `device:update` can ask
-  the device to look again or forget it. A component has one status there and
+  the device to look again or forget it, and one with `device:push-update`
+  can send it a version. A component has one status there and
   on the Details tab's Components card (`components/device_page/components_card.ex`),
   worked out and drawn by `components/device_page/component_statuses.ex`:
-  Missing, else how the update its group's current release sent it is going,
-  else Working. Missing and Update failed need attention, and an update that
+  Missing, else how the update its group's current release or a person sent it
+  is going, else Working. Missing and Update failed need attention, and an update that
   hasn't ended is updating: those are the tab's filters, the card's counts and
   the tab's dot (red, or violet while one is updating). An update to a
   `versions` key other than the one shown as the component's version is named

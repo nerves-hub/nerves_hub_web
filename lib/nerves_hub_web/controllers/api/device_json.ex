@@ -1,6 +1,7 @@
 defmodule NervesHubWeb.API.DeviceJSON do
   @moduledoc false
 
+  alias NervesHub.Devices.DeviceComponent
   alias NervesHub.Devices.DeviceConnection
   alias NervesHubWeb.API.DeviceSharedSecretJSON
 
@@ -28,6 +29,37 @@ defmodule NervesHubWeb.API.DeviceJSON do
     %{
       data: device(device)
     }
+  end
+
+  @doc "Renders a device's components, each with the updates on it that aren't done."
+  def components(%{components: components, updates: updates}) do
+    data =
+      for component <- components do
+        %{
+          namespace: component.namespace,
+          vendor: component.vendor,
+          model: component.model,
+          serial: component.serial,
+          name: component.name,
+          status: DeviceComponent.status(component),
+          versions: component.versions,
+          state: Map.new(component.state, fn {name, %{"value" => value}} -> {name, value} end),
+          updates:
+            for %{artifact: artifact, state: state, status: status} <- Map.get(updates, component.id, []) do
+              %{
+                key: artifact.key,
+                version: artifact.version,
+                label: artifact.label,
+                state: state,
+                progress: status.progress,
+                reason: status.reason,
+                detail: status.detail
+              }
+            end
+        }
+      end
+
+    %{data: data}
   end
 
   defp device(device) do

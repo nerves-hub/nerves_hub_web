@@ -115,6 +115,7 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
     anomaly_suspected: "lucide-trending-up--bold",
     anomaly_useful: "lucide-thumbs-up--bold",
     archive_sent: "lucide-archive--bold",
+    component_version_sent: "lucide-package--bold",
     deployment_group_mismatch: "lucide-unlink--bold",
     deployment_group_set: "lucide-rocket--bold",
     deployment_update_sent: "lucide-download--bold",

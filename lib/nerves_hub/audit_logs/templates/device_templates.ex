@@ -7,6 +7,7 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Archives.Archive
   alias NervesHub.AuditLogs
+  alias NervesHub.ComponentArtifacts.ComponentArtifact
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.SharedSecretAuth
@@ -223,6 +224,16 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
       "#{AuditLogs.actor_name(actor)} pushed firmware #{firmware.version} #{firmware.uuid} to device #{device.identifier}"
 
     AuditLogs.audit!(actor, device, description, kind: :firmware_pushed)
+  end
+
+  @spec audit_component_version_sent(AuditLogs.actor(), Device.t(), ComponentArtifact.t()) :: :ok
+  def audit_component_version_sent(actor, device, artifact) do
+    description =
+      "#{AuditLogs.actor_name(actor)} pushed #{artifact.vendor}/#{artifact.model} #{artifact.key} #{ComponentArtifact.display_version(artifact)} to device #{device.identifier}"
+
+    # Pass `kind: :component_version_sent` from the release after the one that
+    # adds it: until then a node may not be able to load it (`AuditLog.kinds/0`).
+    AuditLogs.audit!(actor, device, description)
   end
 
   @spec audit_firmware_metadata_updated(Device.t()) :: :ok

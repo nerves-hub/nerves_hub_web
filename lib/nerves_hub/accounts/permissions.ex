@@ -119,7 +119,8 @@ defmodule NervesHub.Accounts.Permissions do
        {:"device:identify", :manage, :optional, "Ask a device to identify itself"},
        {:"device:reboot", :manage, :optional, "Reboot devices"},
        {:"device:reconnect", :manage, :optional, "Reconnect devices"},
-       {:"device:push-update", :manage, :optional, "Push firmware to a device"},
+       {:"device:push-update", :manage, :optional,
+        "Push firmware or a component version to a device, which can turn its updates off"},
        {:"device:toggle-updates", :manage, :optional, "Turn a device's updates on or off"},
        {:"device:clear-penalty-box", :manage, :optional, "Clear a device's penalty box"},
        {:"device:set-deployment-group", :manage, :optional, "Move a device into a deployment group"}
@@ -156,8 +157,9 @@ defmodule NervesHub.Accounts.Permissions do
        {:"archive:download", :manage, :optional, "Download archives"},
        {:"archive:upload", :manage, :optional, "Upload archives"},
        {:"archive:delete", :manage, :optional, "Delete archives"},
-       # A component version is sent to devices only once a release includes
-       # it, which `deployment_group:release:manage` covers.
+       # Uploading a component version sends it to no device. That takes a
+       # release (`deployment_group:release:manage`) or sending it to one device
+       # by hand (`device:push-update`).
        {:"component_artifact:upload", :manage, :optional, "Upload component versions"},
        {:"component_artifact:delete", :manage, :optional, "Delete component versions"}
      ]},

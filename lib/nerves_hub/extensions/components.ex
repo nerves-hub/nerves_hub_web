@@ -36,10 +36,12 @@ defmodule NervesHub.Extensions.Components do
   ## When the list is sent
 
   As the extension attaches (at most three times a minute, however often the
-  device joins), when the device asks (at most once a minute), and when its
-  deployment group gets a release without new firmware or is resumed. That last one reaches every device in the group at once, so each
-  waits up to `target_versions_window_ms/0` first, as health checks after a
-  deploy do (`NervesHub.Extensions.Jitter`).
+  device joins), when the device asks (at most once a minute), and at once when
+  a person sends it a version by hand. Also when its deployment group gets a
+  release without new firmware or is resumed, and when its updates are turned
+  back on. Those can reach many devices at once, so each waits up to
+  `target_versions_window_ms/0` first, as health checks after a deploy do
+  (`NervesHub.Extensions.Jitter`).
 
   ## Why only a set
 
@@ -269,9 +271,9 @@ defmodule NervesHub.Extensions.Components do
   end
 
   # The device's deployment group got a release without new firmware or was
-  # resumed, or a person retried its failed updates. Many devices hear it at
-  # once, so each waits a moment, and one wait covers however many arrive
-  # meanwhile.
+  # resumed, its updates were turned back on, or a person retried its failed
+  # updates. Many devices hear it at once, so each waits a moment, and one wait
+  # covers however many arrive meanwhile.
   def handle_info(:send_target_versions, state) do
     if State.get(state, :target_versions_pending) do
       {state, []}
@@ -281,6 +283,7 @@ defmodule NervesHub.Extensions.Components do
     end
   end
 
+  # That wait is over, or a person sent the device a version by hand.
   def handle_info(:push_target_versions, state) do
     {State.assign(state, :target_versions_pending, false), target_versions(state)}
   end

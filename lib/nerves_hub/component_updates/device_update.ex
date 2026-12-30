@@ -1,11 +1,13 @@
 defmodule NervesHub.ComponentUpdates.DeviceUpdate do
   @moduledoc """
-  One component artifact of a deployment release, as sent to one device.
+  One component artifact as sent to one device: by a deployment release, or by
+  a person, with no release (`NervesHub.ComponentUpdates.send_version/3`).
 
   `uuid` is the `update_id` the device is sent in `components:target_versions`
   and names in every `components:update_status` about it. It stays the same
-  however many times the list is sent, and changes only with a new release
-  or a person's retry (the next `retry`). docs/components.md is the contract.
+  however many times the list is sent, and changes only with a new release,
+  a person's retry (the next `retry`), or a send by hand. docs/components.md
+  is the contract.
   """
 
   use Ecto.Schema
