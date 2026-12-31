@@ -65,6 +65,7 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
           attempts: %{succeeded: non_neg_integer(), failed: non_neg_integer(), rescheduled: non_neg_integer()},
           failed_devices: non_neg_integer(),
           recovered_devices: non_neg_integer(),
+          total_duration: non_neg_integer() | nil,
           timeline: %{
             bucket_seconds: pos_integer(),
             buckets: [{non_neg_integer(), non_neg_integer(), non_neg_integer()}]
@@ -404,13 +405,14 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
     failures = DeviceUpdateAttempt.failures()
     base = history(deployment_group, [release_firmware_uuid(window.release)], window.from, window.to)
 
-    %{failed_devices: failed_devices, recovered_devices: recovered_devices} = devices(base, failures)
+    stats = devices(base, failures)
 
     %{
       attempts: attempts(base, failures),
       timeline: timeline(base, failures, window, now),
-      failed_devices: failed_devices,
-      recovered_devices: recovered_devices,
+      failed_devices: stats.failed_devices,
+      recovered_devices: stats.recovered_devices,
+      total_duration: stats.total_duration,
       durations: durations(base, delta_sources),
       reasons: reasons(base, failures),
       sources: sources(base, failures)
@@ -455,22 +457,37 @@ defmodule NervesHub.ManagedDeployments.ReleaseStats do
         group_by: a.device_id,
         select: %{
           failed: filter(count(), a.status in ^failures),
+          first_start: min(a.inserted_at),
           first_failure: filter(min(a.ended_at), a.status in ^failures),
           last_success: filter(max(a.ended_at), a.status == :succeeded),
           succeeded: filter(count(), a.status == :succeeded)
         }
       )
 
-    {failed, recovered} =
+    {failed, recovered, first_start, last_success} =
       from(d in subquery(per_device),
         select: {
           filter(count(), d.failed > 0),
-          filter(count(), d.failed > 0 and d.succeeded > 0 and d.last_success > d.first_failure)
+          filter(count(), d.failed > 0 and d.succeeded > 0 and d.last_success > d.first_failure),
+          min(d.first_start),
+          max(d.last_success)
         }
       )
       |> Repo.one(timeout: @timeout)
 
-    %{failed_devices: failed, recovered_devices: recovered}
+    %{
+      failed_devices: failed,
+      recovered_devices: recovered,
+      total_duration: total_duration(utc(first_start), utc(last_success))
+    }
+  end
+
+  defp total_duration(nil, _last_success), do: nil
+  defp total_duration(_first_start, nil), do: nil
+
+  defp total_duration(first_start, last_success) do
+    seconds = DateTime.diff(last_success, first_start)
+    if seconds > 0, do: seconds
   end
 
   defp timeline(base, failures, window, now) do

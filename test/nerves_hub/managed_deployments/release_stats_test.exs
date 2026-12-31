@@ -129,6 +129,20 @@ defmodule NervesHub.ManagedDeployments.ReleaseStatsTest do
     end
   end
 
+  test "total duration is unavailable without a successful attempt", context do
+    %{deployment_group: group, devices: [device | _], new: new, now: now} = context
+    [window] = ReleaseStats.windows([context.second])
+
+    Fixtures.update_attempt(device, :failed,
+      deployment_group: group,
+      firmware: new,
+      started_at: DateTime.add(now, -300),
+      ended_at: now
+    )
+
+    assert is_nil(ReleaseStats.release_detail(group, window, [], now).total_duration)
+  end
+
   describe "from the update history" do
     setup context do
       %{deployment_group: deployment_group, devices: [a, b, c], old: old, new: new, now: now} = context
@@ -166,7 +180,14 @@ defmodule NervesHub.ManagedDeployments.ReleaseStatsTest do
 
       # Another group's, and one still in progress, neither of which is counted.
       other_group = Fixtures.deployment_group_fixture(new, %{user: context.user, name: "other"})
-      Fixtures.update_attempt(c, :failed, deployment_group: other_group, firmware: new)
+
+      Fixtures.update_attempt(c, :failed,
+        deployment_group: other_group,
+        firmware: new,
+        started_at: DateTime.add(now, -23, :hour),
+        ended_at: DateTime.add(now, -22, :hour)
+      )
+
       {:ok, _in_progress} = Fixtures.inflight_update(a, deployment_group)
 
       :ok
@@ -209,6 +230,28 @@ defmodule NervesHub.ManagedDeployments.ReleaseStatsTest do
       assert releases[context.first.id] == %{succeeded: 1, failed: 0, rescheduled: 0, median: 100}
       assert releases[context.second.id] == %{succeeded: 2, failed: 2, rescheduled: 1, median: 180}
       assert median == 180
+    end
+
+    test "total duration runs from the first send through the last success in each release", context do
+      %{deployment_group: group, devices: [_, _, device], new: new, now: now} = context
+      [newest, oldest] = ReleaseStats.windows([context.first, context.second])
+
+      # This device failed before the two overlapping updates and again after both succeeded.
+      for {start, finish} <- [{-75_000, -74_000}, {-20, 0}] do
+        Fixtures.update_attempt(device, :failed,
+          deployment_group: group,
+          firmware: new,
+          started_at: DateTime.add(now, start),
+          ended_at: DateTime.add(now, finish)
+        )
+      end
+
+      assert ReleaseStats.release_detail(group, oldest, [], now).total_duration == 100
+
+      detail = ReleaseStats.release_detail(group, newest, [context.old.uuid], now)
+      assert detail.total_duration == 75_000 - 30
+      assert detail.durations.median == 180
+      assert detail.durations.p90 == 660
     end
 
     test "release_detail/4 explains one release", context do
