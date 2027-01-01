@@ -553,10 +553,8 @@
 
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 @custom-variant light (&:where([data-theme=light], [data-theme=light] *));
-/* The sidebar collapses to an icon rail when the user toggles it
-   (`data-sidebar="collapsed"`) OR whenever the viewport is below `xl`, so a
-   1024px window keeps room for the device page's two columns. Below `sm` it
-   is a drawer the top bar's menu button opens, and never collapsed. */
+/* Without a preference, tablets start with an icon rail. Below sm the
+   sidebar is always a full-width drawer. */
 @custom-variant collapsed {
   @media (width >= 40rem) {
     &:where([data-sidebar="collapsed"], [data-sidebar="collapsed"] *) {
@@ -564,7 +562,9 @@
     }
   }
   @media (40rem <= width < 80rem) {
-    @slot;
+    &:where(:root:not([data-sidebar]), :root:not([data-sidebar]) *) {
+      @slot;
+    }
   }
 }
 /* The top bar's menu button on a phone carries the most severe status in the
