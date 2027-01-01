@@ -4,16 +4,15 @@
 export default {
   mounted() {
     this.el.addEventListener("click", () => {
-      const collapsed =
-        document.documentElement.getAttribute("data-sidebar") === "collapsed"
+      const root = document.documentElement
+      const preference = root.getAttribute("data-sidebar")
+      const collapsed = preference === null
+        ? window.matchMedia("(40rem <= width < 80rem)").matches
+        : preference === "collapsed"
+      const next = collapsed ? "expanded" : "collapsed"
 
-      if (collapsed) {
-        document.documentElement.removeAttribute("data-sidebar")
-        localStorage.sidebar = "expanded"
-      } else {
-        document.documentElement.setAttribute("data-sidebar", "collapsed")
-        localStorage.sidebar = "collapsed"
-      }
+      root.setAttribute("data-sidebar", next)
+      localStorage.sidebar = next
     })
   },
 }
