@@ -184,7 +184,11 @@ when adding or removing one.
   `Workers.DeleteEndedConnectionRefusals` the ones that name no device, after a
   day without a refusal. A device is named only once its
   signature has been checked, and a deactivated secret, which may have leaked,
-  can't raise one for every identifier its holder makes up; see
+  can't raise one for every identifier its holder makes up. Each attempt that
+  names a device is also kept in ClickHouse's
+  `device_connection_refusal_history` for 90 days, by product and identifier
+  rather than device id, since a device refused before it first connects has no
+  row in `devices` yet; nothing reads it so far. See
   [docs/device_authentication.md](docs/device_authentication.md#telling-the-products-members).
   Each connection also records why it ended (`disconnect_reason.ex`, an enum
   stored as a string), and a device that says it is going to sleep is shown

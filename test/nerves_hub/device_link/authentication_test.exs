@@ -3,11 +3,14 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
   use NervesHub.DataCase
 
   alias NervesHub.Accounts
+  alias NervesHub.Analytics.Buffer
+  alias NervesHub.AnalyticsRepo
   alias NervesHub.DeviceLink
   alias NervesHub.DeviceLink.Authentication
   alias NervesHub.Devices
   alias NervesHub.Devices.ConnectionRefusal
   alias NervesHub.Devices.Device
+  alias NervesHub.Devices.DeviceConnectionRefusalHistory
   alias NervesHub.Fixtures
   alias NervesHub.Products
   alias NervesHub.Products.Notification
@@ -518,6 +521,31 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
       refuse(device_auth, device.identifier, signed_at: System.system_time(:second) - 420)
 
       refute Repo.exists?(ConnectionRefusal)
+    end
+
+    test "as history for every attempt, under the device's name and never a made-up one", %{
+      auth: auth,
+      product: product,
+      device: device,
+      device_auth: device_auth
+    } do
+      behind = System.system_time(:second) - 420
+      for _ <- 1..3, do: refuse(auth, "sp-1", signed_at: behind)
+      refuse(%{device_auth | secret: "wrong"}, "made-up")
+
+      {:ok, _} = Products.deactivate_shared_secret_auth(product, auth.id)
+      refuse(auth, device.identifier)
+      refuse(auth, "made-up")
+
+      :ok = Buffer.flush(DeviceConnectionRefusalHistory)
+
+      assert DeviceConnectionRefusalHistory
+             |> where(product_id: ^product.id)
+             |> order_by(asc: :timestamp)
+             |> select([r], {r.kind, r.identifier})
+             |> AnalyticsRepo.all() ==
+               List.duplicate({"wrong_device_clock", "sp-1"}, 3) ++
+                 [{"wrong_shared_secret", device.identifier}, {"deactivated_shared_secret", device.identifier}]
     end
 
     test "nothing for a device it admits, which clears the rest by connecting", %{auth: auth} do
