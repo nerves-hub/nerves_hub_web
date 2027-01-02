@@ -125,6 +125,8 @@ defmodule NervesHubWeb.Live.Devices.Show.FilesTabTest do
       conn
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> refute_has("a", text: "Files")
+      |> visit(files_path(org, product, device))
+      |> assert_has("div", text: "Files aren't enabled for your platform.")
     end
 
     test "stays while the device has files, whatever is turned off", context do

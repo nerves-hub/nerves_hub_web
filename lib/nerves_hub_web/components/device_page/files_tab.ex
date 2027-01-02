@@ -232,6 +232,7 @@ defmodule NervesHubWeb.Components.DevicePage.FilesTab do
       )
 
     ~H"""
+    <TabNotice.render :if={@off == :platform} title="Files aren't enabled for your platform." detail="Check with your Ops team for more information." />
     <TabNotice.render :if={@off == :product} title="Files aren't enabled for this product." detail="Please check the product settings." />
     <TabNotice.render :if={@off == :device} title="Files aren't enabled for this device." detail="Please check the device settings." />
     <div :if={is_nil(@off)} id="files-tab" class="tab-content flex w-full flex-col gap-4 p-4 sm:p-6">
@@ -677,7 +678,8 @@ defmodule NervesHubWeb.Components.DevicePage.FilesTab do
 
   defp turned_off(product, device) do
     cond do
-      not Files.enabled?() or not product.extensions.files -> :product
+      not Files.enabled?() -> :platform
+      not product.extensions.files -> :product
       not device.extensions.files -> :device
       true -> nil
     end
