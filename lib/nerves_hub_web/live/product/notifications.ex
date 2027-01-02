@@ -501,8 +501,11 @@ defmodule NervesHubWeb.Live.Product.Notifications do
         · {subject_state_label(@subject.state)}
       </span>
     </span>
-    <span :if={!@path} title={@subject.label} class={["line-clamp-2 max-w-full wrap-anywhere text-content-faint", @subject.kind != :deployment_group && "font-mono"]}>
-      {@subject.label} · {subject_state_label(@subject.state)}
+    <%!-- The state goes under a name too long to share its line, so it's never
+          the part that's cut off. --%>
+    <span :if={!@path} class={["max-w-full min-w-0 text-content-faint", @subject.kind != :deployment_group && "font-mono"]}>
+      <span title={@subject.label} class="inline-block max-w-full truncate align-bottom">{@subject.label}</span>
+      <span class="inline-block whitespace-nowrap">· {subject_state_label(@subject.state)}</span>
     </span>
     """
   end
