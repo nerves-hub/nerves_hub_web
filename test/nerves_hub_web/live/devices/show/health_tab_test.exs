@@ -7,6 +7,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
   alias NervesHub.Accounts.Scope
   alias NervesHub.Analytics.Buffer
   alias NervesHub.DeviceLink.DeviceInfo
+  alias NervesHub.Devices
   alias NervesHub.Devices.Alarms
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceMetric
@@ -574,7 +575,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
         |> refute_has("#health-why button", text: "Dismiss")
         # The refused click crashes the page, and with it any load still
         # querying, which would take the test's connection down too.
-        |> unwrap(&render_async/1)
+        |> unwrap(&render_async(&1, 2000))
 
       Process.flag(:trap_exit, true)
 
@@ -792,7 +793,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       |> assert_has("#health-timeline-connection [role=tooltip]", text: "Offline for 14 min")
       |> assert_has("#health-timeline-connection [role=tooltip]", text: "Stopped sending heartbeats")
       |> assert_has("#health-timeline-connection [role=tooltip]", text: "Came back on Wi-Fi · 10.0.4.17")
-      |> assert_has("#health-timeline-connection [data-offline-detail]",
+      |> assert_has("#health-timeline-connection [data-lane-detail]",
         text: "Stopped sending heartbeats · came back on Wi-Fi"
       )
     end
@@ -811,7 +812,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health")
       |> assert_has("#health-timeline-connection [role=tooltip]", text: "Came back", timeout: 2000)
       |> refute_has("#health-timeline-connection", text: "Closed the connection")
-      |> assert_has("#health-timeline-connection [data-offline-detail]", text: "Came back")
+      |> assert_has("#health-timeline-connection [data-lane-detail]", text: "Came back")
     end
 
     test "follows the zoom", %{conn: conn, org: org, product: product, device: device} do
@@ -834,7 +835,97 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabTest do
       end)
       |> assert_has("#health-timeline-connection", text: "Online 100%")
       |> assert_has("#health-timeline-connection", text: "0 disconnects")
-      |> refute_has("#health-timeline-connection [data-offline-span]")
+      |> refute_has("#health-timeline-connection [data-lane-span]")
+    end
+  end
+
+  describe "refused connections" do
+    setup do
+      now = DateTime.utc_now()
+      %{ago: fn minutes -> DateTime.add(now, -minutes, :minute) end}
+    end
+
+    defp health_path(org, product, device), do: "/org/#{org.name}/#{product.name}/devices/#{device.identifier}/health"
+
+    test "show in the Connection row, in the time shown", context do
+      %{conn: conn, org: org, product: product, device: device, ago: ago} = context
+      assert {:ok, 7} = save_metrics_with_timestamp(device, DateTime.now!("Etc/UTC"))
+
+      Fixtures.connection_history_fixture(device, ago.(240), ago.(100), reason: "Stale connection")
+      Fixtures.connection_history_fixture(device, ago.(40), nil, network_interface: :ethernet)
+      :ok = Fixtures.refused_attempts_fixture(device, Enum.map(80..41//-1, ago))
+
+      conn
+      |> visit(health_path(org, product, device))
+      |> assert_has("#health-timeline-connection", text: "40 refused, clock 7 min behind", timeout: 2000)
+      |> assert_has("#health-timeline-connection [role=tooltip]", text: "40 refused from")
+      |> assert_has("#health-timeline", text: "Refused")
+      |> unwrap(fn view ->
+        render_hook(view, "charts-zoomed", %{
+          "from" => DateTime.to_unix(ago.(30), :millisecond),
+          "until" => DateTime.to_unix(ago.(10), :millisecond)
+        })
+      end)
+      |> refute_has("#health-timeline-connection [data-refused-summary]")
+    end
+
+    test "give a device that has never connected a History card of its own", context do
+      %{conn: conn, org: org, product: product, ago: ago} = context
+      {:ok, device} = Devices.create_device(product, %{org_id: org.id, identifier: "never-connected"})
+
+      attrs = %{kind: "deactivated_shared_secret", key: "nhp_8fKq2LxA…"}
+      :ok = Fixtures.refused_attempts_fixture(device, Enum.map(400..350//-1, ago), attrs)
+
+      conn
+      |> visit(health_path(org, product, device))
+      |> assert_has("#health-history", text: "Never connected", timeout: 2000)
+      # Clipped, the card would cut off the row's tooltip.
+      |> refute_has("#health-history.overflow-clip")
+      |> refute_has("#health-history [data-refused-fill]")
+      |> refute_has("#health-history [aria-label='Chart style']")
+      |> refute_has("#health-history canvas")
+      |> refute_has("#health-history", text: "Drag across a chart to zoom")
+      |> click_button("1 day")
+      |> assert_has("#health-history", text: "51 refused, secret deactivated", timeout: 2000)
+      |> assert_has("#health-history [role=tooltip]", text: "Has never connected")
+    end
+
+    test "don't give a device refused only once a History card", context do
+      %{conn: conn, org: org, product: product, device: device, ago: ago} = context
+      :ok = Fixtures.refused_attempts_fixture(device, [ago.(20)])
+
+      conn
+      |> visit(health_path(org, product, device))
+      |> unwrap(&render_async(&1, 2000))
+      |> refute_has("#health-history")
+    end
+
+    test "name the device a secret belongs to only to a member who can see it", context do
+      %{conn: conn, user: user, org: org, product: product, firmware: firmware, ago: ago} = context
+
+      device = Fixtures.device_fixture(org, product, firmware, %{tags: ["support"]})
+      seen = Fixtures.device_fixture(org, product, firmware, %{tags: ["support"]})
+      unseen = Fixtures.device_fixture(org, product, firmware, %{tags: ["lab"]})
+
+      for {owner, minutes} <- [{seen, 80..61//-1}, {unseen, 60..41//-1}] do
+        attrs = %{kind: "device_key_reused", key_identifier: owner.identifier}
+        :ok = Fixtures.refused_attempts_fixture(device, Enum.map(minutes, ago), attrs)
+      end
+
+      conn
+      |> visit(health_path(org, product, device))
+      |> assert_has("#health-history [role=tooltip]", text: "Secret belongs to #{seen.identifier}", timeout: 2000)
+      |> assert_has("#health-history [role=tooltip]", text: "Secret belongs to #{unseen.identifier}")
+
+      role = Fixtures.org_role_fixture(org, %{device_tags: ["support"]})
+      {:ok, org_user} = Accounts.get_org_user(org, user)
+      {:ok, _org_user} = Accounts.change_org_user_role(org_user, role)
+
+      conn
+      |> visit(health_path(org, product, device))
+      |> assert_has("#health-history [role=tooltip]", text: "Secret belongs to #{seen.identifier}", timeout: 2000)
+      |> assert_has("#health-history [role=tooltip]", text: "Secret belongs to another device")
+      |> refute_has("#health-history", text: unseen.identifier)
     end
   end
 

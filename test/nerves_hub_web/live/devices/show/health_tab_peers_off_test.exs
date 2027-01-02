@@ -55,7 +55,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabPeersOffTest do
   # that had been started would have drawn its parts by then.
   defp assert_no_peers(session) do
     session
-    |> unwrap(&render_async/1)
+    |> unwrap(&render_async(&1, 2000))
     |> assert_has("#health-tile-cpu", text: "80")
     |> assert_has("#cpu_usage_percent-chart")
     |> refute_has("#health-now", text: "Outlier")

@@ -5,7 +5,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 
-import { highlightedKey, overlaps, toggle } from "./connectionLane.js"
+import { highlightedKey, offlinePeriod, overlaps, toggle } from "./connectionLane.js"
 
 describe("highlightedKey", () => {
   it("prefers what's under the pointer to what's selected", () => {
@@ -23,6 +23,16 @@ describe("toggle", () => {
     assert.equal(toggle(null, "1"), "1")
     assert.equal(toggle("1", "2"), "2")
     assert.equal(toggle("2", "2"), null)
+  })
+})
+
+describe("offlinePeriod", () => {
+  it("is the time an offline span shows", () => {
+    assert.deepEqual(offlinePeriod({ laneSpan: "1", offlineFrom: "0", offlineUntil: "200" }), [0, 200])
+  })
+
+  it("is nothing for a span where connections were only refused", () => {
+    assert.equal(offlinePeriod({ laneSpan: "refused-1" }), null)
   })
 })
 

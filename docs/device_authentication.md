@@ -178,10 +178,21 @@ at most once a minute for each device on each node
 Where analytics is on, each refusal in the table above that names a device is
 also a row in ClickHouse's `device_connection_refusal_history`, kept for 90
 days: when it was, the product, the device's identifier, and why. Every attempt
-is kept, not one a minute, and connecting doesn't remove them. They aren't shown
-anywhere yet.
+is kept, not one a minute, and connecting doesn't remove them.
 
-A row means somebody tried to connect as that device, or with its key. Whoever
+They show on the Health tab of the device's page, in the Connection row of its
+History card. Attempts less than 10 minutes apart are one stretch. A stretch
+that lasted 10 minutes, the same wait as the notification, is filled in on the
+bar, with how many were refused and why in the row's summary and tooltip. A
+shorter one is only mentioned in the tooltip of the offline time it fell in. A
+device with no metrics gets a History card with this row alone if a stretch
+lasted that long in the last 7 days.
+
+A connection refused for using another device's secret names that device in the
+tooltip. A member whose role is limited to some devices sees the name only if
+they can see that device, and "another device" otherwise.
+
+An attempt means somebody tried to connect as that device, or with its key. Whoever
 holds a product's secret can sign as any of its devices, so it isn't proof that
 the device did.
 

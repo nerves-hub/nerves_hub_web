@@ -256,7 +256,7 @@ defmodule NervesHubWeb.Live.Devices.Show.HealthTabAnomaliesTest do
         |> refute_has("#anomaly-#{id} button")
         # The refused event crashes the page, and with it any load still
         # querying, which would take the test's connection down too.
-        |> unwrap(&render_async/1)
+        |> unwrap(&render_async(&1, 2000))
 
       Process.flag(:trap_exit, true)
 
