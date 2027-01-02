@@ -12,10 +12,7 @@ The extension is turned on per product, like every extension, once
 then start with it off, as do ones created through the API. One created in the
 web UI starts with it on.
 
-The device decides what to send and when. Somebody looking through a device's
-folders and asking for a file is a separate extension, `file_browser`, which
-sends the file the same way. See
-[device_file_browser.md](device_file_browser.md).
+The device decides what to send and when. NervesHub can't ask it for a file.
 
 This document is the contract, for `nerves_hub_link`, the Rust agent and an
 ESP-IDF client alike.
@@ -384,9 +381,8 @@ record stays.
 
 ## In the web UI
 
-A device's page has a Files tab. With the file browser on, it has two views: the
-files NervesHub holds, and the ones on the device. This is the first. The tab
-stays while the device has any files, even with the extension turned off.
+A device's page has a Files tab, which lists the files NervesHub holds for it.
+The tab stays while the device has any files, even with the extension turned off.
 
 - **Filters**: All, Stored, Uploading, Failed and Refused, each with its count,
   kept in the page's address so a view can be linked to. The list is paged.
@@ -462,8 +458,7 @@ the file.
 
 ## Not in 0.1.0
 
-- **Asking a device for a file**, which is
-  [`file_browser`](device_file_browser.md).
+- **Asking a device for a file.**
 - **Resuming an interrupted upload**, or sending a large file in parts.
 - **Files whose size isn't known when they start**, such as a live recording.
 

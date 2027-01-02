@@ -369,8 +369,7 @@ when adding or removing one.
   goes through `DeviceFiles`**, which queues the job that deletes its file in
   the same transaction. Files move with their device. Downloads use the
   bucket's own host, never `S3_DOWNLOAD_HOST`, and always as attachments. The
-  contract is [docs/device_files.md](docs/device_files.md), and what's planned
-  next is [docs/device_file_browser.md](docs/device_file_browser.md).
+  contract is [docs/device_files.md](docs/device_files.md).
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).
