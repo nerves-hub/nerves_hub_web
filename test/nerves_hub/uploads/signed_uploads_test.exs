@@ -135,8 +135,9 @@ defmodule NervesHub.Uploads.SignedUploadsTest do
 
     test "isn't answered when files are in a bucket", %{key: key} do
       signed = sign(key)
-      Application.put_env(:nerves_hub, Uploads, backend: S3)
-      on_exit(fn -> Application.put_env(:nerves_hub, Uploads, backend: Uploads.File) end)
+      config = Application.get_env(:nerves_hub, Uploads)
+      Application.put_env(:nerves_hub, Uploads, Keyword.put(config, :backend, S3))
+      on_exit(fn -> Application.put_env(:nerves_hub, Uploads, config) end)
 
       assert put(signed) == 404
     end
