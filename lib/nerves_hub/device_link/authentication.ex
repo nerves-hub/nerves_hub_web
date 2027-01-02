@@ -387,7 +387,7 @@ defmodule NervesHub.DeviceLink.Authentication do
       metadata = %{identifier: identifier, key: shown_key(auth)}
       report(auth, :deactivated_shared_secret, identifier, identifier, metadata)
     else
-      report(auth, :deactivated_shared_secret, auth.key, nil, %{key: shown_key(auth)})
+      report(auth, :deactivated_secret_unregistered_device, auth.key, nil, %{key: shown_key(auth)})
     end
   end
 

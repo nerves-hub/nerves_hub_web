@@ -435,7 +435,7 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
       {refusal, notification} = recorded(auth, "made-up-1")
       refuse(auth, "made-up-2", signed_at: System.system_time(:second) - 86_400)
 
-      assert %{subject: subject, identifier: nil} = refusal
+      assert %{kind: :deactivated_secret_unregistered_device, subject: subject, identifier: nil} = refusal
       assert subject == auth.key
       assert Repo.aggregate(ConnectionRefusal, :count) == 1
 
