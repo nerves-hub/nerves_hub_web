@@ -86,7 +86,7 @@ defmodule NervesHubWeb.Live.Org.Show do
   # products. Every device extension starts on, as on the New product page.
   @decorate requires_permission(:"product:create")
   def handle_event("create_product", %{"product" => params}, %{assigns: %{current_scope: scope}} = socket) do
-    extensions = Map.new(Extensions.list(), &{Atom.to_string(&1), "true"})
+    extensions = Map.new(Extensions.offered(), &{Atom.to_string(&1), "true"})
     params = %{"name" => params["name"], "extensions" => extensions}
 
     case Products.create_product(scope.org, params) do

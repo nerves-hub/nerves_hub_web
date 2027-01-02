@@ -116,6 +116,10 @@ defmodule NervesHub.Accounts.Permissions do
        {:"device:destroy", :manage, :optional, "Permanently destroy deleted devices"},
        {:"device:console", :manage, :optional, "Open a device's remote console"},
        {:"device:extensions:local_shell", :manage, :optional, "Open a device's local shell"},
+       # A device's files can hold anything it has, credentials included, so
+       # seeing that they're there doesn't let a member open them.
+       {:"device:files:download", :manage, :optional, "Download the files devices send"},
+       {:"device:files:delete", :manage, :optional, "Delete the files devices send"},
        {:"device:identify", :manage, :optional, "Ask a device to identify itself"},
        {:"device:reboot", :manage, :optional, "Reboot devices"},
        {:"device:reconnect", :manage, :optional, "Reconnect devices"},
@@ -218,6 +222,8 @@ defmodule NervesHub.Accounts.Permissions do
     device:destroy
     device:console
     device:extensions:local_shell
+    device:files:download
+    device:files:delete
     device:identify
     device:reboot
     device:reconnect

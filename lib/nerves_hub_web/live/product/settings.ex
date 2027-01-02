@@ -5,14 +5,18 @@ defmodule NervesHubWeb.Live.Product.Settings do
   import NervesHubWeb.Components.Switch, only: [switch: 1]
   import Number.Delimit, only: [number_to_delimited: 2]
 
+  alias NervesHub.DeviceFiles
   alias NervesHub.DeviceLink
   alias NervesHub.Devices
   alias NervesHub.Devices.BulkActions
   alias NervesHub.Extensions
+  alias NervesHub.Extensions.Files
   alias NervesHub.Firmwares.UpdateTool
   alias NervesHub.Products
   alias NervesHub.Products.ApiKeys
   alias NervesHub.Products.Product
+  alias NervesHubWeb.Components.DeploymentGroups
+  alias NervesHubWeb.Components.DeviceFiles, as: FileDisplay
   alias NervesHubWeb.Components.Dialog
   alias NervesHubWeb.Components.EarlyRelease
   alias NervesHubWeb.Mounts.RequireEveryDevice
@@ -52,6 +56,11 @@ defmodule NervesHubWeb.Live.Product.Settings do
     }
   }
 
+  # How long a product can keep its devices' files. Any other number of days,
+  # which can only have been set outside this page, is listed while it's the one
+  # in use.
+  @file_days [7, 14, 30, 60, 90, 180, 365]
+
   @decorate requires_membership()
   def mount(_params, _session, socket) do
     product = Products.load_shared_secret_auth(socket.assigns.current_scope.product)
@@ -71,6 +80,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
     |> assign(:managed_progress, nil)
     |> assign(:reenabling, MapSet.new())
     |> assign_counts()
+    |> assign_files()
     |> ok()
   end
 
@@ -147,6 +157,33 @@ defmodule NervesHubWeb.Live.Product.Settings do
     update_setting(socket, %{default_managed_updates_allowed: allow}, fn ->
       "New devices #{(allow && "may") || "may not"} choose their own update mode."
     end)
+  end
+
+  ## Device files
+
+  # Keeping them for less time deletes the ones already past it, so that asks
+  # first when there are any.
+  @decorate requires_permission(:"product:update")
+  def handle_event("update-device-file-days", %{"days" => days}, socket) do
+    product = socket.assigns.product
+
+    with {:ok, days} <- file_days(days),
+         count when count > 0 <- files_to_delete(product, days) do
+      socket
+      |> assign(:confirm, %{kind: :device_file_days, days: days, count: count})
+      |> noreply()
+    else
+      :error -> noreply(socket)
+      0 -> save_file_days(socket, days)
+    end
+  end
+
+  @decorate requires_permission(:"product:update")
+  def handle_event("confirm-device-file-days", %{"days" => days}, socket) do
+    case file_days(days) do
+      {:ok, days} -> socket |> assign(:confirm, nil) |> save_file_days(days)
+      :error -> noreply(socket)
+    end
   end
 
   # The device page gates the same grant on this permission, so changing it for
@@ -486,8 +523,36 @@ defmodule NervesHubWeb.Live.Product.Settings do
     |> assign(:managed_count, Devices.managed_updates_allowed_count(product))
   end
 
+  # What the files card shows, or nil to leave it out: an instance that hasn't
+  # turned device files on has none, unless it did once.
+  defp assign_files(socket) do
+    product = socket.assigns.product
+    usage = DeviceFiles.usage(product)
+
+    files =
+      if Files.enabled?() or usage.product > 0,
+        do: Map.put(usage, :limits, DeviceFiles.limits(product.org_id))
+
+    assign(socket, :files, files)
+  end
+
+  defp file_days(days) do
+    case Integer.parse(days) do
+      {days, ""} when days in @file_days -> {:ok, days}
+      _other -> :error
+    end
+  end
+
+  # Ones already past the days they're kept now are going anyway.
+  defp files_to_delete(%{device_file_days_to_keep: current}, days) when days >= current, do: 0
+  defp files_to_delete(product, days), do: DeviceFiles.count_older_than(product, days)
+
+  defp save_file_days(socket, days) do
+    update_setting(socket, %{device_file_days_to_keep: days}, fn -> "Stored files are now kept for #{days} days." end)
+  end
+
   defp known_extension(extension) do
-    Enum.find_value(Extensions.list(), fn key -> to_string(key) == extension && extension end)
+    Enum.find_value(Extensions.offered(), fn key -> to_string(key) == extension && extension end)
   end
 
   defp turned_off(socket, extension) do
@@ -539,7 +604,8 @@ defmodule NervesHubWeb.Live.Product.Settings do
     local_shell: {"Local shell", "A shell on the device's OS, beside the IEx console."},
     alarms: {"Alarms", "Alarms sent as they're raised and cleared, not on Health's schedule."},
     network_identity: {"Network identity", "Identities the device holds on networks like NetBird or iroh."},
-    components: {"Components", "What each device is connected to: microcontrollers, Zigbee and Z-Wave nodes, USB."}
+    components: {"Components", "What each device is connected to: microcontrollers, Zigbee and Z-Wave nodes, USB."},
+    files: {"Files", "Files the device sends by itself, such as logs, crash dumps and images."}
   ]
 
   # Extensions still in early release, which show the badge beside their switch.
@@ -548,7 +614,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   defp extensions() do
     rank = @extension_copy |> Keyword.keys() |> Enum.with_index() |> Map.new()
 
-    Extensions.list()
+    Extensions.offered()
     |> Enum.sort_by(&Map.get(rank, &1, map_size(rank)))
     |> Enum.map(fn extension ->
       key = to_string(extension)
@@ -589,6 +655,12 @@ defmodule NervesHubWeb.Live.Product.Settings do
   # Cancel, and the switch would stay off with the extension still on.
   defp asking_to_turn_off?(%{kind: :extension_off, extension: key}, key), do: true
   defp asking_to_turn_off?(_confirm, _key), do: false
+
+  # Drawn as picked while the dialog asks, for the same reason.
+  defp chosen_file_days(_product, %{kind: :device_file_days, days: days}), do: days
+  defp chosen_file_days(product, _confirm), do: product.device_file_days_to_keep
+
+  defp file_days_options(product), do: Enum.sort(Enum.uniq([product.device_file_days_to_keep | @file_days]))
 
   defp extensions_on(product, extensions), do: Enum.count(extensions, &product_extension_on?(product, &1.key))
 
@@ -690,6 +762,23 @@ defmodule NervesHubWeb.Live.Product.Settings do
       </ul>
       <:actions>
         <.button style="primary" phx-click="set-managed-updates-allowed-for-devices" phx-value-enabled="false">Revoke on all</.button>
+      </:actions>
+    </Dialog.confirm>
+    """
+  end
+
+  defp confirm_dialog(%{confirm: %{kind: :device_file_days}} = assigns) do
+    ~H"""
+    <Dialog.confirm id="confirm-dialog" title={"Keep stored files for #{@confirm.days} days?"} on_cancel={JS.push("cancel-confirm")} wide>
+      <p>
+        {delimited(@confirm.count)} {if @confirm.count == 1, do: "file has", else: "files have"} been stored for longer than that. {if @confirm.count == 1,
+          do: "It's",
+          else: "They're"} deleted within the hour, and can't be brought back.
+      </p>
+      <:actions>
+        <.button style="danger-solid" phx-click="confirm-device-file-days" phx-value-days={@confirm.days}>
+          Delete {delimited(@confirm.count)} {if @confirm.count == 1, do: "file", else: "files"}
+        </.button>
       </:actions>
     </Dialog.confirm>
     """

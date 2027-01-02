@@ -40,7 +40,7 @@ defmodule NervesHubWeb.Live.Products.New do
   end
 
   defp extensions() do
-    for extension <- Extensions.list(),
+    for extension <- Extensions.offered(),
         into: %{},
         do: {extension, Extensions.module(extension).description()}
   end

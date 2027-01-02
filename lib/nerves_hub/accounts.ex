@@ -984,6 +984,32 @@ defmodule NervesHub.Accounts do
   end
 
   @doc """
+  Sets what an org's devices may send and keep (docs/device_files.md). Any left
+  out of `attrs` stay as they are, and `nil` is unlimited:
+
+    * `:file_size_limit` - bytes in one file
+    * `:file_daily_limit` - files one device may send in 24 hours
+    * `:file_storage_limit` - bytes the org has stored, across its products
+    * `:file_record_days_to_keep` - days the record of a file that failed or was
+      refused is kept, which **deletes the older ones** within an hour
+
+  They apply to the next file a device asks to send. Lowering one of the first
+  three deletes nothing.
+
+  Like `set_org_device_hostnames/2`, this is for whoever runs the instance and
+  not for an org's own users.
+  """
+  @spec set_org_file_limits(Org.t(), map()) :: {:ok, Org.t()} | {:error, Changeset.t()}
+  def set_org_file_limits(%Org{} = org, attrs) do
+    # From the row as it is now. Lifting a limit from an `org` loaded before the
+    # limit was set would otherwise change nothing, and say it had.
+    org
+    |> Repo.reload!()
+    |> Org.file_limits_changeset(attrs)
+    |> Repo.update()
+  end
+
+  @doc """
   Whether a device of this org may connect on this hostname. Claimed by no org is
   anyone's, which is what keeps the platform's own hostnames working for every org.
   """

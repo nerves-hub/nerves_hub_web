@@ -948,6 +948,12 @@ config :nerves_hub, NervesHub.Uploads,
 # Set a default max firmware upload size of 200MB for all environments
 config :nerves_hub, Upload, max_size: System.get_env("FIRMWARE_UPLOAD_MAX_SIZE", "200000000") |> String.to_integer()
 
+# Whether devices can send files to this instance. Off until it's set, since the
+# size, the checksum and a file being written once are enforced by storage, and
+# not every S3-compatible service does. `NervesHub.Uploads.check_signed_uploads/0`
+# tests the one that's configured.
+config :nerves_hub, device_files_enabled: System.get_env("DEVICE_FILES_ENABLED", "false") == "true"
+
 ##
 # SMTP settings.
 #

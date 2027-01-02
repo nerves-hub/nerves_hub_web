@@ -722,7 +722,7 @@ defmodule NervesHubWeb.Components.DevicePage.SettingsTab do
   @decorate requires_permission(:"device:update")
   def hooked_event("update-extension", %{"extension" => extension} = params, socket) do
     value = params["value"]
-    available = Extensions.list() |> Enum.map(&to_string/1)
+    available = Extensions.offered() |> Enum.map(&to_string/1)
 
     result =
       case {extension in available, value} do
@@ -820,6 +820,6 @@ defmodule NervesHubWeb.Components.DevicePage.SettingsTab do
   end
 
   defp available_extensions() do
-    for extension <- Extensions.list(), do: {extension, Extensions.module(extension).description()}
+    for extension <- Extensions.offered(), do: {extension, Extensions.module(extension).description()}
   end
 end

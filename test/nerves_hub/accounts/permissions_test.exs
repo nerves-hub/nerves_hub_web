@@ -35,6 +35,8 @@ defmodule NervesHub.Accounts.PermissionsTest do
     "device:delete": :manage,
     "device:destroy": :manage,
     "device:extensions:local_shell": :manage,
+    "device:files:delete": :manage,
+    "device:files:download": :manage,
     "device:identify": :manage,
     "device:push-update": :manage,
     "device:reboot": :manage,
