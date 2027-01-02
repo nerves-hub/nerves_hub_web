@@ -10,6 +10,7 @@ alias NervesHub.Workers.CleanStaleDeviceConnectionHistory
 alias NervesHub.Workers.CleanStaleDeviceConnections
 alias NervesHub.Workers.CleanUpSoftDeletedDevices
 alias NervesHub.Workers.ComputeAnomalyBands
+alias NervesHub.Workers.DeleteEndedConnectionRefusals
 alias NervesHub.Workers.DeleteEndedUpdateAttempts
 alias NervesHub.Workers.DeleteExpiredCLISessionRecords
 alias NervesHub.Workers.ExpireInflightUpdates
@@ -129,6 +130,7 @@ config :nerves_hub, Oban,
       {"* * * * *", FirmwareDeltaTimeout},
       {"*/5 * * * *", ExpireInflightUpdates},
       {"45 * * * *", DeleteEndedUpdateAttempts},
+      {"50 * * * *", DeleteEndedConnectionRefusals},
       {"*/15 * * * *", CleanUpSoftDeletedDevices},
       {"* * * * *", QueueStrandedChatEvents},
       # `BasicDetector`'s `@range_hours` repeats these hours for the Anomalies page.

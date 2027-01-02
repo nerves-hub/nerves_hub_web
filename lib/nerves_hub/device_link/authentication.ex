@@ -11,6 +11,10 @@ defmodule NervesHub.DeviceLink.Authentication do
   the shared secret itself, which only the platform holds. So a caller that has
   no database — a proxy holding the socket, say — has to hand the headers over
   whole rather than pre-checking anything.
+
+  The device is told nothing about why it was refused. Where the cause is a
+  shared secret of a known product, `NervesHub.Devices.ConnectionRefusals` tells
+  the product's members if the device keeps being refused.
   """
 
   alias NervesHub.Accounts
@@ -18,6 +22,7 @@ defmodule NervesHub.DeviceLink.Authentication do
   alias NervesHub.DeviceLink.SharedSecretToken
   alias NervesHub.Devices
   alias NervesHub.Devices.Certificates
+  alias NervesHub.Devices.ConnectionRefusals
   alias NervesHub.Devices.Device
   alias NervesHub.ProductNotifications
   alias NervesHub.Products
@@ -34,6 +39,10 @@ defmodule NervesHub.DeviceLink.Authentication do
   # `check_key_derivation/2`.
   @max_key_iterations 10_000
   @max_key_length 64
+
+  # How much of a shared secret's key a notification shows: enough to find it
+  # by in the web UI, where it's listed whole.
+  @shown_key_length 12
 
   # The digests `:crypto.pbkdf2_hmac/5` takes, as `x-nh-alg` names them.
   @key_digests %{"sha" => :sha, "sha224" => :sha224, "sha256" => :sha256, "sha384" => :sha384, "sha512" => :sha512}
@@ -91,8 +100,8 @@ defmodule NervesHub.DeviceLink.Authentication do
   defp identify({:shared_secret, headers}) do
     with :ok <- check_shared_secret_enabled(),
          {:ok, key, salt, signature, verification_opts} <- decode_from_headers(headers),
-         {:ok, auth} <- get_shared_secret_auth(key),
-         {:ok, identifier} <- SharedSecretToken.verify(auth.secret, salt, signature, verification_opts),
+         {:ok, auth} <- get_shared_secret_auth(key, &SharedSecretToken.verify(&1, salt, signature, verification_opts)),
+         {:ok, identifier} <- verify_signature(auth, salt, signature, verification_opts),
          {:ok, device} <- get_or_maybe_create_device(auth, identifier) do
       _ = mark_last_used(auth)
       {:ok, device}
@@ -314,13 +323,105 @@ defmodule NervesHub.DeviceLink.Authentication do
   defp check_key_derivation(_iterations, _key_length), do: {:error, :key_derivation_out_of_range}
 
   # A key that was never issued, one that was deactivated, and one whose product
-  # or device is deleted all look the same here.
-  defp get_shared_secret_auth(key) do
-    with {:error, :not_found} <- fetch_shared_secret_auth(key), do: {:error, :key_not_found}
+  # or device is deleted all look the same to the device.
+  defp get_shared_secret_auth(key, verify) do
+    with {:error, :not_found} <- fetch_shared_secret_auth(key) do
+      :ok = report_if_deactivated(key, verify)
+      {:error, :key_not_found}
+    end
   end
 
   defp fetch_shared_secret_auth("nhp_" <> _ = key), do: Products.get_shared_secret_auth(key)
   defp fetch_shared_secret_auth(key), do: Devices.get_shared_secret_auth(key)
+
+  defp fetch_deactivated_shared_secret_auth("nhp_" <> _ = key), do: Products.get_deactivated_shared_secret_auth(key)
+  defp fetch_deactivated_shared_secret_auth(key), do: Devices.get_deactivated_shared_secret_auth(key)
+
+  # The signature is still checked, since it's what says which device this is.
+  # However old it is, whoever signed it holds the secret.
+  defp report_if_deactivated(key, verify) do
+    with {:ok, auth} <- fetch_deactivated_shared_secret_auth(key),
+         {:ok, identifier} <- signed_by(verify.(auth.secret)) do
+      report_refusal(auth, {:deactivated, %{identifier: identifier}})
+    else
+      {:error, _not_found_or_not_signed} -> :ok
+    end
+  end
+
+  defp signed_by({:error, {_reason, %{identifier: identifier}}}), do: {:ok, identifier}
+  defp signed_by(result), do: result
+
+  defp verify_signature(auth, salt, signature, verification_opts) do
+    with {:error, reason} <- SharedSecretToken.verify(auth.secret, salt, signature, verification_opts) do
+      :ok = report_refusal(auth, reason)
+      {:error, reason}
+    end
+  end
+
+  # Tells the product's members about a device that keeps being refused for
+  # something they can put right. Other reasons come from a client that builds
+  # its requests wrong, which is only logged.
+  #
+  # A device's own key outlives its product, which leaves nobody to tell.
+  defp report_refusal(%{device: %{product: %{deleted_at: deleted_at}}}, _reason) when not is_nil(deleted_at), do: :ok
+
+  # A secret is often deactivated because it leaked, and whoever has it can
+  # sign for any identifier, a device's own key included. So only a device the
+  # product has is named, in a notification of its own, and the rest share the
+  # key's, which names none of them.
+  defp report_refusal(auth, {:deactivated, %{identifier: identifier}}) do
+    if Devices.registered?(product_id(auth), identifier) do
+      metadata = %{identifier: identifier, key: shown_key(auth)}
+      report(auth, :deactivated_shared_secret, identifier, identifier, metadata)
+    else
+      metadata = Map.merge(%{key: shown_key(auth)}, key_owner(auth))
+      report(auth, :deactivated_secret_unregistered_device, auth.key, nil, metadata)
+    end
+  end
+
+  # Used by another device, which matters more than when it was signed: the
+  # device needs a key of its own either way. Counted by the key's own device,
+  # as the other identifier is whatever the holder of the secret cares to sign.
+  defp report_refusal(%{device: %{identifier: owner}} = auth, {_reason, %{identifier: identifier}})
+       when identifier != owner do
+    report(auth, :device_key_reused, owner, identifier, %{identifier: identifier, key_identifier: owner})
+  end
+
+  defp report_refusal(auth, {reason, %{identifier: identifier, clock_offset_seconds: offset}})
+       when reason in [:expired, :signed_in_future] do
+    report(auth, :wrong_device_clock, identifier, identifier, %{identifier: identifier, clock_offset_seconds: offset})
+  end
+
+  # The identifier it sent can't be believed, so only a device's own key says
+  # which device this is.
+  defp report_refusal(%{device: %{identifier: owner}} = auth, :signature_mismatch) do
+    report(auth, :wrong_shared_secret, auth.key, owner, %{identifier: owner, key: shown_key(auth)})
+  end
+
+  defp report_refusal(auth, :signature_mismatch) do
+    report(auth, :wrong_shared_secret, auth.key, nil, %{key: shown_key(auth)})
+  end
+
+  defp report_refusal(_auth, _reason), do: :ok
+
+  defp report(auth, kind, subject, identifier, metadata) do
+    ConnectionRefusals.report(%{
+      product_id: product_id(auth),
+      kind: kind,
+      subject: subject,
+      identifier: identifier,
+      metadata: metadata
+    })
+  end
+
+  defp product_id(%Products.SharedSecretAuth{product_id: product_id}), do: product_id
+  defp product_id(%Devices.SharedSecretAuth{device: %{product_id: product_id}}), do: product_id
+
+  # The device a key belongs to, when it's a device's own.
+  defp key_owner(%{device: %{identifier: owner}}), do: %{key_identifier: owner}
+  defp key_owner(_product_auth), do: %{}
+
+  defp shown_key(%{key: key}), do: String.slice(key, 0, @shown_key_length) <> "…"
 
   defp mark_last_used(%Devices.SharedSecretAuth{} = auth), do: Devices.mark_last_used(auth)
   defp mark_last_used(_product_auth), do: :ok
@@ -333,7 +434,11 @@ defmodule NervesHub.DeviceLink.Authentication do
   defp get_or_maybe_create_device(%{device: %{identifier: identifier} = device}, identifier), do: {:ok, device}
 
   # A device's own key, used by another device.
-  defp get_or_maybe_create_device(_auth, identifier), do: {:error, {:bad_identifier, %{identifier: identifier}}}
+  defp get_or_maybe_create_device(auth, identifier) do
+    reason = {:bad_identifier, %{identifier: identifier}}
+    :ok = report_refusal(auth, reason)
+    {:error, reason}
+  end
 
   defp max_hmac_age() do
     Application.get_env(:nerves_hub, @config_key, [])

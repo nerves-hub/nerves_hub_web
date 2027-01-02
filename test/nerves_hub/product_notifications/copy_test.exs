@@ -69,6 +69,51 @@ defmodule NervesHub.ProductNotifications.CopyTest do
       assert message =~ "until somebody watches again or skips the step."
     end
 
+    test "a wrong clock says which way and how far, and blames a slow connection only for a little" do
+      clock = fn offset ->
+        Copy.card(notification(:wrong_device_clock, %{identifier: "sp-0042", clock_offset_seconds: offset})).message
+      end
+
+      assert clock.(-420) =~
+               "It signs each connection request with the time, and its clock is about 7 minutes behind, so"
+
+      assert clock.(-420) =~ "NTP uses UDP port 123, which firewalls often block."
+      assert clock.(4 * 3600) =~ "its clock is about 4 hours ahead"
+      assert clock.(-3 * 86_400) =~ "its clock is about 3 days behind"
+      assert clock.(-1_798_848_000) =~ "its clock is about 57 years behind"
+
+      assert clock.(-100) =~ "they're about 2 minutes old when they reach"
+      assert clock.(-100) =~ "Its clock is running behind, or its connection is very slow."
+
+      assert Copy.full(:wrong_device_clock, %{identifier: "sp-0042", clock_offset_seconds: -420}).message =~
+               "The device 'sp-0042' signs each connection request"
+    end
+
+    test "a wrong secret names the device only when the key is the device's own" do
+      assert Copy.card(notification(:wrong_shared_secret, %{key: "nhp_abcdefgh…"})).message =~
+               "A device uses the product's shared secret key nhp_abcdefgh…, but signs"
+
+      assert Copy.full(:wrong_shared_secret, %{key: "nhd_abcdefgh…", identifier: "sp-0042"}).message =~
+               "The device 'sp-0042' uses the shared secret key nhd_abcdefgh…, but signs"
+    end
+
+    test "a deactivated secret used for devices the product doesn't have may have leaked" do
+      card = Copy.card(notification(:deactivated_secret_unregistered_device, %{key: "nhp_abcdefgh…"}))
+
+      assert card.title == "A deactivated shared secret is used for devices that aren't registered."
+
+      assert card.message =~
+               "the shared secret nhp_abcdefgh…, which has been deactivated, as devices this product doesn't have"
+
+      assert card.message =~ "the secret may have leaked"
+
+      # A device's own key says whose it is, as it can't be told from its start.
+      owned = %{key: "nhd_abcdefgh…", key_identifier: "sp-0042"}
+
+      assert Copy.card(notification(:deactivated_secret_unregistered_device, owned)).message =~
+               "the shared secret nhd_abcdefgh… of the device 'sp-0042', which has been deactivated"
+    end
+
     test "a device import says how it went" do
       assert Copy.card(notification(:device_bulk_create, %{created: 240, failed: 3})).message ==
                "240 devices were added, and 3 could not be. Check the manifest for the ones that failed."

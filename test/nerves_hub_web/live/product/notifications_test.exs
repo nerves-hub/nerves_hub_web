@@ -154,6 +154,76 @@ defmodule NervesHubWeb.Live.Product.NotificationsTest do
       |> refute_has("a", text: "gone")
     end
 
+    test "says a device that was refused isn't registered, rather than deleted", %{
+      conn: conn,
+      org: org,
+      product: product
+    } do
+      _ =
+        ProductNotifications.create_connection_refused_notification!(%{
+          product_id: product.id,
+          kind: :wrong_device_clock,
+          subject: "sp-0042",
+          identifier: "sp-0042",
+          metadata: %{identifier: "sp-0042", clock_offset_seconds: -420}
+        })
+
+      conn
+      |> visit(page_path(org, product))
+      |> assert_has("article", text: "A device can't connect because its clock is wrong.")
+      |> assert_has("article", text: "its clock is about 7 minutes behind")
+      |> assert_has("article span", text: "sp-0042 · not registered")
+    end
+
+    test "sets what became of a device apart from the detail after it", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      for identifier <- ["sp-0042", device.identifier] do
+        ProductNotifications.create_connection_refused_notification!(%{
+          product_id: product.id,
+          kind: :wrong_device_clock,
+          subject: identifier,
+          identifier: identifier,
+          metadata: %{identifier: identifier, clock_offset_seconds: -420}
+        })
+      end
+
+      conn
+      |> visit(page_path(org, product))
+      |> click_button("#notification-wrong_device_clock button[aria-label='Show the 2 devices']", "")
+      |> assert_has("li", text: "sp-0042 · not registered · 7 minutes behind")
+      |> assert_has("li", text: "#{device.identifier} 7 minutes behind")
+    end
+
+    test "keeps a secret that may have leaked apart from the devices still using it", %{
+      conn: conn,
+      org: org,
+      product: product
+    } do
+      refused = fn kind, subject, metadata ->
+        ProductNotifications.create_connection_refused_notification!(%{
+          product_id: product.id,
+          kind: kind,
+          subject: subject,
+          identifier: metadata[:identifier],
+          metadata: Map.put(metadata, :key, "nhp_abcdefgh…")
+        })
+      end
+
+      _ = refused.(:deactivated_shared_secret, "sp-1", %{identifier: "sp-1"})
+      _ = refused.(:deactivated_shared_secret, "sp-2", %{identifier: "sp-2"})
+      _ = refused.(:deactivated_secret_unregistered_device, "nhp_abcdefgh", %{})
+
+      conn
+      |> visit(page_path(org, product))
+      |> assert_has("article", count: 2)
+      |> assert_has("article", text: "2 devices can't connect because their shared secrets were deactivated.")
+      |> assert_has("article", text: "the secret may have leaked")
+    end
+
     test "writes counts with thousands separators", %{conn: conn, org: org, product: product} do
       notification = code_failure!(product, "abc")
 

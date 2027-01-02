@@ -176,6 +176,16 @@ when adding or removing one.
   "never connected" (that is a device still `registered`): `last_seen <`
   filters match it, Insights counts it as not seen in 14 days, and pages show
   its last seen as unknown.
+  A device that keeps being refused over its shared secret (a wrong clock, a
+  deactivated or wrong secret, another device's key) is counted in
+  `device_connection_refusals` (`connection_refusals.ex`), reported by
+  `DeviceLink.Authentication`, and becomes a product notification after 10
+  minutes. `DeviceLink.connect/3` clears both, and the hourly
+  `Workers.DeleteEndedConnectionRefusals` the ones that name no device, after a
+  day without a refusal. A device is named only once its
+  signature has been checked, and a deactivated secret, which may have leaked,
+  can't raise one for every identifier its holder makes up; see
+  [docs/device_authentication.md](docs/device_authentication.md#telling-the-products-members).
   Each connection also records why it ended (`disconnect_reason.ex`, an enum
   stored as a string), and a device that says it is going to sleep is shown
   as asleep until it is due back rather than offline; see
@@ -715,7 +725,8 @@ when adding or removing one.
   that has gone. A new kind needs `title`, `message` and `@needs` entries in
   `Copy` (and `rolled_up` if it's raised per device), an entry in `Subjects`
   if it's about something, and the add-then-write rollout `Notification`
-  describes. Seed test or dev notifications through the
+  describes. One that happens again keeps the details it was first raised
+  with, unless it's raised with `refresh: true`. Seed test or dev notifications through the
   `create_*` functions, not by hand, so they read as the real ones do.
 - CLI logins (`Accounts.generate_cli_session_token/2` and the functions after
   it) live in `cli_session_cache.ex`, copied to every web node. Every change

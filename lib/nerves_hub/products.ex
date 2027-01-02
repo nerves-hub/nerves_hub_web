@@ -294,6 +294,20 @@ defmodule NervesHub.Products do
     |> Repo.fetch()
   end
 
+  @doc """
+  One of a product's shared secrets that has been deactivated, for telling its
+  members that a device still uses it. It never authenticates a device.
+  """
+  @spec get_deactivated_shared_secret_auth(String.t()) :: {:ok, SharedSecretAuth.t()} | {:error, :not_found}
+  def get_deactivated_shared_secret_auth(key) do
+    SharedSecretAuth
+    |> join(:inner, [ssa], p in assoc(ssa, :product))
+    |> where([ssa], ssa.key == ^key)
+    |> where([ssa], not is_nil(ssa.deactivated_at))
+    |> where([_, p], is_nil(p.deleted_at))
+    |> Repo.fetch()
+  end
+
   @spec load_shared_secret_auth(Product.t()) :: Product.t()
   def load_shared_secret_auth(product) do
     product

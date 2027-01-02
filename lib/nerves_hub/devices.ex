@@ -967,6 +967,34 @@ defmodule NervesHub.Devices do
   end
 
   @doc """
+  One of a device's shared secrets that has been deactivated, for telling its
+  product's members that a device still uses it. It never authenticates a
+  device.
+  """
+  @spec get_deactivated_shared_secret_auth(String.t()) :: {:ok, SharedSecretAuth.t()} | {:error, :not_found}
+  def get_deactivated_shared_secret_auth(key) do
+    SharedSecretAuth
+    |> join(:inner, [ssa], d in assoc(ssa, :device))
+    |> join(:inner, [ssa, d], p in assoc(d, :product))
+    |> where([ssa], ssa.key == ^key)
+    |> where([ssa], not is_nil(ssa.deactivated_at))
+    |> where([_, d, p], is_nil(d.deleted_at) and is_nil(p.deleted_at))
+    |> preload([ssa, d, p], device: {d, product: p})
+    |> Repo.fetch()
+  end
+
+  @doc """
+  Whether the product has a device by this identifier that isn't deleted.
+  """
+  @spec registered?(pos_integer(), String.t()) :: boolean()
+  def registered?(product_id, identifier) do
+    Device
+    |> where(product_id: ^product_id, identifier: ^identifier)
+    |> Repo.exclude_deleted()
+    |> Repo.exists?()
+  end
+
+  @doc """
   Creates a shared secret for a device, without auditing it.
 
   Code acting on a user's behalf uses `issue_shared_secret_auth/2`, which

@@ -3,6 +3,7 @@ defmodule NervesHub.ProductNotifications do
 
   alias NervesHub.Accounts.Scope
   alias NervesHub.DeviceLink.DeviceInfo
+  alias NervesHub.Devices.ConnectionRefusals
   alias NervesHub.Devices.Device
   alias NervesHub.Helpers.UTF8
   alias NervesHub.Integrations
@@ -359,6 +360,88 @@ defmodule NervesHub.ProductNotifications do
   end
 
   defp duplicate_device_identifier_key(identifier), do: "duplicate_device_identifier-#{identifier}"
+
+  @doc """
+  A device has been refused a connection for long enough that it isn't getting
+  in by itself.
+
+  Raised by `NervesHub.Devices.ConnectionRefusals`, once for each run of
+  refusals, and repeated by `repeat_connection_refused_notification/1` while
+  they go on. `broadcast: false` leaves telling the notifications page to
+  `broadcast/2`, for a caller in a transaction.
+  """
+  @spec create_connection_refused_notification!(ConnectionRefusals.refusal(), keyword()) :: Notification.t()
+  def create_connection_refused_notification!(refusal, opts \\ []) do
+    %{product_id: product_id, kind: kind, subject: subject, metadata: metadata} = refusal
+
+    raise!(
+      %Product{id: product_id},
+      kind,
+      :warning,
+      metadata,
+      connection_refused_key(kind, subject),
+      Keyword.put(opts, :refresh, true)
+    )
+  end
+
+  @doc """
+  The device was refused again, so count it and bring the details up to date,
+  such as how far off its clock is now.
+
+  `:dismissed` when somebody has dismissed the notification, which this leaves
+  that way.
+  """
+  @spec repeat_connection_refused_notification(ConnectionRefusals.refusal()) :: :repeated | :dismissed
+  def repeat_connection_refused_notification(refusal) do
+    %{product_id: product_id, kind: kind, subject: subject, metadata: metadata} = refusal
+    %{title: title, message: message} = Copy.full(kind, metadata)
+
+    Notification
+    |> where([n], n.product_id == ^product_id and n.event_key == ^connection_refused_key(kind, subject))
+    |> Repo.update_all(
+      set: [title: title, message: message, metadata: metadata, last_occurred_at: DateTime.utc_now(:second)],
+      inc: [occurrence_count: 1]
+    )
+    |> case do
+      {0, _} -> :dismissed
+      {1, _} -> :repeated
+    end
+  end
+
+  @doc """
+  Take back the notices that a device couldn't connect, because it now has, or
+  because the refusals stopped and no device was named to wait for.
+
+  `refusals` are the kind and subject each was raised for. Returns as
+  `resolve_workflow_halted_notification!/4` does, and takes the same
+  `broadcast: false`.
+  """
+  @spec resolve_connection_refused_notifications!(
+          pos_integer(),
+          [{Notification.refusal_kind(), subject :: String.t()}],
+          keyword()
+        ) :: {:ok, :resolved | :none}
+  def resolve_connection_refused_notifications!(product_id, refusals, opts \\ []) do
+    resolve!(product_id, for({kind, subject} <- refusals, do: connection_refused_key(kind, subject)), opts)
+  end
+
+  @doc """
+  The notification raised for the `NervesHub.Devices.ConnectionRefusal` a
+  parent query names `binding`, for an `exists/1` in it.
+  """
+  @spec connection_refused_query(atom()) :: Ecto.Query.t()
+  def connection_refused_query(binding) do
+    Notification
+    |> where([n], n.product_id == parent_as(^binding).product_id)
+    |> where(
+      [n],
+      n.event_key == fragment("? || '-' || ?", type(parent_as(^binding).kind, :string), parent_as(^binding).subject)
+    )
+    |> select([n], 1)
+  end
+
+  # `connection_refused_query/1` builds the same key in SQL.
+  defp connection_refused_key(kind, subject), do: "#{kind}-#{subject}"
 
   @spec create_wrong_websocket_host_notification!(device_info :: DeviceInfo.t(), host :: String.t()) ::
           Notification.t()
@@ -735,10 +818,12 @@ defmodule NervesHub.ProductNotifications do
     resolve!(product_id, workflow_halted_key(deployment_group_id, step_id), opts)
   end
 
-  defp resolve!(product_id, event_key, opts) do
+  defp resolve!(product_id, event_keys, opts) do
+    event_keys = List.wrap(event_keys)
+
     {deleted, _} =
       Notification
-      |> where([n], n.product_id == ^product_id and n.event_key == ^event_key)
+      |> where([n], n.product_id == ^product_id and n.event_key in ^event_keys)
       |> Repo.delete_all()
 
     if deleted > 0 do
@@ -784,6 +869,9 @@ defmodule NervesHub.ProductNotifications do
 
   # Raises a notification of `kind`, storing the copy that names what it's
   # about as its title and message, for where it's sent.
+  #
+  # One that happens again only counts up, and keeps the details it was first
+  # raised with, unless `refresh: true` says to take the new ones.
   defp raise!(product, kind, level, metadata, event_key, opts \\ []) do
     %{title: title, message: message} = Copy.full(kind, metadata)
 
@@ -811,6 +899,19 @@ defmodule NervesHub.ProductNotifications do
           kind: fragment("COALESCE(?.kind, EXCLUDED.kind)", n)
         ]
       )
+
+    conflict_query =
+      if Keyword.get(opts, :refresh, false) do
+        update(conflict_query, [n],
+          set: [
+            title: fragment("EXCLUDED.title"),
+            message: fragment("EXCLUDED.message"),
+            metadata: fragment("EXCLUDED.metadata")
+          ]
+        )
+      else
+        conflict_query
+      end
 
     notification =
       Repo.insert!(changeset,

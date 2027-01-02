@@ -146,6 +146,38 @@ The device is only told that it was refused. The node that checked it logs
 An identifier is only logged once the signature has been checked, so it was
 signed by something holding the secret.
 
+### Telling the product's members
+
+A device that keeps being refused for one of these becomes a notification on
+its product's Notifications page, and in the Slack, Teams and Discord channels
+and webhooks that are sent notifications:
+
+| Notification | When |
+|---|---|
+| Its clock is wrong | `:signature_expired` or `:signed_in_future`. Says how far off the clock is, and to check that the device can reach an NTP server. |
+| Its shared secret was deactivated | `:key_not_found`, where the key exists but is deactivated, the signature matches its secret, and the product has the device. |
+| A deactivated shared secret is used for unregistered devices | The same, for devices the product doesn't have. One for each key. Names none of them, only the device the key belongs to if it's a device key, and says the secret may have leaked. |
+| Its shared secret is wrong | `:signature_mismatch`. One for each key. Names the device only when the key is the device's own, since an identifier signed with the wrong secret can't be believed. |
+| It uses another device's shared secret | `:bad_identifier`, or a device key signed for another identifier at the wrong time. One for each key's device. Only for an active key. |
+
+Members are notified once a device has been refused for 10 minutes without
+connecting. A device with a slow clock is normally refused once: NervesHubLink
+2.13.0 and later reads the time from the refusal and connects on its next try,
+and other clients connect once NTP has set the clock. A clock that is too far
+ahead isn't corrected this way.
+
+The notification goes away when the device connects. One that names no device
+can't be put right that way, so it goes away after a day without a refusal. One
+that somebody dismisses stays dismissed until the device connects or a day
+passes without a refusal. Refusals are counted in `device_connection_refusals`,
+at most once a minute for each device on each node
+(`NervesHub.Devices.ConnectionRefusals`).
+
+A deactivated key, a product's or a device's, may have leaked, and whoever holds
+it can sign for any identifier. So only devices the product already has get a
+notification each, and any others share one for the key, which names none of
+them and keeps a card of its own.
+
 ## Deleted devices
 
 Deleting a device closes the connection it has open and takes it out of its
