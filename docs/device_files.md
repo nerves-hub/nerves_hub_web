@@ -1,9 +1,7 @@
 # Device Files
 
-> **Status:** built, other than the parts marked *Planned*: the API, webhooks,
-> and downloading or deleting several files together. What it needs from object
-> storage has been tested on Tigris only; see
-> [What storage has to do](#what-storage-has-to-do).
+> **Status:** built. What it needs from object storage has been tested on Tigris
+> only; see [What storage has to do](#what-storage-has-to-do).
 
 The `file_uploads` extension lets a device send a file to NervesHub: a log, a
 crash dump, a photo, a video. NervesHub stores it and doesn't care what's in it.
@@ -347,9 +345,9 @@ record stays.
   a device that asks over and over costs no more than any other.
 - **Limits are checked one request at a time.** The daily limit is checked with
   the device's row locked, or two requests could both take its last place. An
-  organization's devices share its storage limit, so the bytes they've stored and
-  are sending are kept as a total. Each request checks that and adds to it in one
-  statement, and no request adds up every file while others wait.
+  organization's devices share its storage limit, so the bytes they've stored
+  and are sending are kept as a total. Each request checks that and adds to it
+  in one statement, and no request adds up every file while others wait.
 - **Checking storage needs the network**, so it runs in a job and not in the
   device's message. Device nodes insert the job and a web node runs it, then
   answers over the device's extensions topic.
@@ -382,7 +380,8 @@ record stays.
 ## In the web UI
 
 A device's page has a Files tab, which lists the files NervesHub holds for it.
-The tab stays while the device has any files, even with the extension turned off.
+The tab stays while the device has any files, even with the extension turned
+off.
 
 - **Filters**: All, Stored, Uploading, Failed and Refused, each with its count,
   kept in the page's address so a view can be linked to. The list is paged.
@@ -398,16 +397,6 @@ The tab stays while the device has any files, even with the extension turned off
 - **Only images up to 20 MB get a preview**, and only those up to 2 MB a picture
   in the list, since the browser fetches the whole file to draw either.
 
-*Planned:*
-
-- **Several files can be selected**, a page at a time, then downloaded or
-  deleted together. A file still uploading can't be selected.
-- **Several files download as one zip.** A web node reads each from storage and
-  passes it on as it goes, with nothing written to disk and nothing compressed.
-  Only stored files go in, and two with the same name are numbered. A zip holds
-  up to 5 GB of files, since this is the one download that passes through a web
-  node.
-
 A product's settings have a Device files card: how long stored files are kept,
 and how much the product and its organization have stored. Shortening it asks
 first when it would delete files.
@@ -420,41 +409,6 @@ first when it would delete files.
 
 Both new ones start with the `manage` role, and a custom role can have either. A
 member limited to devices with certain tags reaches only those devices' files.
-
-## In the API
-
-*Planned.*
-
-| Request | Does |
-| --- | --- |
-| `GET .../devices/:identifier/files` | Lists a device's files, newest first, paged, with a `status` filter |
-| `GET .../devices/:identifier/files/:id` | Shows one |
-| `GET .../devices/:identifier/files/:id/download` | Redirects to a signed URL, as a firmware download does. `409` if the file isn't stored |
-| `DELETE .../devices/:identifier/files/:id` | Deletes one |
-
-They're under `/api/orgs/:org_name/products/:product_name` and, like a device's
-logs and metrics, under `/api` too. They take a user's token or a product's API
-key, and check the same permissions as the web UI. The signed URL lasts five
-minutes, which is how long a download has to start. There's no zip: a script can
-ask for each file.
-
-A failed or refused file with no end date has `null` for when it's deleted. Each
-refused one has a `refused_count`, and where refusals were counted together its
-`name`, `size` and `sha256` are `null`.
-
-## Webhooks
-
-*Planned.*
-
-| Type | When |
-| --- | --- |
-| `device.file.uploaded` | A device's file was stored. |
-| `device.file.failed` | A device's file failed or was refused, with the `reason`. Sent when the record is added or changes state, not each time the device asks, so refusals counted together send one. |
-
-Both carry the file's `id`, `name`, `size`, `sha256`, `content_type`, `metadata`
-and its address in the API. They never carry a signed URL: a webhook can sit in
-a queue for longer than one lasts, and anyone who reads it later could download
-the file.
 
 ## Not in 0.1.0
 
