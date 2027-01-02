@@ -14,6 +14,7 @@ defmodule NervesHub.DeviceLink do
   alias NervesHub.DeviceLink.Session
   alias NervesHub.Devices
   alias NervesHub.Devices.ClientLibrary
+  alias NervesHub.Devices.ConnectionRefusals
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.Deployments
   alias NervesHub.Devices.Device
@@ -699,6 +700,9 @@ defmodule NervesHub.DeviceLink do
             device_info.product_id,
             device_info.device_identifier
           )
+
+        # And whatever it was refused for before has been put right.
+        :ok = ConnectionRefusals.clear(device_info.product_id, device_info.device_identifier)
 
         {:ok, %{device_info | connection_ref: connection_id}}
 

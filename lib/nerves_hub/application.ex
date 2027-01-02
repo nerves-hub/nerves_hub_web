@@ -24,6 +24,7 @@ defmodule NervesHub.Application do
   alias NervesHub.ProxyProtocol.Peers
   alias NervesHub.RateLimit.Alarms, as: AlarmsLimit
   alias NervesHub.RateLimit.Components, as: ComponentsLimit
+  alias NervesHub.RateLimit.ConnectionRefusals, as: ConnectionRefusalsLimit
   alias NervesHub.RateLimit.DeviceMetadata, as: DeviceMetadataLimit
   alias NervesHub.RateLimit.ErrorReports, as: ErrorReportLimit
   alias NervesHub.RateLimit.LogLines
@@ -109,7 +110,8 @@ defmodule NervesHub.Application do
           {AlarmsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {ComponentsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {UpdateReportsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
-          {DeviceMetadataLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]}
+          {DeviceMetadataLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
+          {ConnectionRefusalsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]}
         ] ++
         analytics_buffers() ++
         device_link_handlers() ++

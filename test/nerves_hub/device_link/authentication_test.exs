@@ -3,11 +3,15 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
   use NervesHub.DataCase
 
   alias NervesHub.Accounts
+  alias NervesHub.DeviceLink
   alias NervesHub.DeviceLink.Authentication
   alias NervesHub.Devices
+  alias NervesHub.Devices.ConnectionRefusal
   alias NervesHub.Devices.Device
   alias NervesHub.Fixtures
   alias NervesHub.Products
+  alias NervesHub.Products.Notification
+  alias NervesHub.RateLimit.ConnectionRefusals, as: RateLimit
   alias NervesHub.Repo
   alias NervesHub.Support.Utils
   alias Plug.Crypto.Keys
@@ -354,6 +358,150 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
 
         assert_received {[:nerves_hub, :devices, :invalid_auth], ^ref, _, %{reason: :key_derivation_out_of_range}}
       end
+    end
+  end
+
+  # What's recorded here becomes a notification once it has gone on for long
+  # enough, which NervesHub.Devices.ConnectionRefusalsTest covers.
+  describe "authenticate/1 recording a shared secret it refused" do
+    setup %{auth: auth, org: org, user: user, tmp_dir: tmp_dir} do
+      product = Repo.get!(Products.Product, auth.product_id)
+      org_key = Fixtures.org_key_fixture(org, user, tmp_dir)
+      firmware = Fixtures.firmware_fixture(org_key, product, %{dir: tmp_dir})
+      device = Fixtures.device_fixture(org, product, firmware)
+      {:ok, device_auth} = Devices.create_shared_secret_auth(device)
+
+      %{product: product, device: device, device_auth: device_auth}
+    end
+
+    @describetag :tmp_dir
+
+    defp refuse(auth, identifier, opts \\ []) do
+      headers = Map.new(Utils.nh1_key_secret_headers(auth, identifier, opts))
+      assert {:error, :invalid_auth} = Authentication.authenticate({:shared_secret, headers})
+    end
+
+    # What was recorded for each, once it has become a notification.
+    defp recorded(auth, identifier, opts \\ []) do
+      refuse(auth, identifier, opts)
+      assert [refusal] = Repo.all(ConnectionRefusal)
+      Repo.update_all(ConnectionRefusal, set: [first_refused_at: DateTime.add(DateTime.utc_now(:second), -10, :minute)])
+
+      # Past the limit of one a minute, which goes by what was refused.
+      Mimic.stub(RateLimit, :hit, fn _key, _rate, _capacity, _cost -> {:allow, 1} end)
+      refuse(auth, identifier, opts)
+
+      assert [notification] = Repo.all(Notification)
+      assert notification.kind == refusal.kind
+      assert notification.product_id == refusal.product_id
+      {refusal, notification}
+    end
+
+    test "for a clock that's behind, or too far ahead", %{auth: auth, product: product} do
+      now = System.system_time(:second)
+
+      {refusal, notification} = recorded(auth, "sp-1", signed_at: now - 420)
+
+      assert %{kind: :wrong_device_clock, subject: "sp-1", identifier: "sp-1"} = refusal
+      assert refusal.product_id == product.id
+      assert notification.message =~ "its clock is about 7 minutes behind"
+
+      refuse(auth, "sp-1", signed_at: now + 4 * 3600)
+      assert Repo.one!(Notification).message =~ "its clock is about 4 hours ahead"
+    end
+
+    test "for a product key that was deactivated, by device when the product has it", %{
+      auth: auth,
+      product: product,
+      device: device
+    } do
+      {:ok, _} = Products.deactivate_shared_secret_auth(product, auth.id)
+
+      {refusal, notification} = recorded(auth, device.identifier)
+
+      assert %{kind: :deactivated_shared_secret, subject: subject, identifier: identifier} = refusal
+      assert {subject, identifier} == {device.identifier, device.identifier}
+      assert notification.message =~ "The device '#{device.identifier}' still uses the shared secret"
+      assert notification.message =~ String.slice(auth.key, 0, 12)
+      refute notification.message =~ auth.key
+    end
+
+    test "for a deactivated product key, once for all the devices the product doesn't have", %{
+      auth: auth,
+      product: product
+    } do
+      {:ok, _} = Products.deactivate_shared_secret_auth(product, auth.id)
+
+      refuse(auth, "made-up-1")
+      refuse(auth, "made-up-2", signed_at: System.system_time(:second) - 86_400)
+
+      assert [%{subject: subject}] = Repo.all(ConnectionRefusal)
+      assert subject == auth.key
+    end
+
+    test "for a device's own key that was deactivated", %{device: device, device_auth: device_auth, user: user} do
+      {:ok, _} = Devices.deactivate_shared_secret_auth(device, device_auth.key, user)
+
+      assert {%{kind: :deactivated_shared_secret, subject: subject}, _} = recorded(device_auth, device.identifier)
+      assert subject == device.identifier
+    end
+
+    test "for the wrong secret, naming the device only when the key is its own", %{
+      auth: auth,
+      device: device,
+      device_auth: device_auth
+    } do
+      refuse(%{auth | secret: "wrong"}, "sp-1")
+
+      assert %{kind: :wrong_shared_secret, subject: subject, identifier: nil} = Repo.one!(ConnectionRefusal)
+      assert subject == auth.key
+
+      Repo.delete_all(ConnectionRefusal)
+      {refusal, notification} = recorded(%{device_auth | secret: "wrong"}, "sp-1")
+
+      assert refusal.identifier == device.identifier
+      assert notification.message =~ "The device '#{device.identifier}' uses the shared secret key"
+    end
+
+    test "for a device using another's key, whenever it was signed", %{device: device, device_auth: device_auth} do
+      {refusal, notification} = recorded(device_auth, "sp-1", signed_at: System.system_time(:second) - 420)
+
+      assert %{kind: :device_key_reused, subject: owner, identifier: "sp-1"} = refusal
+      assert owner == device.identifier
+      assert notification.message =~ "The device 'sp-1' uses a shared secret that belongs to the device '#{owner}'"
+
+      # However many names it's used under.
+      refuse(device_auth, "sp-2")
+      assert Repo.aggregate(ConnectionRefusal, :count) == 1
+    end
+
+    test "records nothing it can't tie to a product, or that its members can't put right", %{
+      auth: auth,
+      product: product,
+      device: device,
+      device_auth: device_auth
+    } do
+      refuse(%{key: "nhp_unknown", secret: auth.secret}, "sp-1")
+      refuse(auth, "sp-1", key_iterations: 10_001)
+
+      {:ok, _} = Products.deactivate_shared_secret_auth(product, auth.id)
+      refuse(%{auth | secret: "wrong"}, "sp-1")
+
+      {:ok, _} = Products.delete_product(product)
+      refuse(device_auth, device.identifier, signed_at: System.system_time(:second) - 420)
+
+      refute Repo.exists?(ConnectionRefusal)
+    end
+
+    test "nothing for a device it admits, which clears the rest by connecting", %{auth: auth} do
+      refuse(auth, "sp-1", signed_at: System.system_time(:second) - 420)
+      assert Repo.exists?(ConnectionRefusal)
+
+      headers = Map.new(Utils.nh1_key_secret_headers(auth, "sp-1"))
+      assert {:ok, device_info} = Authentication.authenticate({:shared_secret, headers})
+      assert {:ok, _} = DeviceLink.connect(device_info)
+
+      refute Repo.exists?(ConnectionRefusal)
     end
   end
 end

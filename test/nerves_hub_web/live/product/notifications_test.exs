@@ -154,6 +154,27 @@ defmodule NervesHubWeb.Live.Product.NotificationsTest do
       |> refute_has("a", text: "gone")
     end
 
+    test "says a device that was refused isn't registered, rather than deleted", %{
+      conn: conn,
+      org: org,
+      product: product
+    } do
+      _ =
+        ProductNotifications.create_connection_refused_notification!(%{
+          product_id: product.id,
+          kind: :wrong_device_clock,
+          subject: "sp-0042",
+          identifier: "sp-0042",
+          metadata: %{identifier: "sp-0042", clock_offset_seconds: -420}
+        })
+
+      conn
+      |> visit(page_path(org, product))
+      |> assert_has("article", text: "A device can't connect because its clock is wrong.")
+      |> assert_has("article", text: "its clock is about 7 minutes behind")
+      |> assert_has("article span", text: "sp-0042 · not registered")
+    end
+
     test "writes counts with thousands separators", %{conn: conn, org: org, product: product} do
       notification = code_failure!(product, "abc")
 
