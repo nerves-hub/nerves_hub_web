@@ -3,10 +3,13 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
   use Mimic
   use AssertEventually, timeout: 2000, interval: 50
 
+  import Ecto.Query, only: [where: 2]
   import ExUnit.CaptureLog
 
   alias NervesHub.Accounts
+  alias NervesHub.Accounts.Org
   alias NervesHub.Anomalies
+  alias NervesHub.DeviceFiles.DeviceFile
   alias NervesHub.Devices
   alias NervesHub.Devices.BulkActions
   alias NervesHub.Fixtures
@@ -460,6 +463,126 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
 
       assert Repo.reload(product).extensions.geo
       refute Repo.reload(device).extensions.geo
+    end
+  end
+
+  describe "device files" do
+    defp insert_stored_file(device, days_ago) do
+      at = DateTime.add(DateTime.utc_now(), -days_ago, :day)
+      Repo.update_all(where(Org, id: ^device.org_id), inc: [file_storage_used: 1_500_000])
+
+      Repo.insert!(%DeviceFile{
+        org_id: device.org_id,
+        product_id: device.product_id,
+        device_id: device.id,
+        ref: "log-#{System.unique_integer([:positive])}",
+        name: "app.log",
+        size: 1_500_000,
+        sha256: String.duplicate("ab", 32),
+        status: :stored,
+        asked_at: at,
+        accepted_at: at,
+        stored_at: at
+      })
+    end
+
+    defp pick_days(session, days) do
+      unwrap(session, &(&1 |> form("#device-file-days-form", %{days: days}) |> render_change()))
+    end
+
+    test "says what's stored and how long it's kept", %{conn: conn, org: org, product: product, device: device} do
+      insert_stored_file(device, 1)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> assert_has("#device-file-days option[selected]", text: "30 days")
+      |> assert_has("#device-file-records", text: "Files that failed or were refused stay listed.")
+      |> assert_has("#device-files-product", text: "1.5 MB")
+      |> assert_has("#device-files-org", text: "1.5 MB")
+      |> refute_has("#device-files-org", text: "of")
+    end
+
+    test "names the organization's limits where it has them", %{conn: conn, org: org, product: product} do
+      {:ok, _} =
+        Accounts.set_org_file_limits(org, %{file_storage_limit: 10_000_000_000, file_record_days_to_keep: 90})
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> assert_has("#device-file-records", text: "Files that failed or were refused stay listed for 90 days.")
+      |> assert_has("#device-files-org", text: "of 10 GB")
+    end
+
+    test "changing how long doesn't ask when it deletes nothing", context do
+      %{conn: conn, org: org, product: product, device: device} = context
+      insert_stored_file(device, 5)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> pick_days("7")
+      |> refute_has("#confirm-dialog")
+      |> assert_has("div", text: "Stored files are now kept for 7 days.")
+      |> pick_days("365")
+      |> refute_has("#confirm-dialog")
+
+      assert Repo.reload(product).device_file_days_to_keep == 365
+    end
+
+    test "asks first when it would delete some", %{conn: conn, org: org, product: product, device: device} do
+      insert_stored_file(device, 5)
+      insert_stored_file(device, 20)
+
+      session =
+        conn
+        |> visit("/org/#{org.name}/#{product.name}/settings")
+        |> pick_days("14")
+        |> assert_has("#confirm-dialog h2", text: "Keep stored files for 14 days?")
+        |> assert_has("#confirm-dialog p", text: "1 file has been stored for longer than that.")
+        |> assert_has("#device-file-days option[selected]", text: "14 days")
+        |> unwrap(&render_click(&1, "cancel-confirm"))
+        |> assert_has("#device-file-days option[selected]", text: "30 days")
+
+      assert Repo.reload(product).device_file_days_to_keep == 30
+
+      session
+      |> pick_days("14")
+      |> click_button("Delete 1 file")
+      |> refute_has("#confirm-dialog")
+      |> assert_has("div", text: "Stored files are now kept for 14 days.")
+
+      assert Repo.reload(product).device_file_days_to_keep == 14
+    end
+
+    test "only takes the days it offers", %{conn: conn, org: org, product: product} do
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> unwrap(&render_change(&1, "update-device-file-days", %{"days" => "1"}))
+      |> unwrap(&render_click(&1, "confirm-device-file-days", %{"days" => "-5"}))
+
+      assert Repo.reload(product).device_file_days_to_keep == 30
+    end
+
+    test "view-only members can't change it", %{conn: conn, org: org, user: user, product: product} do
+      {:ok, _} = Accounts.change_org_user_role(Accounts.get_org_user!(org, user.id), :view)
+
+      conn
+      |> visit("/org/#{org.name}/#{product.name}/settings")
+      |> assert_has("#device-file-days[disabled]")
+    end
+
+    test "neither the card nor the extension shows on an instance without files", context do
+      %{conn: conn, org: org, product: product, device: device} = context
+      Application.put_env(:nerves_hub, :device_files_enabled, false)
+      on_exit(fn -> Application.put_env(:nerves_hub, :device_files_enabled, true) end)
+
+      session =
+        conn
+        |> visit("/org/#{org.name}/#{product.name}/settings")
+        |> refute_has("#device-files")
+        |> refute_has("#extension-row-files")
+
+      # But for one that has files from when it did.
+      insert_stored_file(device, 1)
+      session |> visit("/org/#{org.name}/#{product.name}/settings") |> assert_has("#device-files")
     end
   end
 

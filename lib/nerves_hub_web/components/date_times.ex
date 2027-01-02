@@ -24,6 +24,7 @@ defmodule NervesHubWeb.Components.DateTimes do
     medium_date: "%b %-d, %Y",
     month_year: "%B %Y",
     long_datetime: "%B %-d, %Y %-I:%M %p",
+    medium_datetime_seconds: "%b %-d, %Y, %-I:%M:%S %p",
     short_date: "%b %-d",
     short_datetime: "%b %-d, %-I:%M %p",
     short_datetime_seconds: "%b %-d, %-I:%M:%S %p",

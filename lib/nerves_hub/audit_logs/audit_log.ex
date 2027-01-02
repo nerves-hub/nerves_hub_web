@@ -32,6 +32,7 @@ defmodule NervesHub.AuditLogs.AuditLog do
     :device_moved,
     :device_rebooted,
     :device_updated,
+    :file_deleted,
     :firmware_metadata_updated,
     :firmware_pushed,
     :firmware_updated,

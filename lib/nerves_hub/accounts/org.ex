@@ -45,6 +45,19 @@ defmodule NervesHub.Accounts.Org do
     # one org could claim another's.
     field(:device_hostnames, {:array, :string}, default: [])
 
+    # What the org's devices may send and keep, in bytes, files a day for each
+    # device, and days. Null is unlimited. Like the hostnames, they're for
+    # whoever runs the instance and in no changeset the org's own users can
+    # reach. See `NervesHub.DeviceFiles`.
+    field(:file_size_limit, :integer)
+    field(:file_daily_limit, :integer)
+    field(:file_storage_limit, :integer)
+    field(:file_record_days_to_keep, :integer)
+
+    # The bytes its devices have stored and are sending. Changed only by
+    # `NervesHub.DeviceFiles`, and out of date in any copy of this struct.
+    field(:file_storage_used, :integer, default: 0)
+
     embeds_one :settings, __MODULE__.Settings do
       field(:firmware_proxy_url, :string)
     end
@@ -82,6 +95,29 @@ defmodule NervesHub.Accounts.Org do
         {:device_hostnames, "#{inspect(hostname)} must be a full hostname, with no wildcard"}
       end
     end)
+  end
+
+  # What a `bigint` and an `integer` column hold.
+  @max_bigint 9_223_372_036_854_775_807
+  @max_integer 2_147_483_647
+
+  @doc """
+  Sets the org's limits on its devices' files. Only through
+  `NervesHub.Accounts.set_org_file_limits/2`.
+  """
+  def file_limits_changeset(%Org{} = org, attrs) do
+    bytes = [greater_than_or_equal_to: 0, less_than_or_equal_to: @max_bigint]
+
+    org
+    |> cast(attrs, [:file_size_limit, :file_daily_limit, :file_storage_limit, :file_record_days_to_keep])
+    |> validate_number(:file_size_limit, bytes)
+    |> validate_number(:file_storage_limit, bytes)
+    |> validate_number(:file_daily_limit, greater_than_or_equal_to: 0, less_than_or_equal_to: @max_integer)
+    # The daily limit is counted from the records, so they have to last a day.
+    |> validate_number(:file_record_days_to_keep,
+      greater_than_or_equal_to: 1,
+      less_than_or_equal_to: @max_integer
+    )
   end
 
   @doc "DNS names aren't case sensitive, and a client may send a trailing dot."

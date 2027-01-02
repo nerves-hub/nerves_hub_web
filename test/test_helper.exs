@@ -6,6 +6,9 @@
 Application.put_env(:nerves_hub, :esp_idf_firmware_enabled, true)
 Application.put_env(:nerves_hub, :atomvm_firmware_enabled, true)
 
+# Off by default too (DEVICE_FILES_ENABLED), and set here for the same reason.
+Application.put_env(:nerves_hub, :device_files_enabled, true)
+
 Mimic.copy(Ecto.UUID)
 Mimic.copy(ProcessHub)
 Mimic.copy(ProcessHub.Future)

@@ -8,6 +8,7 @@ defmodule NervesHubWeb.Endpoint do
   alias NervesHubWeb.Plugs.CacheRawBody
   alias NervesHubWeb.Plugs.ConfigureUploads
   alias NervesHubWeb.Plugs.ImAlive
+  alias NervesHubWeb.Plugs.SignedUploads
   alias Phoenix.LiveDashboard.RequestLogger
   alias Phoenix.LiveView.Socket
 
@@ -86,6 +87,8 @@ defmodule NervesHubWeb.Endpoint do
     only: ~w(assets css fonts images js favicon.ico robots.txt geo)
   )
 
+  # Ahead of `Plug.Parsers`: a file's body goes to disk, never into memory.
+  plug(SignedUploads)
   plug(ConfigureUploads)
 
   if Mix.env() == :dev do

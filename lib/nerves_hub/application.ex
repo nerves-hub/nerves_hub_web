@@ -26,6 +26,7 @@ defmodule NervesHub.Application do
   alias NervesHub.RateLimit.Components, as: ComponentsLimit
   alias NervesHub.RateLimit.DeviceMetadata, as: DeviceMetadataLimit
   alias NervesHub.RateLimit.ErrorReports, as: ErrorReportLimit
+  alias NervesHub.RateLimit.FileUploads, as: FileUploadsLimit
   alias NervesHub.RateLimit.LogLines
   alias NervesHub.RateLimit.Metrics, as: MetricsLimit
   alias NervesHub.RateLimit.UpdateReports, as: UpdateReportsLimit
@@ -108,6 +109,7 @@ defmodule NervesHub.Application do
           {MetricsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {AlarmsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {ComponentsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
+          {FileUploadsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {UpdateReportsLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]},
           {DeviceMetadataLimit, [clean_period: to_timeout(minute: 5), key_older_than: to_timeout(hour: 1)]}
         ] ++

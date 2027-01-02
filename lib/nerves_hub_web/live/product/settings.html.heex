@@ -271,6 +271,33 @@
             </p>
           </section>
 
+          <section :if={@files} id="device-files" class={[card_class(), "order-2 @4xl:order-0"]}>
+            <.card_header title="Device files" description={"The files #{NervesHub.Branding.friendly_platform_name()} holds for this product's devices."} />
+            <form id="device-file-days-form" phx-change="update-device-file-days" class="flex items-center justify-between gap-6 border-t border-line-default px-4 py-3.5">
+              <label for="device-file-days" class="flex min-w-0 flex-col gap-0.5">
+                <span class="text-sm/5 font-medium text-content-strong">Keep stored files for</span>
+                <span id="device-file-records" class="text-ui/4.5 text-content-muted">
+                  Then they're deleted. Files that failed or were refused stay listed{if @files.limits.file_record_days_to_keep,
+                    do: " for #{FileDisplay.days(@files.limits.file_record_days_to_keep)}"}.
+                </span>
+              </label>
+              <DeploymentGroups.select_control id="device-file-days" name="days" class="w-30 shrink-0" disabled={!authorized?(:"product:update", @current_scope)}>
+                <option :for={days <- file_days_options(@product)} value={days} selected={days == chosen_file_days(@product, @confirm)}>{FileDisplay.days(days)}</option>
+              </DeploymentGroups.select_control>
+            </form>
+            <div class="flex items-baseline justify-between gap-6 border-t border-line-default px-4 py-3">
+              <span class="text-ui/4.5 text-content-body">Stored for this product</span>
+              <span id="device-files-product" class="font-mono text-ui/4.5 font-medium text-content-strong">{FileDisplay.size(@files.product)}</span>
+            </div>
+            <div class="flex items-baseline justify-between gap-6 border-t border-line-default px-4 py-3">
+              <span class="text-ui/4.5 text-content-body">Stored for the whole organization</span>
+              <span id="device-files-org" class="flex items-baseline gap-1.5">
+                <span class="font-mono text-ui/4.5 font-medium text-content-strong">{FileDisplay.size(@files.org)}</span>
+                <span :if={@files.limits.file_storage_limit} class="text-ui/4.5 text-content-muted">of {FileDisplay.limit(@files.limits.file_storage_limit)}</span>
+              </span>
+            </div>
+          </section>
+
           <section id="managed-updates" class={[card_class(), "order-5 @4xl:order-0"]}>
             <.card_header
               title="Device-managed updates"

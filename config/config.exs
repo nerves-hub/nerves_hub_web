@@ -4,6 +4,7 @@ alias NervesHub.Accounts.Scope
 alias NervesHub.Workers.CheckAlarms
 alias NervesHub.Workers.CheckAnomalies
 alias NervesHub.Workers.CheckFlapping
+alias NervesHub.Workers.CheckOverdueDeviceFiles
 alias NervesHub.Workers.CheckPeers
 alias NervesHub.Workers.CheckUpdateFailures
 alias NervesHub.Workers.CleanStaleDeviceConnectionHistory
@@ -12,6 +13,7 @@ alias NervesHub.Workers.CleanUpSoftDeletedDevices
 alias NervesHub.Workers.ComputeAnomalyBands
 alias NervesHub.Workers.DeleteEndedUpdateAttempts
 alias NervesHub.Workers.DeleteExpiredCLISessionRecords
+alias NervesHub.Workers.DeleteExpiredDeviceFiles
 alias NervesHub.Workers.ExpireInflightUpdates
 alias NervesHub.Workers.FirmwareDeltaTimeout
 alias NervesHub.Workers.QueueStrandedChatEvents
@@ -129,6 +131,8 @@ config :nerves_hub, Oban,
       {"* * * * *", FirmwareDeltaTimeout},
       {"*/5 * * * *", ExpireInflightUpdates},
       {"45 * * * *", DeleteEndedUpdateAttempts},
+      {"*/5 * * * *", CheckOverdueDeviceFiles},
+      {"50 * * * *", DeleteExpiredDeviceFiles},
       {"*/15 * * * *", CleanUpSoftDeletedDevices},
       {"* * * * *", QueueStrandedChatEvents},
       # `BasicDetector`'s `@range_hours` repeats these hours for the Anomalies page.
@@ -150,6 +154,8 @@ config :nerves_hub, Oban,
     delete_archive: 1,
     delete_firmware: 1,
     device: 1,
+    # Each asks storage about a file while its device waits to hear.
+    device_files: 5,
     firmware_delta_builder: 2,
     firmware_delta_timeout: 1,
     truncate: 1,

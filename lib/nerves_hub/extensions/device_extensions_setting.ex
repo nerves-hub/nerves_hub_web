@@ -16,6 +16,7 @@ defmodule NervesHub.Extensions.DeviceExtensionsSetting do
     field(:network_identity, :boolean, default: true)
     field(:error_reports, :boolean, default: true)
     field(:components, :boolean, default: true)
+    field(:file_uploads, :boolean, default: true)
   end
 
   def changeset(setting, params) do
@@ -29,7 +30,8 @@ defmodule NervesHub.Extensions.DeviceExtensionsSetting do
       :logging,
       :network_identity,
       :error_reports,
-      :components
+      :components,
+      :file_uploads
     ])
   end
 

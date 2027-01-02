@@ -20,6 +20,7 @@ defmodule NervesHub.Extensions do
   alias NervesHub.Extensions.Alarms
   alias NervesHub.Extensions.Components
   alias NervesHub.Extensions.ErrorReports
+  alias NervesHub.Extensions.FileUploads
   alias NervesHub.Extensions.Geo
   alias NervesHub.Extensions.Health
   alias NervesHub.Extensions.LocalShell
@@ -80,7 +81,8 @@ defmodule NervesHub.Extensions do
     ],
     network_identity: [{"0.0.1", "~> 0.0.1", NetworkIdentity}],
     error_reports: [{"0.1.0", "~> 0.1.0", ErrorReports}],
-    components: [{"0.1.0", "~> 0.1.0", Components}]
+    components: [{"0.1.0", "~> 0.1.0", Components}],
+    file_uploads: [{"0.1.0", "~> 0.1.0", FileUploads}]
   ]
 
   @supported_extensions Keyword.keys(@implementations)
@@ -94,12 +96,21 @@ defmodule NervesHub.Extensions do
           | :network_identity
           | :error_reports
           | :components
+          | :file_uploads
 
   @doc """
   Get list of supported extensions as atoms with descriptive text.
   """
   @spec list() :: [extension(), ...]
   def list(), do: @supported_extensions
+
+  @doc """
+  The extensions to offer in settings: all of them, but for `file_uploads` on an
+  instance that hasn't turned it on (`DEVICE_FILES_ENABLED`), where switching it
+  on would do nothing.
+  """
+  @spec offered() :: [extension(), ...]
+  def offered(), do: Enum.reject(@supported_extensions, &(&1 == :file_uploads and not FileUploads.enabled?()))
 
   @doc """
   The name to show a person for an extension key, e.g. `"Local Shell"` for
@@ -156,6 +167,7 @@ defmodule NervesHub.Extensions do
           | Components
           | NetworkIdentity
           | ErrorReports
+          | FileUploads
           | Geo
           | Health
           | LocalShell
@@ -164,6 +176,7 @@ defmodule NervesHub.Extensions do
   def module(:alarms), do: Alarms
   def module(:components), do: Components
   def module(:error_reports), do: ErrorReports
+  def module(:file_uploads), do: FileUploads
   def module(:geo), do: Geo
   def module(:health), do: Health
   def module(:metrics), do: Metrics

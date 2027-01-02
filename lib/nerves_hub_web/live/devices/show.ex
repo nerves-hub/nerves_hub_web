@@ -5,6 +5,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
   alias NervesHub.AuditLogs.DeviceTemplates
   alias NervesHub.Consoles
   alias NervesHub.DeviceEvents
+  alias NervesHub.DeviceFiles
   alias NervesHub.Devices
   alias NervesHub.Devices.Connections
   alias NervesHub.Devices.DeviceConnection
@@ -13,6 +14,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
   alias NervesHub.Devices.Updates
   alias NervesHub.ErrorReports
   alias NervesHub.Extensions
+  alias NervesHub.Extensions.FileUploads
   alias NervesHub.Firmwares
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Products
@@ -23,6 +25,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
   alias NervesHubWeb.Components.DevicePage.DataHistoryTab
   alias NervesHubWeb.Components.DevicePage.DetailsTab
   alias NervesHubWeb.Components.DevicePage.ErrorsTab
+  alias NervesHubWeb.Components.DevicePage.FilesTab
   alias NervesHubWeb.Components.DevicePage.FirmwareHistoryTab
   alias NervesHubWeb.Components.DevicePage.Header
   alias NervesHubWeb.Components.DevicePage.HealthTab
@@ -43,6 +46,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
     DataHistoryTab,
     DetailsTab,
     ErrorsTab,
+    FilesTab,
     FirmwareHistoryTab,
     HealthTab,
     LocalShellTab,
@@ -76,6 +80,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
     |> load_inprogress_firmware_update()
     |> assign(:pinned?, Pinning.device_pinned?(user.id, device.id))
     |> load_error_issue_count(product, device)
+    |> assign_has_files()
     |> assign(:sleep_clock, DateTime.utc_now())
     |> setup_presence_tracking()
     |> setup_tab_components(@tab_components)
@@ -236,6 +241,21 @@ defmodule NervesHubWeb.Live.Devices.Show do
     case socket.private[:component_rereads] do
       :pending -> socket |> reread_components() |> hold_component_rereads() |> noreply()
       _none -> socket |> put_private(:component_rereads, nil) |> noreply()
+    end
+  end
+
+  # The device's files changed. A device working through a backlog has one change
+  # after another, so these are held to a re-read a second as components are.
+  def handle_info(%Broadcast{event: "files:updated"}, socket) do
+    if socket.private[:file_rereads],
+      do: socket |> put_private(:file_rereads, :pending) |> noreply(),
+      else: socket |> reread_files() |> hold_file_rereads() |> noreply()
+  end
+
+  def handle_info(:file_rereads_due, socket) do
+    case socket.private[:file_rereads] do
+      :pending -> socket |> reread_files() |> hold_file_rereads() |> noreply()
+      _none -> socket |> put_private(:file_rereads, nil) |> noreply()
     end
   end
 
@@ -478,9 +498,10 @@ defmodule NervesHubWeb.Live.Devices.Show do
         {:console, "Console", base <> "/console", [dimmed: offline?]},
         {:local_shell, "System Shell", base <> "/local_shell", [dimmed: offline?]},
         {:logs, "Logs", base <> "/logs", []},
-        {:errors, "Errors", base <> "/errors", [count: nonzero(assigns[:error_issue_count])]},
-        {:activity, "Activity", base <> "/activity", []}
-      ]
+        {:errors, "Errors", base <> "/errors", [count: nonzero(assigns[:error_issue_count])]}
+      ] ++
+      files_tab(assigns, base) ++
+      [{:activity, "Activity", base <> "/activity", []}]
   end
 
   # Only for a product with components on. Its dot is red when a component is
@@ -490,6 +511,14 @@ defmodule NervesHubWeb.Live.Devices.Show do
   end
 
   defp components_tab(_assigns, _base), do: []
+
+  # For a product with files on, and for a device that has some whatever is
+  # turned off, since turning them off deletes nothing.
+  defp files_tab(%{product: %{extensions: extensions}} = assigns, base) do
+    if assigns[:has_files?] or (extensions.file_uploads and FileUploads.enabled?()),
+      do: [{:files, "Files", base <> "/files", []}],
+      else: []
+  end
 
   @doc false
   def device_end_tabs(assigns) do
@@ -537,6 +566,17 @@ defmodule NervesHubWeb.Live.Devices.Show do
   defp hold_component_rereads(socket) do
     _ = Process.send_after(self(), :component_rereads_due, 1000)
     put_private(socket, :component_rereads, :held)
+  end
+
+  defp reread_files(%{assigns: %{tab: :files}} = socket), do: socket |> FilesTab.reread() |> assign_has_files()
+  defp reread_files(socket), do: assign_has_files(socket)
+
+  defp assign_has_files(socket), do: assign(socket, :has_files?, DeviceFiles.any?(socket.assigns.device))
+
+  # Kept out of the assigns, as the components' is.
+  defp hold_file_rereads(socket) do
+    _ = Process.send_after(self(), :file_rereads_due, 1000)
+    put_private(socket, :file_rereads, :held)
   end
 
   defp nonzero(count) when is_integer(count) and count > 0, do: count
@@ -642,6 +682,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
     <DataHistoryTab.render :if={@tab == :data_history} {assigns} />
     <DetailsTab.render :if={@tab == :details} {assigns} />
     <ErrorsTab.render :if={@tab == :errors} {assigns} />
+    <FilesTab.render :if={@tab == :files} {assigns} />
     <FirmwareHistoryTab.render :if={@tab == :firmware_history} {assigns} />
     <HealthTab.render :if={@tab == :health} {assigns} />
     <LocalShellTab.render :if={@tab == :local_shell} {assigns} />

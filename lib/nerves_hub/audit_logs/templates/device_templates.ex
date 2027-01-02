@@ -7,6 +7,8 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
   alias NervesHub.Anomalies.Anomaly
   alias NervesHub.Archives.Archive
   alias NervesHub.AuditLogs
+  alias NervesHub.Branding
+  alias NervesHub.DeviceFiles.DeviceFile
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Devices.Device
   alias NervesHub.Devices.SharedSecretAuth
@@ -50,6 +52,21 @@ defmodule NervesHub.AuditLogs.DeviceTemplates do
 
   defp via(nil), do: ""
   defp via(source), do: " from #{source}"
+
+  @doc "Somebody deleted a file the device sent, or the record of one that never arrived."
+  @spec audit_file_deleted(AuditLogs.actor(), Device.t(), DeviceFile.t()) :: :ok
+  def audit_file_deleted(actor, device, file) do
+    what =
+      cond do
+        DeviceFile.counted_together?(file) -> "the record of files refused #{file.refused_count} times"
+        file.status == :stored -> file.name
+        file.status == :failed -> "the record of #{file.name}, which failed to upload,"
+        file.status == :refused -> "the record of #{file.name}, which was refused,"
+      end
+
+    description = "#{AuditLogs.actor_name(actor)} deleted #{what} from #{Branding.friendly_platform_name()}"
+    AuditLogs.audit!(actor, device, description, kind: :file_deleted)
+  end
 
   ## Anomalies
 

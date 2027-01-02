@@ -41,7 +41,8 @@ defmodule NervesHub.Products.Product do
     :allow_unsigned_esp_idf_firmware,
     :allow_unsigned_atomvm_firmware,
     :default_managed_updates_allowed,
-    :outliers_enabled
+    :outliers_enabled,
+    :device_file_days_to_keep
   ]
 
   @type t :: %__MODULE__{}
@@ -88,6 +89,10 @@ defmodule NervesHub.Products.Product do
     # with. A default only: it gates nothing, and changing it moves no existing
     # device.
     field(:default_managed_updates_allowed, :boolean, default: false)
+
+    # How many days the files its devices send are kept once they're stored
+    # (`NervesHub.DeviceFiles.delete_expired/0`).
+    field(:device_file_days_to_keep, :integer, default: 30)
 
     # Whether the product's devices are judged for anomalies, and who sees
     # them (`NervesHub.Anomalies`). Not one of `@settings`: its members switch
@@ -320,6 +325,8 @@ defmodule NervesHub.Products.Product do
     |> update_change(:name, &trim/1)
     |> validate_required(@required_params)
     |> validate_allowed_update_tools()
+    |> validate_required([:device_file_days_to_keep])
+    |> validate_number(:device_file_days_to_keep, greater_than_or_equal_to: 1, less_than_or_equal_to: 3650)
     |> unique_constraint(:name, name: :products_org_id_name_index)
   end
 

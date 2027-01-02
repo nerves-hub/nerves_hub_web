@@ -465,6 +465,7 @@ instance-wide intervals.
 | `FEATURES_METRICS_UI_POLLING_SECONDS` | `60` | How often it reports while somebody does. |
 | `FEATURES_METRICS_FIRST_CHECK_WINDOW_SECONDS` | `60` | The same window for the `metrics` extension's first report. |
 | `EXTENSIONS_LOGGING_DAYS_TO_KEEP` | `3` | Days of device logs kept. |
+| `DEVICE_FILES_ENABLED` | `false` | Let devices send files to this instance, for products that turn the `file_uploads` extension on. They're kept where firmware is (`FIRMWARE_UPLOAD_BACKEND`), which has to enforce what each upload is signed for, and not every S3-compatible service does. Run `NervesHub.Uploads.check_signed_uploads()` in a remote console before setting it; see [device_files.md](device_files.md#what-storage-has-to-do). Limits are set per organization, with `NervesHub.Accounts.set_org_file_limits/2`. |
 
 ## Device metrics
 

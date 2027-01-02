@@ -14,6 +14,8 @@ defmodule NervesHub.Devices do
   alias NervesHub.AuditLogs.AuditLog
   alias NervesHub.AuditLogs.DeviceTemplates
   alias NervesHub.DeviceEvents
+  alias NervesHub.DeviceFiles
+  alias NervesHub.DeviceFiles.DeviceFile
   alias NervesHub.DeviceLink
   alias NervesHub.Devices.AdvancedQuery
   alias NervesHub.Devices.Certificates
@@ -1263,6 +1265,11 @@ defmodule NervesHub.Devices do
     Multi.new()
     |> Multi.delete_all(:shared_secret_auths, shared_secrets_query)
     |> Multi.delete_all(:inflight_deployment_checks, inflight_checks_query)
+    # Its files, and a job for each batch of them to delete what's in storage.
+    # Nothing else in the database would remember they were there.
+    |> Multi.run(:files, fn _, _ ->
+      {:ok, DeviceFile |> where([f], f.device_id == ^device.id) |> DeviceFiles.delete_records()}
+    end)
     |> Multi.delete(:device, device)
     |> Repo.transact()
     |> case do
@@ -1493,6 +1500,8 @@ defmodule NervesHub.Devices do
       from(a in DeviceAlarm, where: a.device_id == ^device.id),
       set: [product_id: product.id]
     )
+    # Its files go with it, and count toward its new organization's storage.
+    |> Multi.run(:files, fn _, _ -> {:ok, DeviceFiles.move_with_device(device, product)} end)
     # Its open anomalies end, from the device as it was before the move, so
     # their Activity entries stay with the organization they were raised in.
     |> Multi.run(:anomalies, fn _, _ -> Anomalies.end_for_move(device, product) end)
