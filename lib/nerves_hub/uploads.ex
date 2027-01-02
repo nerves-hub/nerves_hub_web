@@ -212,10 +212,25 @@ defmodule NervesHub.Uploads.File do
 
   @doc """
   Whether `folder`, the first part of a key, holds files that only a signed URL
-  may reach. Case doesn't count, since it doesn't on every disk.
+  may reach, by any name the disk knows it by.
+
+  Disks differ on which names are the same. One that ignores case may also take
+  `device_file\u017F`, with a long s, for `device_files`. So besides comparing the
+  names, this asks the disk whether it's the same folder.
   """
   @spec signed_only?(String.t()) :: boolean()
-  def signed_only?(folder), do: String.downcase(folder) in @signed_only
+  def signed_only?(folder) do
+    String.downcase(folder) in @signed_only or Enum.any?(@signed_only, &same_folder?(folder, &1))
+  end
+
+  defp same_folder?(folder, other) do
+    with {:ok, %File.Stat{inode: inode, major_device: disk}} <- File.stat(path(folder)),
+         {:ok, %File.Stat{inode: ^inode, major_device: ^disk}} <- File.stat(path(other)) do
+      true
+    else
+      _not_the_same -> false
+    end
+  end
 
   @impl NervesHub.Uploads
   def delete(key) do

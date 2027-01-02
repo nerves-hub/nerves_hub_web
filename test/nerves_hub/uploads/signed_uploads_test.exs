@@ -85,7 +85,15 @@ defmodule NervesHub.Uploads.SignedUploadsTest do
 
       "device_files/" <> rest = key
 
-      for mount <- ["/uploads", "/firmware"], folder <- ["device_files", "Device_Files", "%64evice_files"] do
+      # Another name for the same folder, as a disk that ignores case has for
+      # one with a long s in it.
+      alias_for_folder = "folder-#{System.unique_integer([:positive])}"
+      File.ln_s!(Uploads.File.path("device_files"), Uploads.File.path(alias_for_folder))
+      on_exit(fn -> File.rm(Uploads.File.path(alias_for_folder)) end)
+
+      folders = ["device_files", "Device_Files", "%64evice_files", "device_file%C5%BF", alias_for_folder]
+
+      for mount <- ["/uploads", "/firmware"], folder <- folders do
         assert Req.get!("#{base}#{mount}/#{folder}/#{rest}", retry: false).status == 404
       end
 
