@@ -26,7 +26,9 @@ defmodule NervesHub.ProductNotifications.Copy do
     alarm_names_limit: ~w(identifier alarm max_names),
     chat_webhook_disabled: ~w(channel service reason),
     connecting_code_failure: ~w(identifier reason),
+    deactivated_shared_secret: ~w(identifier key),
     device_bulk_create: ~w(created failed),
+    device_key_reused: ~w(identifier key_identifier),
     duplicate_device_identifier: ~w(identifier),
     extension_failure: ~w(identifier extension reason),
     invalid_device_metadata: ~w(identifier reasons count),
@@ -39,8 +41,14 @@ defmodule NervesHub.ProductNotifications.Copy do
     update_mode_revert_failed: ~w(identifier),
     webhook_disabled: ~w(host reason),
     workflow_halted: ~w(deployment_group step_number step reason),
+    wrong_device_clock: ~w(identifier clock_offset_seconds),
+    wrong_shared_secret: ~w(key),
     wrong_websocket_host: ~w(identifier host)
   }
+
+  # A signature is refused once it's 90 seconds old, so one not much older
+  # than that may have come from a slow connection rather than a slow clock.
+  @surely_the_clock_seconds 180
 
   @doc """
   The notification as its card in the notifications list says it, without
@@ -108,6 +116,9 @@ defmodule NervesHub.ProductNotifications.Copy do
 
   defp detail(:alarm_names_limit, %{"alarm" => alarm}), do: alarm
 
+  defp detail(:deactivated_shared_secret, %{"key" => key}), do: key
+  defp detail(:device_key_reused, %{"key_identifier" => owner}), do: "secret of #{owner}"
+
   defp detail(:extension_failure, %{"extension" => extension, "reason" => reason}) when is_binary(reason),
     do: "#{extension}: #{reason}"
 
@@ -122,6 +133,10 @@ defmodule NervesHub.ProductNotifications.Copy do
     do: "#{delimited(count)} long #{plural(count, "name", "names")}"
 
   defp detail(:too_many_metrics, %{"reported" => reported}), do: "#{delimited(reported)} metrics"
+
+  defp detail(:wrong_device_clock, %{"clock_offset_seconds" => offset}) when is_integer(offset),
+    do: clock_off_by(offset)
+
   defp detail(_kind, _metadata), do: nil
 
   defp writable?(nil, _metadata), do: false
@@ -138,7 +153,9 @@ defmodule NervesHub.ProductNotifications.Copy do
   defp title(:alarm_names_limit, _m), do: "A device raised more different alarms than #{platform()} keeps."
   defp title(:chat_webhook_disabled, m), do: "#{m["service"]} notifications were turned off."
   defp title(:connecting_code_failure, _m), do: "A device could not run its connecting code."
+  defp title(:deactivated_shared_secret, _m), do: "A device can't connect because its shared secret was deactivated."
   defp title(:device_bulk_create, _m), do: "A device import finished."
+  defp title(:device_key_reused, _m), do: "A device can't connect because it uses another device's shared secret."
   defp title(:duplicate_device_identifier, _m), do: "A device tried to connect with an identifier already in use."
   defp title(:extension_failure, _m), do: "A device could not start an extension."
   defp title(:invalid_device_metadata, _m), do: "A device reported metadata #{platform()} couldn't store."
@@ -158,6 +175,8 @@ defmodule NervesHub.ProductNotifications.Copy do
     do: "A deployment workflow stopped after updated devices got worse."
 
   defp title(:workflow_halted, _m), do: "A deployment workflow is waiting for approval."
+  defp title(:wrong_device_clock, _m), do: "A device can't connect because its clock is wrong."
+  defp title(:wrong_shared_secret, _m), do: "A device can't connect because its shared secret is wrong."
   defp title(:wrong_websocket_host, _m), do: "A device connected to the wrong host."
 
   ## Messages. `:card` leaves out what the card shows beside it, `:full`
@@ -184,6 +203,11 @@ defmodule NervesHub.ProductNotifications.Copy do
       "and every device sent the same code adds to this count."
   end
 
+  defp message(:deactivated_shared_secret, m, form) do
+    "#{it(form, m)} still uses the shared secret #{m["key"]}, which has been deactivated. " <>
+      "Give it an active one, from the product's settings or the device's own Settings tab."
+  end
+
   defp message(:device_bulk_create, %{"created" => created, "failed" => failed}, _form) do
     case {created, failed} do
       {0, 0} ->
@@ -205,6 +229,12 @@ defmodule NervesHub.ProductNotifications.Copy do
         "#{delimited(created)} #{plural(created, "device was", "devices were")} added, and #{delimited(failed)} could not be. " <>
           "Check the manifest for the #{plural(failed, "one", "ones")} that failed."
     end
+  end
+
+  defp message(:device_key_reused, m, form) do
+    "#{it(form, m)} uses a shared secret that belongs to the device '#{m["key_identifier"]}', " <>
+      "and a device's own secret works for that device alone. " <>
+      "Give it a secret of its own, or one from the product's settings, which any of the product's devices can use."
   end
 
   defp message(:duplicate_device_identifier, m, form) do
@@ -317,6 +347,32 @@ defmodule NervesHub.ProductNotifications.Copy do
     end
   end
 
+  defp message(:wrong_device_clock, %{"clock_offset_seconds" => offset} = m, form) do
+    signs = "#{it(form, m)} signs each connection request with the time"
+
+    why =
+      if offset < 0 and offset >= -@surely_the_clock_seconds do
+        "#{signs}, and they're about #{duration(offset)} old when they reach #{platform()}, which refuses them. " <>
+          "Its clock is running behind, or its connection is very slow."
+      else
+        "#{signs}, and its clock is about #{clock_off_by(offset)}, so #{platform()} refuses them."
+      end
+
+    "#{why} #{check_ntp("it")}"
+  end
+
+  defp message(:wrong_shared_secret, %{"identifier" => _} = m, form) do
+    "#{it(form, m)} uses the shared secret key #{m["key"]}, but signs its connection requests with a different secret. " <>
+      "Check that the key and the secret in its firmware or configuration belong together."
+  end
+
+  # A product's key, which any of its devices may hold.
+  defp message(:wrong_shared_secret, m, _form) do
+    "A device uses the product's shared secret key #{m["key"]}, but signs its connection requests with a different " <>
+      "secret, so #{platform()} can't tell which device it is. " <>
+      "Check that the key and the secret in your devices' firmware or configuration belong together."
+  end
+
   defp message(:wrong_websocket_host, m, form) do
     host = m["host"]
 
@@ -334,6 +390,22 @@ defmodule NervesHub.ProductNotifications.Copy do
       message:
         "#{past} in a day, a device's new alarms aren't kept as health detections and don't count toward " <>
           "its health status. They're still listed on its Details tab."
+    }
+  end
+
+  defp rolled_up(:deactivated_shared_secret, count, _m) do
+    %{
+      title: "#{delimited(count)} devices can't connect because their shared secrets were deactivated.",
+      message: "Give them active ones, from the product's settings or each device's own Settings tab."
+    }
+  end
+
+  defp rolled_up(:device_key_reused, count, _m) do
+    %{
+      title: "#{delimited(count)} devices can't connect because they use other devices' shared secrets.",
+      message:
+        "A device's own secret works for that device alone. Give each a secret of its own, " <>
+          "or one from the product's settings, which any of the product's devices can use."
     }
   end
 
@@ -410,6 +482,15 @@ defmodule NervesHub.ProductNotifications.Copy do
     }
   end
 
+  defp rolled_up(:wrong_device_clock, count, _m) do
+    %{
+      title: "#{delimited(count)} devices can't connect because their clocks are wrong.",
+      message:
+        "They sign each connection request with the time, and #{platform()} refuses those signed too long ago " <>
+          "or too far ahead. #{check_ntp("they")}"
+    }
+  end
+
   defp rolled_up(:wrong_websocket_host, count, m) do
     instead_of = if host = m["host"], do: " instead of #{host}", else: ""
 
@@ -417,6 +498,29 @@ defmodule NervesHub.ProductNotifications.Copy do
       title: "#{delimited(count)} devices connected to the wrong host.",
       message: "They connected to the management host#{instead_of}, and were redirected."
     }
+  end
+
+  defp check_ntp(who) do
+    "Check that #{who} can reach an NTP server to set the time: NTP uses UDP port 123, which firewalls often block."
+  end
+
+  defp clock_off_by(offset) when offset < 0, do: "#{duration(offset)} behind"
+  defp clock_off_by(offset), do: "#{duration(offset)} ahead"
+
+  # Rounded to a unit that reads well, up to years: a device with no battery
+  # behind its clock starts in 1970.
+  defp duration(seconds) when is_integer(seconds) do
+    seconds = abs(seconds)
+
+    {count, one, many} =
+      cond do
+        seconds < 2 * 3600 -> {max(round(seconds / 60), 1), "minute", "minutes"}
+        seconds < 2 * 86_400 -> {round(seconds / 3600), "hour", "hours"}
+        seconds < 2 * 31_536_000 -> {round(seconds / 86_400), "day", "days"}
+        true -> {round(seconds / 31_557_600), "year", "years"}
+      end
+
+    "#{delimited(count)} #{plural(count, one, many)}"
   end
 
   defp max_metadata_kib(), do: div(Connections.max_metadata_bytes(), 1024)

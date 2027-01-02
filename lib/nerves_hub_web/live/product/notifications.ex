@@ -443,6 +443,7 @@ defmodule NervesHubWeb.Live.Product.Notifications do
   defp subject_state_label(:soft_deleted), do: "soft deleted"
   defp subject_state_label(:deleted), do: "deleted"
   defp subject_state_label(:moved), do: "moved"
+  defp subject_state_label(:unregistered), do: "not registered"
   defp subject_state_label(:removed), do: "removed"
 
   defp level_label(:error), do: "Error"

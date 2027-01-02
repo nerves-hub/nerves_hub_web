@@ -30,7 +30,9 @@ defmodule NervesHub.ProductNotifications.Subjects do
   `:soft_deleted` while it's soft-deleted from this product, where its page
   can still be opened to restore it, `:deleted` once it's gone for good or was
   deleted from another product, and `:moved` when it is now in another of the
-  organization's products. Anything else that has gone is `:removed`.
+  organization's products. A device that keeps being refused a connection may
+  never have connected, so one that isn't there is `:unregistered` rather than
+  deleted. Anything else that has gone is `:removed`.
 
   `ref` is what a live or soft-deleted subject's page is found by: a device's
   identifier, a deployment group's name as it is now. Integrations are all on
@@ -39,7 +41,7 @@ defmodule NervesHub.ProductNotifications.Subjects do
   @type t :: %{
           kind: :device | :deployment_group | :webhook | :slack | :chat,
           label: String.t(),
-          state: :live | :soft_deleted | :deleted | :moved | :removed,
+          state: :live | :soft_deleted | :deleted | :moved | :unregistered | :removed,
           ref: String.t() | nil
         }
 
@@ -52,10 +54,19 @@ defmodule NervesHub.ProductNotifications.Subjects do
   @spec for_notifications(Scope.t(), [Notification.t()]) :: %{Ecto.UUID.t() => t()}
   def for_notifications(%Scope{} = scope, notifications) do
     refs = Enum.flat_map(notifications, &ref/1)
+
+    refused =
+      for %{kind: kind, id: id} <- notifications, kind in Notification.refusal_kinds(), into: MapSet.new(), do: id
+
     found = lookup(scope, refs)
 
     Map.new(refs, fn {id, kind, key, label} ->
-      {state, ref} = subject_state(kind, Map.get(found, {kind, key}))
+      {state, ref} =
+        case Map.get(found, {kind, key}) do
+          nil when kind == :device -> {if(id in refused, do: :unregistered, else: :deleted), nil}
+          subject -> subject_state(kind, subject)
+        end
+
       {id, %{kind: kind, label: label, state: state, ref: ref}}
     end)
   end
@@ -64,7 +75,10 @@ defmodule NervesHub.ProductNotifications.Subjects do
   # it. A kind left out, such as a finished device import, is about nothing
   # in particular.
   @subject_keys Map.merge(
-                  Map.new([:connecting_code_failure | Notification.device_kinds()], &{&1, {:device, :identifier}}),
+                  Map.new(
+                    [:connecting_code_failure, :wrong_shared_secret | Notification.device_kinds()],
+                    &{&1, {:device, :identifier}}
+                  ),
                   %{
                     workflow_halted: {:deployment_group, :deployment_group},
                     webhook_disabled: {:webhook, :webhook_id},
@@ -201,7 +215,6 @@ defmodule NervesHub.ProductNotifications.Subjects do
 
   # What `lookup/2` found for a subject: a device's state and identifier, a
   # deployment group's name now, or `:live` for an integration.
-  defp subject_state(:device, nil), do: {:deleted, nil}
   defp subject_state(:device, {state, identifier}) when state in [:live, :soft_deleted], do: {state, identifier}
   defp subject_state(:device, {state, _identifier}), do: {state, nil}
   defp subject_state(_kind, nil), do: {:removed, nil}
