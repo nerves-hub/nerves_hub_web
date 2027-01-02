@@ -7,6 +7,10 @@ defmodule NervesHubWeb.Plugs.SignedUploads do
   It has to run before `Plug.Parsers`, which would read a body meant for disk
   into memory. A `PUT` is written to a file beside where it will live and moved
   into place once its checksum matches, so a file is never there in part.
+
+  What a device has room for was counted when its URL was signed, so a URL can't
+  be used to write more than that. It takes one upload at a time, none once the
+  file is there, and no more bytes than were signed for.
   """
   @behaviour Plug
 
@@ -54,19 +58,18 @@ defmodule NervesHubWeb.Plugs.SignedUploads do
   defp check_request(%{method: method}, %{method: :get}) when method in ["GET", "HEAD"], do: :ok
   defp check_request(_conn, _claims), do: :error
 
-  defp answer(conn, %{method: :put, key: key, sha256: sha256}) do
-    path = LocalUploads.path(key)
-    part = "#{path}.#{Base.url_encode64(:crypto.strong_rand_bytes(9))}.part"
-    File.mkdir_p!(Path.dirname(path))
+  # Locked on every node, since they can share a disk. The lock goes with the
+  # process that holds it, so an upload that dies never blocks the next one.
+  defp answer(conn, %{method: :put, key: key} = claims) do
+    upload = fn ->
+      if File.exists?(LocalUploads.path(key)),
+        do: send_resp(conn, 412, "Already uploaded"),
+        else: receive_upload(conn, claims)
+    end
 
-    try do
-      case receive_body(conn, part) do
-        {:ok, conn, ^sha256} -> put_in_place(conn, part, path)
-        {:ok, conn, _other} -> send_resp(conn, 400, "The content doesn't match the checksum")
-        {:error, conn} -> send_resp(conn, 408, "The upload stopped")
-      end
-    after
-      _ = File.rm(part)
+    case :global.trans({{__MODULE__, key}, self()}, upload, [node() | Node.list()], 0) do
+      :aborted -> send_resp(conn, 409, "Already being uploaded")
+      conn -> conn
     end
   end
 
@@ -85,26 +88,50 @@ defmodule NervesHubWeb.Plugs.SignedUploads do
     end
   end
 
+  defp receive_upload(conn, %{key: key, sha256: sha256, size: size}) do
+    path = LocalUploads.path(key)
+    part = LocalUploads.partial_path(key)
+    File.mkdir_p!(Path.dirname(path))
+    :ok = LocalUploads.delete_partial(key)
+
+    try do
+      case receive_body(conn, part, size) do
+        {:ok, conn, ^sha256} -> put_in_place(conn, part, path)
+        {:ok, conn, _other} -> send_resp(conn, 400, "The content doesn't match the checksum")
+        {:too_long, conn} -> send_resp(conn, 403, "Longer than it was signed for")
+        {:error, conn} -> send_resp(conn, 408, "The upload stopped")
+      end
+    after
+      _ = File.rm(part)
+    end
+  end
+
   # A link fails when there's already a file there, where a rename would
-  # replace it, so of two uploads that finish at once only one is kept.
+  # replace it. The partial file is gone when the upload was deleted meanwhile.
   defp put_in_place(conn, part, path) do
     case File.ln(part, path) do
       :ok -> send_resp(conn, 200, "")
       {:error, :eexist} -> send_resp(conn, 412, "Already uploaded")
+      {:error, :enoent} -> send_resp(conn, 404, "No longer wanted")
     end
   end
 
-  defp receive_body(conn, part) do
+  defp receive_body(conn, part, size) do
     File.open!(part, [:write, :raw, :binary, :exclusive], fn device ->
-      write_chunks(conn, device, :crypto.hash_init(:sha256))
+      write_chunks(conn, device, :crypto.hash_init(:sha256), size)
     end)
   end
 
-  defp write_chunks(conn, device, hash) do
+  # Over HTTP/2 the server only compares a body with its content-length once the
+  # body has ended, so what's `left` is counted here.
+  defp write_chunks(conn, device, hash, left) do
     case read_body(conn, length: @chunk_bytes, read_length: @chunk_bytes, read_timeout: @chunk_timeout) do
+      {status, chunk, conn} when status in [:more, :ok] and byte_size(chunk) > left ->
+        {:too_long, conn}
+
       {:more, chunk, conn} ->
         :ok = :file.write(device, chunk)
-        write_chunks(conn, device, :crypto.hash_update(hash, chunk))
+        write_chunks(conn, device, :crypto.hash_update(hash, chunk), left - byte_size(chunk))
 
       {:ok, chunk, conn} ->
         :ok = :file.write(device, chunk)

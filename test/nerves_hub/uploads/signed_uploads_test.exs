@@ -6,6 +6,7 @@ defmodule NervesHub.Uploads.SignedUploadsTest do
 
   # Not async: these move the endpoint's URL, which every signed URL is built on.
   use ExUnit.Case, async: false
+  use AssertEventually, timeout: 2000, interval: 20
 
   alias NervesHub.Uploads
   alias NervesHub.Uploads.S3
@@ -108,6 +109,88 @@ defmodule NervesHub.Uploads.SignedUploadsTest do
       assert Uploads.delete(key) == :ok
       assert Uploads.fetch_size(key) == {:error, :not_found}
       assert Uploads.delete(key) == :ok
+    end
+  end
+
+  describe "what one URL can write" do
+    test "is one upload at a time", %{key: key} do
+      signed = sign(key)
+      {first, second} = String.split_at(@content, 4)
+      socket = start_upload(signed, first)
+      assert_eventually length(partial_files(key)) == 1
+
+      assert put(signed) == 409
+      assert length(partial_files(key)) == 1
+
+      :ok = :gen_tcp.send(socket, second)
+      assert answer(socket) =~ "HTTP/1.1 200"
+      assert Uploads.fetch_size(key) == {:ok, byte_size(@content)}
+      assert partial_files(key) == []
+    end
+
+    test "can be sent again once an upload that stopped has gone", %{key: key} do
+      signed = sign(key)
+      socket = start_upload(signed, "a de")
+      assert_eventually length(partial_files(key)) == 1
+      :ok = :gen_tcp.close(socket)
+
+      assert_eventually partial_files(key) == []
+      assert put(signed) == 200
+    end
+
+    test "is nothing once the file is there", %{key: key} do
+      signed = sign(key)
+      assert put(signed) == 200
+
+      # Answered without waiting for the file, none of which is sent.
+      socket = start_upload(signed, "")
+      assert answer(socket) =~ "HTTP/1.1 412"
+      assert partial_files(key) == []
+    end
+
+    test "is no more than it was signed for, over HTTP/2 too", %{key: key} do
+      %{url: url, headers: headers} = sign(key)
+      headers = Map.put(headers, "content-length", to_string(byte_size(@content)))
+      body = String.duplicate("x", 200_000)
+      options = [headers: headers, body: body, retry: false, connect_options: [protocols: [:http2]]]
+
+      assert Req.put!(url, options).status == 403
+      assert Uploads.fetch_size(key) == {:error, :not_found}
+      assert partial_files(key) == []
+    end
+
+    test "starts by deleting what an upload left when its node stopped", %{key: key} do
+      other = "#{key}0"
+      for left <- [key, other], do: leave_partial(left)
+
+      assert put(sign(key)) == 200
+      assert partial_files(key) == []
+
+      assert [_kept] = partial_files(other)
+      assert Uploads.delete(other) == :ok
+      assert partial_files(other) == []
+    end
+
+    defp start_upload(%{url: url, headers: headers}, body) do
+      %{host: host, port: port, path: path, query: query} = URI.parse(url)
+      {:ok, socket} = :gen_tcp.connect(to_charlist(host), port, [:binary, active: false])
+      headers = Map.merge(headers, %{"host" => host, "content-length" => byte_size(@content)})
+      lines = Enum.map(headers, fn {name, value} -> "#{name}: #{value}\r\n" end)
+      :ok = :gen_tcp.send(socket, ["PUT #{path}?#{query} HTTP/1.1\r\n", lines, "\r\n", body])
+      socket
+    end
+
+    defp answer(socket) do
+      {:ok, answer} = :gen_tcp.recv(socket, 0, 5_000)
+      answer
+    end
+
+    defp partial_files(key), do: Path.wildcard(Uploads.File.path(key) <> ".*.part")
+
+    defp leave_partial(key) do
+      path = Uploads.File.partial_path(key)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "a de")
     end
   end
 

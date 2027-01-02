@@ -232,8 +232,34 @@ defmodule NervesHub.Uploads.File do
     end
   end
 
+  @doc "Somewhere new to write an upload for `key` until all of it has arrived."
+  @spec partial_path(String.t()) :: Path.t()
+  def partial_path(key), do: "#{path(key)}.#{Base.url_encode64(:crypto.strong_rand_bytes(9))}.part"
+
+  @doc """
+  Deletes what's left of uploads for `key` that never finished, as when the node
+  stopped during one.
+  """
+  @spec delete_partial(String.t()) :: :ok
+  def delete_partial(key) do
+    folder = key |> path() |> Path.dirname()
+    prefix = Path.basename(key) <> "."
+
+    case File.ls(folder) do
+      {:ok, names} ->
+        names
+        |> Enum.filter(&(String.starts_with?(&1, prefix) and String.ends_with?(&1, ".part")))
+        |> Enum.each(&File.rm(Path.join(folder, &1)))
+
+      {:error, _no_folder} ->
+        :ok
+    end
+  end
+
   @impl NervesHub.Uploads
   def delete(key) do
+    :ok = delete_partial(key)
+
     case File.rm(path(key)) do
       {:error, :enoent} -> :ok
       result -> result
