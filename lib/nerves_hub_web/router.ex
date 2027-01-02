@@ -449,6 +449,7 @@ defmodule NervesHubWeb.Router do
     scope "/devices/:identifier" do
       get("/certificate/:serial/download", DeviceController, :download_certificate)
       get("/audit_logs/download", DeviceController, :export_audit_logs)
+      get("/files/:file_id/download", DeviceController, :download_file)
     end
 
     get("/archives/:uuid/download", DownloadController, :archive)
@@ -559,6 +560,12 @@ defmodule NervesHubWeb.Router do
         "/org/:org_name/:product_name/devices/:device_identifier/components",
         Live.Devices.Show,
         :components
+      )
+
+      live(
+        "/org/:org_name/:product_name/devices/:device_identifier/files",
+        Live.Devices.Show,
+        :files
       )
 
       live(

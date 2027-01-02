@@ -268,8 +268,10 @@ when adding or removing one.
   `devices/bulk_actions.ex`.
 - `extensions.ex` / `extensions/` — the device **extension framework**
   (`health`, `metrics`, `alarms`, `geo`, `local_shell`, `logging`,
-  `network_identity`, `error_reports`, `components`); extensions attach
-  per-device and exchange messages over the extensions channel.
+  `network_identity`, `error_reports`, `components`, `files`); extensions
+  attach per-device and exchange messages over the extensions channel.
+  `Extensions.offered/0` is the ones this instance has: `files` is left out
+  until `DEVICE_FILES_ENABLED` is set.
 - `devices/components.ex` - what each device is connected to (a
   microcontroller, Zigbee and Z-Wave nodes, USB), from the `components`
   extension. A device sends its whole set as a snapshot, never a change, so
@@ -346,6 +348,27 @@ when adding or removing one.
   are null on a row a node on an earlier release wrote (`ComponentStatus.since/1`).
   Whatever may change what that page shows sends `components:update_status`
   on the device's topic.
+- `device_files.ex` / `device_files/` - files devices send, over the `files`
+  extension (off unless `DEVICE_FILES_ENABLED`). The channel only negotiates:
+  the device gets a signed URL (`Uploads.sign_put/2`) and sends the file
+  straight to storage, which enforces its size, its checksum and that it's
+  written once. One row per `ref` on a device (`DeviceFile`: uploading, stored,
+  failed or refused). A device node never asks storage anything: where what's
+  there has to be checked, `Workers.CheckDeviceFile` does it on a web node and
+  sends the device its answer, and `Workers.CheckOverdueDeviceFiles` settles the
+  uploads nobody reported. An organization's limits are columns on `orgs`, null
+  for unlimited, read for every request and never cached, and set only with
+  `Accounts.set_org_file_limits/2` in a remote console, so don't add them to a
+  form or the API. Checking a limit and adding the record it allows happen in
+  one transaction that locks the device's row, and the organization's when it
+  has a storage limit. Failed and refused records have no end date unless the
+  organization has one, so a device adds at most 100 refused records in 24
+  hours and the rest are counted together. **Everything that deletes a record
+  goes through `DeviceFiles`**, which queues the job that deletes its file in
+  the same transaction. Files move with their device. Downloads use the
+  bucket's own host, never `S3_DOWNLOAD_HOST`, and always as attachments. The
+  contract is [docs/device_files.md](docs/device_files.md), and what's planned
+  next is [docs/device_file_browser.md](docs/device_file_browser.md).
 - `error_reports.ex` / `error_reports/` — exceptions devices report, grouped
   into issues. Split across both stores: the group in Postgres, the
   occurrences in ClickHouse. See [docs/error_reports.md](docs/error_reports.md).
@@ -938,6 +961,16 @@ when adding or removing one.
   the release and integration dialogs do, so a new one uses it rather than
   writing its own. A short form, such as creating an API key, can use
   `Dialog.confirm/1`.
+  The device page's Files tab (`components/device_page/files_tab.ex`) lists the
+  device's files with a filter per state (`?status=`) and opens one in a side
+  panel at `?file=`. It's shown while the product has the `files` extension on,
+  and after that while the device still has files. The page takes
+  `files:updated` itself and has the open tab re-read at once, then at most
+  once a second. A preview is drawn for the image types a browser can't run
+  code from (`DeviceFiles.image?/1` in `components/device_files.ex`), so not
+  SVG, and every download goes through
+  `DeviceController.download_file/2`, which checks `device:files:download` and
+  redirects to a URL that lasts five minutes.
   The device page's Components tab (`components/device_page/components_tab.ex`,
   shown only for a product with components on) lists them by namespace as
   rows or cards (the user's `component_view` preference) and opens one in a
@@ -1091,7 +1124,10 @@ when adding or removing one.
   clip, because the API keys role picker is a popover that hangs past the
   footer. Health profiles, anomalies and outliers are switched and edited on
   the Health signals page's Settings tab (see `anomalies.ex` and
-  `health_detections.ex` above), not here.
+  `health_detections.ex` above), not here. The Device files card, only where
+  the instance takes device files, sets how long stored files are kept
+  (`products.device_file_days_to_keep`) and asks first when a shorter time
+  would delete some.
 - `controllers/` — JSON API (`controllers/api/`) and others. The API's
   devices list casts its filters with `DeviceFiltering.cast_filters/1`, as
   the web UI casts them with `parse_filters/1`, but answers a key that isn't

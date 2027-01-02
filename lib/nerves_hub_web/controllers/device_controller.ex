@@ -2,11 +2,13 @@ defmodule NervesHubWeb.DeviceController do
   use NervesHubWeb, :controller
 
   alias NervesHub.AuditLogs
+  alias NervesHub.DeviceFiles
   alias NervesHubWeb.Plugs.Device
 
   plug(Device)
 
   plug(:require_membership when action in [:download_certificate, :export_audit_logs])
+  plug(:require_permission, :"device:files:download" when action in [:download_file])
 
   def download_certificate(%{assigns: %{device: device}} = conn, %{"serial" => serial}) do
     case Enum.find(device.device_certificates, &(&1.serial == serial)) do
@@ -17,6 +19,18 @@ defmodule NervesHubWeb.DeviceController do
 
       _ ->
         conn
+    end
+  end
+
+  # Sends the browser to storage for it, so the file never passes through here.
+  # The Files tab's previews use this too: storage answers with an attachment,
+  # which an <img> shows all the same.
+  def download_file(%{assigns: %{device: device}} = conn, %{"file_id" => file_id}) do
+    with {:ok, file} <- DeviceFiles.fetch(device, file_id),
+         {:ok, url} <- DeviceFiles.download_url(file) do
+      redirect(conn, external: url)
+    else
+      {:error, reason} when reason in [:not_found, :not_stored] -> raise NervesHubWeb.NotFoundError
     end
   end
 
