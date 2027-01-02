@@ -21,13 +21,14 @@ defmodule NervesHub.Devices.ConnectionRefusal do
     # The kind of notification it becomes.
     field(:kind, Ecto.Enum, values: Notification.refusal_kinds())
 
-    # What the refusals are counted by: a device's identifier, or the key for
-    # a wrong secret.
+    # What the refusals are counted by: a device's identifier, or a shared
+    # secret's key.
     field(:subject, :string)
 
     # The device that was refused, whose connecting clears this. Not always
     # the subject: a key used by another device is counted by the key's own
-    # device. `nil` when the refused device can't be named.
+    # device. `nil` when the refused device can't be named, which ends only
+    # when the refusals stop.
     field(:identifier, :string)
 
     field(:first_refused_at, :utc_datetime)

@@ -165,7 +165,33 @@ defmodule NervesHub.Devices.ConnectionRefusalsTest do
       assert :ok = DeleteEndedConnectionRefusals.perform(%Oban.Job{args: %{}})
 
       assert ConnectionRefusal |> select([r], r.subject) |> Repo.all() |> Enum.sort() == ["recent", "shown"]
-      assert ConnectionRefusals.delete_ended() == 0
+    end
+
+    test "takes back a notification that names no device, which connecting never would", %{product: product, now: now} do
+      unnamed = fn key ->
+        %{
+          product_id: product.id,
+          kind: :wrong_shared_secret,
+          subject: key,
+          identifier: nil,
+          metadata: %{key: key}
+        }
+      end
+
+      long_ago = minutes_ago(now, 25 * 60)
+
+      for {key, at} <- [{"nhp_ended", long_ago}, {"nhp_ongoing", now}] do
+        :waiting = ConnectionRefusals.record(unnamed.(key), minutes_ago(at, 10))
+        :notified = ConnectionRefusals.record(unnamed.(key), at)
+      end
+
+      ProductNotifications.subscribe(product.id)
+
+      assert :ok = ConnectionRefusals.delete_ended()
+      assert_receive %Broadcast{event: "resolved"}
+
+      assert %{subject: "nhp_ongoing"} = Repo.one!(ConnectionRefusal)
+      assert %{event_key: "wrong_shared_secret-nhp_ongoing"} = Repo.one!(Notification)
     end
   end
 end

@@ -97,6 +97,19 @@ defmodule NervesHub.ProductNotifications.CopyTest do
                "The device 'sp-0042' uses the shared secret key nhd_abcdefgh…, but signs"
     end
 
+    test "a deactivated secret used for devices the product doesn't have names none of them" do
+      named = notification(:deactivated_shared_secret, %{key: "nhp_abcdefgh…", identifier: "sp-0042"})
+      unnamed = notification(:deactivated_shared_secret, %{key: "nhp_abcdefgh…"})
+
+      assert Copy.card(named).message =~ "It still uses the shared secret nhp_abcdefgh…, which has been deactivated."
+      assert Copy.card(unnamed).title == "A deactivated shared secret is used for devices that aren't registered."
+      assert Copy.card(unnamed).message =~ "as devices this product doesn't have"
+      assert Copy.card(unnamed).message =~ "the secret may have leaked"
+
+      assert Copy.detail(named) == "nhp_abcdefgh…"
+      assert Copy.detail(unnamed) == "unregistered devices: nhp_abcdefgh…"
+    end
+
     test "a device import says how it went" do
       assert Copy.card(notification(:device_bulk_create, %{created: 240, failed: 3})).message ==
                "240 devices were added, and 3 could not be. Check the manifest for the ones that failed."

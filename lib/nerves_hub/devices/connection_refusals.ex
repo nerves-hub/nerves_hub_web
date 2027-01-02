@@ -18,6 +18,11 @@ defmodule NervesHub.Devices.ConnectionRefusals do
   the next starts again. Members are notified once while they go on, so a
   notification somebody dismisses stays dismissed.
 
+  Some refusals name no device: the wrong secret for a product's key, or a
+  deactivated secret used for a device the product doesn't have. No connection
+  can show those were put right, so their notification is taken back once
+  there's been no refusal for a day (`delete_ended/1`).
+
   A refused device retries constantly, so each node records one a minute for
   each.
   """
@@ -139,21 +144,46 @@ defmodule NervesHub.Devices.ConnectionRefusals do
   end
 
   @doc """
-  Deletes the refusals that stopped over a day ago and have no notification
-  left for the device to take back by connecting, and returns how many.
+  Deletes the refusals that stopped over a day ago.
+
+  One that names a device is kept while its notification is up, for the device
+  to take back by connecting. One that names none takes its notification with
+  it, as nothing else would.
   """
-  @spec delete_ended(DateTime.t()) :: non_neg_integer()
+  @spec delete_ended(DateTime.t()) :: :ok
   def delete_ended(now \\ DateTime.utc_now()) do
     over = now |> DateTime.add(-@over_after_seconds, :second) |> DateTime.truncate(:second)
+    ended = where(ConnectionRefusal, [r], r.last_refused_at < ^over)
 
-    {count, _} =
-      ConnectionRefusal
-      |> from(as: :refusal)
-      |> where([r], r.last_refused_at < ^over)
+    :ok = delete_unnamed(ended)
+
+    _ =
+      from(ended, as: :refusal)
       |> where([r], not exists(ProductNotifications.connection_refused_query(:refusal)))
       |> Repo.delete_all()
 
-    count
+    :ok
+  end
+
+  defp delete_unnamed(ended) do
+    {:ok, resolved} =
+      Repo.transact(fn ->
+        {_count, unnamed} =
+          ended
+          |> where([r], is_nil(r.identifier))
+          |> select([r], {r.product_id, {r.kind, r.subject}})
+          |> Repo.delete_all()
+
+        resolved =
+          for {product_id, refusals} <- Enum.group_by(unnamed, &elem(&1, 0), &elem(&1, 1)),
+              {:ok, :resolved} ==
+                ProductNotifications.resolve_connection_refused_notifications!(product_id, refusals, broadcast: false),
+              do: product_id
+
+        {:ok, resolved}
+      end)
+
+    Enum.each(resolved, &ProductNotifications.broadcast(&1, "resolved"))
   end
 
   defp upsert!(%{product_id: product_id, kind: kind, subject: subject, identifier: identifier}, at) do

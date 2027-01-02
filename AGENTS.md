@@ -180,7 +180,9 @@ when adding or removing one.
   deactivated or wrong secret, another device's key) is counted in
   `device_connection_refusals` (`connection_refusals.ex`), reported by
   `DeviceLink.Authentication`, and becomes a product notification after 10
-  minutes. `DeviceLink.connect/3` clears both. A device is named only once its
+  minutes. `DeviceLink.connect/3` clears both, and the hourly
+  `Workers.DeleteEndedConnectionRefusals` the ones that name no device, after a
+  day without a refusal. A device is named only once its
   signature has been checked, and a deactivated secret, which may have leaked,
   can't raise one for every identifier its holder makes up; see
   [docs/device_authentication.md](docs/device_authentication.md#telling-the-products-members).

@@ -380,13 +380,15 @@ defmodule NervesHub.DeviceLink.Authentication do
   end
 
   # A secret is often deactivated because it leaked, and whoever has it can
-  # sign for any identifier. So only a device the product has gets a
-  # notification of its own, and the rest share the key's.
+  # sign for any identifier. So only a device the product has is named, in a
+  # notification of its own, and the rest share the key's, which names none.
   defp report_refusal(auth, {:deactivated, %{identifier: identifier}}) do
-    subject = if Devices.registered?(product_id(auth), identifier), do: identifier, else: auth.key
-    metadata = %{identifier: identifier, key: shown_key(auth)}
-
-    report(auth, :deactivated_shared_secret, subject, identifier, metadata)
+    if Devices.registered?(product_id(auth), identifier) do
+      metadata = %{identifier: identifier, key: shown_key(auth)}
+      report(auth, :deactivated_shared_secret, identifier, identifier, metadata)
+    else
+      report(auth, :deactivated_shared_secret, auth.key, nil, %{key: shown_key(auth)})
+    end
   end
 
   # The identifier it sent can't be believed, so only a device's own key says

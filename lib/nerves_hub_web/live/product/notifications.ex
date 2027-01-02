@@ -501,7 +501,7 @@ defmodule NervesHubWeb.Live.Product.Notifications do
         · {subject_state_label(@subject.state)}
       </span>
     </span>
-    <span :if={!@path} title={@subject.label} class={["max-w-full truncate text-content-faint", @subject.kind != :deployment_group && "font-mono"]}>
+    <span :if={!@path} title={@subject.label} class={["line-clamp-2 max-w-full wrap-anywhere text-content-faint", @subject.kind != :deployment_group && "font-mono"]}>
       {@subject.label} · {subject_state_label(@subject.state)}
     </span>
     """

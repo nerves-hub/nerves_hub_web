@@ -409,7 +409,8 @@ defmodule NervesHub.ProductNotifications do
   end
 
   @doc """
-  Take back the notices that a device couldn't connect, because it now has.
+  Take back the notices that a device couldn't connect, because it now has, or
+  because the refusals stopped and no device was named to wait for.
 
   `refusals` are the kind and subject each was raised for. Returns as
   `resolve_workflow_halted_notification!/4` does, and takes the same

@@ -155,7 +155,7 @@ and webhooks that are sent notifications:
 | Notification | When |
 |---|---|
 | Its clock is wrong | `:signature_expired` or `:signed_in_future`. Says how far off the clock is, and to check that the device can reach an NTP server. |
-| Its shared secret was deactivated | `:key_not_found`, where the key exists but is deactivated and the signature matches its secret. |
+| Its shared secret was deactivated | `:key_not_found`, where the key exists but is deactivated and the signature matches its secret. Names the device only when the product has it. |
 | Its shared secret is wrong | `:signature_mismatch`. One for each key. Names the device only when the key is the device's own, since an identifier signed with the wrong secret can't be believed. |
 | It uses another device's shared secret | `:bad_identifier`, or a device key signed for another identifier at the wrong time. One for each key's device. |
 
@@ -165,14 +165,15 @@ connecting. A device with a slow clock is normally refused once: NervesHubLink
 and other clients connect once NTP has set the clock. A clock that is too far
 ahead isn't corrected this way.
 
-The notification goes away when the device connects. One that somebody
-dismisses stays dismissed until the device connects or a day passes without a
-refusal. Refusals are counted in `device_connection_refusals`, at most once a
+The notification goes away when the device connects. One that names no device
+can't be put right that way, so it goes away after a day without a refusal. One
+that somebody dismisses stays dismissed until the device connects or a day
+passes without a refusal. Refusals are counted in `device_connection_refusals`, at most once a
 minute for each device on each node (`NervesHub.Devices.ConnectionRefusals`).
 
 A deactivated key may have leaked, and whoever holds it can sign for any
 identifier. So only devices the product already has get a notification each, and
-any others share one for the key.
+any others share one for the key, which names none of them.
 
 ## Deleted devices
 
