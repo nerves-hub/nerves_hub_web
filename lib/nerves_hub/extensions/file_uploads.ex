@@ -1,13 +1,13 @@
-defmodule NervesHub.Extensions.Files do
+defmodule NervesHub.Extensions.FileUploads do
   @moduledoc """
   Files a device sends: logs, crash dumps, photos, anything.
 
-      device -> server   files:request   %{"ref" => "..", "name" => "app.log", "size" => 48213,
-                                           "sha256" => "..", ..}
-      server -> device   files:upload    %{"ref" => "..", "file_id" => "..", "url" => "..", ..}
-      device -> server   files:uploaded  %{"file_id" => ".."}
-      server -> device   files:stored    %{"ref" => "..", "file_id" => ".."}
-      server -> device   files:refused   %{"ref" => "..", "reason" => "too_large", ..}
+      device -> server   file_uploads:request   %{"ref" => "..", "name" => "app.log", "size" => 48213,
+                                                  "sha256" => "..", ..}
+      server -> device   file_uploads:upload    %{"ref" => "..", "file_id" => "..", "url" => "..", ..}
+      device -> server   file_uploads:uploaded  %{"file_id" => ".."}
+      server -> device   file_uploads:stored    %{"ref" => "..", "file_id" => ".."}
+      server -> device   file_uploads:refused   %{"ref" => "..", "reason" => "too_large", ..}
 
   The file itself goes over HTTP, straight to storage. docs/device_files.md is
   the contract for client authors, and `NervesHub.DeviceFiles` decides each
@@ -35,7 +35,7 @@ defmodule NervesHub.Extensions.Files do
   alias NervesHub.DeviceFiles.DeviceFile
   alias NervesHub.DeviceFiles.Request
   alias NervesHub.DeviceLink.DeviceInfo
-  alias NervesHub.RateLimit.Files, as: RateLimit
+  alias NervesHub.RateLimit.FileUploads, as: RateLimit
 
   require Logger
 
@@ -77,7 +77,7 @@ defmodule NervesHub.Extensions.Files do
   # Something the contract doesn't have. Worth a log line and not worth a crash.
   def handle_in(event, payload, state) do
     Logger.warning(
-      "device #{state.device_info.device_id} sent files #{event}, which the contract doesn't define: #{inspect(payload, limit: 5)}"
+      "device #{state.device_info.device_id} sent file_uploads #{event}, which the contract doesn't define: #{inspect(payload, limit: 5)}"
     )
 
     {state, []}
@@ -100,7 +100,7 @@ defmodule NervesHub.Extensions.Files do
   @doc "An answer as the device is sent it, or `nil` when there's nothing to send."
   @spec frame(DeviceFiles.answer()) :: {event :: String.t(), payload :: map()} | nil
   def frame({:upload, %DeviceFile{} = file, %{url: url, headers: headers}, expires_in}) do
-    {"files:upload",
+    {"file_uploads:upload",
      %{
        "ref" => file.ref,
        "file_id" => file.id,
@@ -113,11 +113,11 @@ defmodule NervesHub.Extensions.Files do
      }}
   end
 
-  def frame({:stored, %DeviceFile{} = file}), do: {"files:stored", %{"ref" => file.ref, "file_id" => file.id}}
+  def frame({:stored, %DeviceFile{} = file}), do: {"file_uploads:stored", %{"ref" => file.ref, "file_id" => file.id}}
 
   def frame({:refused, %{reason: reason} = refusal}) do
     payload = Map.new(refusal, fn {field, value} -> {to_string(field), value} end)
-    {"files:refused", %{payload | "reason" => to_string(reason)}}
+    {"file_uploads:refused", %{payload | "reason" => to_string(reason)}}
   end
 
   def frame(answer) when answer in [:checking, :none], do: nil
@@ -125,7 +125,7 @@ defmodule NervesHub.Extensions.Files do
   defp rate_limited(payload, retry_after) do
     refusal = %{reason: :rate_limited, retry_after: retry_after}
 
-    # `files:uploaded` names the file by its id.
+    # `file_uploads:uploaded` names the file by its id.
     with {:error, :invalid} <- Request.ref(payload),
          %{"file_id" => file_id} <- payload,
          {:ok, file_id} <- Ecto.UUID.cast(file_id) do
@@ -140,7 +140,7 @@ defmodule NervesHub.Extensions.Files do
   # one isn't.
   @spec hit(DeviceInfo.t()) :: :ok | {:error, retry_after :: pos_integer()}
   defp hit(%DeviceInfo{device_id: device_id}) do
-    case RateLimit.hit("files_device_#{device_id}", @tokens_per_sec, @max_capacity, 1) do
+    case RateLimit.hit("file_uploads_device_#{device_id}", @tokens_per_sec, @max_capacity, 1) do
       {:allow, _count} -> :ok
       {:deny, milliseconds} -> {:error, max(ceil(milliseconds / 1000), 1)}
     end

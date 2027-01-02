@@ -5,9 +5,9 @@
 > storage has been tested on Tigris only; see
 > [What storage has to do](#what-storage-has-to-do).
 
-The `files` extension lets a device send a file to NervesHub: a log, a crash
-dump, a photo, a video. NervesHub stores it and doesn't care what's in it. The
-extension is off by default and turned on per product, like every extension,
+The `file_uploads` extension lets a device send a file to NervesHub: a log, a
+crash dump, a photo, a video. NervesHub stores it and doesn't care what's in it.
+The extension is off by default and turned on per product, like every extension,
 once [the instance allows it](#what-storage-has-to-do).
 
 The device decides what to send and when. Somebody looking through a device's
@@ -25,14 +25,14 @@ to storage, so a large one never holds up a firmware update or a heartbeat on
 the device's websocket.
 
 ```text
-1.  device -> server   files:request   what the device wants to send
-2.  server -> device   files:upload    where to send it
-3.  device -> storage  HTTP PUT        the file
-4.  device -> server   files:uploaded  it's sent
-5.  server -> device   files:stored    it's kept, and the device can delete its copy
+1.  device -> server   file_uploads:request   what the device wants to send
+2.  server -> device   file_uploads:upload    where to send it
+3.  device -> storage  HTTP PUT               the file
+4.  device -> server   file_uploads:uploaded  it's sent
+5.  server -> device   file_uploads:stored    it's kept, and the device can delete its copy
 ```
 
-At step 2 or 5 the server can answer `files:refused` instead.
+At step 2 or 5 the server can answer `file_uploads:refused` instead.
 
 Negotiation is the shared handshake in
 [extensions_protocol.md](extensions_protocol.md). Attaching sends nothing in
@@ -43,7 +43,7 @@ add some.
 
 ## The frames
 
-### `files:request`
+### `file_uploads:request`
 
 ```json
 {
@@ -71,7 +71,7 @@ The size and checksum come first, so the file must not change after they're
 worked out. Copy or rotate a log that is still being written, then send the
 copy.
 
-### `files:upload`
+### `file_uploads:upload`
 
 ```json
 {
@@ -108,8 +108,8 @@ Send one request:
 
 | Storage answers | The device should |
 | --- | --- |
-| Any `2xx` | Send `files:uploaded`. |
-| `412` | Send `files:uploaded`. An earlier try got through. |
+| Any `2xx` | Send `file_uploads:uploaded`. |
+| `412` | Send `file_uploads:uploaded`. An earlier try got through. |
 | `403` | Ask again. The URL has expired, or the request didn't match what was signed. |
 | `400` | Work out the checksum again, then ask again under a new `ref` if it changed. |
 | No answer, or the connection drops | Ask again. Don't send the file again first: it may have got through, and storage only says `412` once it has received the whole file a second time. |
@@ -119,17 +119,17 @@ The URL has to be valid when the upload starts, not when it ends, so a slow
 upload may run past `expires_in`. An interrupted one stores nothing and starts
 over from the first byte.
 
-### `files:uploaded`
+### `file_uploads:uploaded`
 
 ```json
 {"file_id": "0199dd3c-7c1e-7b52-9d0e-3a5f5f0f6f11"}
 ```
 
 The server checks that storage has the file, at the size the device gave. It
-answers `files:stored` or `files:refused`. A `file_id` that isn't one of this
-device's own is refused as `invalid`.
+answers `file_uploads:stored` or `file_uploads:refused`. A `file_id` that isn't
+one of this device's own is refused as `invalid`.
 
-### `files:stored`
+### `file_uploads:stored`
 
 ```json
 {"ref": "b1f0c7e2-app-log", "file_id": "0199dd3c-7c1e-7b52-9d0e-3a5f5f0f6f11"}
@@ -138,7 +138,7 @@ device's own is refused as `invalid`.
 NervesHub has the file. **Keep the file until this arrives.** Storage
 accepting the upload isn't enough.
 
-### `files:refused`
+### `file_uploads:refused`
 
 ```json
 {"ref": "b1f0c7e2-app-log", "reason": "too_large", "max_size": 100000000}
@@ -157,26 +157,26 @@ accepting the upload isn't enough.
 | `size_mismatch` | Storage has a different size. NervesHub deletes what arrived. | Yes |
 
 `ref` is left out when the request had none that could be read. `file_id` is
-there as well when the file has one already: in an answer to `files:uploaded`,
-or to a request about a file the server had to look for in storage. Treat a
-reason you don't know as one to try again in an hour.
+there as well when the file has one already: in an answer to
+`file_uploads:uploaded`, or to a request about a file the server had to look for
+in storage. Treat a reason you don't know as one to try again in an hour.
 
 `too_large`, `daily_limit` and `storage_full` also leave a record of the file on
 the server; see [What the server keeps](#what-the-server-keeps).
 
 ## Asking again
 
-Sending the same `files:request` again is always safe, and is how a device
-recovers from anything: a lost message, a dropped connection, an expired URL, a
-reboot. The server goes by the `ref`:
+Sending the same `file_uploads:request` again is always safe, and is how a
+device recovers from anything: a lost message, a dropped connection, an expired
+URL, a reboot. The server goes by the `ref`:
 
 | The server has | It answers |
 | --- | --- |
-| Nothing under that `ref` | `files:upload`, as a new file |
+| Nothing under that `ref` | `file_uploads:upload`, as a new file |
 | A refused file | The same as for a new file, whether or not the size or checksum changed |
-| An unfinished or failed upload | `files:stored` if the file turns out to be in storage, which it checks first. Otherwise `files:upload`, with the same `file_id` and a new URL |
-| The stored file | `files:stored` |
-| An unfinished, failed or stored file with another size or checksum | `files:refused`, `ref_conflict` |
+| An unfinished or failed upload | `file_uploads:stored` if the file turns out to be in storage, which it checks first. Otherwise `file_uploads:upload`, with the same `file_id` and a new URL |
+| The stored file | `file_uploads:stored` |
+| An unfinished, failed or stored file with another size or checksum | `file_uploads:refused`, `ref_conflict` |
 
 So a `ref` has to survive a reboot along with the file. The file's checksum
 makes a good one, unless the device needs to send identical files separately.
@@ -195,8 +195,8 @@ when it does. With no answer after **30 seconds**, ask again, waiting longer
 each time.
 
 Once a file's record is deleted, its `ref` is forgotten, and the same request
-starts again as a new file. A device that has seen `files:stored` shouldn't ask
-again.
+starts again as a new file. A device that has seen `file_uploads:stored`
+shouldn't ask again.
 
 ## When the device goes quiet
 
@@ -335,14 +335,15 @@ record stays.
 - **Leave the choice to the application.** The client sends what it's handed
   and nothing else. `NervesHubLink.send_file/1` already sends a file to an open
   console, so in `nerves_hub_link` this needs another name.
-- **Stop when detached.** A `detach` naming `files` means the extension has been
-  turned off. Keep or drop the queue, but don't ask until it's attached again.
+- **Stop when detached.** A `detach` naming `file_uploads` means the extension
+  has been turned off. Keep or drop the queue, but don't ask until it's attached
+  again.
 
 ## On the server
 
 - **Signing needs no network.** The URL is worked out locally, so answering a
-  new `files:request` costs a few database queries and no request to storage.
-  So does refusing one.
+  new `file_uploads:request` costs a few database queries and no request to
+  storage. So does refusing one.
 - **The message limit comes first**, before the database is read or written, so
   a device that asks over and over costs no more than any other.
 - **Limits are checked one request at a time.** The daily limit is checked with

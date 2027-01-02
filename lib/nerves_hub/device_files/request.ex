@@ -1,6 +1,6 @@
 defmodule NervesHub.DeviceFiles.Request do
   @moduledoc """
-  Reads what a device says about a file in `files:request`.
+  Reads what a device says about a file in `file_uploads:request`.
 
   A required field that's missing or malformed refuses the request. An optional
   one is left out instead, since the file is still worth having without it.

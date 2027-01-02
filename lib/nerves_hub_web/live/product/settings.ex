@@ -10,7 +10,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
   alias NervesHub.Devices
   alias NervesHub.Devices.BulkActions
   alias NervesHub.Extensions
-  alias NervesHub.Extensions.Files
+  alias NervesHub.Extensions.FileUploads
   alias NervesHub.Firmwares.UpdateTool
   alias NervesHub.Products
   alias NervesHub.Products.ApiKeys
@@ -530,7 +530,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
     usage = DeviceFiles.usage(product)
 
     files =
-      if Files.enabled?() or usage.product > 0,
+      if FileUploads.enabled?() or usage.product > 0,
         do: Map.put(usage, :limits, DeviceFiles.limits(product.org_id))
 
     assign(socket, :files, files)
@@ -605,7 +605,7 @@ defmodule NervesHubWeb.Live.Product.Settings do
     alarms: {"Alarms", "Alarms sent as they're raised and cleared, not on Health's schedule."},
     network_identity: {"Network identity", "Identities the device holds on networks like NetBird or iroh."},
     components: {"Components", "What each device is connected to: microcontrollers, Zigbee and Z-Wave nodes, USB."},
-    files: {"Files", "Files the device sends by itself, such as logs, crash dumps and images."}
+    file_uploads: {"File uploads", "Files the device sends by itself, such as logs, crash dumps and images."}
   ]
 
   # Extensions still in early release, which show the badge beside their switch.

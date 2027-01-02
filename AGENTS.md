@@ -268,10 +268,10 @@ when adding or removing one.
   `devices/bulk_actions.ex`.
 - `extensions.ex` / `extensions/` — the device **extension framework**
   (`health`, `metrics`, `alarms`, `geo`, `local_shell`, `logging`,
-  `network_identity`, `error_reports`, `components`, `files`); extensions
+  `network_identity`, `error_reports`, `components`, `file_uploads`); extensions
   attach per-device and exchange messages over the extensions channel.
-  `Extensions.offered/0` is the ones this instance has: `files` is left out
-  until `DEVICE_FILES_ENABLED` is set.
+  `Extensions.offered/0` is the ones this instance has: `file_uploads` is left
+  out until `DEVICE_FILES_ENABLED` is set.
 - `devices/components.ex` - what each device is connected to (a
   microcontroller, Zigbee and Z-Wave nodes, USB), from the `components`
   extension. A device sends its whole set as a snapshot, never a change, so
@@ -348,10 +348,10 @@ when adding or removing one.
   are null on a row a node on an earlier release wrote (`ComponentStatus.since/1`).
   Whatever may change what that page shows sends `components:update_status`
   on the device's topic.
-- `device_files.ex` / `device_files/` - files devices send, over the `files`
-  extension (off unless `DEVICE_FILES_ENABLED`). The channel only negotiates:
-  the device gets a signed URL (`Uploads.sign_put/2`) and sends the file
-  straight to storage, which enforces its size, its checksum and that it's
+- `device_files.ex` / `device_files/` - files devices send, over the
+  `file_uploads` extension (off unless `DEVICE_FILES_ENABLED`). The channel only
+  negotiates: the device gets a signed URL (`Uploads.sign_put/2`) and sends the
+  file straight to storage, which enforces its size, its checksum and that it's
   written once. One row per `ref` on a device (`DeviceFile`: uploading, stored,
   failed or refused). A device node never asks storage anything: where what's
   there has to be checked, `Workers.CheckDeviceFile` does it on a web node and
@@ -965,8 +965,8 @@ when adding or removing one.
   `Dialog.confirm/1`.
   The device page's Files tab (`components/device_page/files_tab.ex`) lists the
   device's files with a filter per state (`?status=`) and opens one in a side
-  panel at `?file=`. It's shown while the product has the `files` extension on,
-  and after that while the device still has files. The page takes
+  panel at `?file=`. It's shown while the product has the `file_uploads`
+  extension on, and after that while the device still has files. The page takes
   `files:updated` itself and has the open tab re-read at once, then at most
   once a second. A preview is drawn for the image types a browser can't run
   code from (`DeviceFiles.image?/1` in `components/device_files.ex`), so not

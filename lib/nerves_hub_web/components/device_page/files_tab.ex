@@ -22,7 +22,7 @@ defmodule NervesHubWeb.Components.DevicePage.FilesTab do
 
   alias NervesHub.DeviceFiles
   alias NervesHub.DeviceFiles.DeviceFile
-  alias NervesHub.Extensions.Files
+  alias NervesHub.Extensions.FileUploads
   alias NervesHub.ListQuery
   alias NervesHubWeb.Components.DeviceFiles, as: Display
   alias NervesHubWeb.Components.DeviceList
@@ -233,8 +233,8 @@ defmodule NervesHubWeb.Components.DevicePage.FilesTab do
 
     ~H"""
     <TabNotice.render :if={@off == :platform} title="Files aren't enabled for your platform." detail="Check with your Ops team for more information." />
-    <TabNotice.render :if={@off == :product} title="Files aren't enabled for this product." detail="Please check the product settings." />
-    <TabNotice.render :if={@off == :device} title="Files aren't enabled for this device." detail="Please check the device settings." />
+    <TabNotice.render :if={@off == :product} title="File uploads aren't enabled for this product." detail="Please check the product settings." />
+    <TabNotice.render :if={@off == :device} title="File uploads aren't enabled for this device." detail="Please check the device settings." />
     <div :if={is_nil(@off)} id="files-tab" class="tab-content flex w-full flex-col gap-4 p-4 sm:p-6">
       <p class="text-right text-xs text-content-faint max-sm:text-left">Stored files are kept for {@kept_for}</p>
       <div id="files-empty" class="flex flex-col items-center gap-3 rounded-card border border-dashed border-line-control px-6 py-12 text-center">
@@ -678,9 +678,9 @@ defmodule NervesHubWeb.Components.DevicePage.FilesTab do
 
   defp turned_off(product, device) do
     cond do
-      not Files.enabled?() -> :platform
-      not product.extensions.files -> :product
-      not device.extensions.files -> :device
+      not FileUploads.enabled?() -> :platform
+      not product.extensions.file_uploads -> :product
+      not device.extensions.file_uploads -> :device
       true -> nil
     end
   end

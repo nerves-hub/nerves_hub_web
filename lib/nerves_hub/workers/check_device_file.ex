@@ -16,7 +16,7 @@ defmodule NervesHub.Workers.CheckDeviceFile do
     unique: [period: :infinity, keys: [:file_id, :asked], states: [:available, :scheduled]]
 
   alias NervesHub.DeviceFiles
-  alias NervesHub.Extensions.Files
+  alias NervesHub.Extensions.FileUploads
   alias NervesHub.Extensions.PubSub
 
   require Logger
@@ -29,8 +29,8 @@ defmodule NervesHub.Workers.CheckDeviceFile do
         {:cancel, "storage didn't answer"}
 
       answer ->
-        with {event, payload} <- Files.frame(answer) do
-          PubSub.send_to_extension(device_id, :files, {:answer, event, payload})
+        with {event, payload} <- FileUploads.frame(answer) do
+          PubSub.send_to_extension(device_id, :file_uploads, {:answer, event, payload})
         end
 
         :ok

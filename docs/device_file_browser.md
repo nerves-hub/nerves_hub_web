@@ -7,10 +7,10 @@ The `file_browser` extension lets somebody look through a device's folders from
 NervesHub, get a file from it, and send a file to it. The device has to be
 online.
 
-It's separate from `files`, and each works without the other. With `files` the
-device decides what leaves it. Here a person reaches into the device, which is
-closer to opening its console, so it has its own switch, its own permissions,
-and a say for the firmware in what can be seen.
+It's separate from `file_uploads`, and each works without the other. With
+`file_uploads` the device decides what leaves it. Here a person reaches into the
+device, which is closer to opening its console, so it has its own switch, its
+own permissions, and a say for the firmware in what can be seen.
 
 It comes in two versions:
 
@@ -109,8 +109,8 @@ isn't valid UTF-8, which the message can't carry.
 
 Steps 2 to 6 are the frames in [device_files.md](device_files.md#the-frames),
 with the same fields and rules, under this extension's name. The `ref` is the
-`request_id`. `file_browser:refused` can answer step 2 or 5, as `files:refused`
-does. So a client needs the upload code once.
+`request_id`. `file_browser:refused` can answer step 2 or 5, as
+`file_uploads:refused` does. So a client needs the upload code once.
 
 ### `file_browser:get`
 
@@ -279,7 +279,7 @@ the device. The second isn't there for a member who may not browse.
 
 - **Off by default**, and turned on per product, then per device if needed, like
   every extension. `DEVICE_FILES_ENABLED` has to be set for the instance, as it
-  does for `files`.
+  does for `file_uploads`.
 - **Every transfer is in the device's Activity**: who got which file and whether
   it was kept or downloaded, and who sent which file, where to, and whether it
   replaced one. Looking through folders isn't, as there would be an entry for
@@ -292,14 +292,14 @@ the device. The second isn't there for a member who may not browse.
 - **Everything in a listing is the device's word.** A name can hold anything but
   `/`, so it's always shown as text, and is cleaned before it becomes a
   download's filename.
-- **The signature never reaches Data History**, as with `files`.
+- **The signature never reaches Data History**, as with `file_uploads`.
 
 ## Clients
 
 `nerves_hub_link` and the Rust agent can do all of this. An ESP32 has a
 filesystem only if its firmware sets one up, and neither ESP32 client uses one
 today, so they don't offer this extension. They can still send files with
-`files`.
+`file_uploads`.
 
 The console can already be sent a file by dropping it on the terminal. That
 stays for devices without this extension. It always saves to one folder, and the

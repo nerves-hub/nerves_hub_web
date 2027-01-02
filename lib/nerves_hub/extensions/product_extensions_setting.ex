@@ -16,7 +16,7 @@ defmodule NervesHub.Extensions.ProductExtensionsSetting do
     field(:network_identity, :boolean, default: false)
     field(:error_reports, :boolean, default: false)
     field(:components, :boolean, default: false)
-    field(:files, :boolean, default: false)
+    field(:file_uploads, :boolean, default: false)
   end
 
   def changeset(setting, params) do
@@ -31,7 +31,7 @@ defmodule NervesHub.Extensions.ProductExtensionsSetting do
       :network_identity,
       :error_reports,
       :components,
-      :files
+      :file_uploads
     ])
   end
 

@@ -111,7 +111,7 @@ defmodule NervesHub.DeviceFiles do
   # ---------------------------------------------------------- from the device
 
   @doc """
-  A device asks to send the file its `files:request` describes.
+  A device asks to send the file its `file_uploads:request` describes.
 
   Asking again is always safe, and goes by the `ref`: a file that's stored is
   answered so, and one that's unfinished or failed is looked for in storage
@@ -131,7 +131,7 @@ defmodule NervesHub.DeviceFiles do
     end
   end
 
-  @doc "A device says it has sent a file, in `files:uploaded`."
+  @doc "A device says it has sent a file, in `file_uploads:uploaded`."
   @spec uploaded(pos_integer(), payload :: term()) :: answer()
   def uploaded(device_id, payload) do
     with %{"file_id" => file_id} <- payload,

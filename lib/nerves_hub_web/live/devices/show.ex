@@ -14,7 +14,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
   alias NervesHub.Devices.Updates
   alias NervesHub.ErrorReports
   alias NervesHub.Extensions
-  alias NervesHub.Extensions.Files
+  alias NervesHub.Extensions.FileUploads
   alias NervesHub.Firmwares
   alias NervesHub.FirmwareUpdates
   alias NervesHub.Products
@@ -515,7 +515,7 @@ defmodule NervesHubWeb.Live.Devices.Show do
   # For a product with files on, and for a device that has some whatever is
   # turned off, since turning them off deletes nothing.
   defp files_tab(%{product: %{extensions: extensions}} = assigns, base) do
-    if assigns[:has_files?] or (extensions.files and Files.enabled?()),
+    if assigns[:has_files?] or (extensions.file_uploads and FileUploads.enabled?()),
       do: [{:files, "Files", base <> "/files", []}],
       else: []
   end

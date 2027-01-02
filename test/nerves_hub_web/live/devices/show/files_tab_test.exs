@@ -18,7 +18,7 @@ defmodule NervesHubWeb.Live.Devices.Show.FilesTabTest do
   end
 
   defp turn_files(product, on?),
-    do: product |> Product.changeset(%{"extensions" => %{"files" => on?}}) |> Repo.update!()
+    do: product |> Product.changeset(%{"extensions" => %{"file_uploads" => on?}}) |> Repo.update!()
 
   defp files_path(org, product, device), do: "/org/#{org.name}/#{product.name}/devices/#{device.identifier}/files"
 
@@ -106,15 +106,15 @@ defmodule NervesHubWeb.Live.Devices.Show.FilesTabTest do
       |> visit("/org/#{org.name}/#{product.name}/devices/#{device.identifier}")
       |> refute_has("a", text: "Files")
       |> visit(files_path(org, product, device))
-      |> assert_has("div", text: "Files aren't enabled for this product.")
+      |> assert_has("div", text: "File uploads aren't enabled for this product.")
     end
 
     test "says when the device has turned files off", %{conn: conn, org: org, product: product, device: device} do
-      device |> Device.changeset(%{"extensions" => %{"files" => false}}) |> Repo.update!()
+      device |> Device.changeset(%{"extensions" => %{"file_uploads" => false}}) |> Repo.update!()
 
       conn
       |> visit(files_path(org, product, device))
-      |> assert_has("div", text: "Files aren't enabled for this device.")
+      |> assert_has("div", text: "File uploads aren't enabled for this device.")
     end
 
     test "isn't there on an instance that hasn't turned files on", context do

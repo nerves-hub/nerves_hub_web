@@ -1,4 +1,4 @@
-defmodule NervesHub.Extensions.FilesTest do
+defmodule NervesHub.Extensions.FileUploadsTest do
   @moduledoc """
   The messages of the files extension. What each answer should be is
   `NervesHub.DeviceFilesTest`'s subject.
@@ -12,7 +12,7 @@ defmodule NervesHub.Extensions.FilesTest do
   alias NervesHub.DeviceFiles.DeviceFile
   alias NervesHub.DeviceLink.DeviceInfo
   alias NervesHub.Extensions
-  alias NervesHub.Extensions.Files
+  alias NervesHub.Extensions.FileUploads
   alias NervesHub.Extensions.PubSub
   alias NervesHub.Extensions.State
   alias NervesHub.Fixtures
@@ -34,28 +34,28 @@ defmodule NervesHub.Extensions.FilesTest do
   end
 
   defp push(event, payload, state) do
-    {_state, effects} = Files.handle_in(event, payload, state)
+    {_state, effects} = FileUploads.handle_in(event, payload, state)
     effects
   end
 
   test "is only offered where the instance has turned it on" do
-    assert Extensions.advertisement()["files"] == ["0.1.0"]
-    assert :files in Extensions.offered()
+    assert Extensions.advertisement()["file_uploads"] == ["0.1.0"]
+    assert :file_uploads in Extensions.offered()
 
     Application.put_env(:nerves_hub, :device_files_enabled, false)
     on_exit(fn -> Application.put_env(:nerves_hub, :device_files_enabled, true) end)
 
-    refute Map.has_key?(Extensions.advertisement(), "files")
-    refute :files in Extensions.offered()
+    refute Map.has_key?(Extensions.advertisement(), "file_uploads")
+    refute :file_uploads in Extensions.offered()
     assert :components in Extensions.offered()
   end
 
   test "sends nothing as it attaches", %{state: state} do
-    assert Files.attach(state) == {state, []}
+    assert FileUploads.attach(state) == {state, []}
   end
 
   test "answers a request with where to send the file", %{state: state, device: device} do
-    assert [{:push, "files:upload", payload}] = push("request", @request, state)
+    assert [{:push, "file_uploads:upload", payload}] = push("request", @request, state)
     %DeviceFile{id: id} = Repo.get_by!(DeviceFile, device_id: device.id)
 
     assert %{"ref" => "app-log", "file_id" => ^id, "method" => "PUT", "expires_in" => 3600} = payload
@@ -66,10 +66,13 @@ defmodule NervesHub.Extensions.FilesTest do
 
   test "answers a refusal with why", %{state: state} do
     assert push("request", %{@request | "size" => 6_000_000_000}, state) ==
-             [{:push, "files:refused", %{"ref" => "app-log", "reason" => "too_large", "max_size" => 5_000_000_000}}]
+             [
+               {:push, "file_uploads:refused",
+                %{"ref" => "app-log", "reason" => "too_large", "max_size" => 5_000_000_000}}
+             ]
 
     assert push("uploaded", %{"file_id" => Ecto.UUID.generate()}, state) ==
-             [{:push, "files:refused", %{"reason" => "invalid"}}]
+             [{:push, "file_uploads:refused", %{"reason" => "invalid"}}]
   end
 
   test "answers later when storage has to be asked", %{state: state, device: device} do
@@ -82,14 +85,14 @@ defmodule NervesHub.Extensions.FilesTest do
     assert perform_job(CheckDeviceFile, job.args) == :ok
 
     payload = %{"ref" => "app-log", "file_id" => id, "reason" => "not_received"}
-    assert_receive {Files, {:answer, "files:refused", ^payload} = message}
-    assert Files.handle_info(message, state) == {state, [{:push, "files:refused", payload}]}
+    assert_receive {FileUploads, {:answer, "file_uploads:refused", ^payload} = message}
+    assert FileUploads.handle_info(message, state) == {state, [{:push, "file_uploads:refused", payload}]}
   end
 
   test "holds a device to a message a second, before the database is read", %{state: state} do
-    for _ <- 1..Files.max_burst(), do: push("request", %{}, state)
+    for _ <- 1..FileUploads.max_burst(), do: push("request", %{}, state)
 
-    assert [{:push, "files:refused", refused}] = push("request", @request, state)
+    assert [{:push, "file_uploads:refused", refused}] = push("request", @request, state)
     assert %{"reason" => "rate_limited", "ref" => "app-log", "retry_after" => retry_after} = refused
     assert retry_after >= 1
     assert Repo.aggregate(DeviceFile, :count) == 0
@@ -101,6 +104,6 @@ defmodule NervesHub.Extensions.FilesTest do
   end
 
   test "logs a message the contract doesn't have", %{state: state} do
-    assert capture_log(fn -> assert push("delete", %{}, state) == [] end) =~ "sent files delete"
+    assert capture_log(fn -> assert push("delete", %{}, state) == [] end) =~ "sent file_uploads delete"
   end
 end

@@ -116,13 +116,13 @@ attached is its own, scoped `<key>:<event>` in both directions.
 | `network_identity` | Identities the device holds on networks NervesHub doesn't run | `NervesHub.Extensions.NetworkIdentity` |
 | `error_reports` | Exceptions and explicit error reports, grouped into issues | [error_reports.md](error_reports.md) |
 | `components` | What the device is connected to: microcontrollers, Zigbee and Z-Wave nodes, USB peripherals | [components.md](components.md) |
-| `files` | Files the device sends, such as logs, crash dumps and images. Only where the instance allows it | [device_files.md](device_files.md) |
+| `file_uploads` | Files the device sends, such as logs, crash dumps and images. Only where the instance allows it | [device_files.md](device_files.md) |
 
 Most are documented by the module implementing them, which is enough while
 `nerves_hub_link` is the only client that speaks them. An extension meant for
 more than one client needs something a client author can work from without
-reading Elixir. `error_reports`, `metrics`, `alarms`, `components` and `files`
-are those.
+reading Elixir. `error_reports`, `metrics`, `alarms`, `components` and
+`file_uploads` are those.
 
 ## Failure modes worth knowing
 
