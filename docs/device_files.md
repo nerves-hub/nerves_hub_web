@@ -7,8 +7,10 @@
 
 The `file_uploads` extension lets a device send a file to NervesHub: a log, a
 crash dump, a photo, a video. NervesHub stores it and doesn't care what's in it.
-The extension is off by default and turned on per product, like every extension,
-once [the instance allows it](#what-storage-has-to-do).
+The extension is turned on per product, like every extension, once
+[the instance allows it](#what-storage-has-to-do). Products that already exist
+then start with it off, as do ones created through the API. One created in the
+web UI starts with it on.
 
 The device decides what to send and when. Somebody looking through a device's
 folders and asking for a file is a separate extension, `file_browser`, which
@@ -112,7 +114,7 @@ Send one request:
 | `412` | Send `file_uploads:uploaded`. An earlier try got through. |
 | `403` | Ask again. The URL has expired, or the request didn't match what was signed. |
 | `400` | Work out the checksum again, then ask again under a new `ref` if it changed. |
-| No answer, or the connection drops | Ask again. Don't send the file again first: it may have got through, and storage only says `412` once it has received the whole file a second time. |
+| No answer, or the connection drops | Ask again. Don't send the file again first: it may have got through, and storage may only say `412` once it has received the whole file a second time. |
 | Anything else | Try the same URL again, waiting longer each time, until it expires. Then ask again. |
 
 The URL has to be valid when the upload starts, not when it ends, so a slow
@@ -359,7 +361,9 @@ record stays.
   browser except previews of PNG, JPEG, GIF and WebP images.
 - **Local disk storage needs an endpoint of its own** that takes the same `PUT`
   with a signed URL, so clients can't tell the difference. Files on local disk
-  are served without signing in today, and a device's files must not be.
+  are served without signing in today, and a device's files must not be. A URL
+  takes one upload at a time, and answers `409` to another, so a device can't
+  fill the disk with copies nobody counted.
 - **Downloads come from the bucket's own hostname**, even with
   `S3_DOWNLOAD_HOST` set. That's for a CDN, which could keep a copy of a file
   after it's deleted.

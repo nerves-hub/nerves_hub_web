@@ -277,9 +277,10 @@ the device. The second isn't there for a member who may not browse.
 
 ## On the server
 
-- **Off by default**, and turned on per product, then per device if needed, like
-  every extension. `DEVICE_FILES_ENABLED` has to be set for the instance, as it
-  does for `file_uploads`.
+- **Turned on per product**, then per device if needed, like every extension.
+  Products that already exist start with it off, and ones created in the web UI
+  with it on. `DEVICE_FILES_ENABLED` has to be set for the instance, as it does
+  for `file_uploads`.
 - **Every transfer is in the device's Activity**: who got which file and whether
   it was kept or downloaded, and who sent which file, where to, and whether it
   replaced one. Looking through folders isn't, as there would be an entry for
