@@ -440,6 +440,11 @@ defmodule NervesHubWeb.Live.Product.Notifications do
 
   defp subject_path(scope, _subject), do: ~p"/org/#{scope.org}/settings/integrations"
 
+  # Whether a subject's name is followed by what became of it, which needs
+  # setting apart from a detail after it.
+  defp state_shown?(%{state: state}), do: state != :live
+  defp state_shown?(nil), do: false
+
   defp subject_state_label(:soft_deleted), do: "soft deleted"
   defp subject_state_label(:deleted), do: "deleted"
   defp subject_state_label(:moved), do: "moved"

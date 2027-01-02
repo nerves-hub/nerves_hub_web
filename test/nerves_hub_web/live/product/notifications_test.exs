@@ -175,6 +175,29 @@ defmodule NervesHubWeb.Live.Product.NotificationsTest do
       |> assert_has("article span", text: "sp-0042 · not registered")
     end
 
+    test "sets what became of a device apart from the detail after it", %{
+      conn: conn,
+      org: org,
+      product: product,
+      device: device
+    } do
+      for identifier <- ["sp-0042", device.identifier] do
+        ProductNotifications.create_connection_refused_notification!(%{
+          product_id: product.id,
+          kind: :wrong_device_clock,
+          subject: identifier,
+          identifier: identifier,
+          metadata: %{identifier: identifier, clock_offset_seconds: -420}
+        })
+      end
+
+      conn
+      |> visit(page_path(org, product))
+      |> click_button("#notification-wrong_device_clock button[aria-label='Show the 2 devices']", "")
+      |> assert_has("li", text: "sp-0042 · not registered · 7 minutes behind")
+      |> assert_has("li", text: "#{device.identifier} 7 minutes behind")
+    end
+
     test "keeps a secret that may have leaked apart from the devices still using it", %{
       conn: conn,
       org: org,
