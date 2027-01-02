@@ -121,6 +121,7 @@ defmodule NervesHubWeb.Components.DevicePage.ActivityTab do
     device_moved: "lucide-arrow-right-left--bold",
     device_rebooted: "lucide-power--bold",
     device_updated: "lucide-pencil--bold",
+    file_deleted: "lucide-trash--bold",
     firmware_metadata_updated: "lucide-file-text--bold",
     firmware_pushed: "lucide-download--bold",
     firmware_updated: "lucide-refresh-cw--bold",
