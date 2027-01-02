@@ -467,7 +467,7 @@ the file.
 The size, checksum and write-once rules are enforced by storage, from the
 signed headers, and not by NervesHub. Each was tested on Tigris on 2 January
 2027, with URLs signed by `ExAws` and files up to 3 MB, and the first again with
-1 GB:
+1 GB and with the most a device can send, 5,000,000,000 bytes:
 
 | Sent | Tigris answers |
 | --- | --- |
@@ -478,7 +478,7 @@ signed headers, and not by NervesHub. Each was tested on Tigris on 2 January
 | The same URL a second time | `412`, after receiving the whole file |
 | A signed header left out | `403` |
 | An upload started after the URL expired | `403` |
-| An upload started before it expired and finished 14 seconds after | `200` |
+| An upload started before it expired and finished 14 seconds after, or 6 minutes after for the 5 GB file | `200` |
 | A connection cut partway | Nothing stored |
 | A little more than 5 GB (5,368,709,121 bytes) | No early refusal. It cuts the connection, and nothing is stored |
 
