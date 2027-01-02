@@ -345,10 +345,11 @@ record stays.
   So does refusing one.
 - **The message limit comes first**, before the database is read or written, so
   a device that asks over and over costs no more than any other.
-- **Limits are checked one request at a time.** When an organization has a
-  storage limit, checking it and adding the record happen under a lock, or
-  several devices asking at once could all take the last of the room. The daily
-  limit has the same lock per device.
+- **Limits are checked one request at a time.** The daily limit is checked with
+  the device's row locked, or two requests could both take its last place. An
+  organization's devices share its storage limit, so the bytes they've stored and
+  are sending are kept as a total. Each request checks that and adds to it in one
+  statement, and no request adds up every file while others wait.
 - **Checking storage needs the network**, so it runs in a job and not in the
   device's message. Device nodes insert the job and a web node runs it, then
   answers over the device's extensions topic.

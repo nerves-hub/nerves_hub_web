@@ -83,6 +83,27 @@ defmodule NervesHub.DeviceFilesTest do
     file
   end
 
+  # As the job that settles overdue uploads does, when nothing arrived.
+  defp fail(file) do
+    file |> Ecto.Changeset.change(check_at: DateTime.add(DateTime.utc_now(), -1)) |> Repo.update!()
+    assert %{failed: 1} = DeviceFiles.check_overdue()
+    Repo.reload!(file)
+  end
+
+  # What the storage limit is compared with, which has to be what adding up every
+  # file that counts comes to.
+  defp storage_used(org) do
+    total = Repo.reload!(org).file_storage_used
+
+    assert total ==
+             DeviceFile
+             |> where([f], f.org_id == ^org.id and f.status in [:uploading, :stored])
+             |> select([f], type(coalesce(sum(f.size), 0), :integer))
+             |> Repo.one()
+
+    total
+  end
+
   defp set_limits(org, limits) do
     {:ok, org} = Accounts.set_org_file_limits(org, limits)
     org
@@ -363,7 +384,7 @@ defmodule NervesHub.DeviceFilesTest do
 
     test "check a failed file again, all but the daily one", %{device: device, org: org} do
       {:upload, file, _signed, _expires_in} = request(device)
-      file |> Ecto.Changeset.change(status: :failed, reason: :not_received) |> Repo.update!()
+      fail(file)
 
       set_limits(org, %{file_storage_limit: 10, file_daily_limit: 1})
 
@@ -375,6 +396,15 @@ defmodule NervesHub.DeviceFilesTest do
       set_limits(org, %{file_storage_limit: nil})
       assert {:upload, %{id: id, status: :uploading, reason: nil}, _signed, _expires_in} = ask_again(device)
       assert id == file.id
+    end
+
+    test "fit a file that takes the last of the storage, and not a byte more", %{device: device, org: org} do
+      set_limits(org, %{file_storage_limit: 15})
+      assert %{reason: :storage_full} = refusal(request(device, %{"size" => 16}))
+      assert storage_used(org) == 0
+
+      assert {:upload, _file, _signed, _expires_in} = request(device)
+      assert storage_used(org) == 15
     end
 
     test "lifted from an org loaded before they were set are lifted", %{org: org} do
@@ -395,6 +425,82 @@ defmodule NervesHub.DeviceFilesTest do
       assert_raise Postgrex.Error, ~r/file_record_days_to_keep_at_least_one/, fn ->
         Repo.update_all(Accounts.Org, set: [file_record_days_to_keep: 0])
       end
+    end
+  end
+
+  describe "what an organization has stored" do
+    test "is counted from when a file is accepted until it fails or is deleted", context do
+      %{device: device, org: org, user: user} = context
+      {:upload, file, _signed, _expires_in} = request(device)
+      assert storage_used(org) == 15
+
+      # Another URL for the same file takes no more.
+      assert {:upload, _file, _signed, _expires_in} = ask_again(device)
+      assert storage_used(org) == 15
+
+      # Failing gives the room back, once.
+      fail(file)
+      assert storage_used(org) == 0
+      put_in_storage(file, "short")
+      assert %{reason: :size_mismatch} = refusal(uploaded(device, file))
+      assert storage_used(org) == 0
+
+      # Trying again takes it, and so does one that turns out to be there.
+      assert {:upload, _file, _signed, _expires_in} = ask_again(device)
+      assert storage_used(org) == 15
+      file |> Repo.reload!() |> fail()
+      put_in_storage(file)
+      assert {:stored, file} = uploaded(device, file)
+      assert storage_used(org) == 15
+
+      # Asking about a stored file changes nothing.
+      assert {:stored, _file} = request(device)
+      assert storage_used(org) == 15
+
+      {:ok, _file} = DeviceFiles.delete(user, device, file)
+      assert storage_used(org) == 0
+    end
+
+    test "isn't changed by a file that's refused, until it's accepted", context do
+      %{device: device, org: org, user: user} = context
+      set_limits(org, %{file_size_limit: 10})
+      assert %{reason: :too_large} = refusal(request(device))
+      assert storage_used(org) == 0
+
+      set_limits(org, %{file_size_limit: nil})
+      assert {:upload, file, _signed, _expires_in} = request(device)
+      assert storage_used(org) == 15
+
+      # A failed one has given its room back already.
+      {:ok, _file} = DeviceFiles.delete(user, device, fail(file))
+      assert storage_used(org) == 0
+    end
+
+    test "goes down as files pass their product's setting, for each organization", context do
+      %{device: device, org: org, product: product, user: user, firmware: firmware} = context
+      other_org = Fixtures.org_fixture(user, %{name: "elsewhere"})
+      other_product = Fixtures.product_fixture(user, other_org, %{name: "Elsewhere"})
+      other_device = Fixtures.device_fixture(other_org, other_product, firmware)
+
+      for {device, ref} <- [{device, "one"}, {device, "two"}, {other_device, "three"}] do
+        device |> store(ref) |> age(31, :day)
+      end
+
+      store(device, "new")
+      assert {storage_used(org), storage_used(other_org)} == {45, 15}
+
+      assert DeviceFiles.delete_expired() == %{files: 3, records: 0}
+      assert {storage_used(org), storage_used(other_org)} == {15, 0}
+      assert DeviceFiles.usage(product) == %{product: 15, org: 15}
+    end
+
+    test "goes down with a device that's permanently deleted", %{device: device, org: org} do
+      store(device, "one")
+      assert {:upload, _file, _signed, _expires_in} = request(device, %{"ref" => "two"})
+      assert storage_used(org) == 30
+
+      {:ok, _device} = Devices.destroy_device(device)
+      assert storage_used(org) == 0
     end
   end
 
@@ -571,12 +677,18 @@ defmodule NervesHub.DeviceFilesTest do
     end
   end
 
-  test "a device's files go with it to another organization", %{device: device, user: user, product: product} do
+  test "a device's files go with it to another organization", context do
+    %{device: device, user: user, org: org, product: product} = context
     file = store(device, "one")
+    {:upload, failed, _signed, _expires_in} = request(device, %{"ref" => "failed"})
+    fail(failed)
     other = Fixtures.org_fixture(user, %{name: "elsewhere"})
     new_product = Fixtures.product_fixture(user, other, %{name: "New home"})
 
+    # Even where there's no room for them.
+    set_limits(other, %{file_storage_limit: 0})
     {:ok, _device} = Devices.move(device, new_product, user)
+    assert {storage_used(org), storage_used(other)} == {0, 15}
 
     assert %{org_id: org_id, product_id: product_id} = moved = Repo.reload!(file)
     assert {org_id, product_id} == {other.id, new_product.id}
@@ -585,11 +697,22 @@ defmodule NervesHub.DeviceFilesTest do
     assert DeviceFiles.usage(new_product) == %{product: 15, org: 15}
   end
 
+  test "a device's files go with it to another product, and its organization has as many", context do
+    %{device: device, user: user, org: org, product: product} = context
+    store(device, "one")
+    %{product: other} = other_product(context)
+
+    {:ok, _device} = Devices.move(device, other, user)
+    assert storage_used(org) == 15
+    assert DeviceFiles.usage(product) == %{product: 0, org: 15}
+    assert DeviceFiles.usage(other) == %{product: 15, org: 15}
+  end
+
   describe "what's been kept for long enough" do
     setup %{device: device, org: org} do
       stored = store(device, "stored")
       {:upload, failed, _signed, _expires_in} = request(device, %{"ref" => "failed"})
-      failed = failed |> Ecto.Changeset.change(status: :failed, reason: :not_received) |> Repo.update!()
+      failed = fail(failed)
 
       set_limits(org, %{file_size_limit: 10})
       request(device, %{"ref" => "refused"})

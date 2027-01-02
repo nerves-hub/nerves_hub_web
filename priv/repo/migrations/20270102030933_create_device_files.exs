@@ -10,6 +10,10 @@ defmodule NervesHub.Repo.Migrations.CreateDeviceFiles do
       add(:file_daily_limit, :integer)
       add(:file_storage_limit, :bigint)
       add(:file_record_days_to_keep, :integer)
+
+      # The bytes its devices have stored and are sending, kept as they change so
+      # the storage limit is checked without adding them up.
+      add(:file_storage_used, :bigint, null: false, default: 0)
     end
 
     create(constraint(:orgs, :file_size_limit_not_negative, check: "file_size_limit >= 0"))
@@ -77,9 +81,9 @@ defmodule NervesHub.Repo.Migrations.CreateDeviceFiles do
     create(index(:device_files, [:device_id], where: "status = 'uploading'", name: :device_files_unfinished_index))
     # Uploads that have had long enough.
     create(index(:device_files, [:check_at], where: "status = 'uploading'"))
-    # What an organization and a product have stored, summed from the index
-    # alone, and what each has kept for long enough.
-    create(index(:device_files, [:org_id, :status, :asked_at], include: [:size]))
+    # The records an organization has kept for long enough.
+    create(index(:device_files, [:org_id, :status, :asked_at]))
+    # The files a product has, and what it has stored, summed from the index alone.
     create(index(:device_files, [:product_id, :status, :stored_at], include: [:size]))
 
     create(

@@ -3,9 +3,11 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
   use Mimic
   use AssertEventually, timeout: 2000, interval: 50
 
+  import Ecto.Query, only: [where: 2]
   import ExUnit.CaptureLog
 
   alias NervesHub.Accounts
+  alias NervesHub.Accounts.Org
   alias NervesHub.Anomalies
   alias NervesHub.DeviceFiles.DeviceFile
   alias NervesHub.Devices
@@ -467,6 +469,7 @@ defmodule NervesHubWeb.Live.Product.SettingsTest do
   describe "device files" do
     defp insert_stored_file(device, days_ago) do
       at = DateTime.add(DateTime.utc_now(), -days_ago, :day)
+      Repo.update_all(where(Org, id: ^device.org_id), inc: [file_storage_used: 1_500_000])
 
       Repo.insert!(%DeviceFile{
         org_id: device.org_id,

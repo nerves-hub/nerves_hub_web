@@ -360,8 +360,10 @@ when adding or removing one.
   for unlimited, read for every request and never cached, and set only with
   `Accounts.set_org_file_limits/2` in a remote console, so don't add them to a
   form or the API. Checking a limit and adding the record it allows happen in
-  one transaction that locks the device's row, and the organization's when it
-  has a storage limit. Failed and refused records have no end date unless the
+  one transaction that locks the device's row. What an organization's files take
+  up is a running total on its row (`orgs.file_storage_used`), so anything that
+  makes a file start or stop counting (uploading and stored do) changes the total
+  in the same transaction. Failed and refused records have no end date unless the
   organization has one, so a device adds at most 100 refused records in 24
   hours and the rest are counted together. **Everything that deletes a record
   goes through `DeviceFiles`**, which queues the job that deletes its file in

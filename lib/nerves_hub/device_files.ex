@@ -14,8 +14,14 @@ defmodule NervesHub.DeviceFiles do
   An organization's limits are columns on `orgs`, null for unlimited, read for
   every request and never cached. Checking one and adding the record it allows
   happen in a transaction that holds the device's row, so two requests from a
-  device can't both take its last place. With a storage limit it holds the
-  organization's row too, since every device shares that.
+  device can't both take its last place.
+
+  Storage is shared by every device the organization has, so what they take up is
+  kept as a total on its row (`file_storage_used`) rather than added up for each
+  request. `take_room/2` checks it and adds to it in one statement. **Whatever
+  changes which files count toward it has to change it in the same transaction**:
+  a file counts while it's uploading or stored. Rows are locked in one order, the
+  device's, then its files', then the organization's.
 
   The device's row also gives the organization and product a file belongs to. A
   connection may still name the ones the device had before it was moved.
@@ -154,7 +160,12 @@ defmodule NervesHub.DeviceFiles do
         :none
 
       device ->
-        file = Repo.get_by(DeviceFile, device_id: device.id, ref: request.ref)
+        file =
+          DeviceFile
+          |> where(device_id: ^device.id, ref: ^request.ref)
+          |> lock("FOR NO KEY UPDATE")
+          |> Repo.one()
+
         answer_for(file, device, request, now)
     end
   end
@@ -162,12 +173,12 @@ defmodule NervesHub.DeviceFiles do
   # The same as for a new file, since the device never had a URL for a refused
   # one and nothing can have arrived.
   defp answer_for(file, device, request, now) when is_nil(file) or file.status == :refused do
-    limits = lock_limits(device.org_id)
+    limits = limits(device.org_id)
 
     with :ok <- check_size(request.size, limits),
          :ok <- check_unfinished(device.id),
          :ok <- check_daily_limit(device.id, limits, now),
-         :ok <- check_room(device.org_id, request.size, limits) do
+         :ok <- take_room(device.org_id, request.size) do
       (file || %DeviceFile{device_id: device.id, org_id: device.org_id, product_id: device.product_id})
       |> Ecto.Changeset.change(request)
       |> Ecto.Changeset.change(accepted_at: now)
@@ -241,26 +252,6 @@ defmodule NervesHub.DeviceFiles do
     |> Repo.one()
   end
 
-  # Held only when it has to be, since it's one row for every device the
-  # organization has.
-  defp lock_limits(org_id) do
-    query = limits_query(org_id)
-
-    case Repo.one!(query) do
-      %{file_storage_limit: nil} = limits -> limits
-      _limited -> query |> lock("FOR NO KEY UPDATE") |> Repo.one!()
-    end
-  end
-
-  defp limits_query(org_id) do
-    Org
-    |> where([o], o.id == ^org_id)
-    |> select(
-      [o],
-      map(o, [:file_size_limit, :file_daily_limit, :file_storage_limit, :file_record_days_to_keep])
-    )
-  end
-
   # `nil` is more than any number.
   defp check_size(size, limits) do
     max_size = min(limits.file_size_limit, @max_upload_bytes)
@@ -302,19 +293,38 @@ defmodule NervesHub.DeviceFiles do
     end
   end
 
-  defp check_room(_org_id, _size, %{file_storage_limit: nil}), do: :ok
+  # Comes after every other check, since it holds the row every device in the
+  # organization shares until the transaction ends.
+  defp take_room(org_id, size) do
+    Org
+    |> where([o], o.id == ^org_id)
+    |> where([o], is_nil(o.file_storage_limit) or o.file_storage_used + ^size <= o.file_storage_limit)
+    |> Repo.update_all(inc: [file_storage_used: size])
+    |> case do
+      {1, _} ->
+        :ok
 
-  defp check_room(org_id, size, %{file_storage_limit: limit}) do
-    if storage_used(where(DeviceFile, org_id: ^org_id)) + size <= limit,
-      do: :ok,
-      else: {:refused, :storage_full, limit, %{retry_after: @storage_full_retry_seconds}}
+      {0, _} ->
+        {:refused, :storage_full, limits(org_id).file_storage_limit, %{retry_after: @storage_full_retry_seconds}}
+    end
   end
 
-  defp storage_used(query) do
-    query
-    |> where([f], f.status in ^@holding_room)
-    |> select([f], type(coalesce(sum(f.size), 0), :integer))
-    |> Repo.one()
+  # Adds the bytes given for each organization to its total, or takes them away,
+  # whatever its limit. Always in the same order, so two of these can't each hold
+  # a row the other needs.
+  defp change_storage_used(bytes_by_org) do
+    for {org_id, bytes} <- Enum.sort(bytes_by_org), bytes != 0 do
+      {1, _} = Org |> where([o], o.id == ^org_id) |> Repo.update_all(inc: [file_storage_used: bytes])
+    end
+
+    :ok
+  end
+
+  defp room_held(files) do
+    files
+    |> Enum.filter(&(&1.status in @holding_room))
+    |> Enum.group_by(& &1.org_id, & &1.size)
+    |> Map.new(fn {org_id, sizes} -> {org_id, Enum.sum(sizes)} end)
   end
 
   # ---------------------------------------------------------------- refusals
@@ -422,33 +432,51 @@ defmodule NervesHub.DeviceFiles do
   # It stays as it is, since the device can ask again.
   defp answer_found(:nothing, file, :uploaded), do: refusal(file, %{reason: :not_received})
 
-  # The file may have been deleted while storage was asked.
+  # The file may have been deleted while storage was asked. One that had failed
+  # takes back the room it gave up, over the limit or not, since it's there.
   defp mark_stored(file) do
-    now = DateTime.utc_now()
-
-    DeviceFile
-    |> where([f], f.id == ^file.id and f.status in [:uploading, :failed])
-    |> select([f], f)
-    |> Repo.update_all(
-      set: [status: :stored, reason: nil, stored_at: now, failed_at: nil, storage_cleared_at: nil, updated_at: now]
-    )
-    |> case do
-      {1, [file]} -> file
-      {0, _} -> nil
-    end
+    settle(file.id, fn _file ->
+      [status: :stored, reason: nil, stored_at: DateTime.utc_now(), failed_at: nil, storage_cleared_at: nil]
+    end)
   end
 
   # Only if nothing has happened to it since it was read: a device that asked
   # again meanwhile has a new URL and more time.
-  defp mark_failed(file, reason) do
-    now = DateTime.utc_now()
+  defp mark_failed(%DeviceFile{check_at: check_at} = file, reason) do
+    settled =
+      settle(file.id, fn
+        %DeviceFile{check_at: ^check_at} -> [status: :failed, reason: reason, failed_at: DateTime.utc_now()]
+        _asked_again -> nil
+      end)
 
-    {count, _} =
-      DeviceFile
-      |> where([f], f.id == ^file.id and f.status in [:uploading, :failed] and f.check_at == ^file.check_at)
-      |> Repo.update_all(set: [status: :failed, reason: reason, failed_at: now, updated_at: now])
+    not is_nil(settled)
+  end
 
-    count == 1
+  # Changes an unfinished or failed file as `fun` says to, and its organization's
+  # total when it starts or stops counting toward it.
+  defp settle(file_id, fun) do
+    {:ok, settled} =
+      Repo.transact(fn ->
+        file =
+          DeviceFile
+          |> where([f], f.id == ^file_id and f.status in [:uploading, :failed])
+          |> lock("FOR NO KEY UPDATE")
+          |> Repo.one()
+
+        case file && fun.(file) do
+          nil ->
+            {:ok, nil}
+
+          changes ->
+            settled = file |> Ecto.Changeset.change(changes) |> Repo.update!()
+            held = Map.get(room_held([file]), file.org_id, 0)
+            holds = Map.get(room_held([settled]), file.org_id, 0)
+            :ok = change_storage_used(%{file.org_id => holds - held})
+            {:ok, settled}
+        end
+      end)
+
+    settled
   end
 
   # Another URL for a file that isn't there. An unfinished one still holds its
@@ -478,11 +506,9 @@ defmodule NervesHub.DeviceFiles do
   end
 
   defp check_still_allowed(%DeviceFile{status: :failed} = file, device) do
-    limits = lock_limits(device.org_id)
-
-    with :ok <- check_size(file.size, limits),
+    with :ok <- check_size(file.size, limits(device.org_id)),
          :ok <- check_unfinished(device.id),
-         do: check_room(device.org_id, file.size, limits)
+         do: take_room(device.org_id, file.size)
   end
 
   defp check_still_allowed(_file, _device), do: :ok
@@ -587,8 +613,43 @@ defmodule NervesHub.DeviceFiles do
   def delete_records(query) do
     {_count, files} = query |> select([f], f) |> Repo.delete_all()
     :ok = delete_from_storage(files)
+    :ok = files |> room_held() |> Map.new(fn {org_id, bytes} -> {org_id, -bytes} end) |> change_storage_used()
     files
   end
+
+  @doc """
+  Moves a device's files to the product it's moving to, with the room they take
+  up, even past its new organization's limit. Returns how many there were.
+
+  Run it in the transaction that moves the device, once that has locked the
+  device's row, so no file can be added to the product it's leaving.
+  """
+  @spec move_with_device(Device.t(), Product.t()) :: non_neg_integer()
+  def move_with_device(%Device{id: device_id}, %Product{} = product) do
+    query = where(DeviceFile, device_id: ^device_id)
+
+    # Every one of them, since a failed file could be stored meanwhile.
+    held =
+      query
+      |> order_by([f], asc: f.id)
+      |> select([f], map(f, [:org_id, :status, :size]))
+      |> lock("FOR NO KEY UPDATE")
+      |> Repo.all()
+      |> room_held()
+
+    {count, _} =
+      Repo.update_all(query, set: [org_id: product.org_id, product_id: product.id, updated_at: DateTime.utc_now()])
+
+    :ok =
+      held
+      |> Map.new(fn {org_id, bytes} -> {org_id, -bytes} end)
+      |> Map.update(product.org_id, total(held), &(&1 + total(held)))
+      |> change_storage_used()
+
+    count
+  end
+
+  defp total(bytes_by_org), do: bytes_by_org |> Map.values() |> Enum.sum()
 
   # A device can still be sending a file, or send it again, until some time
   # after its URL expires, so a recent one is deleted a second time then.
@@ -754,7 +815,15 @@ defmodule NervesHub.DeviceFiles do
 
   @doc "An organization's limits on its devices' files."
   @spec limits(Org.id()) :: limits()
-  def limits(org_id), do: org_id |> limits_query() |> Repo.one!()
+  def limits(org_id) do
+    Org
+    |> where([o], o.id == ^org_id)
+    |> select(
+      [o],
+      map(o, [:file_size_limit, :file_daily_limit, :file_storage_limit, :file_record_days_to_keep])
+    )
+    |> Repo.one!()
+  end
 
   @doc """
   The bytes a product's files take up, and its whole organization's, which is
@@ -763,8 +832,12 @@ defmodule NervesHub.DeviceFiles do
   @spec usage(Product.t()) :: %{product: non_neg_integer(), org: non_neg_integer()}
   def usage(%Product{id: product_id, org_id: org_id}) do
     %{
-      product: storage_used(where(DeviceFile, product_id: ^product_id)),
-      org: storage_used(where(DeviceFile, org_id: ^org_id))
+      product:
+        DeviceFile
+        |> where([f], f.product_id == ^product_id and f.status in ^@holding_room)
+        |> select([f], type(coalesce(sum(f.size), 0), :integer))
+        |> Repo.one(),
+      org: Org |> where([o], o.id == ^org_id) |> select([o], o.file_storage_used) |> Repo.one!()
     }
   end
 

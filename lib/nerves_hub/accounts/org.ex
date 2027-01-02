@@ -54,6 +54,10 @@ defmodule NervesHub.Accounts.Org do
     field(:file_storage_limit, :integer)
     field(:file_record_days_to_keep, :integer)
 
+    # The bytes its devices have stored and are sending. Changed only by
+    # `NervesHub.DeviceFiles`, and out of date in any copy of this struct.
+    field(:file_storage_used, :integer, default: 0)
+
     embeds_one :settings, __MODULE__.Settings do
       field(:firmware_proxy_url, :string)
     end

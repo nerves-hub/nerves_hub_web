@@ -1501,11 +1501,7 @@ defmodule NervesHub.Devices do
       set: [product_id: product.id]
     )
     # Its files go with it, and count toward its new organization's storage.
-    |> Multi.update_all(
-      :files,
-      from(f in DeviceFile, where: f.device_id == ^device.id),
-      set: [org_id: product.org_id, product_id: product.id, updated_at: DateTime.utc_now()]
-    )
+    |> Multi.run(:files, fn _, _ -> {:ok, DeviceFiles.move_with_device(device, product)} end)
     # Its open anomalies end, from the device as it was before the move, so
     # their Activity entries stay with the organization they were raised in.
     |> Multi.run(:anomalies, fn _, _ -> Anomalies.end_for_move(device, product) end)
