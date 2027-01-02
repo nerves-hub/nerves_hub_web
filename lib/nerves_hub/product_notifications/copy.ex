@@ -26,7 +26,8 @@ defmodule NervesHub.ProductNotifications.Copy do
     alarm_names_limit: ~w(identifier alarm max_names),
     chat_webhook_disabled: ~w(channel service reason),
     connecting_code_failure: ~w(identifier reason),
-    deactivated_shared_secret: ~w(key),
+    deactivated_secret_unregistered_device: ~w(key),
+    deactivated_shared_secret: ~w(identifier key),
     device_bulk_create: ~w(created failed),
     device_key_reused: ~w(identifier key_identifier),
     duplicate_device_identifier: ~w(identifier),
@@ -116,8 +117,7 @@ defmodule NervesHub.ProductNotifications.Copy do
 
   defp detail(:alarm_names_limit, %{"alarm" => alarm}), do: alarm
 
-  defp detail(:deactivated_shared_secret, %{"identifier" => _, "key" => key}), do: key
-  defp detail(:deactivated_shared_secret, %{"key" => key}), do: "unregistered devices: #{key}"
+  defp detail(:deactivated_shared_secret, %{"key" => key}), do: key
   defp detail(:device_key_reused, %{"key_identifier" => owner}), do: "secret of #{owner}"
 
   defp detail(:extension_failure, %{"extension" => extension, "reason" => reason}) when is_binary(reason),
@@ -155,11 +155,10 @@ defmodule NervesHub.ProductNotifications.Copy do
   defp title(:chat_webhook_disabled, m), do: "#{m["service"]} notifications were turned off."
   defp title(:connecting_code_failure, _m), do: "A device could not run its connecting code."
 
-  defp title(:deactivated_shared_secret, %{"identifier" => _}),
-    do: "A device can't connect because its shared secret was deactivated."
-
-  defp title(:deactivated_shared_secret, _m),
+  defp title(:deactivated_secret_unregistered_device, _m),
     do: "A deactivated shared secret is used for devices that aren't registered."
+
+  defp title(:deactivated_shared_secret, _m), do: "A device can't connect because its shared secret was deactivated."
 
   defp title(:device_bulk_create, _m), do: "A device import finished."
   defp title(:device_key_reused, _m), do: "A device can't connect because it uses another device's shared secret."
@@ -210,16 +209,16 @@ defmodule NervesHub.ProductNotifications.Copy do
       "and every device sent the same code adds to this count."
   end
 
-  defp message(:deactivated_shared_secret, %{"identifier" => _} = m, form) do
-    "#{it(form, m)} still uses the shared secret #{m["key"]}, which has been deactivated. " <>
-      "Give it an active one, from the product's settings or the device's own Settings tab."
-  end
-
   # Whoever holds the secret can sign for any device, so none is named.
-  defp message(:deactivated_shared_secret, m, _form) do
+  defp message(:deactivated_secret_unregistered_device, m, _form) do
     "Something keeps trying to connect with the shared secret #{m["key"]}, which has been deactivated, as devices " <>
       "this product doesn't have. If they're new devices of yours, give them an active secret from the product's " <>
       "settings. If not, the secret may have leaked, and #{platform()} goes on refusing it."
+  end
+
+  defp message(:deactivated_shared_secret, m, form) do
+    "#{it(form, m)} still uses the shared secret #{m["key"]}, which has been deactivated. " <>
+      "Give it an active one, from the product's settings or the device's own Settings tab."
   end
 
   defp message(:device_bulk_create, %{"created" => created, "failed" => failed}, _form) do

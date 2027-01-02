@@ -18,6 +18,7 @@ defmodule NervesHub.Products.Notification do
     :alarm_names_limit,
     :chat_webhook_disabled,
     :connecting_code_failure,
+    :deactivated_secret_unregistered_device,
     :deactivated_shared_secret,
     :device_bulk_create,
     :device_key_reused,
@@ -60,6 +61,7 @@ defmodule NervesHub.Products.Notification do
   # (`NervesHub.Devices.ConnectionRefusals`). It may never have connected, so
   # there may be no device by the name it gave.
   @refusal_kinds [
+    :deactivated_secret_unregistered_device,
     :deactivated_shared_secret,
     :device_key_reused,
     :wrong_device_clock,
