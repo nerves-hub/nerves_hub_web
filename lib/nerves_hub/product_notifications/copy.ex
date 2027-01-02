@@ -209,9 +209,12 @@ defmodule NervesHub.ProductNotifications.Copy do
       "and every device sent the same code adds to this count."
   end
 
-  # Whoever holds the secret can sign for any device, so none is named.
+  # Whoever holds the secret can sign for any device, so the only one named is
+  # the one it was made for, if it's a device's own.
   defp message(:deactivated_secret_unregistered_device, m, _form) do
-    "Something keeps trying to connect with the shared secret #{m["key"]}, which has been deactivated, as devices " <>
+    owner = if m["key_identifier"], do: " of the device '#{m["key_identifier"]}'", else: ""
+
+    "Something keeps trying to connect with the shared secret #{m["key"]}#{owner}, which has been deactivated, as devices " <>
       "this product doesn't have. If they're new devices of yours, give them an active secret from the product's " <>
       "settings. If not, the secret may have leaked, and #{platform()} goes on refusing it."
   end

@@ -365,10 +365,23 @@ defmodule NervesHub.DeviceLink.Authentication do
   # A device's own key outlives its product, which leaves nobody to tell.
   defp report_refusal(%{device: %{product: %{deleted_at: deleted_at}}}, _reason) when not is_nil(deleted_at), do: :ok
 
-  # Used by another device, which matters more than when it was signed or
-  # whether the key is active: the device needs a key of its own either way.
-  # Counted by the key's own device, as the other identifier is whatever the
-  # holder of the secret cares to sign.
+  # A secret is often deactivated because it leaked, and whoever has it can
+  # sign for any identifier, a device's own key included. So only a device the
+  # product has is named, in a notification of its own, and the rest share the
+  # key's, which names none of them.
+  defp report_refusal(auth, {:deactivated, %{identifier: identifier}}) do
+    if Devices.registered?(product_id(auth), identifier) do
+      metadata = %{identifier: identifier, key: shown_key(auth)}
+      report(auth, :deactivated_shared_secret, identifier, identifier, metadata)
+    else
+      metadata = Map.merge(%{key: shown_key(auth)}, key_owner(auth))
+      report(auth, :deactivated_secret_unregistered_device, auth.key, nil, metadata)
+    end
+  end
+
+  # Used by another device, which matters more than when it was signed: the
+  # device needs a key of its own either way. Counted by the key's own device,
+  # as the other identifier is whatever the holder of the secret cares to sign.
   defp report_refusal(%{device: %{identifier: owner}} = auth, {_reason, %{identifier: identifier}})
        when identifier != owner do
     report(auth, :device_key_reused, owner, identifier, %{identifier: identifier, key_identifier: owner})
@@ -377,18 +390,6 @@ defmodule NervesHub.DeviceLink.Authentication do
   defp report_refusal(auth, {reason, %{identifier: identifier, clock_offset_seconds: offset}})
        when reason in [:expired, :signed_in_future] do
     report(auth, :wrong_device_clock, identifier, identifier, %{identifier: identifier, clock_offset_seconds: offset})
-  end
-
-  # A secret is often deactivated because it leaked, and whoever has it can
-  # sign for any identifier. So only a device the product has is named, in a
-  # notification of its own, and the rest share the key's, which names none.
-  defp report_refusal(auth, {:deactivated, %{identifier: identifier}}) do
-    if Devices.registered?(product_id(auth), identifier) do
-      metadata = %{identifier: identifier, key: shown_key(auth)}
-      report(auth, :deactivated_shared_secret, identifier, identifier, metadata)
-    else
-      report(auth, :deactivated_secret_unregistered_device, auth.key, nil, %{key: shown_key(auth)})
-    end
   end
 
   # The identifier it sent can't be believed, so only a device's own key says
@@ -415,6 +416,10 @@ defmodule NervesHub.DeviceLink.Authentication do
 
   defp product_id(%Products.SharedSecretAuth{product_id: product_id}), do: product_id
   defp product_id(%Devices.SharedSecretAuth{device: %{product_id: product_id}}), do: product_id
+
+  # The device a key belongs to, when it's a device's own.
+  defp key_owner(%{device: %{identifier: owner}}), do: %{key_identifier: owner}
+  defp key_owner(_product_auth), do: %{}
 
   defp shown_key(%{key: key}), do: String.slice(key, 0, @shown_key_length) <> "…"
 

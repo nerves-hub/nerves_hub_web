@@ -452,6 +452,27 @@ defmodule NervesHub.DeviceLink.AuthenticationTest do
       assert subject == device.identifier
     end
 
+    test "for a device's own key that was deactivated, naming no device the product doesn't have", %{
+      device: device,
+      device_auth: device_auth,
+      user: user
+    } do
+      {:ok, _} = Devices.deactivate_shared_secret_auth(device, device_auth.key, user)
+
+      {refusal, notification} = recorded(device_auth, "made-up-1")
+      refuse(device_auth, "made-up-2", signed_at: System.system_time(:second) - 86_400)
+
+      assert %{kind: :deactivated_secret_unregistered_device, subject: subject, identifier: nil} = refusal
+      assert subject == device_auth.key
+      assert Repo.aggregate(ConnectionRefusal, :count) == 1
+
+      # The key's own device is the only name its holder didn't choose.
+      assert %{message: message, metadata: metadata} = Repo.reload!(notification)
+      assert message =~ "of the device '#{device.identifier}'"
+      refute message =~ "made-up"
+      refute inspect(metadata) =~ "made-up"
+    end
+
     test "for the wrong secret, naming the device only when the key is its own", %{
       auth: auth,
       device: device,

@@ -106,6 +106,12 @@ defmodule NervesHub.ProductNotifications.CopyTest do
                "the shared secret nhp_abcdefgh…, which has been deactivated, as devices this product doesn't have"
 
       assert card.message =~ "the secret may have leaked"
+
+      # A device's own key says whose it is, as it can't be told from its start.
+      owned = %{key: "nhd_abcdefgh…", key_identifier: "sp-0042"}
+
+      assert Copy.card(notification(:deactivated_secret_unregistered_device, owned)).message =~
+               "the shared secret nhd_abcdefgh… of the device 'sp-0042', which has been deactivated"
     end
 
     test "a device import says how it went" do

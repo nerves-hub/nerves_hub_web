@@ -156,9 +156,9 @@ and webhooks that are sent notifications:
 |---|---|
 | Its clock is wrong | `:signature_expired` or `:signed_in_future`. Says how far off the clock is, and to check that the device can reach an NTP server. |
 | Its shared secret was deactivated | `:key_not_found`, where the key exists but is deactivated, the signature matches its secret, and the product has the device. |
-| A deactivated shared secret is used for unregistered devices | The same, for devices the product doesn't have. One for each key. Names no device, and says the secret may have leaked. |
+| A deactivated shared secret is used for unregistered devices | The same, for devices the product doesn't have. One for each key. Names none of them, only the device the key belongs to if it's a device key, and says the secret may have leaked. |
 | Its shared secret is wrong | `:signature_mismatch`. One for each key. Names the device only when the key is the device's own, since an identifier signed with the wrong secret can't be believed. |
-| It uses another device's shared secret | `:bad_identifier`, or a device key signed for another identifier at the wrong time. One for each key's device. |
+| It uses another device's shared secret | `:bad_identifier`, or a device key signed for another identifier at the wrong time. One for each key's device. Only for an active key. |
 
 Members are notified once a device has been refused for 10 minutes without
 connecting. A device with a slow clock is normally refused once: NervesHubLink
@@ -173,10 +173,10 @@ passes without a refusal. Refusals are counted in `device_connection_refusals`,
 at most once a minute for each device on each node
 (`NervesHub.Devices.ConnectionRefusals`).
 
-A deactivated key may have leaked, and whoever holds it can sign for any
-identifier. So only devices the product already has get a notification each, and
-any others share one for the key, which names none of them and keeps a card of
-its own.
+A deactivated key, a product's or a device's, may have leaked, and whoever holds
+it can sign for any identifier. So only devices the product already has get a
+notification each, and any others share one for the key, which names none of
+them and keeps a card of its own.
 
 ## Deleted devices
 
