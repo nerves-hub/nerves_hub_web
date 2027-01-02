@@ -57,6 +57,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
     doc: "nil without analytics or when it couldn't be read, which leaves out the Connection row"
   )
 
+  attr(:refused, :list, default: [], doc: "connections refused as the device, from `RefusedAttempts.load/3`")
   attr(:detections, :list, required: true, doc: "from `Timeline.detections/4`")
   attr(:counting, :map, required: true, doc: "what each kind counts as in the product, `Status.counting/1`")
   attr(:from, DateTime, required: true)
@@ -143,7 +144,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
           </div>
         </div>
 
-        <ConnectionLane.lane :if={@connection} id={"#{@id}-connection"} timeline={@connection} from={@from} until={@until} now={@now} time_zone={@time_zone} />
+        <ConnectionLane.lane :if={@connection} id={"#{@id}-connection"} timeline={@connection} refused={@refused} from={@from} until={@until} now={@now} time_zone={@time_zone} />
 
         <div class="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-2xs/4 text-content-muted" aria-hidden="true">
           <span :for={{label, swatch} <- key()} class="flex items-center gap-1.5">
@@ -160,15 +161,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
             <span>Toward health</span>
             <span>Stage</span>
           </div>
-          <div class="relative h-4" aria-hidden="true">
-            <span
-              :for={{label, index} <- Enum.with_index(@axis)}
-              class={["absolute -translate-x-1/2 text-2xs/4 whitespace-nowrap text-content-faint", rem(index, 2) == 1 && "max-sm:hidden"]}
-              style={"left: #{label.left}%"}
-            >
-              {label.text}
-            </span>
-          </div>
+          <.axis labels={@axis} />
         </div>
 
         <div
@@ -226,6 +219,56 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
           Nothing was detected over this period.
         </p>
       </div>
+    </div>
+    """
+  end
+
+  attr(:id, :string, required: true)
+  attr(:connection, ConnectionTimeline, required: true)
+  attr(:refused, :list, required: true, doc: "connections refused as the device, from `RefusedAttempts.load/3`")
+  attr(:never_connected?, :boolean, required: true)
+  attr(:from, DateTime, required: true)
+  attr(:until, DateTime, required: true)
+  attr(:now, DateTime, required: true, doc: "when it was read")
+  attr(:time_zone, :string, required: true)
+
+  @doc """
+  The Connection row alone over its time axis, for a device that has sent no
+  metrics, and so has no health or charts to show, but is being refused.
+  """
+  def connection(assigns) do
+    ~H"""
+    <div id={@id} class="@container flex flex-col gap-2 border-t border-line-subtle px-4 pt-4 pb-3">
+      <ConnectionLane.lane
+        id={"#{@id}-connection"}
+        timeline={@connection}
+        refused={@refused}
+        never_connected?={@never_connected?}
+        from={@from}
+        until={@until}
+        now={@now}
+        time_zone={@time_zone}
+      />
+      <div class={["grid grid-cols-1 gap-x-5", ConnectionLane.columns()]}>
+        <.axis labels={ConnectionLane.axis_labels(@from, @until, @time_zone)} class="@4xl:col-start-2" />
+      </div>
+    </div>
+    """
+  end
+
+  attr(:labels, :list, required: true, doc: "from `ConnectionLane.axis_labels/3`")
+  attr(:class, :any, default: nil)
+
+  defp axis(assigns) do
+    ~H"""
+    <div class={["relative h-4", @class]} aria-hidden="true">
+      <span
+        :for={{label, index} <- Enum.with_index(@labels)}
+        class={["absolute -translate-x-1/2 text-2xs/4 whitespace-nowrap text-content-faint", rem(index, 2) == 1 && "max-sm:hidden"]}
+        style={"left: #{label.left}%"}
+      >
+        {label.text}
+      </span>
     </div>
     """
   end
@@ -481,6 +524,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTimeline do
       {"Warning", "bg-warning"},
       {"Unhealthy", "bg-alert"},
       {"Unknown", "bg-line-default"},
+      {"Refused", "bg-reconnect-tick"},
       {"Offline", "inset-ring inset-ring-offline-edge offline-hatch"},
       {"Asleep", "inset-ring inset-ring-status-asleep bg-success-soft"}
     ]

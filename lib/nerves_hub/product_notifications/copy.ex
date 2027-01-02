@@ -115,6 +115,15 @@ defmodule NervesHub.ProductNotifications.Copy do
   @spec detail(Notification.t()) :: String.t() | nil
   def detail(%Notification{kind: kind, metadata: metadata}), do: detail(kind, stringify(metadata))
 
+  @doc """
+  Whether a device's clock is off by enough that it must be the clock.
+
+  One that looks a little behind may be a device whose connection was slow to
+  deliver what it signed.
+  """
+  @spec surely_the_clock?(integer()) :: boolean()
+  def surely_the_clock?(offset_seconds), do: offset_seconds >= 0 or offset_seconds < -@surely_the_clock_seconds
+
   defp detail(:alarm_names_limit, %{"alarm" => alarm}), do: alarm
 
   defp detail(:deactivated_shared_secret, %{"key" => key}), do: key
@@ -367,11 +376,11 @@ defmodule NervesHub.ProductNotifications.Copy do
     signs = "#{it(form, m)} signs each connection request with the time"
 
     why =
-      if offset < 0 and offset >= -@surely_the_clock_seconds do
+      if surely_the_clock?(offset) do
+        "#{signs}, and its clock is about #{clock_off_by(offset)}, so #{platform()} refuses them."
+      else
         "#{signs}, and they're about #{duration(offset)} old when they reach #{platform()}, which refuses them. " <>
           "Its clock is running behind, or its connection is very slow."
-      else
-        "#{signs}, and its clock is about #{clock_off_by(offset)}, so #{platform()} refuses them."
       end
 
     "#{why} #{check_ntp("it")}"

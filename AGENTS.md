@@ -188,7 +188,10 @@ when adding or removing one.
   names a device is also kept in ClickHouse's
   `device_connection_refusal_history` for 90 days, by product and identifier
   rather than device id, since a device refused before it first connects has no
-  row in `devices` yet; nothing reads it so far. See
+  row in `devices` yet. `refused_attempts.ex` reads it for the Connection row of
+  a device's Health tab: attempts under 10 minutes apart are one stretch, and
+  only a stretch that lasted 10 minutes is drawn. Its copy never says the device
+  tried, since anyone with a product's secret can sign as any of its devices. See
   [docs/device_authentication.md](docs/device_authentication.md#telling-the-products-members).
   Each connection also records why it ended (`disconnect_reason.ex`, an enum
   stored as a string), and a device that says it is going to sleep is shown
@@ -778,7 +781,12 @@ when adding or removing one.
   row (`components/device_page/connection_lane.ex`) is drawn from
   `Devices.ConnectionTimeline`: time asleep, time offline with why it began
   and where the device came back, and reconnects too quick to count as
-  offline. Hovering or tapping an offline span darkens the charts' matching
+  offline. Time connections as the device were being refused
+  (`Devices.RefusedAttempts`) fills the bar in solid, or runs a line along it
+  while the device was online, worded by
+  `components/device_page/refused_connections.ex`. A device with no metrics has
+  no History card unless that happened in the last 7 days, and then it has this
+  row alone. Hovering or tapping an offline span darkens the charts' matching
   Offline bands (the `ConnectionLane` hook). Under them is a table of the
   device's detections over the span (`HealthDetections.Timeline.detections/4`):
   thresholds, flapping connections and alarms, anomalies where they're

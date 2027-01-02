@@ -10,6 +10,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   alias NervesHub.Devices.ConnectionTimeline
   alias NervesHub.Devices.Health
   alias NervesHub.Devices.Metrics
+  alias NervesHub.Devices.RefusedAttempts
   alias NervesHub.HealthDetections
   alias NervesHub.HealthDetections.Detection
   alias NervesHub.HealthDetections.Names
@@ -87,6 +88,12 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   @chart_order ~w(cpu_usage_percent mem_used_percent mem_used_mb disk_used_percentage cpu_temp load_15min load_5min load_1min)
 
   @tick_interval 55_000
+
+  # How far back a device with no metrics is checked for refused connections,
+  # which are all it has a History card for: the longest time frame.
+  @refused_days 7
+
+  @card_class "flex flex-col rounded-card border border-line-default bg-surface-raised shadow-card"
 
   def tab_params(_params, _uri, socket) do
     profile = HealthProfiles.resolve(socket.assigns.device)
@@ -599,7 +606,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         </div>
       </section>
 
-      <section :if={Enum.any?(@latest_metrics)} id="health-history" class={card_class()}>
+      <section :if={Enum.any?(@latest_metrics) || refused_only?(@health_timeline)} id="health-history" class={history_card_class(@latest_metrics)}>
         <div class="flex min-h-13 flex-wrap items-center justify-between gap-x-3.5 gap-y-2 px-4 py-2.5 sm:py-0">
           <div class="flex items-baseline gap-2.5">
             <h2 class="text-sm/4.5 font-semibold text-content-strong">History</h2>
@@ -628,18 +635,23 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
               </span>
             </span>
             <span
-              :if={@analytics_enabled && !@zoom && !peer_bands?(@peer_bands) && !anomaly_bands?(@anomaly_bands)}
+              :if={@analytics_enabled && Enum.any?(@latest_metrics) && !@zoom && !peer_bands?(@peer_bands) && !anomaly_bands?(@anomaly_bands)}
               class="hidden text-xs text-content-faint md:inline"
             >
               Drag across a chart to zoom
             </span>
-            <span :if={@analytics_enabled && !@zoom} class="order-last basis-full text-xs text-content-muted sm:hidden">
+            <span :if={@analytics_enabled && Enum.any?(@latest_metrics) && !@zoom} class="order-last basis-full text-xs text-content-muted sm:hidden">
               Pinch a chart to zoom · tap for a reading
             </span>
             <.button :if={@zoom} type="button" size="sm" phx-click="reset-zoom" class="max-sm:order-last max-sm:h-10 max-sm:basis-full max-sm:text-sm">
               <span class="lucide-zoom-out text-content-muted" aria-hidden="true"></span> Reset zoom
             </.button>
-            <div role="group" aria-label="Chart style" class="flex h-7 overflow-clip rounded border border-line-default max-sm:order-2 max-sm:h-10 max-sm:rounded-md">
+            <div
+              :if={Enum.any?(@latest_metrics)}
+              role="group"
+              aria-label="Chart style"
+              class="flex h-7 overflow-clip rounded border border-line-default max-sm:order-2 max-sm:h-10 max-sm:rounded-md"
+            >
               <button
                 :for={{style, icon, label} <- [{:line, "lucide-chart-spline", "Line"}, {:scatter, "lucide-chart-scatter", "Scatter"}]}
                 type="button"
@@ -670,10 +682,11 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
         </div>
 
         <HealthTimeline.timeline
-          :if={@health_timeline}
+          :if={@health_timeline && Enum.any?(@latest_metrics)}
           id="health-timeline"
           statuses={@health_timeline.statuses}
           connection={@health_timeline.timeline}
+          refused={@health_timeline.refused}
           detections={@health_timeline.detections}
           counting={@health_timeline.counting}
           from={if @zoom, do: elem(@zoom, 0), else: @charts_from_timestamp}
@@ -684,7 +697,19 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
           current_scope={@current_scope}
         />
 
-        <div class="grid grid-cols-1 gap-x-8 px-4 pb-2 lg:grid-cols-2">
+        <HealthTimeline.connection
+          :if={Enum.empty?(@latest_metrics)}
+          id="health-timeline"
+          connection={@health_timeline.timeline}
+          refused={@health_timeline.refused}
+          never_connected?={never_connected?(@device, @health_timeline.timeline)}
+          from={@charts_from_timestamp}
+          until={@charts_until_timestamp}
+          now={@health_timeline.read_at}
+          time_zone={@time_zone}
+        />
+
+        <div :if={Enum.any?(@latest_metrics)} class="grid grid-cols-1 gap-x-8 px-4 pb-2 lg:grid-cols-2">
           <div :for={key <- metrics_to_chart(@latest_metrics)} id={"health-chart-#{key}"} class="flex min-w-0 flex-col gap-1.5 border-t border-line-subtle pt-3.5 pb-2">
             <div class="group/label flex min-h-5 items-center justify-between gap-3">
               <form :if={@editing_label_key == key} phx-submit="save-health-label" class="flex min-w-0 items-center gap-1.5">
@@ -980,8 +1005,11 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
       if(anomalies?, do: [:anomaly], else: []) ++ if(outliers?, do: [:outlier], else: [])
   end
 
-  defp card_class(),
-    do: "flex flex-col overflow-clip rounded-card border border-line-default bg-surface-raised shadow-card"
+  defp card_class(), do: "overflow-clip #{@card_class}"
+
+  # With nothing under the Connection row, its tooltip hangs past the card.
+  defp history_card_class(metrics) when map_size(metrics) == 0, do: @card_class
+  defp history_card_class(_metrics), do: card_class()
 
   # An open anomaly above the Now card: how long the metric has been past its
   # usual range, the way it's watched, what it reads, when it began and
@@ -1531,11 +1559,19 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
     kinds = detection_kinds(scope, product)
 
+    # Without metrics, whether there's a card at all depends on what was
+    # refused, so it's read over the longest time frame: changing to a shorter
+    # one doesn't take the card away.
+    refused_from =
+      if Enum.any?(socket.assigns.latest_metrics),
+        do: from,
+        else: earliest(from, DateTime.add(until, -@refused_days, :day))
+
     start_async(socket, "load_timeline", fn ->
-      # The status band and the Connection row are read from ClickHouse, so
-      # without analytics only the detections, from PostgreSQL, are shown.
-      # Each is also left out when ClickHouse can't be read; the detections
-      # still draw.
+      # The status band, the Connection row and what was refused are read from
+      # ClickHouse, so without analytics only the detections, from PostgreSQL,
+      # are shown. Each is also left out when ClickHouse can't be read; the
+      # detections still draw.
       {timeline, statuses} =
         if analytics? do
           statuses =
@@ -1551,6 +1587,7 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
 
       {%{
          timeline: timeline,
+         refused: if(timeline, do: load_refused(scope, device, refused_from, until), else: []),
          statuses: statuses,
          detections: Timeline.detections(scope, device, kinds, {from, until}),
          counting: Status.counting(product),
@@ -1564,6 +1601,24 @@ defmodule NervesHubWeb.Components.DevicePage.HealthTab do
   rescue
     _error in [Ch.Error, DBConnection.ConnectionError] -> nil
   end
+
+  defp load_refused(scope, device, from, until) do
+    device |> RefusedAttempts.load(from, until) |> RefusedAttempts.hide_unseen_owners(scope, device)
+  rescue
+    _error in [Ch.Error, DBConnection.ConnectionError] -> []
+  end
+
+  # Whether a device with no metrics has a History card: once connections as
+  # it were refused for long enough to draw.
+  defp refused_only?(%{timeline: %ConnectionTimeline{}, refused: refused}),
+    do: refused |> RefusedAttempts.stretches() |> Enum.any?(& &1.lasting?)
+
+  defp refused_only?(_not_read), do: false
+
+  # The device as the page loaded it may have connected since, which the
+  # timeline shows.
+  defp never_connected?(%{status: :registered}, %ConnectionTimeline{offline: [%{reason: nil, until: nil}]}), do: true
+  defp never_connected?(_device, _timeline), do: false
 
   defp async_assign_charts(socket) do
     device = socket.assigns.device

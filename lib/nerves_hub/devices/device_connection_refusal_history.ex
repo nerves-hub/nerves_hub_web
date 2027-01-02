@@ -11,8 +11,7 @@ defmodule NervesHub.Devices.DeviceConnectionRefusalHistory do
   device, or with its key, which isn't proof that the device did: whoever holds
   a product's secret can sign as any of its devices.
 
-  Nothing reads these yet. They're for showing refused attempts beside a
-  device's connections, and can't be filled in afterwards.
+  `NervesHub.Devices.RefusedAttempts` reads them for the device's Health tab.
   """
 
   use Ecto.Schema

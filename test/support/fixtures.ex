@@ -18,6 +18,7 @@ defmodule NervesHub.Fixtures do
   alias NervesHub.Devices.Components
   alias NervesHub.Devices.DeviceConnection
   alias NervesHub.Devices.DeviceConnectionHistory
+  alias NervesHub.Devices.DeviceConnectionRefusalHistory
   alias NervesHub.Devices.DeviceHealth
   alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Devices.DeviceMetric
@@ -875,6 +876,33 @@ defmodule NervesHub.Fixtures do
     |> DeviceConnectionHistory.from_device_connection_changeset()
     |> Ecto.Changeset.apply_changes()
     |> AnalyticsRepo.insert!()
+  end
+
+  @doc """
+  Connections as the device refused at each of `times`, in ClickHouse.
+
+  `attrs` says why: `:kind` (a clock 7 minutes behind unless given), and
+  `:clock_offset_seconds`, `:key` or `:key_identifier` for what it has to say.
+  """
+  def refused_attempts_fixture(%Devices.Device{} = device, times, attrs \\ %{}) do
+    rows =
+      for at <- times do
+        Map.merge(
+          %{
+            timestamp: at,
+            product_id: device.product_id,
+            identifier: device.identifier,
+            kind: "wrong_device_clock",
+            clock_offset_seconds: if(!attrs[:kind], do: -420),
+            key: "",
+            key_identifier: ""
+          },
+          attrs
+        )
+      end
+
+    {_count, nil} = AnalyticsRepo.insert_all(DeviceConnectionRefusalHistory, rows)
+    :ok
   end
 
   @doc """
