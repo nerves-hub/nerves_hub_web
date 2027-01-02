@@ -23,13 +23,17 @@ defmodule NervesHub.Devices.ConnectionRefusals do
   can show those were put right, so their notification is taken back once
   there's been no refusal for a day (`delete_ended/1`).
 
-  A refused device retries constantly, so each node records one a minute for
-  each.
+  A refused device retries constantly, so each node counts one a minute for
+  each. Every attempt that names a device is also kept as history in ClickHouse
+  (`NervesHub.Devices.DeviceConnectionRefusalHistory`) when analytics is on,
+  which plays no part in any of the above.
   """
 
   import Ecto.Query
 
+  alias NervesHub.Analytics.Buffer
   alias NervesHub.Devices.ConnectionRefusal
+  alias NervesHub.Devices.DeviceConnectionRefusalHistory
   alias NervesHub.Helpers.JSONB
   alias NervesHub.ProductNotifications
   alias NervesHub.Products.Notification
@@ -64,15 +68,17 @@ defmodule NervesHub.Devices.ConnectionRefusals do
         }
 
   @doc """
-  Report a refused connection, unless this node recorded one for the same
-  subject in the last minute.
+  Report a refused connection: keep it as history, and record it unless this
+  node recorded one for the same subject in the last minute.
 
   A name PostgreSQL can't store, or one too long to key a notification by, is
-  left out: it comes from the device, and the device is refused either way.
+  left out of both: it comes from the device, and the device is refused either
+  way.
   """
   @spec report(refusal()) :: :ok
   def report(%{product_id: product_id, kind: kind, subject: subject, identifier: identifier} = refusal) do
     with true <- storable?(subject) and (is_nil(identifier) or storable?(identifier)),
+         :ok = write_history(refusal),
          {:allow, _count} <-
            RateLimit.hit("#{product_id}-#{kind}-#{subject}", @tokens_per_sec, @max_capacity, @token_cost) do
       _ = record(refusal)
@@ -184,6 +190,30 @@ defmodule NervesHub.Devices.ConnectionRefusals do
       end)
 
     Enum.each(resolved, &ProductNotifications.broadcast(&1, "resolved"))
+  end
+
+  # An attempt that names no device isn't part of any device's history. That
+  # leaves out every name a deactivated secret, which may have leaked, is used
+  # under for a device the product doesn't have.
+  defp write_history(%{identifier: nil}), do: :ok
+
+  defp write_history(%{product_id: product_id, kind: kind, identifier: identifier, metadata: metadata}) do
+    if Application.get_env(:nerves_hub, :analytics_enabled) do
+      Buffer.insert(
+        DeviceConnectionRefusalHistory,
+        DeviceConnectionRefusalHistory.changeset(%{
+          timestamp: DateTime.utc_now(),
+          product_id: product_id,
+          identifier: identifier,
+          kind: Atom.to_string(kind),
+          clock_offset_seconds: metadata[:clock_offset_seconds],
+          key: metadata[:key] || "",
+          key_identifier: metadata[:key_identifier] || ""
+        })
+      )
+    end
+
+    :ok
   end
 
   defp upsert!(%{product_id: product_id, kind: kind, subject: subject, identifier: identifier}, at) do

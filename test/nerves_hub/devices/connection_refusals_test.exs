@@ -1,8 +1,11 @@
 defmodule NervesHub.Devices.ConnectionRefusalsTest do
   use NervesHub.DataCase, async: true
 
+  alias NervesHub.Analytics.Buffer
+  alias NervesHub.AnalyticsRepo
   alias NervesHub.Devices.ConnectionRefusal
   alias NervesHub.Devices.ConnectionRefusals
+  alias NervesHub.Devices.DeviceConnectionRefusalHistory
   alias NervesHub.Fixtures
   alias NervesHub.ProductNotifications
   alias NervesHub.Products.Notification
@@ -25,6 +28,15 @@ defmodule NervesHub.Devices.ConnectionRefusalsTest do
       identifier: identifier,
       metadata: %{identifier: identifier, clock_offset_seconds: offset}
     }
+  end
+
+  defp history(product) do
+    :ok = Buffer.flush(DeviceConnectionRefusalHistory)
+
+    DeviceConnectionRefusalHistory
+    |> where(product_id: ^product.id)
+    |> order_by(asc: :timestamp)
+    |> AnalyticsRepo.all()
   end
 
   defp minutes_ago(now, minutes), do: DateTime.add(now, -minutes, :minute)
@@ -112,6 +124,63 @@ defmodule NervesHub.Devices.ConnectionRefusalsTest do
       end
 
       refute Repo.exists?(ConnectionRefusal)
+      assert history(product) == []
+    end
+
+    test "keeps every attempt as history, however soon after the last", %{product: product} do
+      before = DateTime.utc_now()
+
+      for _ <- 1..3, do: assert(:ok = ConnectionRefusals.report(refusal(product, "sp-1")))
+      assert :ok = ConnectionRefusals.report(refusal(product, "sp-2", 14_400))
+
+      assert [first, _, _, other] = history = history(product)
+      assert Enum.map(history, & &1.identifier) == ["sp-1", "sp-1", "sp-1", "sp-2"]
+      assert %{kind: "wrong_device_clock", clock_offset_seconds: -420, key: "", key_identifier: ""} = first
+      assert DateTime.compare(first.timestamp, before) != :lt
+      assert other.clock_offset_seconds == 14_400
+    end
+
+    test "keeps which key was used, and whose it is", %{product: product} do
+      base = %{product_id: product.id, subject: "sp-1", identifier: "sp-1"}
+
+      deactivated = %{kind: :deactivated_shared_secret, metadata: %{identifier: "sp-1", key: "nhp_abcdefgh…"}}
+      reused = %{kind: :device_key_reused, metadata: %{identifier: "sp-1", key_identifier: "sp-9"}}
+
+      assert :ok = ConnectionRefusals.report(Map.merge(base, deactivated))
+      assert :ok = ConnectionRefusals.report(Map.merge(base, reused))
+
+      assert [
+               %{
+                 kind: "deactivated_shared_secret",
+                 key: "nhp_abcdefgh…",
+                 key_identifier: "",
+                 clock_offset_seconds: nil
+               },
+               %{kind: "device_key_reused", key: "", key_identifier: "sp-9"}
+             ] = history(product)
+    end
+
+    # ClickHouse refuses a whole batch over one value it can't store, and this
+    # is the furthest ahead a device can sign for: 64 bits of milliseconds.
+    test "keeps the furthest off a clock can be", %{product: product} do
+      furthest = div(2 ** 64 - 1, 1000)
+
+      assert :ok = ConnectionRefusals.report(refusal(product, "sp-1", furthest))
+      assert [%{clock_offset_seconds: ^furthest}] = history(product)
+    end
+
+    test "keeps no history of an attempt that names no device", %{product: product} do
+      unnamed = %{
+        product_id: product.id,
+        kind: :deactivated_secret_unregistered_device,
+        subject: "nhp_key",
+        identifier: nil,
+        metadata: %{key: "nhp_key"}
+      }
+
+      assert :ok = ConnectionRefusals.report(unnamed)
+      assert Repo.get_by!(ConnectionRefusal, subject: "nhp_key")
+      assert history(product) == []
     end
   end
 
@@ -143,6 +212,14 @@ defmodule NervesHub.Devices.ConnectionRefusalsTest do
       :ok = ConnectionRefusals.clear(product.id, "sp-1")
 
       assert :waiting = ConnectionRefusals.record(refusal(product, "sp-1"), now)
+    end
+
+    test "keeps the history", %{product: product} do
+      :ok = ConnectionRefusals.report(refusal(product, "sp-1"))
+      :ok = ConnectionRefusals.clear(product.id, "sp-1")
+
+      refute Repo.exists?(ConnectionRefusal)
+      assert [%{identifier: "sp-1"}] = history(product)
     end
 
     test "is quiet when there's nothing to clear", %{product: product} do

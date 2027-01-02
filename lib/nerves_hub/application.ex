@@ -7,6 +7,7 @@ defmodule NervesHub.Application do
   alias NervesHub.Devices.DeviceComponentHistory
   alias NervesHub.Devices.DeviceComponentReading
   alias NervesHub.Devices.DeviceConnectionHistory
+  alias NervesHub.Devices.DeviceConnectionRefusalHistory
   alias NervesHub.Devices.DeviceHealthHistory
   alias NervesHub.Devices.DeviceLocationHistory
   alias NervesHub.Devices.DeviceMessage
@@ -231,6 +232,7 @@ defmodule NervesHub.Application do
 
       [
         Buffer.child_spec([schema: DeviceConnectionHistory] ++ opts),
+        Buffer.child_spec([schema: DeviceConnectionRefusalHistory] ++ opts),
         Buffer.child_spec([schema: DeviceMessage] ++ opts),
         Buffer.child_spec([schema: LogLine] ++ opts),
         Buffer.child_spec([schema: ErrorReport] ++ opts),

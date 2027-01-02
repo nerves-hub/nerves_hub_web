@@ -173,6 +173,18 @@ passes without a refusal. Refusals are counted in `device_connection_refusals`,
 at most once a minute for each device on each node
 (`NervesHub.Devices.ConnectionRefusals`).
 
+### History of refused attempts
+
+Where analytics is on, each refusal in the table above that names a device is
+also a row in ClickHouse's `device_connection_refusal_history`, kept for 90
+days: when it was, the product, the device's identifier, and why. Every attempt
+is kept, not one a minute, and connecting doesn't remove them. They aren't shown
+anywhere yet.
+
+A row means somebody tried to connect as that device, or with its key. Whoever
+holds a product's secret can sign as any of its devices, so it isn't proof that
+the device did.
+
 A deactivated key, a product's or a device's, may have leaked, and whoever holds
 it can sign for any identifier. So only devices the product already has get a
 notification each, and any others share one for the key, which names none of
